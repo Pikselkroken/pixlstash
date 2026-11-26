@@ -5801,14 +5801,13 @@ async function runEmptyScrapheap(includeProtected) {
       includeProtected,
       confirmToken: deleteForeverConfirmToken.value,
     });
-    // Clear + refetch reconciles either case: when only the unprotected subset
-    // was purged, the refetch brings the kept protected originals back.
-    allGridImages.value = [];
+    // Refetch without clearing: what the purge kept (locked pictures,
+    // protected originals) stays on screen, and the scroll position holds.
     selectedImageIds.value = [];
     selectedFaceIds.value = [];
     lastSelectedImageId.value = null;
-    updateVisibleThumbnails();
     emit("refresh-sidebar");
+    preserveScrollOnNextFetch.value = true;
     fetchAllGridImages().then(() => {
       updateVisibleThumbnails();
     });
