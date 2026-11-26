@@ -1464,6 +1464,8 @@ def register_routes(router, server):
     def preview_scrapheap_delete(request: Request, payload: dict | None = Body(None)):
         lease = request.state.library_lease
         ids = _parse_scrapheap_ids(payload)
+        # Stamped before the read: whatever the read sees was binned by now.
+        as_of = datetime.now(timezone.utc)
         rows = scrapheap_service.fetch_scrapheap_rows(server.vault, ids)
         if not rows:
             return {
@@ -1476,6 +1478,7 @@ def register_routes(router, server):
                 "confirm_token": scrapheap_confirmations.issue(
                     ids,
                     0,
+                    deleted_before=as_of,
                     library_uuid=lease.library_uuid,
                     generation=lease.generation,
                 ),
@@ -1505,6 +1508,7 @@ def register_routes(router, server):
         preview["confirm_token"] = scrapheap_confirmations.issue(
             ids,
             preview["total_count"],
+            deleted_before=as_of,
             library_uuid=lease.library_uuid,
             generation=lease.generation,
         )
@@ -1598,6 +1602,7 @@ def register_routes(router, server):
             # Files are removed after the response is sent so a large purge never
             # blocks the request; the DB rows + ledger are already committed.
             schedule_file_removal=background_tasks.add_task,
+            deleted_before=confirmed.deleted_before,
         )
         picture_ids = outcome.purged_ids
         if picture_ids:

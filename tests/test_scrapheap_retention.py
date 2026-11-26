@@ -1358,13 +1358,63 @@ def test_a_confirmation_expires(server, tmp_path, monkeypatch):
 def test_a_confirmation_is_bound_to_library_generation():
     """The same numeric picture id in another vault is never authorised."""
     confirmations = scrapheap_service.ScrapheapDeleteConfirmations()
-    token = confirmations.issue([1], 1, library_uuid="library-a", generation=7)
+    token = confirmations.issue(
+        [1],
+        1,
+        deleted_before=datetime.now(timezone.utc),
+        library_uuid="library-a",
+        generation=7,
+    )
 
     accepted, _reason = confirmations.redeem(
         token, [1], library_uuid="library-b", generation=8
     )
 
-    assert accepted is False
+    assert accepted is None
+
+
+def test_delete_forever_spares_a_picture_binned_after_the_preview(server, tmp_path):
+    """The dialog's count is what Delete forever may destroy."""
+    client = _client(server)
+    made = _scrapheap_two(server, tmp_path, client)
+    token = _confirm_token(client)
+    late_id, late_path = _make_reference_picture(
+        server, str(tmp_path / "late"), "late.png", allow_delete=True
+    )
+    assert client.delete(f"/pictures/{late_id}").status_code == 200
+
+    outcome = _delete_forever(client, False, confirm_token=token)
+
+    assert outcome["deleted_count"] == 2, outcome
+    for pic_id, _path in made:
+        assert _get_picture(server, pic_id) is None
+    assert _get_picture(server, late_id).deleted is True
+    assert os.path.isfile(late_path)
+
+
+def test_an_undo_that_bins_a_picture_after_the_preview_leaves_it_alone(
+    server, tmp_path
+):
+    """Undoing a restore bins the picture now, so the earlier preview misses it."""
+    client = _client(server)
+    (kept_id, _kept_path), (rescued_id, rescued_path) = _scrapheap_two(
+        server, tmp_path, client
+    )
+    rescued = client.post(
+        "/pictures/scrapheap/restore", json={"picture_ids": [rescued_id]}
+    )
+    assert rescued.status_code == 200, rescued.text
+    token = _confirm_token(client)
+    undo = client.post("/api/v1/operations/undo")
+    assert undo.status_code == 200, undo.text
+    assert _get_picture(server, rescued_id).deleted is True
+
+    outcome = _delete_forever(client, False, confirm_token=token)
+
+    assert outcome["deleted_count"] == 1, outcome
+    assert _get_picture(server, kept_id) is None
+    assert _get_picture(server, rescued_id).deleted is True
+    assert os.path.isfile(rescued_path)
 
 
 def test_the_auto_purge_needs_no_confirmation(server, tmp_path):
