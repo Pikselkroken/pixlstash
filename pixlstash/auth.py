@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hashlib
 import ipaddress
 import os
@@ -813,12 +814,17 @@ class AuthService:
     async def _terminate_authenticated_websocket(self, websocket, handler_task) -> None:
         """Close one established socket and let its handler end by itself.
 
-        A handler still running after ``_RESTORE_SOCKET_EXIT_SECONDS`` is cancelled.
+        A handler still running after ``_RESTORE_SOCKET_EXIT_SECONDS`` is
+        cancelled, as is a close that has not returned by then.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._RESTORE_SOCKET_EXIT_SECONDS
         try:
-            await websocket.close(code=1012, reason="Database restore in progress")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    websocket.close(code=1012, reason="Database restore in progress"),
+                    timeout=self._RESTORE_SOCKET_EXIT_SECONDS,
+                )
         finally:
             current = asyncio.current_task()
             if handler_task is not None and handler_task is not current:

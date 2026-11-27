@@ -796,6 +796,30 @@ def test_the_restore_barrier_cancels_a_handler_that_does_not_end():
     assert socket.closed.is_set()
 
 
+def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
+    """A close that never returns, as to a peer that stopped reading, still
+    ends the handler within the bound, so its lease cannot hold the drain."""
+    auth = _auth_service(exit_seconds=0.05)
+
+    class _StuckSocket:
+        async def close(self, code, reason):
+            await asyncio.Event().wait()
+
+    async def run():
+        task = asyncio.create_task(asyncio.Event().wait())
+        await asyncio.sleep(0)
+        termination = asyncio.create_task(
+            auth._terminate_authenticated_websocket(_StuckSocket(), task)
+        )
+        await asyncio.wait({task}, timeout=2)
+        ended = task.cancelled()
+        termination.cancel()
+        task.cancel()
+        return ended
+
+    assert asyncio.run(run()), "a close that never returned kept the handler running"
+
+
 # ---------------------------------------------------------------------------
 # The HTTP authz gate must NEVER run on a WebSocket route
 # ---------------------------------------------------------------------------
