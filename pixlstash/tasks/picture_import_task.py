@@ -27,6 +27,7 @@ from pixlstash.services.project_membership_service import (
     picture_set_project_ids,
     reconcile_entity_projects_change,
 )
+from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -557,6 +558,16 @@ class PictureImportTask(BaseTask):
                 logger.error(
                     "PictureImportTask: set %s vanished before association "
                     "(staging_id=%s)",
+                    set_id_value,
+                    self._staging_id,
+                )
+                return
+            if set_id_value in locked_set_ids(session, [set_id_value]):
+                # Checked at commit too, but the set can be locked while the
+                # files import, and a locked set's membership cannot change.
+                logger.warning(
+                    "PictureImportTask: set %s was locked before association; "
+                    "the imported pictures stay out of it (staging_id=%s)",
                     set_id_value,
                     self._staging_id,
                 )
