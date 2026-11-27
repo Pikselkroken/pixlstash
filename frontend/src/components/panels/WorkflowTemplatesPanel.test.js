@@ -259,9 +259,10 @@ describe("WorkflowTemplatesPanel card menu", () => {
 
   it("leaves out a file already downloading, and says so when that is all", async () => {
     const wrapper = await mounted(["default/b"]);
+    // In another case: the server names a download by its name in any case.
     useTasksStore().downloadStarted({
       id: "s",
-      file: "shared.safetensors",
+      file: "Shared.safetensors",
       status: "running",
     });
     await row(wrapper, "default/b").trigger("contextmenu");

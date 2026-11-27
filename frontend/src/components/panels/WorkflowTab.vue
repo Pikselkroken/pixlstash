@@ -4978,7 +4978,7 @@ watch(
           row.missing &&
           !row.pick &&
           !downloadableFiles.value.has(row.missing) &&
-          !tasksStore.runningDownloadFiles.has(fileName(row.missing)),
+          !tasksStore.runningDownload({ file: row.missing }),
       )
       .map((row) => [
         row,
