@@ -10,6 +10,7 @@ from sqlmodel import Session, text
 from pixlstash.db_models import Picture
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.vault import Vault
+from tests.test_model_downloads import serve_bytes
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -343,3 +344,19 @@ def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch)
             [(1, "a.png", img, "aa" * 8, "t1"), (2, "b.png", img, "bb" * 8, None)]
         )
         assert workflow.calls == [{"n": 2, "tensors": None}]
+
+
+def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
+    """Wrong if a body past the cap is saved for the next load to read."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "AESTHETIC_MAX_BYTES", 1024)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    with serve_bytes(b"\0" * 4096, length=-1) as url:
+        monkeypatch.setattr(
+            ImageEmbeddingTask,
+            "_aesthetic_config",
+            classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+        )
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert not path.exists()
