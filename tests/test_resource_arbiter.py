@@ -611,6 +611,35 @@ def test_a_failed_pass_does_not_end_the_thread_waiting_leases_need(monkeypatch):
     lease.release()
 
 
+def test_a_release_grants_the_next_waiter_without_waiting_out_the_poll():
+    """The released holder's memory shows only in the next reading; the pass
+    that takes it runs on the release, not a poll later."""
+    arb, fake, _ = make(used_mb=4000)
+    real = fake.devices
+    read_by_pass = threading.Event()
+
+    def devices(*args, **kwargs):
+        if threading.current_thread().name == "vram-arbiter":
+            read_by_pass.set()
+        return real(*args, **kwargs)
+
+    fake.devices = devices
+    holder = arb.request(Tenant.AITOOLKIT, "holder", device=CARD, need_mb=16000)
+    assert holder.state is LeaseState.GRANTED
+    fake.used_mb = 20000
+    waiter = arb.request(Tenant.AITOOLKIT, "waiter", device=CARD, need_mb=16000)
+    assert waiter.state is LeaseState.WAITING
+    # The loop has read the loaded card, so it now sleeps out its poll.
+    assert read_by_pass.wait(5)
+    fake.used_mb = 4000
+    holder.release()
+    deadline = time.monotonic() + arbiter_module.POLL_S / 2
+    while waiter.state is LeaseState.WAITING and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert waiter.state is LeaseState.GRANTED
+    waiter.release()
+
+
 def test_a_card_whose_use_keeps_moving_does_not_spin_the_poll(monkeypatch):
     """A model loading moves the reading every pass; the loop still pauses."""
     monkeypatch.setattr(arbiter_module, "POLL_S", 0.05)

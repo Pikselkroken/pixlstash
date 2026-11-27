@@ -551,6 +551,9 @@ class ResourceArbiter:
                 )
             changes += self._evaluate_locked()
         lease._changed.set()
+        # The pass above used the last reading, which still shows what the
+        # released holder had loaded; the loop's next pass reads the card.
+        self._wake.set()
         self._announce(changes)
         return True
 
