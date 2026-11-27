@@ -12351,8 +12351,10 @@ def comfyui_at(shelf_env, monkeypatch):
 
     Returns a setter taking what ``/internal/folder_paths`` answers (a dict, or
     an exception to raise) and where ``locate`` places ComfyUI; the URLs asked
-    are recorded on it. ``.test`` never resolves, so the save's own folder
-    registration finds nothing to add.
+    are recorded on it. The save's own folder registration runs in a thread
+    and reads ``/internal/folder_paths`` through ``comfyui_service``, not this
+    module's name, at the address the stub ``locate`` pins; that read is
+    refused, so it finds nothing to add and opens no socket.
     """
     asked: list[str] = []
     state = {"answer": {}, "where": "this_computer"}
@@ -12370,6 +12372,11 @@ def comfyui_at(shelf_env, monkeypatch):
         model_folders_routes, "comfyui_link_service", SimpleNamespace(locate=locate)
     )
     monkeypatch.setattr(model_folders_routes, "comfyui_folder_paths", folder_paths)
+
+    def refuse(url, **kwargs):
+        raise comfyui_service.requests.ConnectionError("refused")
+
+    monkeypatch.setattr(comfyui_service, "comfyui_folder_paths", refuse)
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )
