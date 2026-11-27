@@ -579,6 +579,41 @@ def test_write_back_updates_tags_sidecar_only(server, tmp_path):
     assert os.stat(desc_path).st_mtime == desc_mtime
 
 
+def test_an_edit_leaves_a_sidecar_changed_outside_for_the_scan(server, tmp_path):
+    """A sidecar edited outside PixlStash since it was read in is not written over.
+
+    An edit writes the picture's whole tag list and description back, so writing
+    it would replace the outside edit before any scan read it in.
+    """
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"], description="A cat.")
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    desc_path = os.path.splitext(img)[0] + "_description.txt"
+    # Distinct mtimes: two writes inside one clock tick can share one.
+    now = time.time()
+    for path, content in ((tags_path, "cat"), (desc_path, "A cat.")):
+        _write(path, content)
+        os.utime(path, (now - 100, now - 100))
+    _set_picture_sidecars(
+        server, pic_id, tags_file=tags_path, description_file=desc_path
+    )
+    for path, content in ((tags_path, "cat, black"), (desc_path, "A black cat.")):
+        _write(path, content)
+        os.utime(path, (now - 50, now - 50))
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+
+    assert _read(tags_path) == "cat, black"
+    assert _read(desc_path) == "A black cat."
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "cat"]
+    assert _picture(server, pic_id).description == "A black cat."
+
+
 def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_path):
     client = _login_client(server)
     source_dir = str(tmp_path / "source")

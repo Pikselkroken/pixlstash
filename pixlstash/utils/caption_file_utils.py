@@ -257,11 +257,14 @@ def writeback_target(
     sidecar_type: str,
     configured_suffix: str | None,
     stored_path: str | None,
+    stored_mtime: float | None,
     has_content: bool,
 ) -> str | None:
     """The file an edit may write *sidecar_type* back to, or ``None`` to skip.
 
-    The picture's recorded file is the one an edit replaces. A file that exists
+    The picture's recorded file is the one an edit replaces, unless its mtime is
+    no longer *stored_mtime*: it was edited outside PixlStash since it was last
+    read or written, and the folder scan imports that edit. A file that exists
     beside the picture but is *not* recorded is one nothing has read in yet
     (sync was just turned on and the scan that reads files in has not run), and
     replacing it would destroy a caption; it is skipped and logged. A new file
@@ -269,6 +272,14 @@ def writeback_target(
     """
     recorded = recorded_sidecar(image_path, stored_path)
     if recorded:
+        if stored_mtime is not None and get_sidecar_mtime(recorded) != stored_mtime:
+            logger.info(
+                "Skipping the %s write-back to %s: it changed on disk since it "
+                "was read in; the folder scan imports it.",
+                sidecar_type,
+                recorded,
+            )
+            return None
         return recorded
     if not has_content:
         return None

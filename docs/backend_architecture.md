@@ -6305,10 +6305,12 @@ and updates `file_path` on the existing row instead.
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
   managed picture's edits back by the same settings. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
-  never recorded is left for the scan (`writeback_target`), never replaced by
-  an edit; a pending-description sentinel never reaches a file
-  (`description_caption_content`); and one suffix for both kinds is refused
-  everywhere a suffix is stored (`suffixes_collide`). **The root scan
+  never recorded, or a recorded one whose mtime moved since it was read or
+  written (edited outside PixlStash), is left for the scan
+  (`writeback_target`), never replaced by an edit; a pending-description
+  sentinel never reaches a file (`description_caption_content`); and one
+  suffix for both kinds is refused everywhere a suffix is stored
+  (`suffixes_collide`). **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that
   holds pictures is one whose owner has not been asked what those pictures

@@ -172,7 +172,8 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
       already exists).
     - A file beside the picture that is not the picture's *recorded* sidecar is
       never replaced: nothing has read it in yet, so it is left to the scan
-      (`writeback_target`).
+      (`writeback_target`). Nor is a recorded sidecar edited outside PixlStash
+      since it was last read or written: the outside edit wins.
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
 
@@ -240,6 +241,7 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
                 SIDECAR_TYPE_TAGS,
                 tags_suffix,
                 pic_db.tags_file,
+                pic_db.tags_file_mtime,
                 bool(current_tags),
             )
             new_mtime = (
@@ -259,6 +261,7 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
                 SIDECAR_TYPE_DESCRIPTION,
                 description_suffix,
                 pic_db.description_file,
+                pic_db.description_file_mtime,
                 bool(description),
             )
             new_mtime = (
