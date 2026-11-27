@@ -889,7 +889,9 @@ def test_pictures_export(server):
     )
     assert resp.status_code == 200
 
-    resp = client.get("/pictures/export")
+    # The checks below match the exported bytes to the originals; by default
+    # the export strips generation data, which the tagger test images carry.
+    resp = client.get("/pictures/export", params={"keep_generation_data": "true"})
     assert resp.status_code == 200, f"Error: {resp.text}"
     assert resp.headers["content-type"] == "application/json"
 
