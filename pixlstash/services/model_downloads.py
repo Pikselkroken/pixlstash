@@ -654,9 +654,13 @@ def _fetch(
             for chunk in response.iter_content(_CHUNK_BYTES):
                 if cancel.is_set():
                     raise _Cancelled()
+                entry["received"] += len(chunk)
+                # A chunked body ignores its Content-Length, so the size the
+                # space check took is held here.
+                if entry["received"] > total:
+                    raise ValueError("The link sent more than the size it gave.")
                 out.write(chunk)
                 sha.update(chunk)
-                entry["received"] += len(chunk)
     # A body cut short of its Content-Length is raised by urllib3 itself
     # (`enforce_content_length`), so it never reaches here as complete.
     return sha.hexdigest()

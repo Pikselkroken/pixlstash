@@ -387,6 +387,22 @@ def test_a_body_cut_short_is_not_saved(hub, target, adapter_bytes, linked):
     assert os.listdir(chosen) == ["loras"]
 
 
+def test_a_chunked_body_longer_than_its_size_is_not_saved(
+    hub, target, adapter_bytes, linked
+):
+    """A chunked answer ignores its Content-Length, so the size the space check
+    took holds only if the download stops at it."""
+    chosen, _ = target
+    chunked = b"%x\r\n%s\r\n0\r\n\r\n" % (len(adapter_bytes), adapter_bytes)
+    with serve_bytes(
+        chunked, length=100, headers={"Transfer-Encoding": "chunked"}
+    ) as url:
+        linked(url, None)
+        done = _wait(start_download(hub, "long.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert os.listdir(chosen) == ["loras"]
+
+
 def test_a_web_page_is_not_saved_as_a_model(hub, target, linked):
     chosen, _ = target
     with serve_bytes(b"<html>sign in</html>", content_type="text/html") as url:
