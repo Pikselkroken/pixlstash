@@ -389,6 +389,33 @@ def test_delete_after_import_on_empties_the_run(shelf):
     assert_no_dangling_rows(shelf["hub"])
 
 
+def test_delete_after_import_keeps_a_checkpoint_written_again_after_its_copy(
+    shelf, monkeypatch
+):
+    """A trainer is under no lock of ours: what it writes at the name after the
+    copy is not on the shelf, so it stays. The run's other files still go."""
+    final = shelf["run_dir"] / "Clementine.safetensors"
+    copy = importer_module.copy_and_digest
+
+    def written_again_after_the_copy(source, destination, **kwargs):
+        digest = copy(source, destination, **kwargs)
+        if os.path.basename(source) == final.name:
+            with open(source, "ab") as handle:
+                handle.write(b"a longer stretch")
+        return digest
+
+    monkeypatch.setattr(
+        importer_module, "copy_and_digest", written_again_after_the_copy
+    )
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], delete_source=True
+    )
+
+    assert {o.status for o in report.outcomes} == {STATUS_IMPORTED}
+    assert final.read_bytes().endswith(b"a longer stretch")
+    assert not os.path.exists(shelf["run_dir"] / "Clementine_000000500.safetensors")
+
+
 def test_selecting_steps_takes_only_those(shelf):
     report = RunImporter(shelf["hub"]).import_run(
         str(shelf["run_dir"]), shelf["destination_id"], steps=[None, 500]

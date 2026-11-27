@@ -54,6 +54,7 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial,
     file_digest,
+    file_signature,
     publish_no_clobber,
     require_space,
     same_device,
@@ -302,14 +303,6 @@ def _mark_arrived(hub: HubDatabase, model_id: int) -> None:
         )
 
 
-def _signature(path: str) -> Optional[tuple[int, int]]:
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return stat.st_size, stat.st_mtime_ns
-
-
 def _rename_in(
     hub: HubDatabase, destination: dict, source_path: str, target: str, relpath: str
 ) -> tuple[str, Optional[int]]:
@@ -348,7 +341,7 @@ def _copy_in(
     hub: HubDatabase, destination: dict, source_path: str, target: str, relpath: str
 ) -> tuple[str, Optional[int]]:
     partial = target + PARTIAL_SUFFIX
-    before = _signature(source_path)
+    before = file_signature(source_path)
     try:
         require_space(destination["path"], os.path.getsize(source_path))
         written = copy_and_digest(source_path, partial)
@@ -372,16 +365,8 @@ def _copy_in(
         return outcome, None
     # The copy is of the bytes read; a download that grew while they were read
     # (a resumed `curl -C`) has more than that, so it is kept, not unlinked.
-    if _signature(source_path) != before:
-        logger.warning(
-            "%s changed while it was being copied to %s. The copy is on the "
-            "shelf and the download is kept; remove whichever you do not want.",
-            source_path,
-            target,
-        )
-        return outcome, model_id
     try:
-        unlink_source(source_path)
+        removed = unlink_source(source_path, before)
     except OSError as exc:
         logger.warning(
             "%s is on the shelf as %s, but the download could not be removed "
@@ -389,5 +374,13 @@ def _copy_in(
             source_path,
             target,
             exc,
+        )
+        return outcome, model_id
+    if not removed:
+        logger.warning(
+            "%s changed while it was being copied to %s. The copy is on the "
+            "shelf and the download is kept; remove whichever you do not want.",
+            source_path,
+            target,
         )
     return outcome, model_id

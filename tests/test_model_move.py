@@ -252,9 +252,9 @@ def test_the_steps_happen_in_the_only_safe_order(
         events.append("commit")
         return original_repoint(self, *args, **kwargs)
 
-    def traced_unlink(path):
+    def traced_unlink(path, copied):
         events.append("unlink")
-        return original_unlink(path)
+        return original_unlink(path, copied)
 
     monkeypatch.setattr(mover_module, "copy_and_digest", traced_copy)
     monkeypatch.setattr(mover_module, "file_digest", traced_digest)
@@ -268,6 +268,36 @@ def test_the_steps_happen_in_the_only_safe_order(
     mover.execute(plan)
 
     assert events == ["copy", "verify", "commit", "unlink"], events
+
+
+def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
+    two_folders, cross_device, monkeypatch
+):
+    """ComfyUI or the owner can put another file at the name mid-move. Only the
+    file that was copied is removed, even when the new one matches its size and
+    mtime."""
+    copy = mover_module.copy_and_digest
+
+    def replaced_after_the_copy(source, destination, **kwargs):
+        digest = copy(source, destination, **kwargs)
+        before = os.stat(source)
+        replacement = source + ".new"
+        with open(replacement, "wb") as handle:
+            handle.write(b"x" * before.st_size)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, source)
+        return digest
+
+    monkeypatch.setattr(mover_module, "copy_and_digest", replaced_after_the_copy)
+    mover = ModelMover(two_folders["hub"])
+    plan = mover.plan(
+        [(two_folders["source_id"], "alice.safetensors")], two_folders["destination_id"]
+    )
+    mover.execute(plan)
+
+    with open(two_folders["source_path"], "rb") as handle:
+        assert set(handle.read()) == {ord("x")}
+    assert os.path.exists(two_folders["destination_path"])
 
 
 # ===========================================================================

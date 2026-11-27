@@ -60,6 +60,7 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial,
     file_digest,
+    file_signature,
     publish_no_clobber,
     require_space,
     unlink_source,
@@ -350,6 +351,7 @@ class RunImporter:
     ) -> ImportOutcome:
         """copy → verify → register and commit → then unlink. No other order."""
         partial = target + PARTIAL_SUFFIX
+        copied = file_signature(checkpoint.path)
         try:
             written = copy_and_digest(checkpoint.path, partial)
             if file_digest(partial) != written:
@@ -413,8 +415,13 @@ class RunImporter:
             return ImportOutcome(
                 checkpoint.filename, checkpoint.step, STATUS_FAILED, detail=str(exc)
             )
-        if delete_source:
-            unlink_source(checkpoint.path)
+        if delete_source and not unlink_source(checkpoint.path, copied):
+            logger.warning(
+                "%s changed while it was being imported to %s; the run keeps it, "
+                "and the copy is on the shelf.",
+                checkpoint.path,
+                target,
+            )
         return ImportOutcome(
             checkpoint.filename, checkpoint.step, STATUS_IMPORTED, model_id=model_id
         )

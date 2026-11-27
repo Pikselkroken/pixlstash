@@ -392,14 +392,34 @@ def file_digest(path: str, on_bytes: Optional[Callable[[int], None]] = None) -> 
     return digest.hexdigest()
 
 
-def unlink_source(source_path: str) -> None:
+def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
+    """Which file stands at *path*: device, inode, size and mtime, or None."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def unlink_source(
+    source_path: str, copied: Optional[tuple[int, int, int, int]]
+) -> bool:
     """The last step of a move or an import, and only ever the last step.
+
+    Removes *source_path* only while it is still the file that was copied:
+    *copied* is its :func:`file_signature` from before the copy. A trainer,
+    ComfyUI or the owner can write or rename another file to that name under
+    no lock of ours, and those bytes are not on the shelf. Answers whether it
+    removed the file.
 
     Its own function so the crash-window test has a seam to interrupt exactly
     here - between a durable commit and the removal that commit authorises -
     without patching ``os.unlink`` for the whole process.
     """
+    if file_signature(source_path) != copied:
+        return False
     os.unlink(source_path)
+    return True
 
 
 def discard_partial(partial: str) -> None:
@@ -1359,6 +1379,7 @@ class ModelMover:
     ) -> MoveOutcome:
         """The invariant, in the only order that has no dangling-row window."""
         partial = move.destination_path + PARTIAL_SUFFIX
+        copied = file_signature(move.source_path)
         try:
             written = copy_and_digest(move.source_path, partial, on_bytes=on_bytes)
             # Read the destination back. The source digest above proves what left;
@@ -1429,7 +1450,13 @@ class ModelMover:
             return MoveOutcome(
                 move.source_folder_id, move.source_relpath, STATUS_COPIED, detail
             )
-        unlink_source(move.source_path)
+        if not unlink_source(move.source_path, copied):
+            logger.warning(
+                "%s changed while it was being moved to %s; it is kept, and the "
+                "copy is the one registered.",
+                move.source_path,
+                move.destination_path,
+            )
         return MoveOutcome(
             move.source_folder_id, move.source_relpath, STATUS_MOVED, detail
         )
