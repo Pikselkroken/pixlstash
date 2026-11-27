@@ -348,32 +348,32 @@ class ResourceRestoreMixin:
                 if upgraded_snapshot is None:
                     raise RuntimeError("Schema upgrade failed; aborting batch restore.")
 
-                # Pre-flight: compute the union of parents referenced by
-                # any item in the batch but missing from live. Raise once
-                # for the whole batch if the caller hasn't confirmed -
-                # avoids the "restore item 1, fail on item 2, leave
-                # partial state" trap.
-                union_candidates = self._collect_batch_candidate_parents(
-                    upgraded_snapshot, resources, vault_root
-                )
-                batch_missing = self._vault.db.run_immediate_read_task(
-                    lambda session: self._find_missing_parent_ids(
-                        session, union_candidates
-                    )
-                )
-                if batch_missing and not confirm_restore_dependencies:
-                    raise MissingDependenciesError(batch_missing)
-                if batch_missing:
-                    # Confirmed - restore parents once for the whole batch.
-                    self._vault.db.run_task(
-                        lambda session: self._restore_parent_rows(
-                            session, union_candidates, batch_missing
-                        ),
-                        priority=0,
-                    )
-
                 total = RestoreReport(snapshot_id=snapshot_id, resource_type="batch")
                 try:
+                    # Pre-flight: compute the union of parents referenced by
+                    # any item in the batch but missing from live. Raise once
+                    # for the whole batch if the caller hasn't confirmed -
+                    # avoids the "restore item 1, fail on item 2, leave
+                    # partial state" trap.
+                    union_candidates = self._collect_batch_candidate_parents(
+                        upgraded_snapshot, resources, vault_root
+                    )
+                    batch_missing = self._vault.db.run_immediate_read_task(
+                        lambda session: self._find_missing_parent_ids(
+                            session, union_candidates
+                        )
+                    )
+                    if batch_missing and not confirm_restore_dependencies:
+                        raise MissingDependenciesError(batch_missing)
+                    if batch_missing:
+                        # Confirmed - restore parents once for the whole batch.
+                        self._vault.db.run_task(
+                            lambda session: self._restore_parent_rows(
+                                session, union_candidates, batch_missing
+                            ),
+                            priority=0,
+                        )
+
                     for item in resources:
                         rtype = item.get("type", "")
                         rid = int(item.get("id", 0))

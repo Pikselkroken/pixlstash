@@ -47,6 +47,7 @@ from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
+    snapshot_scratch_dir,
 )
 from tests.utils import (
     delete_characters,
@@ -143,6 +144,14 @@ def _create_file(server, relative_path: str):
     abs_path = os.path.join(server.vault.image_root, relative_path)
     open(abs_path, "wb").close()
     return abs_path
+
+
+def _restore_scratch(server) -> set[str]:
+    """The upgraded snapshot copies in the vault's scratch directory."""
+    scratch = snapshot_scratch_dir(server.vault.image_root)
+    return {
+        name for name in os.listdir(scratch) if name.startswith("pixlstash_restore_")
+    }
 
 
 def _create_picture_share(owner, server, filename: str) -> tuple[Picture, dict]:
@@ -527,10 +536,12 @@ def test_full_restore_dry_run_leaves_db_unchanged(server):
 
     server.vault.db.run_task(_mutate)
 
+    scratch_before = _restore_scratch(server)
     report = server.vault.restore_service.restore_full(cp.id, dry_run=True)
 
     # dry_run must not error out.
     assert not report.errors
+    assert _restore_scratch(server) == scratch_before, "the dry run left its copy"
 
     # The mutation must still be present.
     desc = _get_picture(server, pic.id).description
@@ -1615,6 +1626,7 @@ def test_restore_batch_unions_missing_dependencies_across_items(server):
         {"type": "picture", "id": pa.id},
         {"type": "picture", "id": pb.id},
     ]
+    scratch_before = _restore_scratch(server)
     with pytest.raises(MissingDependenciesError) as exc_info:
         server.vault.restore_service.restore_batch(cp.id, resources)
     missing_chars = set(exc_info.value.missing.get("characters", []))
@@ -1622,6 +1634,7 @@ def test_restore_batch_unions_missing_dependencies_across_items(server):
         "Batch missing-deps union must include BOTH characters; "
         f"got {exc_info.value.missing}"
     )
+    assert _restore_scratch(server) == scratch_before, "the refusal left its copy"
 
 
 def test_restore_batch_confirm_restores_all_missing_parents_once(server):
@@ -2058,12 +2071,14 @@ def test_full_restore_refuses_when_most_files_missing(server):
 
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
+    scratch_before = _restore_scratch(server)
     with pytest.raises(RuntimeError) as exc_info:
         server.vault.restore_service.restore_full(cp.id)
     msg = str(exc_info.value).lower()
     assert "missing" in msg and "mount" in msg, (
         f"Refusal must explain the mount-failure heuristic; got: {exc_info.value}"
     )
+    assert _restore_scratch(server) == scratch_before, "the refusal left its copy"
 
     # Live DB untouched - all 10 rows still present (no swap happened).
     count_after = server.vault.db.run_immediate_read_task(
