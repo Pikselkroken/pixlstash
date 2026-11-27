@@ -25,6 +25,7 @@ from pixlstash.services.model_workflow_sets import (
     create_set,
 )
 from pixlstash.task_runner import TaskRunner
+from pixlstash.utils import reference_folder_validator
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
 from pixlstash.work_planner import WorkPlanner
@@ -102,6 +103,36 @@ class TestHashing:
         assert result["hashed"] == 1
         assert stored[0]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
         assert stored[0]["hashed_at"] is not None
+
+    def test_a_link_repointed_into_a_system_directory_is_not_read(
+        self, hub, tmp_path, monkeypatch
+    ):
+        """``system`` stands in for ``/etc``: a checkpoint replaced by a link
+        into it after the scan is deferred unread, and an ordinary checkpoint
+        is still hashed."""
+        system = tmp_path / "system"
+        inside = write_model(system / "inside.safetensors", b"a system file")
+        real = write_model(tmp_path / "models" / "real.safetensors")
+        real_id = register(hub, real)
+        linked = tmp_path / "models" / "linked.safetensors"
+        linked_id = register(hub, write_model(linked, b"another model"))
+        os.remove(linked)
+        os.symlink(inside, linked)
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(system)}),
+        )
+
+        result = CheckpointHashTask(
+            hub, [(linked_id, str(linked)), (real_id, str(real))]
+        ).run()
+
+        assert result["deferred"] == [linked_id]
+        assert {row["id"]: row["sha256"] for row in rows(hub)} == {
+            real_id: hashlib.sha256(real.read_bytes()).hexdigest(),
+            linked_id: None,
+        }
 
     def test_an_unreadable_file_defers_instead_of_raising(self, hub, tmp_path):
         path = tmp_path / "gone.safetensors"

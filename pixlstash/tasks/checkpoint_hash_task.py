@@ -44,6 +44,7 @@ from pixlstash.services.model_folder_scanner import sha256_file
 from pixlstash.services.stack_detector import repair_stacks
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.known_base_models import rank
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
 
@@ -77,6 +78,19 @@ class CheckpointHashTask(BaseTask):
         merged = 0
         deferred: list[int] = []
         for checkpoint_id, path in self._checkpoints:
+            # The scan held a linked file to the folder's blocklist, but a link
+            # can be repointed after the scan.
+            restricted = validate_reference_folder_path(path)
+            if restricted:
+                logger.warning(
+                    "Not hashing checkpoint %s at %s: %s. Leaving sha256 NULL and "
+                    "not retrying it this session.",
+                    checkpoint_id,
+                    path,
+                    restricted,
+                )
+                deferred.append(checkpoint_id)
+                continue
             try:
                 size = os.path.getsize(path)
                 digest = sha256_file(path)
