@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -1527,10 +1528,12 @@ class AiToolkitPlugin(TrainerBackend):
                 time.sleep(0.05 * (attempt + 1))
                 continue
 
+            # A diverged step logs inf, which JSON has no number for: the API
+            # would answer it as null and the chart draw it as 0.
             loss_curve = [
                 {"step": int(step), "loss": float(value)}
                 for step, value in rows
-                if value is not None
+                if value is not None and math.isfinite(value)
             ]
             return loss_curve, max_step
 
