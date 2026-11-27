@@ -174,6 +174,20 @@ def register_routes(router, server):
             pic = session.get(Picture, pic_id)
             if not pic:
                 return None
+            if pic.width and pic.height:
+                # The box is in the picture as shown; a quarter turn (EXIF 5-8)
+                # swaps the file's width and height.
+                shown_w, shown_h = pic.width, pic.height
+                if pic.orientation in (5, 6, 7, 8):
+                    shown_w, shown_h = shown_h, shown_w
+                x1, y1, x2, y2 = bbox_vals
+                if not (0 <= x1 <= shown_w and 0 <= x2 <= shown_w) or not (
+                    0 <= y1 <= shown_h and 0 <= y2 <= shown_h
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"bbox must lie within the picture's {shown_w}x{shown_h} pixels",
+                    )
             sentinel = session.exec(
                 select(Face).where(
                     Face.picture_id == pic_id,
