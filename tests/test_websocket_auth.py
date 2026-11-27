@@ -15,6 +15,7 @@ import contextlib
 import json
 import tempfile
 import threading
+import time
 import types
 
 import pytest
@@ -130,6 +131,23 @@ def test_updates_accepts_owner_cookie(owner_client):
     with owner_client.websocket_connect(WS_UPDATES) as ws:
         # Sending a filter message round-trips without error → handshake good.
         ws.send_json({"type": "set_filters"})
+
+
+def test_updates_ignores_a_message_that_is_not_an_object(server, owner_client):
+    """A frame that parses to JSON other than an object is ignored like an
+    unparseable one, and the filter message after it still applies."""
+    with owner_client.websocket_connect(WS_UPDATES) as ws:
+        ws.send_text("[1, 2]")
+        ws.send_json({"type": "set_filters", "client_id": "after-a-list"})
+        deadline = time.monotonic() + 5
+        client_ids = set()
+        while "after-a-list" not in client_ids and time.monotonic() < deadline:
+            time.sleep(0.05)
+            with server._ws_clients_lock:
+                client_ids = {c.get("client_id") for c in server._ws_clients}
+        assert "after-a-list" in client_ids, (
+            "a message that was not an object ended the handler"
+        )
 
 
 def test_updates_accepts_read_token_via_query(server, owner_client):
