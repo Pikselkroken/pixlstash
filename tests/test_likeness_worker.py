@@ -9,6 +9,8 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.quality import Quality
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
+from pixlstash.vault import Vault
 from sqlalchemy import func
 from sqlmodel import select
 
@@ -196,6 +198,43 @@ def test_likeness_worker():
                 desc_a = (pic_a.description or "") if pic_a else "?"
                 desc_b = (pic_b.description or "") if pic_b else "?"
                 logger.info(f"{desc_a:<30} | {desc_b:<30} | {r.likeness:<10.4f}")
+
+
+def test_a_binned_picture_does_not_hold_back_the_likeness_stage(tmp_path):
+    """A picture binned before its quality score is not pending parameter work.
+
+    The quality stage leaves the Scrapheap alone and the parameter finder waits
+    for a picture's quality, so such a picture never gets parameters. Counted as
+    pending, it kept the likeness parameter row above zero, and
+    MissingLikenessFinder, which builds no pairs while any parameter work is
+    pending, never ran.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def add_picture(session, name, deleted):
+            session.add(
+                Picture(
+                    file_path=name,
+                    filename=name,
+                    format="png",
+                    width=64,
+                    height=64,
+                    deleted=deleted,
+                )
+            )
+            session.commit()
+
+        def pending():
+            return vault.db.run_immediate_read_task(
+                LikenessParameterUtils.count_pending_parameters
+            )
+
+        vault.db.run_task(add_picture, "binned.png", True)
+        assert pending() == 0
+        # A live picture still waiting for its quality score keeps the stage
+        # pending.
+        vault.db.run_task(add_picture, "live.png", False)
+        assert pending() == 1
 
 
 def test_write_blob_updates_skips_hard_deleted_pictures():
