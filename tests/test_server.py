@@ -1972,6 +1972,39 @@ def test_an_unknown_api_path_answers_404_and_a_page_path_the_page(
     assert "example-spa-page" in resp.text
 
 
+def test_the_page_route_serves_only_files_inside_the_build(
+    server, client, tmp_path, monkeypatch
+):
+    """A sibling folder sharing the build's name prefix, or a link inside the
+    build leading out, gets the page; a file in the build is served."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>example-spa-page</html>")
+    (dist / "example-asset.txt").write_text("example-asset")
+    outside = tmp_path / "dist-sibling"
+    outside.mkdir()
+    (outside / "example-secret.txt").write_text("example-secret")
+    (dist / "example-link").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(server, "_get_frontend_dist_dir", lambda: str(dist))
+
+    def served(path):
+        return client.request("GET", path).text
+
+    assert served("/%2e%2e/dist-sibling/example-secret.txt") == (
+        "<html>example-spa-page</html>"
+    )
+    assert served("/example-link/example-secret.txt") == (
+        "<html>example-spa-page</html>"
+    )
+    assert served("/%00") == "<html>example-spa-page</html>"
+    assert served("/example-asset.txt%00") == "<html>example-spa-page</html>"
+    assert served("/example-asset.txt") == "example-asset"
+    linked_build = tmp_path / "linked-dist"
+    linked_build.symlink_to(dist, target_is_directory=True)
+    monkeypatch.setattr(server, "_get_frontend_dist_dir", lambda: str(linked_build))
+    assert served("/example-asset.txt") == "example-asset"
+
+
 def test_post_logo_identical_upload(server, client):
     server.vault.import_default_data()
 
