@@ -12,12 +12,14 @@ from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.server import Server
 from pixlstash.utils.service.export_utils import (
     _safe_archive_stem,
     _unique_export_stem,
 )
+from tests.utils import bearer_client, mint_read_token
 from tests.utils import upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
@@ -109,6 +111,76 @@ def test_project_export_produces_valid_zip():
         with zipfile.ZipFile(buf) as zf:
             names = zf.namelist()
         assert any("project.json" in n for n in names)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _exported_pictures(client, project_id):
+    """The picture members of a ZIP export and of a project export, by export."""
+    from tests.utils import API_PREFIX
+
+    resp = client.get(
+        f"{API_PREFIX}/pictures/export",
+        params={"keep_generation_data": "true", "caption_mode": "none"},
+    )
+    assert resp.status_code == 200, resp.text
+    task_id = resp.json()["task_id"]
+    _wait_for_export(client, task_id)
+    resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        (zip_member,) = [zf.read(n) for n in zf.namelist()]
+    resp = client.get(f"{API_PREFIX}/projects/{project_id}/export")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        (project_member,) = [zf.read(n) for n in zf.namelist() if "/pictures/" in n]
+    return {"zip": zip_member, "project": project_member}
+
+
+def _pixels(data: bytes) -> bytes:
+    with Image.open(BytesIO(data)) as img:
+        return img.convert("RGB").tobytes()
+
+
+def test_a_watermark_token_exports_its_pictures_watermarked():
+    """A token marked "watermark" exports what the picture route serves it;
+    without the mark, and for the owner, an export carries the original."""
+    from tests.utils import API_PREFIX
+
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        resp = client.post(f"{API_PREFIX}/picture_sets", json={"name": "S"})
+        set_id = resp.json()["picture_set"]["id"]
+        resp = client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
+        assert resp.status_code == 200, resp.text
+        project_id = client.post(f"{API_PREFIX}/projects", json={"name": "P"}).json()[
+            "id"
+        ]
+        resp = client.patch(
+            f"{API_PREFIX}/picture_sets/{set_id}", json={"project_id": project_id}
+        )
+        assert resp.status_code == 200, resp.text
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+        plain = bearer_client(server, mint_read_token(client, "plain", watermark=False))
+
+        served = _pixels(marked.get(f"{API_PREFIX}/pictures/{pid}.png").content)
+        assert served != _pixels(original)
+        exported = _exported_pictures(marked, project_id)
+        assert {k: _pixels(v) == served for k, v in exported.items()} == {
+            "zip": True,
+            "project": True,
+        }
+
+        for who in (client, plain):
+            exported = _exported_pictures(who, project_id)
+            assert {k: v == original for k, v in exported.items()} == {
+                "zip": True,
+                "project": True,
+            }
     finally:
         server.close()
         temp_dir.cleanup()
