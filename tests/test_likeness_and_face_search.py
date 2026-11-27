@@ -224,7 +224,7 @@ def _add_face(server, pic_id, char_id, seed, face_index=0):
                 frame_index=0,
                 face_index=face_index,
                 character_id=char_id,
-                bbox_="0,0,10,10",
+                bbox=[0, 0, 10, 10],
                 features=_face_features(seed),
             )
         )
@@ -451,7 +451,7 @@ def _add_face_with_features(server, pic_id, char_id, features, face_index=0):
             frame_index=0,
             face_index=face_index,
             character_id=char_id,
-            bbox_="0,0,10,10",
+            bbox=[0, 0, 10, 10],
             features=features,
         )
         session.add(face)

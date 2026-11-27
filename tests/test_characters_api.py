@@ -290,7 +290,7 @@ def _link_face(server, pic_id, char_id, face_index=0):
                 frame_index=0,
                 face_index=face_index,
                 character_id=char_id,
-                bbox_="0,0,10,10",
+                bbox=[0, 0, 10, 10],
             )
         )
         session.commit()
@@ -434,11 +434,7 @@ def _import_two_pictures(client):
 
 
 def _link_face_with_bbox(server, pic_id, char_id):
-    """Assign a face with a REAL bbox, which the thumbnail crop needs.
-
-    ``_link_face`` above writes ``"0,0,10,10"``, which ``Face.bbox`` cannot
-    parse (it is JSON) - fine for the assignment tests that use it, useless for
-    a render.
+    """Assign a face for the thumbnail crop, beside the faces import detected.
 
     ``face_index`` sits above anything detection produces: import runs the face
     detector, and index 0 is whichever face it found, so writing there races the
