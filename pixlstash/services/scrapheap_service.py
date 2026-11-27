@@ -1349,12 +1349,17 @@ class DeleteConfirmation:
         expires_at: ``time.monotonic()`` deadline.
         deleted_before: When the preview read the Scrapheap; the delete it
             confirms destroys only pictures binned at or before it.
+        picture_ids: The pictures the preview read; the delete it confirms
+            destroys none outside them. A bin stamps ``deleted_at`` before it
+            commits, so a picture whose bin was still open when the preview
+            read is under ``deleted_before`` yet was never shown.
     """
 
     fingerprint: str
     total_count: int
     expires_at: float
     deleted_before: datetime
+    picture_ids: tuple[int, ...]
     library_uuid: Optional[str] = None
     generation: Optional[int] = None
 
@@ -1392,6 +1397,7 @@ class ScrapheapDeleteConfirmations:
         total_count: int,
         *,
         deleted_before: datetime,
+        picture_ids: list[int],
         library_uuid: Optional[str] = None,
         generation: Optional[int] = None,
     ) -> str:
@@ -1402,6 +1408,7 @@ class ScrapheapDeleteConfirmations:
             total_count=int(total_count),
             expires_at=time.monotonic() + self._ttl_seconds,
             deleted_before=deleted_before,
+            picture_ids=tuple(picture_ids),
             library_uuid=library_uuid,
             generation=generation,
         )

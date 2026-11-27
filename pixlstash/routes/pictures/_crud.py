@@ -1479,6 +1479,7 @@ def register_routes(router, server):
                     ids,
                     0,
                     deleted_before=as_of,
+                    picture_ids=[],
                     library_uuid=lease.library_uuid,
                     generation=lease.generation,
                 ),
@@ -1486,10 +1487,11 @@ def register_routes(router, server):
         no_delete_folder_ids = scrapheap_service.fetch_no_delete_folder_ids(
             server.vault
         )
+        row_ids = [row.id for row in rows if row.id is not None]
         # Same shared lock lookup the purge and the listing use, so the preview
         # cannot promise a deletion the delete endpoint will then refuse.
         locked_ids = scrapheap_service.locked_scrapheap_picture_ids(
-            server.vault, [row.id for row in rows if row.id is not None]
+            server.vault, row_ids
         )
         preview = scrapheap_service.classify_delete_preview(
             rows, no_delete_folder_ids, locked_ids
@@ -1509,6 +1511,7 @@ def register_routes(router, server):
             ids,
             preview["total_count"],
             deleted_before=as_of,
+            picture_ids=row_ids,
             library_uuid=lease.library_uuid,
             generation=lease.generation,
         )
@@ -1597,7 +1600,7 @@ def register_routes(router, server):
 
         outcome = scrapheap_service.purge_scrapheap_pictures(
             server.vault,
-            ids,
+            list(confirmed.picture_ids),
             include_protected,
             # Files are removed after the response is sent so a large purge never
             # blocks the request; the DB rows + ledger are already committed.

@@ -413,6 +413,8 @@ Key endpoints (see the auto-generated index below for the full set):
 
 The token also records when the preview read the heap (`deleted_before`), and the delete destroys only pictures binned by then (`scrapheap_service.binned_by`), so a picture binned after the dialog opened stays in the Scrapheap.
 
+The token also keeps the ids the preview read, and the delete destroys none outside them: a bin stamps `deleted_at` before it commits, so a picture whose bin was still open when the preview read is under `deleted_before` yet was never shown.
+
 Echoing the preview's `total_count` was considered and rejected as the primary control: a small integer is stable and enumerable, and ordinary concurrent scrapheaping would make it fail spuriously. A required custom header was rejected too — a DELETE with a JSON body already preflights, and `allow_headers=["*"]` lets the preflight pass for every origin the regex admits.
 
 **This is an intent control, not an authorization control.** Authorization for both routes stays with the AuthzGate (`OWNER_ONLY` in `authz/registry.py`, §16.1); no per-handler scope check was added and none should be. The unattended retention sweep calls `purge_scrapheap_pictures` directly and needs no confirmation — the gate is on the HTTP endpoint, which is where the CSRF exposure is.
