@@ -1582,7 +1582,7 @@ class TestAnEditorGraphIsRecognised:
         # as permanent when it was said about the second.
         assert body["reason"] == "comfyui_unreachable"
         assert body["conversion_problems"] == [
-            "PixlStash could not ask ComfyUI which nodes it has"
+            "PixlStash does not know which nodes ComfyUI has"
         ]
         assert body["positive_prompt"] == "a cat in a hat"
 
@@ -1660,6 +1660,10 @@ class TestAnEditorGraphIsRecognised:
         body = r.json()
         assert body["available"] is False
         assert body["positive_prompt"] == "a cat in a hat"
+        # A share read never asks ComfyUI, so its problem line claims no failed ask.
+        assert body["conversion_problems"] == [
+            "PixlStash does not know which nodes ComfyUI has"
+        ]
 
         owner = client.get(
             f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false"
