@@ -66,6 +66,7 @@ export function useStackOrdering(
     setStackReorderHoverSide,
     selectedImageIds,
     preserveScrollOnNextFetch,
+    loadFoldsStacks,
   },
   props,
   emit,
@@ -153,8 +154,11 @@ export function useStackOrdering(
   }
 
   // ── Grid data mapping (used by stack expand/collapse) ─────────────────────
+  // Folds each stack to one card unless the load kept every row (the
+  // Scrapheap), so a rebuild from the fetched rows shows what the load did.
   function collapseStackImages(images) {
     if (!Array.isArray(images) || images.length === 0) return [];
+    if (!loadFoldsStacks.value) return images;
     const counts = new Map();
     for (const img of images) {
       const stackId = getPictureStackId(img);
