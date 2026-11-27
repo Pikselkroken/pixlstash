@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 import tempfile
@@ -9,8 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash.server import Server
+from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.tasks import missing_watch_folder_import_finder
 from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
+from pixlstash.utils import reference_folder_validator
 from tests.utils import named_pipe
 
 API_PREFIX = "/api/v1"
@@ -706,3 +710,65 @@ def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
 
     assert freed == [], "the import opened the named pipe"
     assert result["imported_picture_ids"] == []
+
+
+def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
+    tmp_path, monkeypatch, caplog
+):
+    """A saved row can lead somewhere the path rules refuse. Wrong if the
+    refused folder is walked, if the refusal is logged on every scan, or if the
+    other folder stops being scanned."""
+    refused = tmp_path / "refused"
+    allowed = tmp_path / "allowed"
+    for folder in (refused, allowed):
+        folder.mkdir()
+        (folder / "picture.png").write_bytes(b"png")
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(refused)}),
+    )
+    # macOS keeps tmp_path under /private/var, which the aliases let through.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [
+        ImportFolder(id=1, folder=str(refused), label="refused"),
+        ImportFolder(id=2, folder=str(allowed), label="allowed"),
+    ]
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        assert finder._find_task_from_db(rows) is None
+        task = finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    scanned = [c["import_source_folder"] for c in task._candidate_files]
+    assert scanned == [str(allowed)]
+    refusals = [r for r in caplog.records if str(refused) in r.getMessage()]
+    assert len(refusals) == 1
+
+
+def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):
+    """The scan walks the folder's resolved path, the one the path rules
+    checked, so a link swapped after the check is not followed. Wrong if the
+    files are found through the link."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "picture.png").write_bytes(b"png")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [ImportFolder(id=1, folder=str(link), label="link")]
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(real), "picture.png")
+    ]
