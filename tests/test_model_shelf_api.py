@@ -56,6 +56,7 @@ from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.database import DBPriority
 from pixlstash.db_models.adapter_attachment import AdapterAttachment
 from pixlstash.db_models.picture import Picture
+from pixlstash.routes import config as config_routes
 from pixlstash.routes import model_files as model_files_routes
 from pixlstash.routes import model_folders as model_folders_routes
 from pixlstash.tasks import model_folder_scan_task
@@ -10991,6 +10992,7 @@ def test_a_comfyui_that_cannot_be_asked_still_merges(
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(model_files_routes, "fetch_object_info", unreachable)
+    monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )
@@ -11137,6 +11139,7 @@ def test_a_dry_run_warns_that_comfyui_reads_the_copy_being_removed(
         "fetch_object_info",
         lambda url: {"LoraLoader": {"input": {"required": {"lora_name": [listed[0]]}}}},
     )
+    monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )

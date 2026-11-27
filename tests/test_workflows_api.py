@@ -11754,8 +11754,11 @@ def test_an_unreachable_comfyui_is_reported_and_a_configured_one_says_so(runnabl
         _preflight(runnable.owner, workflow_id=RUN_WF)
     )
 
-    # `.test` is RFC 2606's reserved name; nothing resolves it and the fetch is
-    # patched out anyway. What matters is only that the user HAS an address.
+    # The fetch is patched out; what matters is only that the user HAS an
+    # address. The save's folder registration would look the address up.
+    runnable.monkeypatch.setattr(
+        config_routes, "register_comfyui_model_folders", lambda *a: []
+    )
     r = runnable.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfyui.test:8188"}
     )
