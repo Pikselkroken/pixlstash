@@ -33,6 +33,7 @@ from pixlstash.services.model_folder_scanner import (
     ModelFolderScanner,
     sha256_file,
 )
+from pixlstash.utils import reference_folder_validator
 from pixlstash.hub.schema import _backfill_base_model_canonical
 from pixlstash.services.model_shelf_service import update_models
 from tests.utils import named_pipe
@@ -880,6 +881,34 @@ class TestFolderKinds:
         assert len(results) == 2
         assert sum(r.adapters for r in results) == 2
         assert set(located(hub)) == {"a.safetensors", "b.safetensors"}
+
+
+class TestLinkedFiles:
+    def test_a_file_linked_into_a_restricted_system_directory_is_not_listed(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """``system`` stands in for ``/usr``: a file link into it is skipped,
+        and a file link to an ordinary drive is still listed."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        write_adapter(drive / "there.safetensors", name="There")
+        os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
+        os.symlink(drive / "there.safetensors", folder / "external.safetensors")
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(system)}),
+        )
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"external.safetensors"}
 
 
 class TestUnreadableFiles:

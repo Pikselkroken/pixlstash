@@ -190,6 +190,7 @@ from pixlstash.utils.known_base_models import (
 )
 from pixlstash.utils.model_utils import canonical_quant, derive_model_name
 from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
 
@@ -2017,7 +2018,9 @@ def _present_copy(locations: list[dict]) -> Optional[str]:
     (§16.3), and it matters more on a route that streams the result to the
     network. Containment is ``path_is_within``, which is lexical first: a model
     symlinked into a folder is ordinary practice, and realpath-only containment
-    would refuse every one of them as an escape.
+    would refuse every one of them as an escape. What such a link resolves to is
+    still held to the blocklist the folder was registered under, and checked
+    here because a link can be repointed after the scan.
     """
     for location in locations:
         if location.get("state") != "present":
@@ -2031,6 +2034,10 @@ def _present_copy(locations: list[dict]) -> Optional[str]:
                 location.get("relpath"),
                 folder,
             )
+            continue
+        restricted = validate_reference_folder_path(path)
+        if restricted:
+            logger.error("Refusing to serve %s: %s", path, restricted)
             continue
         if os.path.isfile(path):
             return path

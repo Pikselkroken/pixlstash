@@ -68,6 +68,7 @@ from pixlstash.utils.adapter_header import (
 from pixlstash.utils.known_base_models import SOURCE_RANK, identify, rank
 from pixlstash.utils.model_utils import quant_from_filename
 from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
 
@@ -607,7 +608,10 @@ class ModelFolderScanner:
 
         Symlinks are not followed (``os.walk`` default), so a folder that links
         back into itself or into another registered folder cannot make the scan
-        loop or double-count.
+        loop or double-count. A file that is a link is listed, unless its
+        target is in a restricted system directory
+        (``validate_reference_folder_path``, the rule the folder itself was
+        registered under).
 
         A directory that cannot be listed is collected into *blocked* rather
         than discarded. ``os.walk`` swallows those errors by default, which
@@ -630,6 +634,17 @@ class ModelFolderScanner:
                 if not name.lower().endswith(SHELF_MODEL_SUFFIXES):
                     continue
                 abs_path = os.path.join(directory, name)
+                if os.path.islink(abs_path) and validate_reference_folder_path(
+                    abs_path
+                ):
+                    logger.info(
+                        "Model scan of %s skips %s: its target %s is in a "
+                        "restricted system directory.",
+                        root,
+                        abs_path,
+                        os.path.realpath(abs_path),
+                    )
+                    continue
                 yield abs_path, os.path.relpath(abs_path, root)
 
     def _describe(

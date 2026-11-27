@@ -83,6 +83,7 @@ from pixlstash.services import civitai_lookup
 from pixlstash.services import model_downloads
 from pixlstash.services import model_shelf_service, model_workflow_sets
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services import workflow_set_verdicts as verdicts
@@ -9356,6 +9357,32 @@ def test_a_model_symlinked_into_the_folder_is_still_served(shelf_env, tmp_path):
     r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
     assert r.status_code == 200, r.text
     assert r.content == real.read_bytes()
+
+
+def test_a_model_linked_into_a_restricted_system_directory_is_not_served(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The row says present, as it would for a link repointed since the scan,
+    and the target stands in for ``/usr``. The positive control first proves the
+    refusal is the blocklist and not the fixture."""
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    system = tmp_path / "system"
+    system.mkdir()
+    real = system / "real.safetensors"
+    write_adapter(real)
+    os.symlink(real, folder / "alice.safetensors")
+    _seeded_folder_at(shelf_env.server, str(folder))
+    assert shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE)).status_code == 200
+
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(system)}),
+    )
+    r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
+    assert r.status_code == 409, r.text
+    assert r.content != real.read_bytes()
 
 
 # ---- authorization: this route is on the §16.3 locality tier ---------------
