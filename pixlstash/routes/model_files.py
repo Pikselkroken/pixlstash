@@ -1220,7 +1220,11 @@ def create_router(server) -> APIRouter:
         registered-folder check, the copy - has to reason about the file that
         will actually be read rather than about a symlink standing in for it.
         """
-        resolved = os.path.realpath(os.path.normpath(raw_path))
+        # realpath raises on a NUL byte, and no file name holds one, so that
+        # path names no file.
+        resolved = ""
+        if "\x00" not in raw_path:
+            resolved = os.path.realpath(os.path.normpath(raw_path))
         if not os.path.isabs(resolved) or not os.path.isfile(resolved):
             raise HTTPException(
                 status_code=404, detail=f"No file at {raw_path!r} on this machine."

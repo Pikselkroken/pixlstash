@@ -8891,6 +8891,13 @@ def test_a_file_that_is_not_a_model_is_refused_before_anything_is_copied(
     assert r.status_code == 404, r.text
     assert list(loose_file.store.iterdir()) == []
 
+    # No file name holds a NUL byte, so that path names no file either.
+    r = shelf_env.owner.post(
+        f"{API}/model-files", json={"path": f"{loose_file.source}\x00"}
+    )
+    assert r.status_code == 404, r.text
+    assert list(loose_file.store.iterdir()) == []
+
 
 def test_adding_the_same_name_twice_is_refused_rather_than_overwritten(
     shelf_env, loose_file, tmp_path
@@ -12419,8 +12426,8 @@ def test_comfyui_reads_match_each_category_to_a_registered_folder(
 ):
     """A category path inside the folder reads from that subdirectory, mixed case
     and nested kept as the disk spells them; one around the folder reads it whole.
-    A category outside every folder, and one the shelf has no Type for, are left
-    out."""
+    A category outside every folder, one the shelf has no Type for, and a path
+    no disk can hold (a NUL byte) are left out."""
     install = tmp_path / "ComfyUI"
     models = install / "models"
     for sub in ("Lora", "StableDiffusion/SDXL", "custom_nodes"):
@@ -12432,6 +12439,7 @@ def test_comfyui_reads_match_each_category_to_a_registered_folder(
             "checkpoints": [str(models / "StableDiffusion" / "SDXL")],
             "diffusion_models": [str(install)],
             "vae": [str(tmp_path / "elsewhere" / "vae")],
+            "upscale_models": [str(models / "Lora") + "\x00"],
             "custom_nodes": [str(models / "custom_nodes")],
             "clip": "not a list",
         }

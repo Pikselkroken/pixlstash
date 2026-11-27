@@ -672,7 +672,8 @@ def comfyui_reads(folders: list[dict], folder_paths) -> list[dict]:
     for category, kind in COMFYUI_CATEGORY_KINDS.items():
         paths = folder_paths.get(category)
         for path in paths if isinstance(paths, list) else []:
-            if not isinstance(path, str) or not path.strip():
+            # realpath raises on a NUL byte, and no file name holds one.
+            if not isinstance(path, str) or not path.strip() or "\x00" in path:
                 continue
             real = os.path.realpath(path)
             for folder_id, root in roots:
