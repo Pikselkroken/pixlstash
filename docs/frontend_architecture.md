@@ -4157,7 +4157,7 @@ anything outside the file can reach them.
 | `isSupportedArchiveFile(file)` | *(module-local)* Predicate by extension. |
 | `isImportableMediaFile(file)` | *(module-local)* Extension is in `IMPORT_MEDIA_EXTENSIONS` — the import test, not the display one. |
 | `isSupportedCaptionFile(file)` | *(module-local)* `.txt` extension. |
-| `isSupportedImportFile(file)` | Importable media OR archive OR caption. Every import entry point filters through this one: the window-wide drop (`useWindowFileImport`), the grid's drop target, the sidebar set/character drops, and the Import panel. |
+| `isSupportedImportFile(file)` | Importable media OR archive OR caption. Every import entry point filters through this one: the window-wide drop (`useWindowFileImport`), the grid's drop target, the sidebar set/character drops, and the Import panel. The window-wide drop leaves a drop on the grid, or on an element marked `data-owns-file-drop` (Project Files' two drop targets, which attach the files), to that element's own handler. |
 | `isModelFile(file)` | `.safetensors` — what the model shelf catalogues, not something the picture importer ever takes. |
 | `extractSupportedImportFilesFromDataTransfer(dataTransfer, { accept })` | Async; recursively resolves `FileSystemEntry` trees via WebKit directory API, keeps what `accept` allows (default `isSupportedImportFile`), deduplicates by `name::size::lastModified`. Call it ONCE per drop: Safari empties the DataTransfer on the first `await`, so a caller wanting two kinds out of one drop widens `accept` and splits the result. |
 
