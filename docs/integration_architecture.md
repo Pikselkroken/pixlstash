@@ -460,7 +460,7 @@ Two routes, and the split is by **question**, not by caller:
 
 | Route | Answers | Costs |
 |---|---|---|
-| `GET /comfyui/pictures/{id}/recipe` | **What the picture was made with** — prompts, models with strengths, settings, seed, the shelf rows, the resolution lock, `workflow_id` (the workflow the picture's variant is in, #1623, or the live manual workflow whose run made it), `workflow_version` (which version of that manual workflow's document made it: the one a PixlStash Run submitted, or the one a ComfyUI-made picture's editor graph equals exactly; null when not known and for an automatic workflow; the version may since have been pruned), `topology_hash` (**derived from the graph this answer shows**, not from the picture's stored column, which describes whichever chunk the extraction pass read). Reads the graph that *executed*; for a picture carrying only the editor `workflow` chunk it rebuilds that into one first (`converted_from_editor_graph: true`), and answers for A1111 pictures through their infotext. | one file read; a ComfyUI `/object_info` read when the pre-flight is asked for, **and for an editor-graph picture either way** (from a one-minute cache) |
+| `GET /comfyui/pictures/{id}/recipe` | **What the picture was made with** — prompts, models with strengths, settings, seed, the shelf rows, the resolution lock, `workflow_id` (the workflow the picture's variant is in, #1623, or the live manual workflow whose run made it), `workflow_version` (which version of that manual workflow's document made it: the one a PixlStash Run submitted, or the one a ComfyUI-made picture's editor graph equals exactly; null when not known and for an automatic workflow; the version may since have been pruned), `topology_hash` (**derived from the graph this answer shows**, not from the picture's stored column, which describes whichever chunk the extraction pass read). Reads the graph that *executed*; for a picture carrying only the editor `workflow` chunk it rebuilds that into one first (`converted_from_editor_graph: true`), and answers for A1111 pictures through their infotext. | one file read; a ComfyUI `/object_info` read when the pre-flight is asked for, **and for an editor-graph picture either way** (from a one-minute cache); **none for a token that is not the owner's** |
 | `GET /comfyui/pictures/{id}/workflow` | **The graph's bytes**, in the editor's format — what Copy, Download and paste-into-ComfyUI need. | one file read |
 
 `?preflight=false` on the recipe read skips the ComfyUI round-trip. The
@@ -478,6 +478,10 @@ stays `false` on a request that asked for no check. A ComfyUI that cannot be
 reached at all answers `reason: "comfyui_unreachable"` rather than
 `"editor_graph"`: one is a machine to start and the other is a fact about the
 file, and reporting the second for the first reads as permanent.
+A token that is not the owner's has ComfyUI asked nothing, either way: which
+of the graph's nodes and models the owner's ComfyUI lacks is not a share
+link's to know. Its read answers from the file alone, with `preflight.checked`
+`false`, and an editor-graph picture answers `comfyui_unreachable`.
 
 The tab fetches the graph route
 separately and **only when the workflow box is opened**: the graph is the one

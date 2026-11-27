@@ -3911,7 +3911,10 @@ def create_router(server) -> APIRouter:
             '`available: false` with `reason: "no_prompt_chunk"` is the normal '
             "answer for imported photos and stripped files, not an "
             "error. A `preflight` with `checked: false` means ComfyUI could not "
-            "be reached, not that the recipe passed."
+            "be reached, not that the recipe passed. A token that is not the "
+            "owner's is answered from the file alone: ComfyUI is not asked, "
+            "`preflight.checked` is false, and an editor-graph picture answers "
+            '`reason: "comfyui_unreachable"`.'
         ),
         response_model=ComfyUIPictureRecipeResponse,
     )
@@ -3942,12 +3945,13 @@ def create_router(server) -> APIRouter:
         owner = server.auth.is_unscoped_owner_request(request)
 
         def read_object_info(cached: bool = False) -> tuple[dict | None, str | None]:
-            info, error = _read_object_info(comfyui_url, cached=cached)
-            # The reason names the owner's ComfyUI address, which a share link
-            # reading this route is not told.
-            if error is not None and not owner:
-                error = "ComfyUI unreachable"
-            return info, error
+            # What the owner's ComfyUI lists says which of the graph's nodes
+            # and models it lacks, and its failure names its address; a share
+            # link reading this route is told neither, so only the owner's
+            # read asks it.
+            if not owner:
+                return None, "ComfyUI is asked only for the library's owner"
+            return _read_object_info(comfyui_url, cached=cached)
 
         object_info: dict | None = None
         object_info_error: str | None = None

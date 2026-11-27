@@ -1191,6 +1191,39 @@ def test_a_scoped_token_is_not_told_where_the_owners_comfyui_is(env, monkeypatch
     assert address in owner["preflight"]["error"]
 
 
+def test_a_scoped_token_has_the_owners_comfyui_asked_nothing(env, monkeypatch):
+    """What the owner's ComfyUI lists says which of the graph's nodes and
+    models it lacks. Wrong if a share link's read asks it."""
+    server, client, pic_id = env
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return dict(OBJECT_INFO)
+
+    monkeypatch.setattr(comfyui_module, "fetch_object_info", fetch)
+    scoped = bearer_client(
+        server,
+        mint_read_token(
+            client,
+            "recipe preflight probe",
+            resource_type="picture",
+            resource_id=pic_id,
+        ),
+    )
+
+    r = scoped.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
+    assert r.status_code == 200, r.text
+    assert asked == []
+    assert r.json()["preflight"]["checked"] is False
+    # The recipe itself is read off the file and still served.
+    assert r.json()["node_classes"] == EXPECTED_CLASSES
+
+    owner = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe").json()
+    assert owner["preflight"]["checked"] is True
+    assert len(asked) == 1
+
+
 def test_the_lightbox_read_asks_comfyui_nothing(env, monkeypatch):
     """`?preflight=false` is the whole reason one read can serve both callers.
 
@@ -1597,6 +1630,42 @@ class TestAnEditorGraphIsRecognised:
         comfyui_module._forget_cached_object_info()
         client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
         assert len(attempts) == 2
+
+    def test_a_scoped_token_has_the_owners_comfyui_asked_nothing(
+        self, editor_env, monkeypatch
+    ):
+        """Wrong if a share link's read of an editor graph has the owner's
+        ComfyUI asked which nodes it has."""
+        server, client, pic_id = editor_env
+        asked = []
+
+        def counted(url):
+            asked.append(url)
+            return dict(EDITOR_OBJECT_INFO)
+
+        monkeypatch.setattr(comfyui_module, "fetch_object_info", counted)
+        scoped = bearer_client(
+            server,
+            mint_read_token(
+                client,
+                "editor recipe probe",
+                resource_type="picture",
+                resource_id=pic_id,
+            ),
+        )
+
+        r = scoped.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
+        assert r.status_code == 200, r.text
+        assert asked == []
+        body = r.json()
+        assert body["available"] is False
+        assert body["positive_prompt"] == "a cat in a hat"
+
+        owner = client.get(
+            f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false"
+        ).json()
+        assert owner["converted_from_editor_graph"] is True
+        assert len(asked) == 1
 
 
 def test_cached_readers_arriving_together_fetch_the_map_once(monkeypatch):
