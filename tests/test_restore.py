@@ -1696,6 +1696,59 @@ def test_restore_batch_confirm_restores_all_missing_parents_once(server):
     )
 
 
+def test_restore_batch_keeps_a_parent_deleted_while_it_runs(server, monkeypatch):
+    """A parent deleted after the batch's dependency check is not brought
+    back by a later item: nothing confirmed restoring it."""
+    _create_file(server, "batch_e.jpg")
+    _create_file(server, "batch_f.jpg")
+    pe = _add_picture(server, filename="batch_e.jpg")
+    pf = _add_picture(server, filename="batch_f.jpg")
+
+    def _setup(session):
+        ids = []
+        for pic, name in ((pe, "char_e"), (pf, "char_f")):
+            character = Character(name=name)
+            session.add(character)
+            session.commit()
+            session.refresh(character)
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character.id,
+                    bbox_="[0,0,1,1]",
+                )
+            )
+            session.commit()
+            ids.append(character.id)
+        return ids
+
+    ce_id, cf_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    service = server.vault.restore_service
+    restore_item = service._restore_resource_from_snapshot
+
+    def restore_then_delete_char_f(*args, **kwargs):
+        sub = restore_item(*args, **kwargs)
+        if args[3] == pe.id:
+            server.vault.db.run_task(delete_characters, [cf_id])
+        return sub
+
+    monkeypatch.setattr(
+        service, "_restore_resource_from_snapshot", restore_then_delete_char_f
+    )
+    service.restore_batch(
+        cp.id, [{"type": "picture", "id": pe.id}, {"type": "picture", "id": pf.id}]
+    )
+
+    chars_after = server.vault.db.run_immediate_read_task(
+        lambda s: {c.id for c in s.exec(select(Character)).all()}
+    )
+    assert cf_id not in chars_after, "the batch brought back a deleted character"
+
+
 # ---------------------------------------------------------------------------
 # Full restore preserves live likeness pipeline state across the swap
 # ---------------------------------------------------------------------------

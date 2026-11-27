@@ -367,12 +367,13 @@ class ResourceRestoreMixin:
                         raise MissingDependenciesError(batch_missing)
                     if batch_missing:
                         # Confirmed - restore parents once for the whole batch.
-                        self._vault.db.run_task(
-                            lambda session: self._restore_parent_rows(
+                        def _restore_confirmed_parents(session):
+                            self._restore_parent_rows(
                                 session, union_candidates, batch_missing
-                            ),
-                            priority=0,
-                        )
+                            )
+                            session.commit()
+
+                        self._vault.db.run_task(_restore_confirmed_parents, priority=0)
 
                     for item in resources:
                         rtype = item.get("type", "")
@@ -384,16 +385,15 @@ class ResourceRestoreMixin:
                             )
                             continue
                         try:
-                            # Pass confirm=True down because the pre-flight
-                            # already restored any missing parents - the
-                            # per-item dep check is now a no-op.
+                            # The pre-flight restored every parent the caller
+                            # confirmed, so a parent missing now was deleted
+                            # after it: the item fails rather than bring it back.
                             sub = self._restore_resource_from_snapshot(
                                 upgraded_snapshot,
                                 snapshot_id,
                                 rtype,
                                 rid,
                                 vault_root,
-                                confirm_restore_dependencies=True,
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
