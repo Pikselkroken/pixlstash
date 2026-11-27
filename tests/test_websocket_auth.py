@@ -215,6 +215,41 @@ def test_switch_cleanup_closes_and_forgets_every_live_websocket(server):
             server._ws_clients = saved
 
 
+def test_switch_cleanup_closes_the_rest_when_some_closes_never_return(
+    server, monkeypatch
+):
+    """Closes that never return, as to peers that stopped reading, are
+    abandoned after the per-socket bound, together, so the switch still
+    closes every other socket within its own wait."""
+
+    class _StuckWS:
+        async def close(self, code, reason):
+            await asyncio.Event().wait()
+
+    class _ClosableWS:
+        def __init__(self):
+            self.closed = None
+
+        async def close(self, code, reason):
+            self.closed = (code, reason)
+
+    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", 0.25)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        live = _ClosableWS()
+        stuck = [{"ws": _StuckWS(), "loop": loop} for _ in range(8)]
+        server.close_websocket_snapshot_for_switch(
+            stuck + [{"ws": live, "loop": loop}], timeout=1.0
+        )
+        assert live.closed == (1012, "Library switched")
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+
+
 # ---------------------------------------------------------------------------
 # Origin-aware event envelope (X-Client-Id echo for slick grid updates)
 # ---------------------------------------------------------------------------
