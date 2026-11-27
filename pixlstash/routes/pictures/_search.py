@@ -89,8 +89,8 @@ def register_routes(router, server):
         if request.query_params:
             query_params = dict(request.query_params)
             query = query_params.pop("query", query)
-            offset = int(query_params.pop("offset", offset))
-            limit = int(query_params.pop("limit", limit))
+            query_params.pop("offset", None)
+            query_params.pop("limit", None)
             character_id = query_params.pop("character_id", None)
             query_params.pop("unassigned_by", None)
             set_id = query_params.pop("set_id", None)

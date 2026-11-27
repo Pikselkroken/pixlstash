@@ -1778,6 +1778,7 @@ def register_routes(router, server):
             limit=limit,
             metadata_fields=metadata_fields,
             return_ids_only=False,
+            exclude_query_params={"offset", "limit"},
             stack_leaders_only=(fields == "grid"),
             project_id=project_id,
             scope_set_id=scope_set_id,
@@ -1818,6 +1819,9 @@ def register_routes(router, server):
             le=5000,
             description="Rows per batch (1-5000).",
             examples=[1000],
+        ),
+        limit: int | None = Query(
+            None, description="Unused; the batch size is batch_limit."
         ),
         fields: str = Query(
             None,
@@ -1884,6 +1888,7 @@ def register_routes(router, server):
             limit=batch_limit,
             metadata_fields=metadata_fields,
             return_ids_only=False,
+            exclude_query_params={"offset", "limit"},
             stack_leaders_only=effective_stack_leaders_only,
             project_id=project_id,
             scope_set_id=scope_set_id,
@@ -1929,6 +1934,12 @@ def register_routes(router, server):
         fields: str = Query(
             None, description="Unused for counting; accepted for parity."
         ),
+        offset: int | None = Query(
+            None, description="Unused for counting; accepted for parity."
+        ),
+        limit: int | None = Query(
+            None, description="Unused for counting; accepted for parity."
+        ),
         stack_leaders_only: bool = Query(
             False, description="Count stacks as one (their leader)."
         ),
@@ -1972,6 +1983,7 @@ def register_routes(router, server):
             offset=0,
             limit=sys.maxsize,
             metadata_fields=[],
+            exclude_query_params={"offset", "limit"},
             count_only=True,
             stack_leaders_only=stack_leaders_only,
             project_id=project_id,

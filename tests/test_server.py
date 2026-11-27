@@ -2419,6 +2419,21 @@ def test_text_search_encodes_the_query_off_the_db_writer_thread(
     assert searches[0]["clip_query_embedding"] is encodes[1][3]
 
 
+def test_text_search_reads_offset_and_limit_as_the_route_types_them(
+    server, client, monkeypatch
+):
+    """``offset=1.0`` passes the route's int, so the search reads that value
+    rather than parsing the raw text again."""
+    _, searches, _ = _record_query_encoding(server, monkeypatch)
+
+    resp = client.get(
+        "/pictures/search",
+        params={"query": "a red bicycle", "offset": "1.0", "limit": "1.0"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert [(s["offset"], s["limit"]) for s in searches] == [(1, 1)]
+
+
 def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     server, client, monkeypatch
 ):
