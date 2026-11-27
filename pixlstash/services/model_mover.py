@@ -369,14 +369,25 @@ def copy_and_digest(
     *on_bytes*, when given, is called with each chunk's length as it is written,
     so a caller can show a single large file filling rather than sitting at
     ``0 / 1`` for the minute it takes.
+
+    *source_path* is the resolved file, not a link to it. It is read only if
+    the opened handle is the file ``os.lstat`` found at that name: a link put
+    there after the caller's check would otherwise be read through, bringing a
+    file from anywhere onto the shelf.
     """
+    checked = os.lstat(source_path)
     digest = hashlib.sha256()
-    with open(source_path, "rb") as source, open(destination_path, "wb") as destination:
-        while chunk := source.read(_COPY_CHUNK_BYTES):
-            digest.update(chunk)
-            destination.write(chunk)
-            if on_bytes is not None:
-                on_bytes(len(chunk))
+    with open(source_path, "rb") as source:
+        if not os.path.samestat(os.fstat(source.fileno()), checked):
+            raise OSError(
+                f"{source_path} changed after it was checked, so it was not copied."
+            )
+        with open(destination_path, "wb") as destination:
+            while chunk := source.read(_COPY_CHUNK_BYTES):
+                digest.update(chunk)
+                destination.write(chunk)
+                if on_bytes is not None:
+                    on_bytes(len(chunk))
     shutil.copystat(source_path, destination_path)
     return digest.hexdigest()
 

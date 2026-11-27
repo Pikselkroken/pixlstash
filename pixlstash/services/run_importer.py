@@ -353,7 +353,12 @@ class RunImporter:
         partial = target + PARTIAL_SUFFIX
         copied = file_signature(checkpoint.path)
         try:
-            written = copy_and_digest(checkpoint.path, partial)
+            # Resolved again here: the run was listed when the import was asked
+            # for, and a link in it may lead outside the run by now.
+            source = resolve_path_within(
+                os.path.dirname(checkpoint.path), checkpoint.filename
+            )
+            written = copy_and_digest(source, partial)
             if file_digest(partial) != written:
                 raise OSError(
                     f"Copy of {checkpoint.path} did not verify; the copy was "
@@ -368,7 +373,7 @@ class RunImporter:
             # appeared at the name is refused too: publication never replaces an
             # existing name, whatever kind of thing is standing at it.
             publish_no_clobber(partial, target)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             discard_partial(partial)
             logger.error(
                 "Importing %s into %s failed: %s. The run's file is untouched.",

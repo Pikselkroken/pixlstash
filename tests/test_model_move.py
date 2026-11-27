@@ -300,6 +300,39 @@ def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
     assert os.path.exists(two_folders["destination_path"])
 
 
+def test_a_source_swapped_for_a_link_at_its_copy_is_not_read(
+    two_folders, cross_device, hub, tmp_path, monkeypatch
+):
+    """The move is planned in the POST and copied later on the worker: a link
+    put at the source name by the open must not bring its target onto the
+    shelf. An unhashed checkpoint has no recorded hash that would refuse it."""
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET sha256 = NULL, file_kind = 'checkpoint'")
+    secret = tmp_path / "private.safetensors"
+    secret.write_bytes(b"secret" * 512)
+    source = two_folders["source_path"]
+
+    def swapped_at_the_open(path, *args, **kwargs):
+        if path == source and not os.path.islink(source):
+            os.unlink(source)
+            os.symlink(secret, source)
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "open", swapped_at_the_open, raising=False)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.islink(source)
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert not os.path.exists(two_folders["destination_path"])
+    assert not os.path.exists(two_folders["destination_path"] + PARTIAL_SUFFIX)
+
+
 # ===========================================================================
 # The move itself
 # ===========================================================================

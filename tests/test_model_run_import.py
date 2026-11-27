@@ -634,6 +634,63 @@ def test_a_symlink_at_a_destination_name_is_refused_not_written_through(shelf):
     assert os.path.exists(shelf["run_dir"] / "Clementine.safetensors")
 
 
+def _link_the_final_to_a_step(shelf, tmp_path):
+    """The bare final as a link to step 500 in the same run, and a file outside."""
+    final = shelf["run_dir"] / "Clementine.safetensors"
+    final.unlink()
+    os.symlink(shelf["run_dir"] / "Clementine_000000500.safetensors", final)
+    secret = write_adapter(tmp_path / "private.safetensors", seed=b"private")
+    return final, secret
+
+
+def test_a_linked_checkpoint_is_copied_from_the_file_it_led_to(
+    shelf, tmp_path, monkeypatch
+):
+    """A checkpoint linked to another file in the run imports, and the copy
+    reads that file: a link repointed at the open changes nothing."""
+    final, secret = _link_the_final_to_a_step(shelf, tmp_path)
+
+    def repointed_at_the_open(path, *args, **kwargs):
+        if os.readlink(final) != str(secret):
+            final.unlink()
+            os.symlink(secret, final)
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "open", repointed_at_the_open, raising=False)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None]
+    )
+
+    assert os.readlink(final) == str(secret)
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert (shelf["destination_dir"] / "Clementine.safetensors").read_bytes() == (
+        shelf["run_dir"] / "Clementine_000000500.safetensors"
+    ).read_bytes()
+
+
+def test_a_checkpoint_link_repointed_outside_the_run_is_not_imported(
+    shelf, tmp_path, monkeypatch
+):
+    """The run is listed in the POST and copied later on the worker, so a link
+    that led inside the run when listed may lead outside it by the copy."""
+    final, secret = _link_the_final_to_a_step(shelf, tmp_path)
+    import_one = RunImporter._import_one
+
+    def repointed_after_the_listing(self, *args, **kwargs):
+        final.unlink()
+        os.symlink(secret, final)
+        return import_one(self, *args, **kwargs)
+
+    monkeypatch.setattr(RunImporter, "_import_one", repointed_after_the_listing)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None]
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_FAILED]
+    assert not (shelf["destination_dir"] / "Clementine.safetensors").exists()
+    assert models(shelf["hub"]) == {}
+
+
 def test_space_is_checked_before_the_first_byte(shelf, monkeypatch):
     monkeypatch.setattr(
         mover_module.shutil,
