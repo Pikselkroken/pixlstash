@@ -881,8 +881,7 @@ def select_pictures_for_listing(
 
     # One of the person's face clusters, numbered as the cluster view numbers
     # them ("Cluster N" at a threshold). Narrows through ``query_params["id"]``
-    # like the scopes above; the likeness sort, which never reads it,
-    # intersects ``face_cluster_ids`` itself.
+    # like the scopes above.
     face_cluster_ids = _face_cluster_ids(
         server,
         request,
@@ -1191,24 +1190,13 @@ def select_pictures_for_listing(
                 if candidate_ids is None
                 else set(candidate_ids) & set_candidate_ids
             )
-        # Token scope enforcement: a single-picture share token may only ever
-        # resolve that one picture id. Unlike set_filter_ids/character_id
-        # above, this sort branch never reads query_params["id"] (see the
-        # scope_picture_id comment earlier in this function), so
-        # scope_picture_id's narrowing has to be intersected into the
-        # candidate set here explicitly or a picture-scoped token can widen
-        # the result to every picture with a detected face.
-        if scope_picture_id is not None:
+        # The id scopes (``id``, a picture share token, a face cluster,
+        # "Shared only") all narrow ``query_params["id"]`` above: None is no
+        # scope, ``[]`` an empty one.
+        if query_params.get("id") is not None:
+            scope_ids = {int(i) for i in query_params["id"] if str(i).isdigit()}
             candidate_ids = (
-                {scope_picture_id}
-                if candidate_ids is None
-                else set(candidate_ids) & {scope_picture_id}
-            )
-        if face_cluster_ids is not None:
-            candidate_ids = (
-                face_cluster_ids
-                if candidate_ids is None
-                else set(candidate_ids) & face_cluster_ids
+                scope_ids if candidate_ids is None else set(candidate_ids) & scope_ids
             )
         if candidate_ids is not None and not candidate_ids:
             return _empty_result()

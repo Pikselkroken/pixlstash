@@ -1331,15 +1331,12 @@ class TestResourceScopedReadTokenIsolation:
         )
 
     def test_picture_scoped_token_cannot_widen_via_character_likeness_sort(self, env):
-        """CVE-class regression: sort=CHARACTER_LIKENESS resolves candidates
-        without ever consulting query_params["id"] (see the "CHARACTER_LIKENESS
-        sort branch is a known pre-existing exception" comment in
-        select_pictures_for_listing, pixlstash/routes/pictures/_listing.py). A
-        single-picture share token narrows scope only by mutating
-        query_params["id"] (scope_picture_id), so this sort mode is a total
-        bypass of that scope -- the same BOLA class as
-        test_picture_scoped_token_cannot_list_whole_library above, on a sort
-        mode that test didn't cover.
+        """CVE-class regression: a single-picture share token narrows scope
+        only by mutating query_params["id"] (scope_picture_id), and
+        sort=CHARACTER_LIKENESS resolves its own candidates, so a likeness
+        branch that does not read that list bypasses the scope -- the same
+        BOLA class as test_picture_scoped_token_cannot_list_whole_library
+        above, on a sort mode that test didn't cover.
 
         find_pictures_by_character_likeness_sql is stubbed (no GPU/face
         pipeline needed, same technique as
