@@ -192,7 +192,7 @@
       ],
       "upscale_method": "lanczos",
       "megapixels": 16.0,
-      "resolution_steps": 16
+      "resolution_steps": 32
     },
     "class_type": "ImageScaleToTotalPixels",
     "_meta": {

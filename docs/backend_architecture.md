@@ -13984,7 +13984,7 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   views instead of naming them by preset. The frame is picked clear of both
   cuts (`pick_frame`): Laplacian variance over the mean motion of the frames
   either side, leaning towards the shot's middle. *MiniMax H3 Restore a Frame* restores each frame from the frame
-  itself (VAE-encoded, denoise 0.75, 2560x1440) with the picture as `<Picture
+  itself (VAE-encoded, denoise 0.75, 5440x3072: 16 MP, the size MiniMax H3 Image draws well at) with the picture as `<Picture
   2>`; restoring from noise flips back to the picture, so `POST
   /item-sheets/shots/check` refuses a view that matches the picture better
   than its frame or drifts below `RESTORE_KEEPS` (grey correlation at 128 px).
