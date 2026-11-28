@@ -102,8 +102,14 @@
   },
   "9": {
     "inputs": {
-      "width": 1536,
-      "height": 1024,
+      "width": [
+        "canvas_size",
+        0
+      ],
+      "height": [
+        "canvas_size",
+        1
+      ],
       "batch_size": 1
     },
     "class_type": "EmptyFlux2LatentImage",
@@ -168,12 +174,39 @@
         0
       ],
       "upscale_method": "lanczos",
-      "megapixels": 1,
+      "megapixels": 0.35,
       "resolution_steps": 16
     },
     "class_type": "ImageScaleToTotalPixels",
     "_meta": {
       "title": "Image Scale To Total Pixels (reference)"
+    }
+  },
+  "canvas_scale": {
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "megapixels": 1.5,
+      "resolution_steps": 16
+    },
+    "class_type": "ImageScaleToTotalPixels",
+    "_meta": {
+      "title": "Canvas from picture 1"
+    }
+  },
+  "canvas_size": {
+    "inputs": {
+      "image": [
+        "canvas_scale",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "Canvas size"
     }
   }
 }

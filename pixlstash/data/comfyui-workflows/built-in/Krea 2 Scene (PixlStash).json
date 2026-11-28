@@ -79,35 +79,14 @@
     },
     "class_type": "ReferenceMultiLatent"
   },
-  "8": {
+  "9": {
     "inputs": {
       "conditioning": [
         "7",
         0
-      ],
-      "reference_latents_method": "index_timestep_zero"
-    },
-    "class_type": "FluxKontextMultiReferenceLatentMethod"
-  },
-  "9": {
-    "inputs": {
-      "conditioning": [
-        "8",
-        0
       ]
     },
     "class_type": "ConditioningZeroOut"
-  },
-  "10": {
-    "inputs": {
-      "width": 1216,
-      "height": 832,
-      "batch_size": 1
-    },
-    "class_type": "EmptySD3LatentImage",
-    "_meta": {
-      "title": "Scene canvas"
-    }
   },
   "11": {
     "inputs": {
@@ -140,7 +119,7 @@
         0
       ],
       "positive": [
-        "8",
+        "7",
         0
       ],
       "negative": [
@@ -170,8 +149,8 @@
         0
       ],
       "latent_image": [
-        "10",
-        0
+        "7",
+        2
       ]
     },
     "class_type": "SamplerCustomAdvanced"
