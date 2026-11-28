@@ -241,6 +241,22 @@ def _box_left(box) -> float | None:
         return None
 
 
+def grid_box(box) -> str:
+    """A box as Krea 2 BBOX's grounding grid reads it: ``[x0,y0,x1,y1]`` on
+    0 to 1000, x first, origin top left; "" when it is not a box."""
+    try:
+        x, y, w, h = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return ""
+    if w <= 0 or h <= 0:
+        return ""
+    edges = [max(0.0, min(1.0, v)) for v in (x, y, x + w, y + h)]
+    x0, y0, x1, y1 = (round(v * 1000) for v in edges)
+    if x1 <= x0 or y1 <= y0:
+        return ""
+    return f"[{x0},{y0},{x1},{y1}]"
+
+
 def _angle(pose: str, view: int) -> int:
     """Which of an outfit's or prop's angles the camera sees."""
     if view == 1:
@@ -276,8 +292,13 @@ def compose_shot(
     max_references: int = 8,
     picture_tag: str = PICTURE_TAGS[0],
     composition: bool = False,
+    grounded: bool = False,
 ) -> dict:
     """The prompt, references, LoRAs and collage of one shot of *scene*.
+
+    With *grounded*, for a model trained on box lines (Krea 2 BBOX), a still
+    with anything boxed is written in that model's grounding form instead
+    (``_grounded_shot``), and gets no collage.
 
     With *composition*, a laid-out still (see ``_compose_shot``) also gets its
     collage: the reference that takes the number after the last is the collage,
@@ -295,6 +316,25 @@ def compose_shot(
         from_picture_id=from_picture_id,
         picture_tag=picture_tag,
     )
+    if (
+        grounded
+        and kind == "still"
+        and from_picture_id is None
+        and any(
+            grid_box(e.get("box"))
+            for e in (*(scene.cast or []), *(scene.props or []))
+            if not e.get("held_by")
+        )
+    ):
+        return _grounded_shot(
+            scene,
+            location=location,
+            people=people,
+            outfits=outfits,
+            props=props,
+            max_references=max_references,
+            picture_tag=picture_tag,
+        )
     if composition and kind == "still" and from_picture_id is None:
         # The collage takes one picture number, so one reference fewer.
         collaged = _compose_shot(
@@ -303,6 +343,151 @@ def compose_shot(
         if collaged["composition"]:
             return collaged
     return _compose_shot(scene, max_references=max_references, **arguments)
+
+
+# The first sentence of a grounded still names the shot as PROMPTING.md
+# advises: "A photograph of…", "A wide shot of…", "A close-up photograph of…".
+_GROUNDED_SHOTS = {
+    "wide": "A wide shot photograph",
+    "medium": "A photograph",
+    "close": "A close-up photograph",
+}
+
+
+def _grounded_shot(
+    scene: Scene,
+    *,
+    location: Item | None,
+    people: dict[int, Person],
+    outfits: dict[int, Item],
+    props: dict[int, Item],
+    max_references: int,
+    picture_tag: str,
+) -> dict:
+    """A still in Krea 2 BBOX's grounding form (its PROMPTING.md): one
+    sentence for the whole picture, ``@`` the photo treatment, ``~`` the place,
+    then one line per boxed person (``pe:<n>[x0,y0,x1,y1] ...``) and per boxed
+    thing (``o[...] ...``), people first. What has no box joins the first
+    sentence; a held prop is said in its holder's line. Pictures are cited as
+    in the laid-out form, the place's first.
+
+    Short on purpose: the model reads 512 tokens and cuts the end, where the
+    box lines are.
+    """
+    tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
+    camera = scene.camera or {}
+    view = int(camera.get("view") or 0)
+    if view not in range(len(LOCATION_VIEWS)):
+        view = 0
+    setting = scene.setting or {}
+    references: list[int] = []
+    loras: list[str] = []
+
+    def cite(picture_id: int | None) -> str:
+        if picture_id is None:
+            return ""
+        if picture_id in references:
+            return f" ({tag.format(n=references.index(picture_id) + 1)})"
+        if len(references) >= max_references:
+            return ""
+        references.append(picture_id)
+        return f" ({tag.format(n=len(references))})"
+
+    summary = [_GROUNDED_SHOTS.get(camera.get("shot"), _GROUNDED_SHOTS["medium"])]
+    place = ""
+    if location is not None:
+        where = location.description or location.name
+        cited = cite(_pick(location.picture_ids, view))
+        summary[0] += f" in {location.name}"
+        place = (
+            f"The place in {tag.format(n=1)}, kept as it is: {where}"
+            if cited
+            else where
+        )
+    summary[0] += "."
+    conditions = [
+        setting.get(key, "").strip()
+        for key in ("weather", "time")
+        if (setting.get(key) or "").strip()
+    ]
+    if conditions:
+        place = f"{place}{'. ' if place else ''}{', '.join(conditions).capitalize()}"
+    happening = (setting.get("happening") or "").strip().rstrip(".")
+    if happening:
+        summary.append(f"{happening[:1].upper()}{happening[1:]}.")
+    light = (setting.get("light") or "").strip() or "natural light"
+
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    names = {m["character_id"]: people[m["character_id"]].name for m in cast}
+    held: dict[int, list[str]] = {}
+    # People are numbered (and their pictures cited) in cast order, then props.
+    person_lines: list[tuple[int, dict, list[str]]] = []
+    for n, member in enumerate(cast, 1):
+        who = people[member["character_id"]]
+        brings = member.get("brings") or "refs"
+        parts = [who.name]
+        if brings == "refs":
+            for ref in who.reference_ids[:1]:
+                parts[0] += cite(ref)
+        elif brings == "lora":
+            loras.extend(sha for sha in who.loras if sha not in loras)
+        if who.description:
+            parts.append(who.description)
+        outfit = outfits.get(member.get("outfit_set_id"))
+        if outfit is not None:
+            wear = outfit.description or outfit.name
+            pick = _pick(outfit.picture_ids, _angle(member.get("pose"), view))
+            parts.append(f"wearing {wear}{cite(pick)}")
+        if (member.get("doing") or "").strip():
+            parts.append(member["doing"].strip())
+        if (member.get("pose") or "").strip():
+            parts.append(member["pose"].strip())
+        person_lines.append((n, member, parts))
+    for entry in scene.props or []:
+        prop = props.get(entry.get("set_id"))
+        holder = entry.get("held_by")
+        if prop is None or holder not in names:
+            continue
+        what = prop.description or prop.name
+        pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
+        held.setdefault(holder, []).append(f"holding {what}{cite(pick)}")
+
+    lines_people: list[str] = []
+    for n, member, parts in person_lines:
+        parts += held.get(member["character_id"], [])
+        text = ", ".join(p.rstrip(".") for p in parts)
+        box = grid_box(member.get("box"))
+        if box:
+            lines_people.append(f"pe:{n}{box} {text}.")
+        else:
+            summary.append(f"{text[:1].upper()}{text[1:]}.")
+    lines_things: list[str] = []
+    for entry in scene.props or []:
+        prop = props.get(entry.get("set_id"))
+        if prop is None or entry.get("held_by") in names:
+            continue
+        what = prop.description or prop.name
+        pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
+        text = f"{what.rstrip('.')}{cite(pick)}"
+        if (entry.get("state") or "").strip():
+            text += f", {entry['state'].strip()}"
+        box = grid_box(entry.get("box"))
+        if box:
+            lines_things.append(f"o{box} {text[:1].upper()}{text[1:]}.")
+        else:
+            summary.append(f"{text[:1].upper()}{text[1:]}.")
+
+    lines = [" ".join(summary), f"@eye-level, {light}; Photograph"]
+    if place:
+        lines.append(f"~{place.rstrip('.')}.")
+    lines += lines_people + lines_things
+    return {
+        "prompt": "\n".join(lines),
+        "negative": NEGATIVE,
+        "references": references,
+        "loras": loras,
+        "composition": [],
+    }
 
 
 def _compose_shot(
@@ -574,6 +759,7 @@ def shot_for(
     max_references: int = 8,
     picture_tag: str = PICTURE_TAGS[0],
     composition: bool = False,
+    grounded: bool = False,
 ) -> dict:
     """``compose_shot`` with the scene's location, cast, outfits and props read."""
     people: dict[int, Person] = {}
@@ -606,6 +792,7 @@ def shot_for(
         max_references=max_references,
         picture_tag=picture_tag,
         composition=composition,
+        grounded=grounded,
     )
 
 

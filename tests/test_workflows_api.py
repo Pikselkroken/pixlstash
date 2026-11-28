@@ -13893,10 +13893,10 @@ def test_a_collage_is_built_on_the_crop_when_the_canvas_has_an_aspect(i2i, monke
 def test_the_canvas_size_is_written_to_the_canvas_and_the_workflow_says_its_own(
     i2i, monkeypatch
 ):
-    """Krea's canvas is 1 MP as saved; a request of 4 MP writes 4.0 into it.
+    """Krea's canvas is 2.36 MP as saved; a request of 4 MP writes 4.0 into it.
 
     The pre-flight names the workflow's own size, so a panel can say what the
-    request replaces; a run without a canvas keeps 1.0. (MiniMax's 16 MP is the
+    request replaces; a run without a canvas keeps 2.36. (MiniMax's 16 MP is the
     same node, pinned by the unit test; its models are not on the fake ComfyUI.)
     """
     graph = _krea_scene(i2i, monkeypatch)
@@ -13909,7 +13909,7 @@ def test_the_canvas_size_is_written_to_the_canvas_and_the_workflow_says_its_own(
         }
     ]
     pre = _preflight(i2i.owner, workflow_id=RUN_WF)
-    assert pre["groups"][0]["canvas"] == {"megapixels": 1.0}, pre["groups"][0]
+    assert pre["groups"][0]["canvas"] == {"megapixels": 2.36}, pre["groups"][0]
 
     r = i2i.owner.post(
         f"{API}/workflows/run",
@@ -13922,7 +13922,7 @@ def test_the_canvas_size_is_written_to_the_canvas_and_the_workflow_says_its_own(
         f"{API}/workflows/run", json={"workflow_id": RUN_WF, "inputs": inputs}
     )
     assert r.status_code == 200, r.text
-    assert i2i.submitted[1]["graph"]["canvas_scale"]["inputs"]["megapixels"] == 1.0
+    assert i2i.submitted[1]["graph"]["canvas_scale"]["inputs"]["megapixels"] == 2.36
 
 
 def test_the_selection_can_be_sent_to_one_input_by_name(i2i):

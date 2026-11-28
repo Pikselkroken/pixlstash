@@ -24,6 +24,7 @@ from pixlstash.services.studio import (
     Person,
     TilePicture,
     compose_shot,
+    grid_box,
     layout_words,
     place_words,
     sheet_tile,
@@ -300,6 +301,62 @@ def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes()
     ]
     assert shot["prompt"].split("\n")[1].startswith("Picture 6 is only a rough")
     assert "the place in picture 1, not the collage." in shot["prompt"]
+
+
+def test_a_box_is_written_on_the_grounding_grid_x_first():
+    assert grid_box([0.5, 0.38, 0.12, 0.42]) == "[500,380,620,800]"
+    # Clamped to the frame; no box, or an empty one, is no grid box.
+    assert grid_box([0.9, -0.1, 0.3, 0.5]) == "[900,0,1000,400]"
+    assert grid_box(None) == grid_box([0.2, 0.2, 0, 0.1]) == ""
+
+
+def test_a_grounded_still_is_one_box_line_per_thing_people_first():
+    """For a model trained on box lines: a sentence, the photo line, the place
+    pinned to picture 1, then pe:<n>[box] per person in cast order and o[box]
+    per unheld prop; a held prop goes in its holder's line, and nothing is a
+    collage."""
+    people, outfits, cast = _three_people()
+    things = {
+        31: Item("Duck", "a yellow rubber duck", [71]),
+        32: Item("Umbrella", "a red umbrella", [81]),
+    }
+    scene = _scene(
+        cast=cast,
+        props=[
+            {"set_id": 31, "state": "on the bench", "box": [0.8, 0.3, 0.1, 0.1]},
+            {"set_id": 32, "state": "", "held_by": 1},
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=things,
+        grounded=True,
+        composition=True,
+    )
+    lines = shot["prompt"].split("\n")
+    assert lines[0].startswith("A photograph in Neon rain street.")
+    assert lines[1] == "@eye-level, natural light; Photograph"
+    assert lines[2].startswith("~The place in picture 1, kept as it is: a neon-lit")
+    assert lines[3].startswith("pe:1[50,200,250,900] Mira (picture 2), a woman")
+    assert lines[3].endswith("holding a red umbrella (picture 6).")
+    assert lines[4].startswith("pe:2[400,200,600,900] Juno,")
+    assert (
+        lines[6] == "o[800,300,900,400] A yellow rubber duck (picture 7), on the bench."
+    )
+    assert shot["references"] == [10, 100, 42, 51, 61, 81, 71]
+    assert shot["composition"] == []
+
+
+def test_a_grounded_request_with_nothing_boxed_is_the_ordinary_shot():
+    people, outfits, cast = _three_people()
+    for member in cast:
+        member["box"] = None
+    scene = _scene(cast=cast)
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
 
 
 def test_a_collage_draws_a_person_without_a_reference_from_their_outfit():
@@ -607,6 +664,11 @@ def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
     )
     assert asked["picture_tag"] == "<Picture {n}>"
     assert asked["max_references"] == 40
+    assert asked["grounded"] is False
+    client.post(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}/shot", json={"grounded": True}
+    )
+    assert asked["grounded"] is True
     assert (
         client.post(
             f"{API_PREFIX}/studio/scenes/{scene['id']}/shot",

@@ -845,7 +845,9 @@ the input can take is a 400 naming the capacity, before anything is uploaded;
 nothing is truncated. Each `RunGroup.picture_inputs` entry gains `more_pictures`
 (the capacity, 0 when it cannot fan out) and `picture_tag` (a template with
 `{n}`: `<Picture {n}>` for a MiniMax image conditioner, else `picture {n}`), so
-a client can say how many it may send and how a prompt names them. The extra
+a client can say how many it may send and how a prompt names them. `box_lines`
+is true when the graph's model was trained on box lines (Krea 2 BBOX, read off
+its model file's name); the Studio then asks its shot with `grounded: true`. The extra
 pictures are not listed in `picture_inputs`; they show in the submitted graph.
 
 **`inputs[].composition` is a collage of boxed pictures on the input**, and
@@ -4352,7 +4354,7 @@ never composes a prompt: it asks the scene for one.
 |---|---|---|
 | List | `GET /studio/overview?project_id=` | id, `none`, or absent for any project; a person carries `headshot_ids` (≤4), `body_ids` (≤2) and `picture_count` for their card (`studio.sheet_tile`: thumbnail first, a drawn sheet's panels next, then framing from the face box); every item carries `project_ids`, every project it is in (a scene's one or none) |
 | Make, change | `POST /studio/scenes`, `PATCH /studio/scenes/{id}` | `cast` and `props` are replaced whole; a prop's `held_by` must be in the cast (422) |
-| Shot | `POST /studio/scenes/{id}/shot` | `{kind, from_picture_id?, max_references}` → `{prompt, negative, references, loras}` |
+| Shot | `POST /studio/scenes/{id}/shot` | `{kind, from_picture_id?, max_references, picture_tag?, composition?, grounded?}` → `{prompt, negative, references, loras, composition}` |
 | Run | `POST /workflows/run` | `inputs` filled in order from `references`, one per non-fixed picture input the pre-flight names |
 | Follow | `POST /studio/scenes/{id}/runs` | the run keys the run answered with |
 | Read | `GET /studio/scenes/{id}` | files ended runs as `takes`; `ended` says `completed`, `failed` or `lost` |

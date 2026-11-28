@@ -10,7 +10,7 @@
   },
   "2": {
     "inputs": {
-      "unet_name": "krea2TurboINTXQuants_int8Mixed85GB.safetensors",
+      "unet_name": "Krea2_BBox_Turbo-INT8_ConvRot.safetensors",
       "weight_dtype": "default"
     },
     "class_type": "UNETLoader"
@@ -194,7 +194,7 @@
         0
       ],
       "upscale_method": "lanczos",
-      "megapixels": 1.0,
+      "megapixels": 2.36,
       "resolution_steps": 16
     },
     "class_type": "ImageScaleToTotalPixels",

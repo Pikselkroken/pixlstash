@@ -8886,7 +8886,9 @@ inside its lightboxes, so the rail is empty on `/studio`.
   *… Scene (PixlStash)* workflows come first: their one picture input fans
   out, so Shoot asks the shot for as many references as the pre-flight's
   `more_pictures` allow, numbered in its `picture_tag`, and sends the extras
-  as that input's `more_picture_ids`.
+  as that input's `more_picture_ids`. A still through a workflow whose
+  pre-flight says `box_lines` asks the shot with `grounded: true`, so its
+  boxes go to the model as box lines.
 - **The grids select as the picture grid does**: click selects one,
   Ctrl/Cmd+click adds or takes away, Shift+click takes the run from the first
   selected, Ctrl+A takes all, Esc or a click on the empty grid clears;

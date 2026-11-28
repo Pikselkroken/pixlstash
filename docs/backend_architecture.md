@@ -10497,7 +10497,9 @@ server or I/O.
   out, or when `object_info` is unavailable). It is read off the card as it
   stands, before any input's clones are wired in. `RunPictureInput.picture_tag`
   is a template with `{n}`: `<Picture {n}>` when a node the loader feeds is a
-  `MiniMaxH3ImageConditioning`, else `picture {n}`.
+  `MiniMaxH3ImageConditioning`, else `picture {n}`. `RunPictureInput.box_lines`
+  (`reads_box_lines`) is true when a loader's model file name says `bbox`: a
+  model trained on box lines, which the Studio writes its shot for.
 - **The path is cloned with its picture.** A node between the loader and a
   numbered slot is cloned with it, one clone per extra picture, when it has
   exactly one linked input (its upstream), outputs IMAGE, and a numbered slot lies
@@ -10556,8 +10558,10 @@ server or I/O.
   every `ImageScaleToTotalPixels` that a `GetImageSize` reads (`set_canvas_megapixels`).
   The pre-flight's `RunGroup.canvas` is `{"megapixels": <the workflow's own>}`, or
   null when the graph has no canvas node.
-- **The Krea scene's canvas** (`Krea 2 Scene (PixlStash).json`) is `canvas_scale`
-  (1 MP, resolution steps 16) into `canvas_size` (`GetImageSize`) into an
+- **The Krea scene's canvas** (`Krea 2 Scene (PixlStash).json`, on Krea 2 Turbo
+  BBOX, the fine-tune trained on box lines) is `canvas_scale` (2.36 MP, the
+  1536 x 1536 area the model's card gives; at 1 MP its shots came out waxy,
+  resolution steps 16) into `canvas_size` (`GetImageSize`) into an
   `EmptySD3LatentImage` the sampler reads; `ReferenceMultiLatent` keeps its own 1 MP
   reference resolution. Neither canvas node is cloned: nothing numbered lies below
   them.
@@ -13995,7 +13999,16 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   picture, so the camera's shot size is not said. Pictures are still numbered
   in cast order, then props. A clip, or a still with no boxes, keeps the
   short form, where a box is a few words ("on the left, in the foreground").
-  A prop held by someone says so instead of where it is. Only `max_references` are
+  A prop held by someone says so instead of where it is. With `grounded: true`
+  (a model trained on box lines, the pre-flight's `box_lines`) a still with
+  anything boxed is written in Krea 2 BBOX's grounding form instead
+  (`_grounded_shot`): one sentence, `@eye-level, <light>; Photograph`, `~` the
+  place pinned to picture 1, then `pe:<n>[x0,y0,x1,y1] …` per boxed person in
+  cast order and `o[…] …` per boxed prop (`grid_box`: 0 to 1000, x first), a
+  held prop in its holder's line, the unboxed in the first sentence. It is
+  short because the model reads 512 tokens and cuts the end, where the boxes
+  are, and it gets no collage: Krea 2 BBOX places by the lines and pastes a
+  collage in. Only `max_references` are
   named (the workflow's picture inputs), so a workflow that takes fewer
   still gets every item in words. A person who brings `lora` adds their
   attached LoRAs. A clip from a still has that still as its one reference.

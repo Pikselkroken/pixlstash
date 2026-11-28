@@ -372,6 +372,7 @@ from pixlstash.services.workflow_fan_out import (
     fan_out_capacity,
     fan_out_picture_input,
     picture_tag,
+    reads_box_lines,
     unused_id,
 )
 from pixlstash.utils.comfyui_utilities import (
@@ -2647,6 +2648,9 @@ class RunPictureInput(ParameterAddress):
     # with `{n}`, `<Picture {n}>` for a MiniMax image conditioner, else
     # `picture {n}`.
     picture_tag: str = "picture {n}"
+    # Whether the workflow's model was trained on box lines (Krea 2 BBOX), so
+    # a prompt places things by writing their boxes.
+    box_lines: bool = False
 
 
 class RunPromptAssist(BaseModel):
@@ -7198,6 +7202,7 @@ def create_router(server) -> APIRouter:
             (item.slot_label, item.input_name): picture_tag(graph, list(item.node_ids))
             for item in card_inputs
         }
+        box_lines = reads_box_lines(graph)
         pinned = read_oldest_kept_by_pixel_sha(
             server.vault,
             sorted(
@@ -7305,6 +7310,7 @@ def create_router(server) -> APIRouter:
                     fill=how,
                     more_pictures=capacity[(item.slot_label, item.input_name)],
                     picture_tag=tags[(item.slot_label, item.input_name)],
+                    box_lines=box_lines,
                 )
             )
         reasons = (

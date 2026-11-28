@@ -348,6 +348,23 @@ def unused_id(candidate: str, taken: set[str]) -> str:
     return unused
 
 
+def reads_box_lines(graph: dict) -> bool:
+    """Whether the graph's model was trained on box lines (Krea 2 BBOX's
+    grounding form, ``pe:1[x0,y0,x1,y1] ...``).
+
+    ponytail: read off the model file's name ("bbox" in a loader's
+    ``unet_name`` or ``ckpt_name``); a shelf flag if a second box-trained
+    model with another name arrives.
+    """
+    for node in graph.values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        for key in ("unet_name", "ckpt_name"):
+            name = (inputs or {}).get(key)
+            if isinstance(name, str) and "bbox" in name.lower():
+                return True
+    return False
+
+
 def picture_tag(graph: dict, loader_ids: list[str]) -> str:
     """How a prompt names the n-th picture for the nodes these loaders feed.
 

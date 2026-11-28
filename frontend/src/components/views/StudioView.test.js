@@ -1121,6 +1121,32 @@ describe("a scene", () => {
     // Krea 2 pastes a collage in as content: it fans, but gets no collage.
     expect(api.writeShot.mock.calls.at(-1)[1].composition).toBeUndefined();
     expect(api.runWorkflowCard.mock.calls.at(-1)[0].inputs[0].composition).toBeUndefined();
+    // Nor box lines: its model was not trained on them.
+    expect(api.writeShot.mock.calls.at(-1)[1].grounded).toBeUndefined();
+  });
+
+  it("asks for box lines through a workflow whose model reads them", async () => {
+    api.preflightWorkflowRun.mockResolvedValue({
+      groups: [
+        {
+          picture_inputs: [
+            {
+              slot_label: "Scene pictures",
+              input_name: "image",
+              mode: "fill",
+              more_pictures: 99,
+              picture_tag: "picture {n}",
+              box_lines: true,
+            },
+          ],
+        },
+      ],
+    });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await wrapper.find('[data-testid="scene-shoot"]').trigger("click");
+    await flushPromises();
+    expect(api.writeShot.mock.calls.at(-1)[1]).toMatchObject({ kind: "still", grounded: true });
+    expect(api.writeShot.mock.calls.at(-1)[1].composition).toBeUndefined();
   });
 
   it("frames the shot: a chosen shape crops the stage, and the run gets the shape and size", async () => {

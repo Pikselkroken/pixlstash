@@ -24,6 +24,7 @@ from pixlstash.services.workflow_fan_out import (
     fan_out_capacity,
     fan_out_picture_input,
     picture_tag,
+    reads_box_lines,
 )
 
 # Autogrow inputs as ComfyUI's object_info declares them (COMFY_AUTOGROW_V3).
@@ -341,6 +342,22 @@ def test_the_tag_names_pictures_for_a_minimax_consumer_only():
     assert picture_tag(other, ["1"]) == "picture {n}"
 
 
+def test_a_graph_reads_box_lines_when_its_model_file_is_a_bbox_one():
+    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
+    graph["9"] = {
+        "class_type": "UNETLoader",
+        "inputs": {"unet_name": "krea2TurboINTXQuants_int8Mixed85GB.safetensors"},
+    }
+    assert not reads_box_lines(graph)
+    graph["9"]["inputs"]["unet_name"] = "Krea2_BBox_Turbo-INT8_ConvRot.safetensors"
+    assert reads_box_lines(graph)
+    graph["9"] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "x-bbox.safetensors"},
+    }
+    assert reads_box_lines(graph)
+
+
 # --- chains: an IMAGE-to-IMAGE node on the way to a numbered slot ------------
 
 BUILT_IN = (
@@ -617,9 +634,11 @@ def test_a_collage_pastes_each_picture_scaled_into_its_box_in_order():
     }
 
 
-def test_the_built_in_krea_canvas_is_one_megapixel_and_takes_a_new_size():
+def test_the_built_in_krea_canvas_is_its_model_s_area_and_takes_a_new_size():
+    """2.36 MP, the 1536 x 1536 area Krea 2 BBOX's card gives: at 1 MP its
+    shots came out waxy. The references stay at 1 MP."""
     graph = json.loads((BUILT_IN / "Krea 2 Scene (PixlStash).json").read_text())
-    assert canvas_megapixels(graph) == 1.0
+    assert canvas_megapixels(graph) == 2.36
     set_canvas_megapixels(graph, 4)
     assert graph["canvas_scale"]["inputs"]["megapixels"] == 4.0
     assert graph["7"]["inputs"]["resolution.megapixels"] == 1.0

@@ -1190,12 +1190,15 @@ async function shoot(kind, fromPictureId = null) {
       inputs.length === 1 &&
       (inputs[0].more_pictures || 0) > 0 &&
       inputs[0].picture_tag === "<Picture {n}>";
+    // A model trained on box lines (Krea 2 BBOX) is told each box as one.
+    const grounded = kind === "still" && inputs.some((input) => input.box_lines);
     const written = await writeShot(props.sceneId, {
       kind,
       ...(fromPictureId != null ? { from_picture_id: fromPictureId } : {}),
       max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
       picture_tag: inputs[0]?.picture_tag || "picture {n}",
       ...(fans ? { composition: true } : {}),
+      ...(grounded ? { grounded: true } : {}),
     });
     const fills = fillInputs(inputs, written.references);
     if (fans && fills[0] && written.composition?.length) fills[0].composition = written.composition;

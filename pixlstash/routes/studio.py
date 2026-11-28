@@ -127,6 +127,9 @@ class ShotRequest(BaseModel):
     picture_tag: Literal["picture {n}", "<Picture {n}>"] = "picture {n}"
     # Whether a laid-out still also gets its collage (see `Shot.composition`).
     composition: bool = False
+    # Whether the workflow's model reads box lines (the pre-flight's
+    # `box_lines`): a still with boxes is then written in that form.
+    grounded: bool = False
 
 
 class ShotComposition(BaseModel):
@@ -745,7 +748,10 @@ def create_router(server) -> APIRouter:
             "reference. With `composition`, a laid-out still also gets its "
             "collage: the picture after the last reference, named in the prompt, "
             "and listed in `composition` with each boxed item's picture and box, "
-            "for `POST /workflows/run`'s input `composition`. Stores nothing."
+            "for `POST /workflows/run`'s input `composition`. With `grounded` "
+            "(a model trained on box lines, the pre-flight's `box_lines`), a "
+            "still with boxes is written as that model's box lines instead, "
+            "with no collage. Stores nothing."
         ),
         response_model=Shot,
     )
@@ -772,6 +778,7 @@ def create_router(server) -> APIRouter:
                 max_references=payload.max_references,
                 picture_tag=payload.picture_tag,
                 composition=payload.composition,
+                grounded=payload.grounded,
             )
 
         return server.vault.db.run_immediate_read_task(read)
