@@ -1921,6 +1921,30 @@ class TestResourceScopedReadTokenIsolation:
             f"pic_a token learned pic_b's stack, got {r.status_code}: {r.text}"
         )
 
+    def test_the_stack_lookup_does_not_tell_a_token_what_is_unstacked(self, env):
+        """Outside its grant a token gets one refusal, whether the picture is
+        unstacked, stacked or missing, so the answer does not say which ids in
+        the library exist or are stacked. Nothing is stacked here."""
+        missing = max(env.pic_a, env.pic_b) + 1000
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+        for pid in (env.pic_b, missing):
+            r = client.get(f"{API}/pictures/{pid}/stack", headers=hdr)
+            assert r.status_code == 404, (
+                f"set A token got {r.status_code} for picture {pid}: {r.text}"
+            )
+        for who, r in (
+            (
+                "set A token",
+                client.get(f"{API}/pictures/{env.pic_a}/stack", headers=hdr),
+            ),
+            ("owner", env.owner_client.get(f"{API}/pictures/{env.pic_b}/stack")),
+        ):
+            assert r.status_code == 200, f"{who}: {r.text}"
+            assert (r.json()["stack_id"], r.json()["picture_ids"]) == (None, []), (
+                f"{who}: {r.text}"
+            )
+
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.
 
