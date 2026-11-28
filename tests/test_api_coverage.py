@@ -587,6 +587,16 @@ def test_get_all_tags_with_counts():
         matching = [t for t in tags if t.get("tag") == "countabletag"]
         assert matching, "Expected tag not found in /tags response"
         assert matching[0]["count"] >= 1
+
+        # A picture in the Scrapheap is not counted, and a tag only it
+        # carries is not offered.
+        binned_id = _upload_picture(client, "Bad2.png")
+        client.post(f"/pictures/{binned_id}/tags", json={"tag": "countabletag"})
+        client.post(f"/pictures/{binned_id}/tags", json={"tag": "binnedonlytag"})
+        assert client.delete(f"/pictures/{binned_id}").status_code == 200
+        counts = {t["tag"]: t["count"] for t in client.get("/tags").json()}
+        assert counts["countabletag"] == 1
+        assert "binnedonlytag" not in counts
     finally:
         server.close()
         temp_dir.cleanup()
