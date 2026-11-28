@@ -53,7 +53,10 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
 )
 from pixlstash.services.layout_move_service import rename_entity_folders
-from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.set_lock_service import (
+    enforce_set_not_locked,
+    locked_picture_ids,
+)
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.routes.pictures import FaceListResponse
@@ -1201,6 +1204,14 @@ def create_router(server) -> APIRouter:
                 if character is None:
                     raise KeyError("Character not found")
                 reference_set_id = character.reference_picture_set_id
+                # The reference set goes with the person, so a locked one refuses
+                # the delete as DELETE /picture_sets/{id} does, before any write.
+                if reference_set_id is not None:
+                    enforce_set_not_locked(
+                        session,
+                        session.get(PictureSet, reference_set_id),
+                        "delete a person whose reference set is locked",
+                    )
                 faces = session.exec(
                     select(Face).where(Face.character_id == character_id)
                 ).all()
