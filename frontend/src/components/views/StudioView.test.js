@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   deleteCharacter: vi.fn(),
   patchCharacter: vi.fn(),
   removePictureFromSet: vi.fn(),
+  removeTake: vi.fn(),
   deletePictures: vi.fn(),
   getReferencePictures: vi.fn(),
 }));
@@ -48,7 +49,7 @@ vi.mock("../../api/studio", () => ({
   createScene: api.createScene,
   setStudioFavourite: api.setStudioFavourite,
   deleteScene: api.deleteScene,
-  removeTake: vi.fn(),
+  removeTake: api.removeTake,
   listSetInStudio: api.listSetInStudio,
   stopUsingSetInStudio: vi.fn(),
 }));
@@ -1110,10 +1111,74 @@ describe("a scene", () => {
     expect(api.followSceneRuns).toHaveBeenCalledTimes(1);
   });
 
+  const TAKES = [
+    { picture_id: 900, kind: "still", from_picture_id: null, format: "png" },
+    { picture_id: 901, kind: "still", from_picture_id: null, format: "png" },
+    { picture_id: 902, kind: "clip", from_picture_id: 900, format: "mp4" },
+  ];
+  const take = (wrapper, id) => wrapper.find(`[data-testid="scene-take-${id}"]`);
+  const pickedTakes = (wrapper) =>
+    wrapper.findAll(".scene-take--on").map((t) => t.attributes("data-testid"));
+
+  it("selects takes as the picture grid does, and leaves the stage where it is", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await take(wrapper, 900).trigger("click");
+    await take(wrapper, 902).trigger("click", { shiftKey: true });
+    expect(pickedTakes(wrapper)).toEqual(["scene-take-900", "scene-take-901", "scene-take-902"]);
+    await take(wrapper, 901).trigger("click", { ctrlKey: true });
+    expect(pickedTakes(wrapper)).toEqual(["scene-take-900", "scene-take-902"]);
+    // The stage and its boxes stay: a take no longer replaces them.
+    expect(wrapper.find('[data-testid="scene-stage"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="scene-mark-person-0"]').exists()).toBe(true);
+    // A clip is made from one still only.
+    const bar = wrapper.findComponent({ name: "StudioSelectionBar" });
+    expect(bar.props("count")).toBe(2);
+    expect(bar.props("verbs")[0].reason).toBe("Make a clip: select one still");
+  });
+
+  it("takes the selected takes out of the scene, and deletes from the right-click menu", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.removeTake.mockResolvedValue({ takes: [TAKES[2]] });
+    api.deletePictures.mockResolvedValue({});
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await take(wrapper, 900).trigger("click");
+    await take(wrapper, 901).trigger("click", { ctrlKey: true });
+    await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="drop"]').trigger("click");
+    await flushPromises();
+    expect(api.removeTake.mock.calls).toEqual([[1, 900], [1, 901]]);
+    expect(api.deletePictures).not.toHaveBeenCalled();
+
+    await take(wrapper, 902).trigger("contextmenu");
+    await flushPromises();
+    expect(pickedTakes(wrapper)).toEqual(["scene-take-902"]);
+    document.body.querySelector('[data-testid="scene-takes-menu"] [data-verb="delete"]').click();
+    await flushPromises();
+    expect(api.deletePictures).toHaveBeenCalledWith([902]);
+    expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).toBeNull();
+  });
+
+  it("deletes the selected takes with Delete, and Esc clears them before the scene closes", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.deletePictures.mockResolvedValue({});
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await take(wrapper, 901).trigger("click");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }));
+    await flushPromises();
+    expect(api.deletePictures).toHaveBeenCalledWith([901]);
+
+    await take(wrapper, 900).trigger("click");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(pickedTakes(wrapper)).toEqual([]);
+    expect(router.currentRoute.value.query.open).toBe("scene:1");
+  });
+
   it("makes a clip from a still take with the video workflow", async () => {
     const wrapper = await mountAt("/studio?open=scene:1");
     await wrapper.find('[data-testid="scene-take-900"]').trigger("click");
-    await wrapper.find('[data-testid="scene-clip-from-take"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="clip"]').trigger("click");
     await flushPromises();
     expect(api.writeShot).toHaveBeenLastCalledWith(1, {
       kind: "clip",
@@ -1136,9 +1201,11 @@ describe("a scene", () => {
     const wrapper = await mountAt("/studio?open=scene:1");
     await wrapper.find('[data-testid="scene-take-900"]').trigger("click");
     await flushPromises();
-    const button = wrapper.findComponent('[data-testid="scene-clip-from-take"]');
-    expect(button.props("disabled")).toBe(true);
-    expect(button.props("tooltip")).toBe("No video workflow here starts from a picture");
+    const button = wrapper.find('[data-testid="scene-takes-bar"] [data-verb="clip"]');
+    expect(button.attributes("disabled")).toBeDefined();
+    expect(wrapper.findComponent({ name: "StudioSelectionBar" }).props("verbs")[0].reason).toBe(
+      "No video workflow here starts from a picture",
+    );
     await button.trigger("click");
     await flushPromises();
     expect(api.runWorkflowCard).not.toHaveBeenCalled();

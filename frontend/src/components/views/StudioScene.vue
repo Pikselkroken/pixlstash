@@ -65,32 +65,9 @@
              person and prop. A box is dragged to where it stands and sized by
              how close it is; its words are placed by it ("on the left, in the
              foreground"). The stage takes the picture's own shape, so a box
-             is a share of the frame the shot is drawn in. A take picked in
-             the strip shows here instead. -->
+             is a share of the frame the shot is drawn in. -->
         <div class="scene-stage-wrap">
-          <div v-if="shownTake" class="scene-stage scene-stage--take">
-            <video
-              v-if="shownTake.kind === 'clip' && shownTake.format"
-              :src="pictureMediaUrl(shownTake.picture_id, shownTake.format)"
-              controls
-              loop
-              class="scene-take-media"
-              data-testid="scene-take-video"
-            ></video>
-            <img
-              v-else
-              class="scene-take-media"
-              :src="pictureThumbnailUrl(shownTake.picture_id)"
-              alt="A take of this scene"
-              data-testid="scene-take-shown"
-              @dblclick="openInLightbox(shownTake.picture_id)"
-            />
-            <AppButton class="scene-take-back" variant="secondary" size="sm" @click="selection = null"
-              >Back to the stage</AppButton
-            >
-          </div>
           <div
-            v-else
             ref="stageEl"
             class="scene-stage"
             :class="{ 'scene-stage--empty': !stageUrl }"
@@ -201,8 +178,11 @@
         </div>
 
         <!-- The takes: stills and clips, newest first, and the shoots still
-             drawing. -->
-        <div class="scene-takes" role="list" aria-label="Takes">
+             drawing. Click selects (Ctrl adds, Shift ranges), Esc clears,
+             Delete or right-click acts on the selection, a double click opens
+             the Lightbox: the picture grid's gestures. -->
+        <div class="scene-takes-wrap">
+        <div class="scene-takes" role="list" aria-label="Takes" @click.self="selectedTakes = []">
           <span class="scene-takes__label">Takes</span>
           <div
             v-for="run in scene.runs"
@@ -218,11 +198,13 @@
             type="button"
             role="listitem"
             class="scene-take"
-            :class="{ 'scene-take--on': selection?.type === 'take' && selection.pictureId === take.picture_id }"
+            :class="{ 'scene-take--on': selectedTakes.includes(take.picture_id) }"
+            :aria-pressed="selectedTakes.includes(take.picture_id) ? 'true' : 'false'"
             :aria-label="take.kind === 'clip' ? 'A clip' : 'A still'"
             :data-testid="`scene-take-${take.picture_id}`"
-            @click="selection = { type: 'take', pictureId: take.picture_id }"
+            @click="onTakeClick(take.picture_id, $event)"
             @dblclick="openInLightbox(take.picture_id)"
+            @contextmenu.prevent="openTakeMenu(take.picture_id, $event)"
           >
             <img :src="pictureThumbnailUrl(take.picture_id)" alt="" loading="lazy" />
             <span v-if="take.kind === 'clip'" class="scene-take__clip"
@@ -232,6 +214,20 @@
           <span v-if="!scene.runs.length && !scene.takes.length" class="studio-hint"
             >No takes yet. Shoot draws the scene as it stands.</span
           >
+        </div>
+        <!-- The selection pill, just above the takes it acts on. -->
+        <div v-if="selectedTakes.length" class="selbar-float scene-takes__bar">
+          <StudioSelectionBar
+            :count="selectedTakes.length"
+            noun="take"
+            plural="takes"
+            :verbs="takeVerbs"
+            testid="scene-takes-bar"
+            @verb="takeVerb"
+            @clear="selectedTakes = []"
+            @select-all="selectedTakes = scene.takes.map((t) => t.picture_id)"
+          />
+        </div>
         </div>
       </div>
     </div>
@@ -351,30 +347,6 @@
           >
         </template>
 
-        <!-- A take -->
-        <template v-else-if="shownTake">
-          <details class="studio-group" open>
-            <summary>{{ shownTake.kind === "clip" ? "Clip" : "Still" }}</summary>
-            <div class="studio-group__body">
-              <p v-if="shownTake.from_picture_id" class="studio-hint">Started from a still take.</p>
-              <AppButton
-                v-if="shownTake.kind === 'still'"
-                variant="secondary"
-                icon-left="movie-open-play-outline"
-                :disabled="!clipWorkflow || shooting"
-                :tooltip="clipWorkflow ? '' : 'No video workflow here starts from a picture'"
-                data-testid="scene-clip-from-take"
-                @click="shoot('clip', shownTake.picture_id)"
-                >Make a clip from this take</AppButton
-              >
-              <AppButton variant="ghost" size="sm" icon-left="close" @click="dropTake(shownTake.picture_id)"
-                >Take out of the takes</AppButton
-              >
-              <p class="studio-hint">The picture stays in the library.</p>
-            </div>
-          </details>
-        </template>
-
         <!-- The location: what it is doing -->
         <template v-else>
           <details class="studio-group" open>
@@ -472,6 +444,46 @@
         >
       </div>
     </aside>
+    <Teleport to="body">
+      <div
+        v-if="takeMenu"
+        ref="takeMenuEl"
+        class="ctx-menu studio-ctx-menu"
+        role="menu"
+        tabindex="-1"
+        :style="{ left: `${takeMenu.x}px`, top: `${takeMenu.y}px` }"
+        data-testid="scene-takes-menu"
+        @contextmenu.prevent
+        @mousedown.stop
+        @keydown="onTakeMenuKey"
+      >
+        <button
+          v-for="verb in takeVerbs.filter((v) => !v.danger)"
+          :key="verb.key"
+          type="button"
+          role="menuitem"
+          class="ctx-item"
+          :data-verb="verb.key"
+          :disabled="!!verb.reason"
+          @click="runTakeMenu(verb.key)"
+        >
+          <v-icon class="ctx-icon" aria-hidden="true">mdi-{{ verb.icon }}</v-icon>
+          <span class="ctx-label-text">{{ verb.reason || verb.label }}</span>
+        </button>
+        <div class="ctx-sep" role="separator"></div>
+        <button
+          type="button"
+          role="menuitem"
+          class="ctx-item ctx-item--danger"
+          data-verb="delete"
+          @click="runTakeMenu('delete')"
+        >
+          <v-icon class="ctx-icon" aria-hidden="true">mdi-delete-outline</v-icon>
+          <span class="ctx-label-text">Delete</span>
+          <span class="ctx-shortcut" aria-hidden="true">Del</span>
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -484,7 +496,7 @@
  * (`POST /studio/scenes/{id}/shot`), runs the chosen workflow with it and
  * hands the runs to the scene, which files their pictures as takes.
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
@@ -492,7 +504,9 @@ import AppSelect from "../widgets/AppSelect.vue";
 import AppTextarea from "../widgets/AppTextarea.vue";
 import FavouriteHeart from "../widgets/FavouriteHeart.vue";
 import Segmented from "../widgets/Segmented.vue";
-import { pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
+import { deletePictures, pictureThumbnailUrl } from "../../api/pictures";
+import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
+import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
   deleteScene,
   followSceneRuns,
@@ -803,11 +817,6 @@ const selectedPerson = computed(() =>
 const selectedProp = computed(() =>
   selection.value?.type === "prop" ? draft.value?.props[selection.value.index] || null : null,
 );
-const shownTake = computed(() =>
-  selection.value?.type === "take"
-    ? scene.value?.takes.find((t) => t.picture_id === selection.value.pictureId) || null
-    : null,
-);
 
 const bringsHint = computed(
   () =>
@@ -821,11 +830,10 @@ const bringsHint = computed(
 const inspectorTitle = computed(() => {
   if (selectedPerson.value) return `${personName(selectedPerson.value.character_id)} in ${scene.value?.name}`;
   if (selectedProp.value) return `${propName(selectedProp.value.set_id)} in ${scene.value?.name}`;
-  if (shownTake.value) return shownTake.value.kind === "clip" ? "A clip" : "A still";
   return location.value ? `${location.value.name} · ${scene.value?.name}` : scene.value?.name;
 });
 const inspectorKind = computed(() =>
-  selectedPerson.value ? "cast" : selectedProp.value ? "prop" : shownTake.value ? "scene" : location.value ? "location" : "scene",
+  selectedPerson.value ? "cast" : selectedProp.value ? "prop" : location.value ? "location" : "scene",
 );
 const inspectorStyle = computed(() => kindStyle(inspectorKind.value));
 const inspectorIcon = computed(() => STUDIO_KINDS[inspectorKind.value].icon);
@@ -1133,17 +1141,150 @@ async function follow(runs) {
   }
 }
 
-async function dropTake(pictureId) {
+// ── The takes' selection ──────────────────────────────────────────────────
+const selectedTakes = ref([]);
+
+function onTakeClick(pictureId, event) {
+  const ids = scene.value?.takes.map((t) => t.picture_id) ?? [];
+  if (event?.shiftKey) {
+    const index = ids.indexOf(pictureId);
+    const anchor = ids.findIndex((id) => selectedTakes.value.includes(id));
+    const from = anchor < 0 ? index : anchor;
+    const [start, end] = from <= index ? [from, index] : [index, from];
+    selectedTakes.value = ids.slice(start, end + 1);
+  } else if (event?.ctrlKey || event?.metaKey) {
+    selectedTakes.value = selectedTakes.value.includes(pictureId)
+      ? selectedTakes.value.filter((id) => id !== pictureId)
+      : [...selectedTakes.value, pictureId];
+  } else {
+    selectedTakes.value = [pictureId];
+  }
+}
+
+// A take no longer in the scene cannot stay selected; another scene, none.
+watch(
+  () => scene.value?.takes,
+  (takes) => {
+    const now = new Set((takes ?? []).map((t) => t.picture_id));
+    if (selectedTakes.value.some((id) => !now.has(id))) {
+      selectedTakes.value = selectedTakes.value.filter((id) => now.has(id));
+    }
+  },
+);
+watch(() => props.sceneId, () => {
+  selectedTakes.value = [];
+});
+
+// One still selected can be filmed; the pill and the menu say why not.
+const takeVerbs = computed(() => {
+  const picked = (scene.value?.takes ?? []).filter((t) => selectedTakes.value.includes(t.picture_id));
+  const clipReason =
+    picked.length !== 1 || picked[0].kind !== "still"
+      ? "Make a clip: select one still"
+      : !clipWorkflow.value
+        ? "No video workflow here starts from a picture"
+        : shooting.value
+          ? "Make a clip: a shoot is starting"
+          : "";
+  return [
+    { key: "clip", icon: "movie-open-play-outline", label: "Make a clip from this still", reason: clipReason },
+    { key: "drop", icon: "playlist-remove", label: "Take out of the takes: the picture stays in the library" },
+    {
+      key: "delete",
+      icon: "delete-outline",
+      label: "Delete: to the Scrapheap, where it can be restored (Del)",
+      danger: true,
+    },
+  ];
+});
+
+function takeVerb(key) {
+  if (key === "clip") {
+    if (!takeVerbs.value[0].reason) shoot("clip", selectedTakes.value[0]);
+  } else if (key === "drop") dropTakes();
+  else if (key === "delete") deleteTakes();
+}
+
+/** Take the selected takes out of the scene; the pictures stay in the library. */
+async function dropTakes() {
+  const ids = [...selectedTakes.value];
+  const failed = [];
+  for (const id of ids) {
+    try {
+      const answer = await removeTake(props.sceneId, id);
+      scene.value = { ...scene.value, ...answer };
+    } catch (e) {
+      console.warn("Couldn't take a take out of the scene", props.sceneId, id, e);
+      failed.push(id);
+    }
+  }
+  selectedTakes.value = failed;
+  emit("changed");
+  if (failed.length) {
+    noticeStore.error(`Couldn't take ${failed.length} of the takes out.`, { key: "studio-take-remove" });
+  }
+}
+
+/** Delete the selected takes: to the Scrapheap, where they can be restored. */
+async function deleteTakes() {
+  const ids = [...selectedTakes.value];
+  if (!ids.length) return;
   try {
-    const answer = await removeTake(props.sceneId, pictureId);
-    scene.value = { ...scene.value, ...answer };
-    selection.value = null;
+    await deletePictures(ids);
+    selectedTakes.value = [];
+    await load();
     emit("changed");
   } catch (e) {
-    noticeStore.error(`Couldn't take it out. ${errorMessage(e, "Please try again.")}`, {
-      key: "studio-take-remove",
+    noticeStore.error(`Couldn't delete the takes. ${errorMessage(e, "Please try again.")}`, {
+      key: "studio-take-delete",
     });
   }
+}
+
+// ── Their menu ────────────────────────────────────────────────────────────
+const takeMenu = ref(null); // { x, y }
+const takeMenuEl = ref(null);
+let takeMenuTrigger = null;
+
+async function openTakeMenu(pictureId, event) {
+  if (!selectedTakes.value.includes(pictureId)) selectedTakes.value = [pictureId];
+  takeMenuTrigger = event.currentTarget ?? null;
+  takeMenu.value = { x: event.clientX, y: event.clientY };
+  // Kept inside the window by its own drawn size, as the card menu is.
+  await nextTick();
+  const w = takeMenuEl.value?.offsetWidth ?? 0;
+  const h = takeMenuEl.value?.offsetHeight ?? 0;
+  takeMenu.value = {
+    x: Math.max(8, Math.min(event.clientX, window.innerWidth - w - 8)),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - h - 8)),
+  };
+  takeMenuEl.value?.querySelector(".ctx-item:not([disabled])")?.focus();
+}
+
+function closeTakeMenu({ refocus = false } = {}) {
+  if (!takeMenu.value) return;
+  takeMenu.value = null;
+  if (refocus) takeMenuTrigger?.focus?.();
+  takeMenuTrigger = null;
+}
+
+function runTakeMenu(key) {
+  closeTakeMenu({ refocus: true });
+  takeVerb(key);
+}
+
+// Tab leaves the menu for the take it was opened on, as the card menu's.
+function onTakeMenuKey(event) {
+  if (event.key === "Tab") {
+    event.preventDefault();
+    closeTakeMenu({ refocus: true });
+    return;
+  }
+  onMenuKeydown(event);
+}
+
+function onOutside() {
+  closeTakeMenu();
 }
 
 // The sidebar's row menu stars it too, and the Studio reads it again.
@@ -1199,14 +1340,29 @@ function onKey(event) {
     return;
   }
   if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
+  // With the menu open its keys are its own; Esc closes it alone.
+  if (takeMenu.value) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeTakeMenu({ refocus: true });
+    }
+    return;
+  }
+  if (event.key === "Delete" && selectedTakes.value.length) {
+    deleteTakes();
+    return;
+  }
   if (event.key === "Escape") {
-    if (selection.value) selection.value = null;
+    if (selectedTakes.value.length) selectedTakes.value = [];
+    else if (selection.value) selection.value = null;
     else emit("close");
   }
 }
 
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
+  document.addEventListener("mousedown", onOutside);
   await load();
   refreshShot();
   loadCards();
@@ -1220,6 +1376,7 @@ onBeforeUnmount(() => {
     save([]);
   }
   window.removeEventListener("keydown", onKey);
+  document.removeEventListener("mousedown", onOutside);
 });
 </script>
 
@@ -1301,25 +1458,6 @@ onBeforeUnmount(() => {
 .scene-stage__hint {
   color: rgba(var(--v-theme-on-surface), 0.6);
   font-size: var(--text-sm);
-}
-
-.scene-stage--take {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgb(var(--v-theme-background));
-}
-
-.scene-take-media {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-
-.scene-take-back {
-  position: absolute;
-  top: var(--space-3);
-  left: var(--space-3);
 }
 
 /* A box is hue-free until it is selected: selection is olive, whatever the
@@ -1433,6 +1571,16 @@ onBeforeUnmount(() => {
 
 .scene-add {
   width: 160px;
+}
+
+.scene-takes-wrap {
+  position: relative;
+  flex: none;
+}
+
+/* Above the strip, not over the takes it acts on. */
+.scene-takes__bar {
+  bottom: calc(100% + var(--space-3));
 }
 
 .scene-takes {

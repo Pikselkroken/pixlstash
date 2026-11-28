@@ -8850,6 +8850,15 @@ inside its lightboxes, so the rail is empty on `/studio`.
   and the shot is drawn at the location's own shape with the boxes written
   as placement words (`compose_shot`), so the stage must be that frame and
   not a crop of it.
+- **A scene's takes select as a picture grid's pictures do**
+  (`StudioScene.vue`, `selectedTakes`, the gestures of `StudioItem`'s
+  pictures): click selects, Ctrl adds, Shift ranges, Esc clears before the
+  scene closes, Delete sends them to the Scrapheap, a right-click opens the
+  same verbs, and a double click opens the regular Lightbox. The verbs, in
+  the `StudioSelectionBar` above the strip and in the menu: *Make a clip from
+  this still* (one still selected, a video workflow that takes a picture),
+  *Take out of the takes* (they stay in the library) and *Delete*. A take
+  never replaces the stage.
 - **Shoot offers only the workflows that can shoot a scene**
   (`utils/studioWorkflows.js`): a still on an image workflow with at least
   one reference input, a clip on a video workflow whose pre-flight names a
