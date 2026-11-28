@@ -13596,22 +13596,6 @@ def test_a_built_in_krea_scene_wires_a_second_reference_into_both_slots(
     assert images("7") == {"images.image0": ["1", 0], "images.image1": [clone, 0]}
 
 
-def test_the_built_in_moss_scene_reports_its_capacity_in_the_pre_flight(
-    i2i, monkeypatch
-):
-    """MOSS's loader feeds both encoders on ``images.image_0``: nine more."""
-    graph = json.loads(
-        (BUILT_IN_SCENES / "MOSS-Image Scene (PixlStash).json").read_text()
-    )
-    _scene_object_info(monkeypatch, graph)
-    i2i.graph = graph
-    loader = _inputs_of(_preflight(i2i.owner, workflow_id=RUN_WF))[
-        _label_of(graph, "1")
-    ]
-    assert loader["more_pictures"] == 9, loader
-    assert loader["picture_tag"] == "picture {n}", loader
-
-
 def test_the_selection_can_be_sent_to_one_input_by_name(i2i):
     """`picture_id: null` is "my selection goes here", for two open inputs."""
     i2i.graph = _i2i_graph(references=1)

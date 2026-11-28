@@ -10506,9 +10506,9 @@ server or I/O.
   shared and never cloned, and so is every path through it. A branch that reaches
   no numbered slot (a save) stays on the original. The *… Scene (PixlStash)*
   built-ins rely on that: their canvas is sized from picture 1, the location
-  (`ImageScaleToTotalPixels` → `GetImageSize` on MiniMax and MOSS, Krea's
-  `ReferenceMultiLatent` `empty_latent`), so a shot has the location's shape. A numbered consumer ends a
-  path and is not walked through. One clone of a shared resize feeds every
+  (`ImageScaleToTotalPixels` → `GetImageSize` on MiniMax, Krea's
+  `ReferenceMultiLatent` `empty_latent`), so a shot has the location's shape.
+  A numbered consumer ends a path and is not walked through. One clone of a shared resize feeds every
   numbered slot below it.
 - **Clone and feed.** `_fill_inputs` calls `fan_out_picture_input` right after
   the input's own feed, on the graph that will be submitted. Each clone is a copy

@@ -454,26 +454,6 @@ def test_the_built_in_minimax_scene_takes_98_more_pictures_with_its_tag():
     assert picture_tag(graph, ["1"]) == "<Picture {n}>"
 
 
-def test_the_built_in_moss_scene_takes_nine_more_pictures_into_both_encoders():
-    """Whatever chain the file carries, each picture reaches both encoders."""
-    graph = json.loads((BUILT_IN / "MOSS-Image Scene (PixlStash).json").read_text())
-    assert fan_out_capacity(graph, ["1"], OBJECT_INFO) == 9
-
-    fan_out_picture_input(graph, [("1", _target())], [10, 11], OBJECT_INFO)
-
-    encoders = [
-        node_id
-        for node_id, node in graph.items()
-        if node.get("class_type") == "TextEncodeMOSSImageEdit"
-    ]
-    for encoder in encoders:
-        source = graph[encoder]["inputs"]["images.image_2"][0]
-        assert source.endswith("_pic2"), (encoder, source)
-        # The file scales each picture to 1 MP first: the picture's own copy.
-        assert graph[source]["class_type"] == "ImageScaleToTotalPixels"
-        assert graph[source]["inputs"]["image"] == ["1_pic2", 0]
-
-
 def test_every_node_on_a_two_node_chain_reads_its_own_upstream():
     """loader -> resize -> resize -> encoder: the second resize's clone reads the
     first's clone, not the loader's, so each picture's chain stays its own."""
