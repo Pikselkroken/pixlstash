@@ -620,6 +620,14 @@ async function maskPrivate(page) {
       if (masked !== node.textContent) node.textContent = masked
     }
     for (const input of document.querySelectorAll('input, textarea')) input.value = clean(input.value)
+    // A placeholder renders in the shot; a title or label can, as a tooltip.
+    for (const attr of ['placeholder', 'title', 'aria-label', 'alt']) {
+      for (const el of document.querySelectorAll(`[${attr}]`)) {
+        const value = el.getAttribute(attr)
+        const masked = clean(value)
+        if (masked !== value) el.setAttribute(attr, masked)
+      }
+    }
     for (const node of document.querySelectorAll('.library-row__path')) node.textContent = '/home/me/Pictures/PixlStash'
     for (const node of document.querySelectorAll('.mft-origin')) node.textContent = ''
   })
