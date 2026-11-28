@@ -898,7 +898,11 @@ def select_pictures_for_listing(
         ]
 
     # Shared-only filter: restrict to pictures that have an active READ token for the current user.
-    if shared_only:
+    # What the owner has shared is not a share token's to learn (the shared-ids
+    # batch refuses every scoped token), so under one the filter matches nothing.
+    if shared_only and getattr(request.state, "token_scope", None) is not None:
+        query_params["id"] = []
+    elif shared_only:
         auth_user_id = getattr(request.state, "auth_user_id", None)
         if auth_user_id is not None:
 

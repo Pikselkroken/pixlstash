@@ -64,6 +64,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -75,6 +76,7 @@ import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    Face,
     Picture,
     PictureSetMember,
     PictureStack,
@@ -1726,6 +1728,74 @@ class TestResourceScopedReadTokenIsolation:
                 json={"picture_ids": [env.pic_a], "project_id": None},
             )
             assert r.status_code == 200, r.text
+
+    def test_shared_only_under_a_share_link_matches_nothing(self, env):
+        """A share link is not told which of its pictures the owner shared alone.
+
+        pic_a also has its own picture link. What the owner has shared is refused
+        to every scoped token (``POST /users/me/shared-picture-ids/batch``), so
+        under a link "Shared only" matches nothing, under both sorts.
+        """
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=env.pic_a,
+                    character_id=person.id,
+                    features=np.ones(8, np.float32).tobytes(),
+                )
+            )
+            session.commit()
+            return int(person.id)
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.character_id == person_id))
+            session.commit()
+
+        person_id = env.server.vault.db.run_task(_seed)
+        try:
+            mint_read_token(
+                env.owner_client,
+                "picture A token",
+                resource_type="picture",
+                resource_id=env.pic_a,
+            )
+            link = TestClient(env.server.api)
+            link.headers.update({"Authorization": f"Bearer {env.token_a}"})
+            sorts = {
+                "default": {},
+                "likeness": {
+                    "sort": "CHARACTER_LIKENESS",
+                    "reference_character_id": person_id,
+                },
+            }
+            for name, sort in sorts.items():
+                shared = {**sort, "shared_only": "true"}
+                r = env.owner_client.get(
+                    f"{API}/pictures", params={**shared, "set_id": env.set_a}
+                )
+                assert [p["id"] for p in r.json()] == [env.pic_a], (
+                    f"the owner's Shared only lost pic_a under the {name} sort"
+                )
+                r = link.get(f"{API}/pictures", params=sort)
+                assert [p["id"] for p in r.json()] == [env.pic_a], (
+                    f"the set link lost its own picture under the {name} sort"
+                )
+                r = link.get(f"{API}/pictures", params=shared)
+                assert r.status_code == 200, r.text
+                assert r.json() == [], (
+                    f"Shared only told the set link which of its pictures has "
+                    f"its own link under the {name} sort: {r.json()}"
+                )
+                r = link.get(f"{API}/pictures/count", params=shared)
+                assert r.json() == {"count": 0}, (
+                    f"Shared only's count under the {name} sort: {r.json()}"
+                )
+        finally:
+            env.server.vault.db.run_task(_unseed)
 
     def test_scoped_token_cannot_read_other_picture_fields(self, env):
         """GET /pictures/{id}/{field} must enforce scope. Regression: it sat
