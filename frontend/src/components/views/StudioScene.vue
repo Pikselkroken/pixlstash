@@ -71,7 +71,7 @@
             ref="stageEl"
             class="scene-stage"
             :class="{ 'scene-stage--empty': !stageUrl }"
-            :style="stageUrl && stageAspect ? { aspectRatio: stageAspect } : null"
+            :style="stageUrl && stageShape ? { aspectRatio: stageShape } : null"
             data-testid="scene-stage"
             @pointerdown.self="selectLocation"
           >
@@ -397,6 +397,31 @@
               data-testid="scene-still-workflow"
               @update:model-value="stillWorkflow = $event || null"
             />
+            <div class="scene-size">
+              <AppSelect
+                :model-value="draft.camera.aspect ?? ''"
+                label="Frame"
+                :options="aspectOptions"
+                data-testid="scene-aspect"
+                @update:model-value="
+                  draft.camera.aspect = $event || null;
+                  save(['camera']);
+                "
+              />
+              <AppSelect
+                :model-value="optionValue(draft.camera.megapixels)"
+                label="Size"
+                :options="sizeOptions"
+                data-testid="scene-megapixels"
+                @update:model-value="
+                  draft.camera.megapixels = fromOption($event);
+                  save(['camera']);
+                "
+              />
+            </div>
+            <p v-if="framePixels" class="studio-hint" data-testid="scene-frame-pixels">
+              About {{ framePixels.width }} × {{ framePixels.height }} pixels
+            </p>
             <Segmented v-model="count" full :options="COUNTS" aria-label="How many takes" />
             <AppButton
               variant="primary"
@@ -720,6 +745,51 @@ function onStageLoad(event) {
   const { naturalWidth: w, naturalHeight: h } = event.target;
   stageAspect.value = w > 0 && h > 0 ? `${w} / ${h}` : "";
 }
+
+// ── The frame: its shape and its size ─────────────────────────────────────
+// A chosen shape crops the location's picture from its centre, on the stage
+// as in the shot (the run crops picture 1 the same way), so a box stays a
+// share of the frame the shot is drawn in.
+const ASPECTS = ["1:1", "4:3", "3:2", "16:9", "21:9", "3:4", "2:3", "9:16"];
+const MEGAPIXELS = [1, 2, 4, 8, 16];
+const ratioOf = (aspect) => {
+  const [w, h] = String(aspect).split(/[:/]/).map((v) => Number(v.trim()));
+  return w > 0 && h > 0 ? w / h : null;
+};
+const stageShape = computed(() =>
+  draft.value?.camera.aspect ? draft.value.camera.aspect.replace(":", " / ") : stageAspect.value,
+);
+const locationRatio = computed(() => ratioOf(stageAspect.value));
+const aspectOptions = computed(() => [
+  {
+    label: locationRatio.value
+      ? `The location's (${nearestAspect(locationRatio.value)})`
+      : "The location's",
+    value: "",
+  },
+  ...ASPECTS.map((a) => ({ label: a, value: a })),
+]);
+/** The closest named shape to *ratio*, said as "≈ 16:9" when not exact. */
+function nearestAspect(ratio) {
+  const best = ASPECTS.reduce((a, b) => (Math.abs(ratioOf(b) - ratio) < Math.abs(ratioOf(a) - ratio) ? b : a));
+  return Math.abs(ratioOf(best) - ratio) < 0.01 ? best : `≈ ${best}`;
+}
+const sizeOptions = computed(() => [
+  {
+    label: ownMegapixels.value ? `The workflow's (${ownMegapixels.value} MP)` : "The workflow's",
+    value: "",
+  },
+  ...MEGAPIXELS.map((mp) => ({ label: `${mp} MP`, value: String(mp) })),
+]);
+/** About how many pixels the frame is, when its shape and size are known. */
+const framePixels = computed(() => {
+  const ratio = draft.value?.camera.aspect ? ratioOf(draft.value.camera.aspect) : locationRatio.value;
+  const mp = draft.value?.camera.megapixels ?? ownMegapixels.value;
+  if (!ratio || !mp) return null;
+  const area = mp * 1024 * 1024;
+  const width = Math.round(Math.sqrt(area * ratio) / 32) * 32;
+  return { width, height: Math.round(area / width / 32) * 32 };
+});
 const viewOptions = computed(() =>
   LOCATION_VIEWS.map((label, i) => ({
     label: `Seen from: ${label}`,
@@ -973,6 +1043,24 @@ function keepChoice(kind, id) {
   }
 }
 watch(stillWorkflow, (id) => keepChoice("still", id));
+// The workflow's own size, as its pre-flight reports its canvas.
+const ownMegapixels = ref(null);
+watch(
+  () => stillWorkflow.value,
+  async (id) => {
+    ownMegapixels.value = null;
+    if (!id) return;
+    try {
+      const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
+      if (stillWorkflow.value !== id) return;
+      const canvas = (check?.groups || []).map((g) => g.canvas).find(Boolean);
+      ownMegapixels.value = canvas?.megapixels ?? null;
+    } catch (e) {
+      console.warn("Couldn't read the workflow's own frame size", id, e);
+    }
+  },
+  { immediate: true },
+);
 watch(clipWorkflow, (id) => keepChoice("clip", id));
 
 // Only the workflows that can shoot a scene (utils/studioWorkflows.js).
@@ -1092,18 +1180,36 @@ async function shoot(kind, fromPictureId = null) {
     if (fromPictureId != null && !inputs.length) {
       throw new Error("That video workflow takes no picture, so it can't start from a still. Pick an image-to-video workflow.");
     }
-    // An input that fans out takes more pictures than its one slot.
+    // An input that fans out takes more pictures than its one slot. A still
+    // through one such input of a MiniMax workflow (its <Picture N> tags)
+    // also gets a rough collage of the boxes, built in the run's graph, which
+    // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
+    // as content instead (tried on the same scene), so they get none.
+    const fans =
+      kind === "still" &&
+      inputs.length === 1 &&
+      (inputs[0].more_pictures || 0) > 0 &&
+      inputs[0].picture_tag === "<Picture {n}>";
     const written = await writeShot(props.sceneId, {
       kind,
       ...(fromPictureId != null ? { from_picture_id: fromPictureId } : {}),
       max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
       picture_tag: inputs[0]?.picture_tag || "picture {n}",
+      ...(fans ? { composition: true } : {}),
     });
+    const fills = fillInputs(inputs, written.references);
+    if (fans && fills[0] && written.composition?.length) fills[0].composition = written.composition;
+    const camera = draft.value.camera;
+    const canvas =
+      kind === "still" && (camera.aspect || camera.megapixels)
+        ? { aspect: camera.aspect ?? null, megapixels: camera.megapixels ?? null }
+        : null;
     const answer = await runWorkflowCard({
       workflow_id: workflowId,
       prompt: written.prompt,
       negative: written.negative,
-      inputs: fillInputs(inputs, written.references),
+      inputs: fills,
+      ...(canvas ? { canvas } : {}),
       add_loras: written.loras.map((sha256) => ({ sha256, strength_model: 1, strength_clip: 1 })),
       count: kind === "clip" ? 1 : count.value,
       label: `${kind === "clip" ? "Clip" : "Take"} · ${scene.value.name}`,
@@ -1571,6 +1677,12 @@ onBeforeUnmount(() => {
 
 .scene-add {
   width: 160px;
+}
+
+.scene-size {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
 }
 
 .scene-takes-wrap {

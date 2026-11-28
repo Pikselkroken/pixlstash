@@ -1069,13 +1069,26 @@ describe("a scene", () => {
         },
       ],
     });
+    const collage = [
+      { picture_id: 77, box: [0.1, 0.2, 0.2, 0.7] },
+      { picture_id: 21, box: [0.5, 0.2, 0.2, 0.7] },
+    ];
+    api.writeShot.mockResolvedValue({
+      prompt: "A scene",
+      negative: "",
+      references: [31, 77, 21],
+      loras: [],
+      composition: collage,
+    });
     const wrapper = await mountAt("/studio?open=scene:1");
     await wrapper.find('[data-testid="scene-shoot"]').trigger("click");
     await flushPromises();
+    // One fanning input: the shot is asked for a collage of the boxes.
     expect(api.writeShot).toHaveBeenLastCalledWith(1, {
       kind: "still",
       max_references: 99,
       picture_tag: "<Picture {n}>",
+      composition: true,
     });
     const body = api.runWorkflowCard.mock.calls[0][0];
     expect(body.workflow_id).toBe("builtin:scene");
@@ -1085,8 +1098,65 @@ describe("a scene", () => {
         input_name: "image",
         picture_id: 31,
         more_picture_ids: [77, 21],
+        composition: collage,
       },
     ]);
+    // No frame chosen: the run keeps the location's shape and the workflow's size.
+    expect(body.canvas).toBeUndefined();
+  });
+
+  it("asks for no collage through a scene workflow that does not read MiniMax's tags", async () => {
+    api.preflightWorkflowRun.mockResolvedValue({
+      groups: [
+        {
+          picture_inputs: [
+            { slot_label: "Scene pictures", input_name: "image", mode: "fill", more_pictures: 99, picture_tag: "picture {n}" },
+          ],
+        },
+      ],
+    });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await wrapper.find('[data-testid="scene-shoot"]').trigger("click");
+    await flushPromises();
+    // Krea 2 pastes a collage in as content: it fans, but gets no collage.
+    expect(api.writeShot.mock.calls.at(-1)[1].composition).toBeUndefined();
+    expect(api.runWorkflowCard.mock.calls.at(-1)[0].inputs[0].composition).toBeUndefined();
+  });
+
+  it("frames the shot: a chosen shape crops the stage, and the run gets the shape and size", async () => {
+    vi.useFakeTimers();
+    api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
+    api.preflightWorkflowRun.mockResolvedValue({
+      groups: [
+        {
+          canvas: { megapixels: 16 },
+          picture_inputs: [
+            { slot_label: "Scene pictures", input_name: "image", mode: "fill", more_pictures: 9, picture_tag: "picture {n}" },
+          ],
+        },
+      ],
+    });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    const select = (id) =>
+      wrapper.findAllComponents({ name: "AppSelect" }).find((c) => c.attributes("data-testid") === id);
+    // The workflow's own size is offered by name, from its pre-flight.
+    expect(select("scene-megapixels").props("options")[0].label).toBe("The workflow's (16 MP)");
+
+    select("scene-aspect").vm.$emit("update:modelValue", "1:1");
+    select("scene-megapixels").vm.$emit("update:modelValue", "4");
+    await vi.advanceTimersByTimeAsync(700);
+    const camera = api.patchScene.mock.calls.at(-1)[1].camera;
+    expect(camera).toMatchObject({ aspect: "1:1", megapixels: 4 });
+    // The stage shows the frame the shot is drawn in: the location cropped square.
+    const stage = wrapper.find('[data-testid="scene-stage"]');
+    expect(stage.element.style.aspectRatio).toBe("1 / 1");
+    expect(wrapper.find('[data-testid="scene-frame-pixels"]').text()).toBe("About 2048 × 2048 pixels");
+
+    await wrapper.find('[data-testid="scene-shoot"]').trigger("click");
+    await vi.advanceTimersByTimeAsync(10);
+    await flushPromises();
+    expect(api.runWorkflowCard.mock.calls.at(-1)[0].canvas).toEqual({ aspect: "1:1", megapixels: 4 });
   });
 
   it("keeps handing a shoot's runs to the scene when the first hand-over fails", async () => {

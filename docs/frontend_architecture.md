@@ -8850,6 +8850,23 @@ inside its lightboxes, so the rail is empty on `/studio`.
   and the shot is drawn at the location's own shape with the boxes written
   as placement words (`compose_shot`), so the stage must be that frame and
   not a crop of it.
+- **The frame: shape and size** (`StudioScene.vue`, Shoot group). *Frame*
+  is the scene's `camera.aspect` (one of eight named shapes, or none for the
+  location picture's own) and *Size* its `camera.megapixels` (1 to 16, the most ComfyUI's resize takes, or
+  none for the workflow's own, which the picked still workflow's pre-flight
+  reports as `canvas.megapixels`). A chosen shape crops the stage from its
+  centre (`stageShape`), as the run crops picture 1, so a box stays a share
+  of the frame the shot is drawn in; the line under the selects says about
+  how many pixels that is. A still sends both as the run's `canvas` when
+  either is set.
+- **The collage** is asked for on a still whose workflow has one fanning
+  picture input that reads MiniMax's `<Picture N>` tags (`writeShot`
+  `composition: true`); Krea 2 and MOSS-Image pasted a collage in as content
+  on the same scene, so they get none; the shot's `composition`
+  (each boxed item's picture and box) goes on that input, and the run builds
+  a rough cut-and-paste of them over picture 1 as one more picture, which
+  MiniMax follows for placement where words alone left things a tenth of the
+  frame off.
 - **A scene's takes select as a picture grid's pictures do**
   (`StudioScene.vue`, `selectedTakes`, the gestures of `StudioItem`'s
   pictures): click selects, Ctrl adds, Shift ranges, Esc clears before the
