@@ -820,9 +820,10 @@ def test_face_search_character_without_reference_faces_is_422():
 # ── Set-scoped likeness search ("Suggest more pictures for a set", #1489) ──
 #
 # One server for every set test (CLAUDE.md: reuse the environment). The
-# embedding and tagging sweeps are detached for the module's lifetime, because
-# the embeddings and tags below are hand-written and either sweep would
-# overwrite them; the planner itself keeps running so the import still works.
+# embedding, tagging and face-model refresh sweeps are detached for the module's
+# lifetime, because the embeddings, tags and faces below are hand-written and
+# each sweep would overwrite or delete them; the planner itself keeps running so
+# the import still works.
 
 _SET_KEYS = ["m1", "m2", "m3", "near", "far", "bare", "odd"]
 
@@ -899,11 +900,14 @@ def set_env():
     with tempfile.TemporaryDirectory() as temp_dir:
         server_config_path = os.path.join(temp_dir, "server_config.json")
         with Server(server_config_path=server_config_path) as server:
-            for task_type in (TaskType.IMAGE_EMBEDDING, TaskType.TAGGER):
-                server.vault._planner_work_finders.pop(task_type, None)
-            server.vault._work_planner.detach_finders(
-                (TaskType.IMAGE_EMBEDDING, TaskType.TAGGER)
+            hand_written = (
+                TaskType.IMAGE_EMBEDDING,
+                TaskType.TAGGER,
+                TaskType.FACE_MODEL_REFRESH,
             )
+            for task_type in hand_written:
+                server.vault._planner_work_finders.pop(task_type, None)
+            server.vault._work_planner.detach_finders(hand_written)
             client = TestClient(server.api)
             resp = client.post(
                 "/login", json={"username": "testuser", "password": "testpassword"}
