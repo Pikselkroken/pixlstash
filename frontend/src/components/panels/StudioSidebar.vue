@@ -7,7 +7,8 @@
  * Locations, Props), each opening a grid, so nothing long is listed here.
  * In a project (or Not in a project) it lists the items themselves under an
  * All … row per section; a row opens that item's lightbox, and Esc from it
- * goes to its section's grid. The open scene unfolds to its location and cast.
+ * goes to its section's grid. The open scene unfolds to its location, cast
+ * and takes; with Any project its takes follow the kinds, under its name.
  *
  * Every row has a menu (right-click, the Menu key or Shift+F10) holding what
  * its grid's toolbar or its lightbox can do, as Media's sidebar rows do.
@@ -20,6 +21,7 @@ import Tooltip from "../widgets/Tooltip.vue";
 import LocationAnglesDialog from "../io/LocationAnglesDialog.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import SidebarScopeSlot from "./SidebarScopeSlot.vue";
+import StudioSceneTakes from "./StudioSceneTakes.vue";
 import { listProjects } from "../../api/projects";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import {
@@ -534,6 +536,12 @@ function closeAngles() {
             row.count
           }}</span>
         </button>
+        <template v-if="openScene">
+          <div class="sidebar-section-header" role="presentation">
+            <span class="sidebar-section-title">{{ openScene.name }}</span>
+          </div>
+          <StudioSceneTakes :scene-id="openScene.id" style="--depth: 0" />
+        </template>
         <p class="studio-sidebar__hint">
           Pick a project above to work inside it. With Any project, each row
           opens a grid of everything of that kind.
@@ -617,7 +625,7 @@ function closeAngles() {
               }}</span>
               <span class="studio-meta">{{ item.meta }}</span>
             </button>
-            <!-- The open scene unfolds to its location and cast. -->
+            <!-- The open scene unfolds to its location, cast and takes. -->
             <template
               v-if="sec.kind === 'scene' && openScene && openScene.id === item.id"
             >
@@ -659,6 +667,7 @@ function closeAngles() {
                   peopleById.get(cid)?.name ?? "Someone not in this project"
                 }}</span>
               </button>
+              <StudioSceneTakes :scene-id="item.id" />
             </template>
             <!-- A person's wardrobe, under them. -->
             <template v-if="sec.kind === 'cast' && isOpen('cast', item.id)">

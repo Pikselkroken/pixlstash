@@ -63,7 +63,7 @@
         <!-- The stage: the location's view the camera takes, with a box per
              person and prop. A box is dragged to where it stands and sized by
              how close it is; its words are placed by it ("on the left, in the
-             foreground"). A take picked in the strip shows here instead. -->
+             foreground"). A take picked in the sidebar shows here instead. -->
         <div class="scene-stage-wrap">
           <div v-if="shownTake" class="scene-stage scene-stage--take">
             <video
@@ -80,7 +80,7 @@
               :src="pictureThumbnailUrl(shownTake.picture_id)"
               alt="A take of this scene"
             />
-            <AppButton class="scene-take-back" variant="secondary" size="sm" @click="selection = null"
+            <AppButton class="scene-take-back" variant="secondary" size="sm" @click="store.pickedTake = null"
               >Back to the stage</AppButton
             >
           </div>
@@ -185,39 +185,6 @@
             data-testid="scene-add-prop"
             @update:model-value="addProp(fromOption($event))"
           />
-        </div>
-
-        <!-- The takes: stills and clips, newest first, and the shoots still
-             drawing. -->
-        <div class="scene-takes" role="list" aria-label="Takes">
-          <span class="scene-takes__label">Takes</span>
-          <div
-            v-for="run in scene.runs"
-            :key="run.key"
-            class="scene-take scene-take--drawing"
-            role="listitem"
-          >
-            <span class="studio-hint">{{ run.kind === "clip" ? "Filming…" : "Drawing…" }}</span>
-          </div>
-          <button
-            v-for="take in scene.takes"
-            :key="take.picture_id"
-            type="button"
-            role="listitem"
-            class="scene-take"
-            :class="{ 'scene-take--on': selection?.type === 'take' && selection.pictureId === take.picture_id }"
-            :aria-label="take.kind === 'clip' ? 'A clip' : 'A still'"
-            :data-testid="`scene-take-${take.picture_id}`"
-            @click="selection = { type: 'take', pictureId: take.picture_id }"
-          >
-            <img :src="pictureThumbnailUrl(take.picture_id)" alt="" loading="lazy" />
-            <span v-if="take.kind === 'clip'" class="scene-take__clip"
-              ><v-icon size="12">mdi-play</v-icon>Clip</span
-            >
-          </button>
-          <span v-if="!scene.runs.length && !scene.takes.length" class="studio-hint"
-            >No takes yet. Shoot draws the scene as it stands.</span
-          >
         </div>
       </div>
     </div>
@@ -465,7 +432,9 @@
  * A scene's lightbox (#2819): blocking on the picture. The location's view is
  * the stage, each person and prop a box on it; the inspector shows only the
  * selection, in groups that fold, so it still works with four or more people.
- * The strip is the scene's takes, stills and clips. Shoot writes the shot
+ * Its takes, stills and clips, are listed in the sidebar under the scene
+ * (`store.sceneTakes`); the one picked there (`store.pickedTake`) shows on the
+ * stage, and selecting a person or prop puts it away. Shoot writes the shot
  * (`POST /studio/scenes/{id}/shot`), runs the chosen workflow with it and
  * hands the runs to the scene, which files their pictures as takes.
  */
@@ -755,9 +724,24 @@ const selectedProp = computed(() =>
   selection.value?.type === "prop" ? draft.value?.props[selection.value.index] || null : null,
 );
 const shownTake = computed(() =>
-  selection.value?.type === "take"
-    ? scene.value?.takes.find((t) => t.picture_id === selection.value.pictureId) || null
+  store.pickedTake != null
+    ? scene.value?.takes.find((t) => t.picture_id === store.pickedTake) || null
     : null,
+);
+
+// The sidebar lists what this lightbox last read. A take picked there and a
+// person or prop picked here put each other away.
+watch(scene, (body) => {
+  if (body) store.sceneTakes = { sceneId: props.sceneId, takes: body.takes, runs: body.runs };
+});
+watch(selection, (sel) => {
+  if (sel) store.pickedTake = null;
+});
+watch(
+  () => store.pickedTake,
+  (id) => {
+    if (id != null) selection.value = null;
+  },
 );
 
 const bringsHint = computed(
@@ -1040,7 +1024,7 @@ async function dropTake(pictureId) {
   try {
     const answer = await removeTake(props.sceneId, pictureId);
     scene.value = { ...scene.value, ...answer };
-    selection.value = null;
+    store.pickedTake = null;
     emit("changed");
   } catch (e) {
     noticeStore.error(`Couldn't take it out. ${errorMessage(e, "Please try again.")}`, {
@@ -1103,8 +1087,10 @@ function onKey(event) {
   }
   if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
   if (event.key === "Escape") {
-    if (selection.value) selection.value = null;
-    else emit("close");
+    if (selection.value || store.pickedTake != null) {
+      selection.value = null;
+      store.pickedTake = null;
+    } else emit("close");
   }
 }
 
@@ -1123,6 +1109,10 @@ onBeforeUnmount(() => {
     save([]);
   }
   window.removeEventListener("keydown", onKey);
+  if (store.sceneTakes?.sceneId === props.sceneId) {
+    store.sceneTakes = null;
+    store.pickedTake = null;
+  }
 });
 </script>
 
@@ -1336,69 +1326,6 @@ onBeforeUnmount(() => {
 
 .scene-add {
   width: 160px;
-}
-
-.scene-takes {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  overflow-x: auto;
-  padding-bottom: var(--space-1);
-}
-
-.scene-takes__label {
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-label);
-  color: rgba(var(--v-theme-on-surface), 0.6);
-  margin-right: var(--space-2);
-}
-
-.scene-take {
-  position: relative;
-  flex: none;
-  width: 72px;
-  height: 72px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: rgb(var(--v-theme-surface));
-  cursor: pointer;
-}
-
-.scene-take img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.scene-take--on {
-  box-shadow: 0 0 0 2px var(--active-bar);
-}
-
-.scene-take--drawing {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed rgba(var(--v-theme-on-surface), 0.35);
-  cursor: default;
-}
-
-.scene-take__clip {
-  position: absolute;
-  left: var(--space-1);
-  bottom: var(--space-1);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-2) 0 var(--space-1);
-  border-radius: var(--radius-pill);
-  background: var(--scrim-photo-strong);
-  color: rgb(var(--v-theme-on-secondary));
-  font-size: var(--text-2xs);
 }
 
 .scene-inspector-title {

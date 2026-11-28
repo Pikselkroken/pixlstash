@@ -16,6 +16,11 @@ export const useStudioStore = defineStore("studio", () => {
   const overview = ref(EMPTY);
   const loaded = ref(false);
   const error = ref("");
+  // The open scene's takes and shoots still drawing, as its lightbox last read
+  // them ({ sceneId, takes, runs }), and the take picked to show on its stage.
+  // The lightbox owns both; the sidebar lists the takes and picks one.
+  const sceneTakes = ref(null);
+  const pickedTake = ref(null);
   let epoch = 0;
 
   /** `any`, `none` or a project id: the overview's `project`. */
@@ -71,10 +76,23 @@ export const useStudioStore = defineStore("studio", () => {
     overview.value = EMPTY;
     loaded.value = false;
     error.value = "";
+    sceneTakes.value = null;
+    pickedTake.value = null;
   }
 
   const unsubscribe = onSessionReset(reset);
   onScopeDispose(() => unsubscribe());
 
-  return { overview, loaded, error, scope, setScope, refresh, byKey, reset };
+  return {
+    overview,
+    loaded,
+    error,
+    sceneTakes,
+    pickedTake,
+    scope,
+    setScope,
+    refresh,
+    byKey,
+    reset,
+  };
 });

@@ -367,7 +367,7 @@ describe("a scene", () => {
       { key: "run-a", kind: "still", from_picture_id: null },
       { key: "run-b", kind: "still", from_picture_id: null },
     ]);
-    expect(wrapper.findAll(".scene-take--drawing")).toHaveLength(2);
+    expect(useStudioStore().sceneTakes.runs).toHaveLength(2);
   });
 
   it("keeps handing a shoot's runs to the scene when the first hand-over fails", async () => {
@@ -378,7 +378,7 @@ describe("a scene", () => {
     await vi.advanceTimersByTimeAsync(3100);
     expect(api.followSceneRuns).toHaveBeenCalledTimes(2);
     expect(api.followSceneRuns.mock.calls[1]).toEqual(api.followSceneRuns.mock.calls[0]);
-    expect(wrapper.findAll(".scene-take--drawing")).toHaveLength(2);
+    expect(useStudioStore().sceneTakes.runs).toHaveLength(2);
   });
 
   it("stops handing a shoot's runs over when the scene refuses them", async () => {
@@ -392,9 +392,32 @@ describe("a scene", () => {
     expect(api.followSceneRuns).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the take the sidebar picks on the stage, until a person is picked", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const store = useStudioStore();
+    expect(store.sceneTakes).toEqual({ sceneId: 1, takes: SCENE.takes, runs: [] });
+    expect(wrapper.find(".scene-takes").exists()).toBe(false);
+    store.pickedTake = 900;
+    await flushPromises();
+    expect(wrapper.find(".scene-stage--take img").attributes("src")).toBe("/thumb/900.webp");
+    await wrapper.findAll(".scene-chip")[0].trigger("click");
+    expect(store.pickedTake).toBe(null);
+    expect(wrapper.find('[data-testid="scene-stage"]').exists()).toBe(true);
+    // Esc goes back to the stage from a take before it closes the scene.
+    store.pickedTake = 900;
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(store.pickedTake).toBe(null);
+    expect(router.currentRoute.value.query.open).toBe("scene:1");
+    wrapper.unmount();
+    expect(store.sceneTakes).toBe(null);
+  });
+
   it("makes a clip from a still take with the video workflow", async () => {
     const wrapper = await mountAt("/studio?open=scene:1");
-    await wrapper.find('[data-testid="scene-take-900"]').trigger("click");
+    useStudioStore().pickedTake = 900;
+    await flushPromises();
     await wrapper.find('[data-testid="scene-clip-from-take"]').trigger("click");
     await flushPromises();
     expect(api.writeShot).toHaveBeenLastCalledWith(1, {
@@ -415,7 +438,8 @@ describe("a scene", () => {
   it("says why a clip cannot start from a still when the workflow takes no picture", async () => {
     api.preflightWorkflowRun.mockResolvedValue({ groups: [{ picture_inputs: [] }] });
     const wrapper = await mountAt("/studio?open=scene:1");
-    await wrapper.find('[data-testid="scene-take-900"]').trigger("click");
+    useStudioStore().pickedTake = 900;
+    await flushPromises();
     await wrapper.find('[data-testid="scene-clip-from-take"]').trigger("click");
     await flushPromises();
     expect(api.runWorkflowCard).not.toHaveBeenCalled();
