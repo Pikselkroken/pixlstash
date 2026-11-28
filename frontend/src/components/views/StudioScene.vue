@@ -64,7 +64,9 @@
         <!-- The stage: the location's view the camera takes, with a box per
              person and prop. A box is dragged to where it stands and sized by
              how close it is; its words are placed by it ("on the left, in the
-             foreground"). A take picked in the strip shows here instead. -->
+             foreground"). The stage takes the picture's own shape, so a box
+             is a share of the frame the shot is drawn in. A take picked in
+             the strip shows here instead. -->
         <div class="scene-stage-wrap">
           <div v-if="shownTake" class="scene-stage scene-stage--take">
             <video
@@ -92,10 +94,18 @@
             ref="stageEl"
             class="scene-stage"
             :class="{ 'scene-stage--empty': !stageUrl }"
+            :style="stageUrl && stageAspect ? { aspectRatio: stageAspect } : null"
             data-testid="scene-stage"
             @pointerdown.self="selectLocation"
           >
-            <img v-if="stageUrl" :src="stageUrl" alt="" class="scene-stage__bg" draggable="false" />
+            <img
+              v-if="stageUrl"
+              :src="stageUrl"
+              alt=""
+              class="scene-stage__bg"
+              draggable="false"
+              @load="onStageLoad"
+            />
             <span v-else class="scene-stage__hint">
               Pick a location in the inspector: its view is the stage.
             </span>
@@ -685,6 +695,17 @@ const stageUrl = computed(() => {
   const id = ids[draft.value?.camera.view ?? 0] ?? ids[0];
   return id ? pictureThumbnailUrl(id) : "";
 });
+// The stage's shape is its picture's, "w / h", once the picture has loaded:
+// the shot is drawn at the location's own shape, so a box must be a share of
+// that frame and not of a crop of it. Until then (or with no picture) 5:3.
+const stageAspect = ref("");
+watch(stageUrl, () => {
+  stageAspect.value = "";
+});
+function onStageLoad(event) {
+  const { naturalWidth: w, naturalHeight: h } = event.target;
+  stageAspect.value = w > 0 && h > 0 ? `${w} / ${h}` : "";
+}
 const viewOptions = computed(() =>
   LOCATION_VIEWS.map((label, i) => ({
     label: `Seen from: ${label}`,

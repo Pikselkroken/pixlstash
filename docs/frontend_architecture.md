@@ -8844,6 +8844,12 @@ inside its lightboxes, so the rail is empty on `/studio`.
   its workflow picks. New
   scene and Add a set reach the grid's own dialogs through one-shot route
   keys, `?new=1` or `?new=location:<id>` and `?add=1`.
+- **The scene's stage takes its location picture's shape** (`StudioScene.vue`,
+  `stageAspect`, read off the picture's natural size when it loads; 5:3
+  until then or with no picture). A box is stored as a share of the stage,
+  and the shot is drawn at the location's own shape with the boxes written
+  as placement words (`compose_shot`), so the stage must be that frame and
+  not a crop of it.
 - **Shoot offers only the workflows that can shoot a scene**
   (`utils/studioWorkflows.js`): a still on an image workflow with at least
   one reference input, a clip on a video workflow whose pre-flight names a

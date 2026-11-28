@@ -947,6 +947,17 @@ describe("a scene", () => {
     expect(marks[2]).toContain("Red umbrella · held by Juno");
   });
 
+  it("gives the stage its location picture's shape, so a box is a share of the shot's frame", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const stage = wrapper.find('[data-testid="scene-stage"]');
+    const picture = stage.find("img");
+    expect(picture.exists()).toBe(true);
+    Object.defineProperty(picture.element, "naturalWidth", { value: 2560 });
+    Object.defineProperty(picture.element, "naturalHeight", { value: 1440 });
+    await picture.trigger("load");
+    expect(stage.element.style.aspectRatio).toBe("2560 / 1440");
+  });
+
   it("places and sizes a box from the keyboard", async () => {
     vi.useFakeTimers();
     api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
