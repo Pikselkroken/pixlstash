@@ -21,7 +21,10 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.set_lock_service import (
+    enforce_pictures_not_locked,
+    locked_picture_ids,
+)
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -1732,6 +1735,11 @@ def create_router(server) -> APIRouter:
             ).all()
             file_paths = [p.file_path for p in pictures if p.file_path]
             picture_ids = [p.id for p in pictures]
+            # The removal deletes the pictures for good, so a picture a locked
+            # set freezes refuses it, as its soft delete does.
+            enforce_pictures_not_locked(
+                session, picture_ids, "remove a folder with locked pictures"
+            )
             for pic in pictures:
                 session.delete(pic)
             session.delete(rf)
