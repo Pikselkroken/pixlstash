@@ -35,12 +35,13 @@
         "2",
         0
       ],
-      "max_shift": 1.15,
-      "base_shift": 0.5,
-      "width": 1216,
-      "height": 832
+      "shift": 7,
+      "sampling": "flow"
     },
-    "class_type": "ModelSamplingFlux"
+    "class_type": "ModelSamplingAuraFlow",
+    "_meta": {
+      "title": "ModelSamplingAuraFlow"
+    }
   },
   "6": {
     "inputs": {
@@ -103,7 +104,7 @@
       "height": 832,
       "batch_size": 1
     },
-    "class_type": "EmptyLatentImage",
+    "class_type": "EmptySD3LatentImage",
     "_meta": {
       "title": "Scene canvas"
     }
