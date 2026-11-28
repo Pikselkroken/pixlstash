@@ -29,9 +29,9 @@ from pixlstash.db_models.adapter_attachment import (
     ENTITY_CHARACTER,
     AdapterAttachment,
 )
-from pixlstash.db_models.character_reference import CharacterReferenceMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.pixl_logging import get_logger
+from pixlstash.scoring.character_likeness import select_reference_faces_for_character
 from pixlstash.services.character_sheet import PANEL_COUNT
 from pixlstash.training.dataset_picker import face_room, framing_label
 
@@ -93,16 +93,22 @@ def item(session: Session, set_id: int | None) -> Item | None:
 
 
 def person(session: Session, character_id: int) -> Person | None:
-    """Who the cast member is: words, reference pictures and LoRAs."""
+    """Who the cast member is: words, reference pictures and LoRAs.
+
+    The reference pictures are the ones every other part of the app uses
+    (``select_reference_faces_for_character``): the picked reference cluster
+    when there is one, else the person's best-rated faces. Reading the
+    cluster alone left a person who never had one picked with no reference.
+    """
     found = session.get(Character, character_id)
     if found is None:
         return None
     refs = list(
-        session.exec(
-            select(CharacterReferenceMember.picture_id)
-            .where(CharacterReferenceMember.character_id == character_id)
-            .order_by(CharacterReferenceMember.picture_id)
-        ).all()
+        dict.fromkeys(
+            face.picture_id
+            for face in select_reference_faces_for_character(session, character_id)
+            if face.picture_id is not None
+        )
     )
     if not refs and found.thumbnail_picture_id:
         refs = [found.thumbnail_picture_id]
@@ -333,8 +339,8 @@ def _compose_shot(
     opening paragraph and names the collage's number, the one after the last
     reference, and returns in ``composition`` each boxed item's picture and box,
     in the order the prompt lists them. Left out: held props, and items whose
-    picture is not cited (a person's own reference when they bring refs, else
-    their outfit's cited angle; a prop's cited angle).
+    picture is not cited (a person's own cited reference, else their outfit's
+    cited angle; a prop's cited angle).
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
@@ -438,7 +444,8 @@ def _compose_shot(
         if who.description:
             parts.append(who.description)
         # The picture this person is drawn from in a collage: their own
-        # reference when they bring refs, else their outfit's angle.
+        # reference when they bring refs and have one, else their outfit's
+        # angle.
         drawn_from = None
         if brings == "refs":
             for ref in who.reference_ids[:1]:
@@ -454,7 +461,7 @@ def _compose_shot(
             pick = _pick(outfit.picture_ids, _angle(member.get("pose"), view))
             wear_cited = cite(pick)
             parts.append(f"wearing {wear}{wear_cited}")
-            if brings != "refs" and wear_cited:
+            if drawn_from is None and wear_cited:
                 drawn_from = pick
         if (member.get("doing") or "").strip():
             parts.append(member["doing"].strip())

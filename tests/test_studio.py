@@ -302,6 +302,42 @@ def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes()
     assert "the place in picture 1, not the collage." in shot["prompt"]
 
 
+def test_a_collage_draws_a_person_without_a_reference_from_their_outfit():
+    """Mira brings refs but has none: her outfit's angle is her cut-out, so
+    every boxed person is in the collage."""
+    people, outfits, cast = _three_people()
+    people[1] = Person("Mira", "a woman with short red hair", [])
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        composition=True,
+    )
+    assert shot["composition"][0] == {"picture_id": 42, "box": [0.05, 0.2, 0.2, 0.7]}
+
+
+def test_a_person_s_references_are_the_faces_the_app_picks(monkeypatch):
+    """The references are the app's reference faces (the picked cluster, else
+    the best-rated faces), one per picture in their order: not the picked
+    cluster alone, which a person may never have had."""
+    faces = [SimpleNamespace(picture_id=pid) for pid in (41, 33, 41, None, 42)]
+    monkeypatch.setattr(
+        studio_service,
+        "select_reference_faces_for_character",
+        lambda _session, character_id: faces if character_id == 6 else [],
+    )
+    found = SimpleNamespace(name="William", description="", thumbnail_picture_id=9)
+    session = SimpleNamespace(
+        get=lambda _model, _id: found,
+        exec=lambda _query: SimpleNamespace(all=lambda: []),
+    )
+    assert studio_service.person(session, 6).reference_ids == [41, 33, 42]
+    # No reference face at all: the thumbnail stands in.
+    assert studio_service.person(session, 7).reference_ids == [9]
+
+
 def test_a_collage_leaves_one_reference_room_for_itself():
     """Three references: the collage takes the third number, so one reference
     fewer is named."""

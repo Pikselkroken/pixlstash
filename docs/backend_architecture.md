@@ -13977,7 +13977,10 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   and the reference pictures it names by number: the location's view the
   camera takes, each person's reference (when they bring `refs`) and their
   outfit's angle (the Back from the Reverse view, the ¾ when the pose says
-  so), then the props. A still whose place is pictured and with anything in
+  so), then the props. A person's references are the app's reference faces
+  (`select_reference_faces_for_character`: the picked cluster, else the
+  best-rated faces), else their thumbnail; the picked cluster alone left
+  anyone without one with no face. A still whose place is pictured and with anything in
   a box is **laid out**: the prompt pins the place to picture 1 ("stays
   exactly as in that picture, seen from the same camera viewpoint"), says how
   many people in words and that there is no one else, writes one line per
@@ -13999,9 +14002,10 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   With `composition: true` a laid-out still also gets its **collage**: the
   picture after the last reference is the collage, named in the prompt straight
   after the opening, so one reference fewer is named. `composition` lists each
-  boxed, cited item's picture and box in prompt order: a person who brings `refs`
-  is drawn from their own reference, one who does not from their outfit's cited
-  angle, a prop from its cited angle; held props are left out. With no room for
+  boxed, cited item's picture and box in prompt order: a person is drawn from
+  their own cited reference, else their outfit's cited angle, a prop from its
+  cited angle; held props are left out. Every boxed person needs a cut-out: the
+  collage only places what it shows. With no room for
   the collage, or nothing boxed and cited, the shot is what it is without it and
   `composition` is empty. The scene's `camera` also keeps `aspect` and
   `megapixels` (null for the location's own shape and the workflow's own size),
