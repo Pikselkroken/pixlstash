@@ -241,6 +241,9 @@ describe("the open scene's takes in the Studio sidebar", () => {
     const takes = wrapper.find("[data-testid=studio-takes]");
     expect(takes.findAll(".studio-take--drawing")).toHaveLength(1);
     expect(takes.find("[data-testid=scene-take-901]").text()).toContain("Clip");
+    // Newest first, numbered so a screen reader can tell them apart.
+    expect(takes.find("[data-testid=scene-take-900]").attributes("aria-label")).toBe("Take 2, a still");
+    expect(takes.find("[data-testid=scene-take-901]").attributes("aria-label")).toBe("Take 1, a clip");
     await takes.find("[data-testid=scene-take-900]").trigger("click");
     expect(store.pickedTake).toBe(900);
     expect(takes.find("[data-testid=scene-take-900]").attributes("aria-pressed")).toBe("true");

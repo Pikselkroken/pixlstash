@@ -732,7 +732,13 @@ const shownTake = computed(() =>
 // The sidebar lists what this lightbox last read. A take picked there and a
 // person or prop picked here put each other away.
 watch(scene, (body) => {
-  if (body) store.sceneTakes = { sceneId: props.sceneId, takes: body.takes, runs: body.runs };
+  if (!body) return;
+  store.sceneTakes = { sceneId: props.sceneId, takes: body.takes, runs: body.runs };
+  // A picked take no longer in the scene is put away, or Esc would spend
+  // itself on it with nothing on screen changing.
+  if (store.pickedTake != null && !body.takes.some((t) => t.picture_id === store.pickedTake)) {
+    store.pickedTake = null;
+  }
 });
 watch(selection, (sel) => {
   if (sel) store.pickedTake = null;

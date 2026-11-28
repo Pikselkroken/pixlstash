@@ -396,7 +396,8 @@ describe("a scene", () => {
     const wrapper = await mountAt("/studio?open=scene:1");
     const store = useStudioStore();
     expect(store.sceneTakes).toEqual({ sceneId: 1, takes: SCENE.takes, runs: [] });
-    expect(wrapper.find(".scene-takes").exists()).toBe(false);
+    // The lightbox draws no takes of its own: the sidebar lists them.
+    expect(wrapper.find("[data-testid^=scene-take-]").exists()).toBe(false);
     store.pickedTake = 900;
     await flushPromises();
     expect(wrapper.find(".scene-stage--take img").attributes("src")).toBe("/thumb/900.webp");
@@ -412,6 +413,18 @@ describe("a scene", () => {
     expect(router.currentRoute.value.query.open).toBe("scene:1");
     wrapper.unmount();
     expect(store.sceneTakes).toBe(null);
+  });
+
+  it("puts a picked take away when a later read no longer has it", async () => {
+    vi.useFakeTimers();
+    api.getScene.mockResolvedValue({ ...SCENE, runs: [{ key: "run-a", kind: "still" }] });
+    await mountAt("/studio?open=scene:1");
+    const store = useStudioStore();
+    store.pickedTake = 900;
+    api.getScene.mockResolvedValue({ ...SCENE, takes: [] });
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(store.sceneTakes.takes).toEqual([]);
+    expect(store.pickedTake).toBe(null);
   });
 
   it("makes a clip from a still take with the video workflow", async () => {

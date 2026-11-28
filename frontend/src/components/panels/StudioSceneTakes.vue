@@ -41,12 +41,12 @@ function pick(pictureId) {
       >
         {{ run.kind === "clip" ? "Filming…" : "Drawing…" }}
       </div>
-      <div v-for="take in read.takes" :key="take.picture_id" role="listitem">
+      <div v-for="(take, i) in read.takes" :key="take.picture_id" role="listitem">
         <button
           type="button"
           class="studio-take"
           :class="{ 'studio-take--on': store.pickedTake === take.picture_id }"
-          :aria-label="take.kind === 'clip' ? 'A clip' : 'A still'"
+          :aria-label="`Take ${read.takes.length - i}, a ${take.kind === 'clip' ? 'clip' : 'still'}`"
           :aria-pressed="store.pickedTake === take.picture_id"
           :data-testid="`scene-take-${take.picture_id}`"
           @click="pick(take.picture_id)"
