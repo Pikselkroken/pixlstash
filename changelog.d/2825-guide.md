@@ -1,6 +1,7 @@
 - A new Guide in the title bar (or F1) shows what PixlStash can do: every
   feature as an illustrated card you can search or browse by goal or
-  workspace, each opening to its tasks. Show me walks you through a task on
+  workspace, each opening to its tasks and an illustrated Documentation
+  page with a screenshot of each one. Show me walks you through a task on
   the real screen by ringing the control to click. Cards your library cannot
   try yet are greyed and say what comes first, but still open. F1 now
   opens the Guide; Keyboard shortcuts stay on `?`.

@@ -34,8 +34,10 @@ file.
 
 - A **concept** is a group of similar tasks, named with the app's own words so
   the A–Z grid and the search field match what is on screen. A concept opens
-  to its **task list**. **Each task is one wizard.** The written documentation
-  is **one page per concept with one section per task**.
+  to its **task list**. **Each task is one wizard.** The written documentation,
+  the concept's **Documentation** view, is **one page per concept with one
+  section per task**: a contents strip, then each task's figure, sentence,
+  where it starts and its steps, the figures alternating sides on a wide page.
 - Every concept can be browsed two ways: by **goal** (the `##` sections below)
   and by **workspace** (Media, Studio, Workflows, Models, Settings).
 - **Needs** is the library content a concept or task needs before it can be
@@ -57,6 +59,14 @@ file.
   brief must only call for content that is fine to publish. Where capturing
   finds content genuinely missing, the capture flags it then. Nothing here
   audits demo data.
+- **Task figures** illustrate the Documentation view, one per task, made by
+  the same rig (`npm run screenshots:guide -- -g "guide task"`) by running the
+  task's own wizard over Demo Data: it does each ringed step but the last the
+  way its words say, then shoots the last ringed control with its ring, the
+  card hidden. A task whose steps ring nothing but open a Settings pane or a
+  workspace is shot as that screen. A task the walk cannot reach (a step that
+  needs a selection, a greyed task) gets no figure and reads as text alone.
+  The last ringed control is never clicked, so a shot creates nothing.
 - **Unstable** marks a concept or task whose controls may still move. Pass 2
   and the capture rig must not freeze screenshots of it until it ships.
 - **Startup** marks the six concepts in the welcome carousel, plus

@@ -1,11 +1,13 @@
 // Guide illustrations (issue #2825): one 800x500 JPEG per concept, written to
-// frontend/src/assets/guide/<concept-id>.jpg. Real screenshots of the desktop
+// frontend/src/assets/guide/<concept-id>.jpg, and one per task for the
+// Documentation view, written to src/assets/guide/tasks/<concept>/<task>.jpg. Real screenshots of the desktop
 // app over the demo-data library, through the same fixture and scene helpers as
 // capture.spec.js. Concepts `new` and `studio` have no shot by design, and the
 // Extend task and Studio are never shot (unstable).
 //
 // Run (from frontend/; needs demo-data at the repo root, see the report):
 //   npm run screenshots:guide
+//   npm run screenshots:guide -- -g "guide task"     (the task figures only)
 // It needs no website checkout (capture.spec.js does). Each concept is one
 // test: it drives the app to the state its catalogue brief describes, frames
 // the region the brief names, and encodes the PNG with Pillow in the same
@@ -22,7 +24,7 @@ import { Lightbox } from '../pages/Lightbox.js'
 import { SettingsDialog } from '../pages/SettingsDialog.js'
 import { SideBar } from '../pages/SideBar.js'
 import { scenes } from './scenes.js'
-import { WELCOME_EDITION } from '../../src/guide/catalogue.js'
+import { CONCEPTS as CATALOGUE, WELCOME_EDITION } from '../../src/guide/catalogue.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const OUT_DIR = join(here, '..', '..', 'src', 'assets', 'guide')
@@ -80,12 +82,12 @@ async function frameAround(locators, pad = 24) {
   return frameFromBoxes(boxes, pad)
 }
 
-/** Shoot `page` (the whole window, or `clip`) and encode it to <concept>.jpg. */
-async function shoot(page, python, concept, clip = { x: 0, y: 0, width: WIDTH, height: HEIGHT }) {
-  mkdirSync(OUT_DIR, { recursive: true })
+/** Shoot `page` (the whole window, or `clip`) and encode it to <name>.jpg under OUT_DIR. */
+async function shoot(page, python, name, clip = { x: 0, y: 0, width: WIDTH, height: HEIGHT }) {
+  const jpg = join(OUT_DIR, `${name}.jpg`)
+  mkdirSync(dirname(jpg), { recursive: true })
   mkdirSync(TMP_DIR, { recursive: true })
-  const png = join(TMP_DIR, `${concept}.png`)
-  const jpg = join(OUT_DIR, `${concept}.jpg`)
+  const png = join(TMP_DIR, `${name.replaceAll('/', '--')}.png`)
   writeFileSync(png, await page.screenshot({ type: 'png', clip }))
   execFileSync(python, ['-I', '-c', ENCODE, png, jpg], { stdio: 'inherit' })
   rmSync(png, { force: true })
@@ -511,5 +513,243 @@ test.describe('guide illustrations', () => {
         }
       }
     })
+  }
+})
+
+// ── Task figures (the Documentation view) ──────────────────────────────────
+// Each task is shot by running its own wizard on the real screen. Every ringed
+// step before the last is done the way its words say (right-click, double-
+// click, else click; "Select pictures…" first Ctrl-clicks two), then the last
+// ringed control is shot with its ring, the wizard's card hidden. A ring round
+// every picture or row says nothing in a shot, so a double- or right-click
+// there is done too and the shot is what it opens: the lightbox, the menu.
+// Otherwise the last ringed control is never clicked: a shot opens things,
+// never commits them. A task that rings nothing is shot only when it lands on
+// a Settings pane (framed on the dialog); a task the walk cannot reach (a step
+// that needs state it does not make, a greyed task) gets no figure, and its
+// Documentation section is text alone.
+
+// Tasks whose screen shows the capture machine rather than the library.
+const NO_FIGURE = {
+  'models/downloads-folder': "the Model folders pane lists the capture machine's own model caches and their sizes",
+}
+
+/** The gesture a step's words ask for. */
+function gestureOf(say) {
+  if (/right-click/i.test(say)) return 'right'
+  if (/double-click/i.test(say)) return 'double'
+  return 'click'
+}
+
+/** Which step the wizard is on, from its card's label ("…: step 2 of 3"). */
+async function wizardStep(page) {
+  const label = await page.locator('.gwz-card').getAttribute('aria-label', { timeout: 2000 }).catch(() => null)
+  const m = label?.match(/step (\d+) of/)
+  return m ? Number(m[1]) - 1 : -1
+}
+
+/** The first on-screen match of `selector` outside the wizard. */
+async function firstTarget(page, selector) {
+  const all = page.locator(selector)
+  const n = Math.min(await all.count(), 40)
+  for (let i = 0; i < n; i++) {
+    const el = all.nth(i)
+    if (!(await el.isVisible().catch(() => false))) continue
+    if (await el.evaluate((node) => !!node.closest('.gwz'))) continue
+    return el
+  }
+  return null
+}
+
+/** "Select pictures, then…": Ctrl-click two on the grid first. */
+async function selectIfAsked(page, step) {
+  if (!/^select (two )?pictures|^select a picture/i.test(step.say)) return
+  const grid = new GridPage(page)
+  await grid.waitForThumbnailLoaded()
+  // One when the step rings nothing: the selection bar appearing moves the
+  // wizard on, and its scrim would then take a second click.
+  await selectFirst(grid, step.target ? 2 : 1)
+}
+
+/** Do what `step` says to its first target; whether the wizard then moved on. */
+async function act(page, step, at) {
+  await selectIfAsked(page, step)
+  const target = await firstTarget(page, step.target)
+  if (!target) return false
+  const gesture = gestureOf(step.say)
+  if (gesture === 'right') await target.click({ button: 'right' })
+  else if (gesture === 'double') await target.dblclick()
+  else await target.click()
+  // The wizard moves on once the app has had the event.
+  return expect
+    .poll(() => wizardStep(page), { timeout: 4000 })
+    .toBe(at + 1)
+    .then(() => true, () => false)
+}
+
+/** Wait (a while, not forever) for every picture on screen to finish loading. */
+async function settleImages(page) {
+  await page
+    .waitForFunction(
+      () =>
+        [...document.images].every((img) => {
+          const r = img.getBoundingClientRect()
+          const onScreen = r.width > 0 && r.bottom > 0 && r.top < window.innerHeight
+          return !onScreen || (img.complete && img.naturalWidth > 0)
+        }),
+      null,
+      { timeout: 8000 },
+    )
+    .catch(() => console.warn('[guide] some pictures on screen did not finish loading'))
+}
+
+/**
+ * What a shot must not publish, as the website scenes mask it (scenes.js): a
+ * home directory, the work dir's library paths, a model folder's location on
+ * the capture machine, and the install ID.
+ */
+async function maskPrivate(page) {
+  await page.evaluate(() => {
+    const home = /\/(home|Users)\/[^/\s]+/g
+    const uuid = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
+    const clean = (text) => text.replace(home, '/home/me').replace(uuid, 'example-install-id')
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      const node = walker.currentNode
+      const masked = clean(node.textContent)
+      if (masked !== node.textContent) node.textContent = masked
+    }
+    for (const input of document.querySelectorAll('input, textarea')) input.value = clean(input.value)
+    for (const node of document.querySelectorAll('.library-row__path')) node.textContent = '/home/me/Pictures/PixlStash'
+    for (const node of document.querySelectorAll('.mft-origin')) node.textContent = ''
+  })
+}
+
+/** A 16:10 frame around the ring with room for its surroundings. */
+function frameAroundRing(box) {
+  const MIN_W = 720
+  const MIN_H = MIN_W / RATIO
+  const cx = box.x + box.width / 2
+  const cy = box.y + box.height / 2
+  const w = Math.max(box.width + 160, MIN_W)
+  const h = Math.max(box.height + 100, MIN_H)
+  return frameFromBoxes([{ x: cx - w / 2, y: cy - h / 2, width: w, height: h }], 0)
+}
+
+/** Hide the wizard, let the screen settle, and frame what is open: a menu, Settings, or all of it. */
+async function frameScreen(page) {
+  await page.addStyleTag({ content: '.gwz { visibility: hidden !important; }' })
+  await page.waitForTimeout(500)
+  await settleImages(page)
+  const menu = page.locator('[role="menu"]:visible').last()
+  if (await menu.count()) return frameAroundRing(await menu.boundingBox())
+  // A Settings pane is framed on its dialog: the whole window shrinks its text past reading.
+  const settings = page.locator('.app-dialog:has(.settings-nav)')
+  if (await settings.isVisible()) return frameAround([settings], 16)
+  return null
+}
+
+/** Walk `task`'s wizard to its shot: a clip, null (the whole window) or why there is no figure. */
+async function walkTask(page, concept, task) {
+  const ringed = task.steps.map((s, i) => (s.target ? i : -1)).filter((i) => i >= 0)
+  const last = ringed.length ? ringed[ringed.length - 1] : -1
+  const lands = task.steps.findLastIndex((s) => typeof s.go === 'string' && s.go.startsWith('settings:'))
+  if (last < 0 && lands < 0) return 'it rings nothing and opens no Settings pane'
+
+  await page.goto(`/guide/${concept.id}`)
+  const show = page.getByTestId(`guide-show-${task.id}`)
+  // A greyed task offers "First: …" instead: this library cannot show it.
+  const shown = (locator) => locator.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)
+  if (!(await shown(show))) return 'greyed: no Show me'
+  await show.click()
+  await expect(page.getByTestId('guide-wizard')).toBeVisible()
+
+  const until = last < 0 ? lands : last
+  for (let i = 0; i < until; i++) {
+    if ((await wizardStep(page)) !== i) return `not on step ${i + 1}`
+    const step = task.steps[i]
+    if (!step.target) {
+      await selectIfAsked(page, step)
+      // What the step asked for may already have moved the wizard on.
+      await page.waitForTimeout(300)
+      if ((await wizardStep(page)) === i) await page.getByTestId('guide-wizard-skip').click()
+      continue
+    }
+    await shown(page.locator('.gwz-ring').first())
+    if (!(await act(page, step, i))) {
+      if (process.env.GUIDE_DEBUG) await page.screenshot({ path: join(TMP_DIR, `${task.id}-stuck.png`) })
+      return `step ${i + 1}: ${step.target} did not move the wizard on`
+    }
+  }
+  if ((await wizardStep(page)) !== until) return `not on step ${until + 1}`
+
+  await page.waitForTimeout(700) // the step's route, pane or menu settles
+  if (last < 0) {
+    const clip = await frameScreen(page)
+    return clip ?? 'it lands on no Settings pane'
+  }
+  // .first(): while what it rings animates, the outgoing ring can still be in the DOM.
+  const ring = page.locator('.gwz-ring').first()
+  if (!(await shown(ring))) return `step ${until + 1}: no ring`
+  await page.waitForTimeout(400) // a menu or dialog the ring sits in animates in
+  // Frame what the ring rings, measured as the wizard measures it (every
+  // visible match outside the wizard, clipped to the window): the ring itself
+  // is re-rendered every frame while a submenu animates and will not be read.
+  const box = await page.evaluate((selector) => {
+    let r = null
+    for (const el of document.querySelectorAll(selector)) {
+      const b = el.getBoundingClientRect()
+      if (!b.width || !b.height || el.closest('.gwz')) continue
+      const x1 = Math.max(b.left, 0)
+      const y1 = Math.max(b.top, 0)
+      const x2 = Math.min(b.right, window.innerWidth)
+      const y2 = Math.min(b.bottom, window.innerHeight)
+      if (x2 <= x1 || y2 <= y1) continue
+      r = r
+        ? { x1: Math.min(r.x1, x1), y1: Math.min(r.y1, y1), x2: Math.max(r.x2, x2), y2: Math.max(r.y2, y2) }
+        : { x1, y1, x2, y2 }
+    }
+    return r && { x: r.x1, y: r.y1, width: r.x2 - r.x1, height: r.y2 - r.y1 }
+  }, task.steps[until].target)
+  if (!box) {
+    if (process.env.GUIDE_DEBUG) await page.screenshot({ path: join(TMP_DIR, `${task.id}-ring.png`) })
+    return `step ${until + 1}: its target left the screen`
+  }
+  if (box.width * box.height > (WIDTH * HEIGHT) / 3) {
+    const step = task.steps[until]
+    if (gestureOf(step.say) === 'click') return `step ${until + 1}: its ring spans the screen`
+    await act(page, step, until)
+    return frameScreen(page)
+  }
+  await settleImages(page)
+  await page.addStyleTag({ content: '.gwz-card { visibility: hidden !important; }' })
+  return frameAroundRing(box)
+}
+
+test.describe('guide task illustrations', () => {
+  const python = JSON.parse(readFileSync(WORK_INFO, 'utf8')).python
+
+  for (const concept of CATALOGUE) {
+    // Unstable controls may still move: never frozen into a shot (concepts.md).
+    if (concept.unstable) continue
+    for (const task of concept.tasks) {
+      if (task.unstable) continue
+      test(`guide task: ${concept.id}/${task.id}`, async ({ page, apiContext }) => {
+        await primeLibrary(apiContext)
+        await freshUiState(page)
+        await page.goto('/')
+        const name = `tasks/${concept.id}/${task.id}`
+        const why = NO_FIGURE[`${concept.id}/${task.id}`]
+        const clip = why ?? (await walkTask(page, concept, task))
+        if (typeof clip === 'string') {
+          // A stale figure would show a screen the task no longer reaches.
+          rmSync(join(OUT_DIR, `${name}.jpg`), { force: true })
+          console.log(`[guide] no figure for ${concept.id}/${task.id}: ${clip}`)
+          return
+        }
+        await maskPrivate(page)
+        await shoot(page, python, name, clip ?? undefined)
+      })
+    }
   }
 })
