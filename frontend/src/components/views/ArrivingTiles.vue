@@ -304,7 +304,7 @@ function markIcon(tile) {
 
 function tileLabel(tile) {
   const what = {
-    uploading: "importing",
+    uploading: "copying in",
     checking: "checking for duplicates",
     new: "new, importing",
     landed: "added",

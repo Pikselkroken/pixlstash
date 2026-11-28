@@ -479,10 +479,10 @@ async function startImport(files, options = {}) {
           if (isAbort || isTimeout) {
             lastError = new Error(
               noProgressAbortFired
-                ? "Stalled (no progress)"
+                ? "Copying the files in stalled (no progress)"
                 : bodySent
                   ? "The server received the files but did not finish saving them in time"
-                  : "Timed out",
+                  : "Copying the files in timed out",
             );
             console.warn(
               `[IMPORT] Batch ${batchIndex} aborted (attempt ${attempt}). reason=${
