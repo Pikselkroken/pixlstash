@@ -614,6 +614,61 @@ def test_an_edit_leaves_a_sidecar_changed_outside_for_the_scan(server, tmp_path)
     assert _picture(server, pic_id).description == "A black cat."
 
 
+@pytest.mark.parametrize("how", ["patch", "relocate", "move-pictures"])
+def test_moving_sidecars_leaves_one_changed_outside_for_the_scan(
+    server, tmp_path, monkeypatch, how
+):
+    """Repointing or moving a reference folder's files keeps the recorded mtimes.
+
+    A move keeps a file's mtime, so the recorded one still tells an edit made
+    outside before the move from what PixlStash read in; an unchanged sidecar is
+    still written back after the move.
+    """
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    now = time.time()
+    pic_ids = {}
+    for name in ("cat", "dog"):
+        img = _make_image(folder_dir, f"{name}.png")
+        pic_ids[name] = _index_picture(server, folder_id, img, tags=[name])
+        tags_path = os.path.splitext(img)[0] + "_tags.txt"
+        _write(tags_path, name)
+        os.utime(tags_path, (now - 100, now - 100))
+        _set_picture_sidecars(server, pic_ids[name], tags_file=tags_path)
+    _write(os.path.join(folder_dir, "cat_tags.txt"), "cat, black")
+    os.utime(os.path.join(folder_dir, "cat_tags.txt"), (now - 50, now - 50))
+
+    new_dir = str(tmp_path / "moved")
+    if how == "patch":
+        shutil.move(folder_dir, new_dir)
+        resp = client.patch(f"/reference-folders/{folder_id}", json={"folder": new_dir})
+    elif how == "relocate":
+        resp = client.post(
+            f"/reference-folders/{folder_id}/relocate",
+            json={"destination_folder": new_dir},
+        )
+    else:
+        folder_id = _make_folder(server, new_dir, sync_tags=True)
+        resp = client.post(
+            f"/reference-folders/{folder_id}/move-pictures",
+            json={"picture_ids": list(pic_ids.values())},
+        )
+    assert resp.status_code == 200, resp.text
+
+    _run_scan(server, folder_id, new_dir)
+    assert _picture_tags(server, pic_ids["cat"]) == ["black", "cat"]
+    for name, tag in (("cat", "tabby"), ("dog", "brown")):
+        resp = client.post(f"/pictures/{pic_ids[name]}/tags", json={"tag": tag})
+        assert resp.status_code == 200, resp.text
+    on_disk = {
+        name: sorted(_read(os.path.join(new_dir, f"{name}_tags.txt")).split(", "))
+        for name in pic_ids
+    }
+    assert on_disk == {"cat": ["black", "cat", "tabby"], "dog": ["brown", "dog"]}
+
+
 def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_path):
     client = _login_client(server)
     source_dir = str(tmp_path / "source")
