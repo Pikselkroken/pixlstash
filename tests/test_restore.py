@@ -12,7 +12,7 @@ import tempfile
 from contextlib import closing
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
 
@@ -578,6 +578,56 @@ def test_restore_resource_picture_set(server):
     )
     assert restored is not None
     assert restored.description == "snapshot version"
+
+
+def test_restore_resource_picture_set_past_the_sqlite_variable_limit(server):
+    """A set restore deletes the rows of every restored picture; with more
+    pictures than SQLite's historical 999 bound-variable cap it still runs."""
+    names = [f"big_set_{i}.jpg" for i in range(1000)]
+    for name in names:
+        _create_file(server, name)
+
+    def _setup(session):
+        picture_set = PictureSet(name="big set")
+        pictures = [Picture(file_path=name, filename=name) for name in names]
+        session.add(picture_set)
+        session.add_all(pictures)
+        session.flush()
+        session.add_all(
+            PictureSetMember(set_id=picture_set.id, picture_id=picture.id)
+            for picture in pictures
+        )
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _empty_set(session):
+        session.exec(delete(PictureSetMember).where(PictureSetMember.set_id == set_id))
+        session.commit()
+
+    server.vault.db.run_task(_empty_set)
+
+    engine = server.vault.db._engine
+
+    def _pin(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+    event.listen(engine, "connect", _pin)
+    engine.dispose()
+    try:
+        server.vault.restore_service.restore_resource(cp.id, "picture_set", set_id)
+    finally:
+        event.remove(engine, "connect", _pin)
+        engine.dispose()
+
+    members = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(PictureSetMember.picture_id).where(PictureSetMember.set_id == set_id)
+        ).all()
+    )
+    assert len(members) == 1000
 
 
 # ---------------------------------------------------------------------------

@@ -33,6 +33,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
     MissingDependenciesError,
@@ -952,11 +953,10 @@ class ResourceRestoreMixin:
         # are constructed without a PK so the DB assigns one.
         if valid_picture_ids:
             for child_model in (Face, Tag, PictureSetMember, PictureProjectMember):
-                session.execute(
-                    sa_delete(child_model).where(
-                        child_model.picture_id.in_(valid_picture_ids)
+                for chunk in chunked(valid_picture_ids):
+                    session.execute(
+                        sa_delete(child_model).where(child_model.picture_id.in_(chunk))
                     )
-                )
             session.flush()
         for face in snap_rows.get("faces", []):
             session.add(
