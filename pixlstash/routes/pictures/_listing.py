@@ -1238,6 +1238,7 @@ def select_pictures_for_listing(
             return server.vault.db.run_immediate_read_task(
                 Picture.find_unassigned,
                 count_only=True,
+                stack_leaders_only=stack_leaders_only,
                 project_id=unassigned_project_id,
                 only_unassigned_project=unassigned_project_only,
                 unassigned_by=unassigned_by,
