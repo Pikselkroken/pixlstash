@@ -165,6 +165,12 @@ def register_routes(router, server):
             bbox_vals = [int(round(float(v))) for v in bbox]
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="bbox values must be numbers")
+        x1, y1, x2, y2 = bbox_vals
+        if x2 < x1 or y2 < y1:
+            raise HTTPException(
+                status_code=422,
+                detail="bbox must be [x1, y1, x2, y2] with the top-left corner first",
+            )
         try:
             frame_index = int(frame_index)
         except (TypeError, ValueError, OverflowError):
@@ -180,7 +186,6 @@ def register_routes(router, server):
                 shown_w, shown_h = pic.width, pic.height
                 if pic.orientation in (5, 6, 7, 8):
                     shown_w, shown_h = shown_h, shown_w
-                x1, y1, x2, y2 = bbox_vals
                 if not (0 <= x1 <= shown_w and 0 <= x2 <= shown_w) or not (
                     0 <= y1 <= shown_h and 0 <= y2 <= shown_h
                 ):
