@@ -63,10 +63,13 @@ file.
   the same rig (`npm run screenshots:guide -- -g "guide task"`) by running the
   task's own wizard over Demo Data: it does each ringed step but the last the
   way its words say, then shoots the last ringed control with its ring, the
-  card hidden. A task whose steps ring nothing but open a Settings pane or a
-  workspace is shot as that screen. A task the walk cannot reach (a step that
-  needs a selection, a greyed task) gets no figure and reads as text alone.
-  The last ringed control is never clicked, so a shot creates nothing.
+  card hidden. Where that ring spans the screen (every picture, every row), its
+  open gesture (a double- or right-click) is done too and the shot is what it
+  opens. A task whose steps ring nothing but open a Settings pane is shot as
+  that pane. A task the walk cannot reach (a step that needs a selection, a
+  greyed task, a task that only names a workspace) gets no figure and reads as
+  text alone. Otherwise the last ringed control is never clicked, and nothing
+  the walk does creates or changes anything.
 - **Unstable** marks a concept or task whose controls may still move. Pass 2
   and the capture rig must not freeze screenshots of it until it ships.
 - **Startup** marks the six concepts in the welcome carousel, plus
@@ -592,7 +595,7 @@ Undo a change, bring back deleted pictures and restore a snapshot.
 
 **A greyed concept is a hint, not a lock. Nothing in the Guide is disabled.**
 Opening a greyed concept shows exactly what a normal one shows: its
-illustrations, its written page, its task list and its wizards. A wizard whose
+illustrations, its Documentation, its task list and its wizards. A wizard whose
 task's content is missing shows its illustration and sentence, then
 "First: <the concept that provides it>" instead of the click steps.
 

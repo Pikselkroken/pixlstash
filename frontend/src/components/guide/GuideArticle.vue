@@ -31,7 +31,7 @@
       <figure v-if="figure(task)" class="ga-figure">
         <img
           :src="figure(task)"
-          :alt="`${task.name}: ${task.entry}`"
+          :alt="`Screenshot: ${task.name}`"
           loading="lazy"
         />
         <figcaption class="ga-caption">
@@ -238,6 +238,12 @@ function jump(task) {
 
 .ga-name:focus {
   outline: none;
+}
+
+/* The contents strip moves focus here: show it when that came from a key. */
+.ga-name:focus-visible {
+  border-radius: var(--radius-sm);
+  box-shadow: var(--focus-ring-inset);
 }
 
 .ga-standfirst {

@@ -11,7 +11,8 @@ const PYTHON = process.env.PIXLSTASH_PYTHON || 'python3'
 // the Electron fixture and global setup with the website captures.
 //
 // Run:  npm run screenshots:guide     (from frontend/)
-// Writes src/assets/guide/<concept-id>.jpg. Commits nothing.
+// Writes src/assets/guide/<concept-id>.jpg, and the Documentation view's task
+// figures to src/assets/guide/tasks/<concept>/<task>.jpg. Commits nothing.
 export default defineConfig({
   testDir: './e2e/screenshots',
   testMatch: /guide\.spec\.js$/,
