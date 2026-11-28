@@ -140,6 +140,74 @@ def place_words(box) -> str:
     return side + depth
 
 
+def _band_down(v: float) -> str:
+    """Which band of the frame's height *v* (0 top, 1 bottom) falls in."""
+    if v < 0.15:
+        return "the top of the frame"
+    if v < 0.35:
+        return "the upper third"
+    if v < 0.55:
+        return "the middle of the frame"
+    if v < 0.8:
+        return "the lower third"
+    return "the bottom of the frame"
+
+
+def layout_words(box) -> str:
+    """Where a box stands as placement words: which fifth of the frame, how
+    wide, and from which band of its height down to which.
+
+    No numbers: MiniMax H3 Image draws numbers it is given as axis labels on
+    the picture (found by ComfyUI-H3Image-LayoutKit, whose placement wording
+    this follows).
+    """
+    try:
+        x, y, w, h = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return ""
+    centre = x + w / 2
+    across = (
+        "at the far left edge of the frame"
+        if centre < 0.18
+        else "in the left third of the frame"
+        if centre < 0.38
+        else "in the centre of the frame"
+        if centre < 0.62
+        else "in the right third of the frame"
+        if centre < 0.82
+        else "at the far right edge of the frame"
+    )
+    width = "a broad" if w >= 0.4 else "a moderate" if w >= 0.25 else "a narrow"
+    top, bottom = _band_down(y), _band_down(min(y + h, 0.999))
+    span = f"within {top}" if top == bottom else f"from {top} down to {bottom}"
+    return f"{across}, occupying {width} area of the frame width, {span}"
+
+
+# A laid-out shot says how many people in words, as it says everything else.
+_COUNT_WORDS = (
+    "no",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+)
+
+
+def _box_left(box) -> float | None:
+    try:
+        return float(box[0]) if layout_words(box) else None
+    except (TypeError, IndexError, ValueError):
+        return None
+
+
 def _angle(pose: str, view: int) -> int:
     """Which of an outfit's or prop's angles the camera sees."""
     if view == 1:
@@ -183,6 +251,14 @@ def compose_shot(
     are named; past that the words alone carry the item. A clip from a still
     has the still as its one reference: it already holds everyone where they
     stand.
+
+    A still whose place is pictured and with anything in a box is laid out:
+    the place is pinned to its picture (picture 1, kept as it is, from the
+    same viewpoint), each box becomes placement words (``layout_words``),
+    one line per item from left to right, with no numbers anywhere, and the
+    prompt closes with one light for everyone. The boxes are drawn over that
+    picture's frame, so the camera's shot size is not said. Otherwise a box
+    is a few words of where (``place_words``).
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
@@ -205,6 +281,12 @@ def compose_shot(
 
     if from_picture_id is not None:
         references.append(from_picture_id)
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    placed = [
+        e
+        for e in (*cast, *(scene.props or []))
+        if not e.get("held_by") and _box_left(e.get("box")) is not None
+    ]
     lines: list[str] = []
     opening = SHOTS.get(camera.get("shot") or "medium", SHOTS["medium"])
     if kind == "clip":
@@ -213,13 +295,31 @@ def compose_shot(
             if from_picture_id is not None
             else f"A short video clip, {opening[0].lower()}{opening[1:]}"
         )
+    # A still with its place pictured and things placed in boxes is laid out:
+    # the place pinned to its picture, each box as placement words, the boxes
+    # being drawn over that picture's frame.
+    layout = False
     if location is not None:
         where = location.description or location.name
         cited = cite(_pick(location.picture_ids, view))
-        side = (
-            "" if view == 0 else f", seen from its {LOCATION_VIEWS[view].lower()} view"
-        )
-        lines.append(f"{opening} in {where}{cited}{side}.")
+        layout = bool(kind == "still" and cited and placed)
+        if layout:
+            lines.append(
+                "A raw, untouched photograph with no graphics, text, labels, "
+                "lines, axes or numbers. The finished frame is one single "
+                f"continuous photograph of {where}, the place shown in "
+                f"{tag.format(n=1)}: everything there stays exactly as in that "
+                "picture, seen from the same camera viewpoint. Everyone and "
+                "everything below is inside that one place and that one frame, "
+                "never in separate panels."
+            )
+        else:
+            side = (
+                ""
+                if view == 0
+                else f", seen from its {LOCATION_VIEWS[view].lower()} view"
+            )
+            lines.append(f"{opening} in {where}{cited}{side}.")
     else:
         lines.append(f"{opening}.")
     conditions = [
@@ -234,21 +334,31 @@ def compose_shot(
     if (setting.get("light") or "").strip():
         lines.append(f"Light on the people: {setting['light'].strip()}.")
 
-    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
-    if cast:
+    if cast and layout:
+        n = len(cast)
+        count = _COUNT_WORDS[n] if n < len(_COUNT_WORDS) else str(n)
+        lines.append(
+            "There is exactly one person in the picture, the one described "
+            "below, and no one else."
+            if n == 1
+            else f"There are exactly {count} people in the picture, the {count} "
+            "described below, and no one else."
+        )
+    elif cast:
         count = "One person" if len(cast) == 1 else f"{len(cast)} people"
         lines.append(
             f"{count}, each a different person, everyone fully in the picture."
         )
+
+    # (box or None, line) in cast then prop order, which is the order the
+    # pictures are numbered in.
+    entries: list[tuple[object, str]] = []
     names: dict[int, str] = {}
     for member in cast:
         who = people[member["character_id"]]
         names[member["character_id"]] = who.name
         brings = member.get("brings") or "refs"
         parts = [who.name]
-        place = place_words(member.get("box"))
-        if place:
-            parts[0] = f"{place.capitalize()}, {who.name}"
         if who.description:
             parts.append(who.description)
         if brings == "refs":
@@ -265,10 +375,23 @@ def compose_shot(
             parts.append(f"wearing {wear}{cite(pick)}")
         if (member.get("doing") or "").strip():
             parts.append(member["doing"].strip())
-        line = ", ".join(parts) + "."
-        if (member.get("pose") or "").strip():
-            line += f" Pose: {member['pose'].strip()}."
-        lines.append(line)
+        text = ", ".join(parts)
+        pose = (
+            f" Pose: {member['pose'].strip()}."
+            if (member.get("pose") or "").strip()
+            else ""
+        )
+        if layout:
+            where_words = layout_words(member.get("box"))
+            line = (
+                f"{where_words[:1].upper()}{where_words[1:]}: " if where_words else ""
+            )
+            entries.append((member.get("box"), f"{line}{text}.{pose}"))
+        else:
+            place = place_words(member.get("box"))
+            if place:
+                text = f"{place.capitalize()}, {text}"
+            entries.append((None, f"{text}.{pose}"))
 
     for entry in scene.props or []:
         prop = props.get(entry.get("set_id"))
@@ -276,25 +399,46 @@ def compose_shot(
             continue
         what = prop.description or prop.name
         pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
-        line = f"{what[0].upper()}{what[1:]}{cite(pick)}"
+        text = f"{what}{cite(pick)}"
         if (entry.get("state") or "").strip():
-            line += f", {entry['state'].strip()}"
+            text += f", {entry['state'].strip()}"
         holder = names.get(entry.get("held_by"))
+        where_words = "" if holder else layout_words(entry.get("box"))
         if holder:
-            line += f", held by {holder}"
+            line = f"{text[:1].upper()}{text[1:]}, held by {holder}."
+        elif layout and where_words:
+            line = f"{where_words[:1].upper()}{where_words[1:]}: {text}."
         else:
             place = place_words(entry.get("box"))
-            if place:
-                line += f", {place}"
-        lines.append(line + ".")
+            line = f"{text[:1].upper()}{text[1:]}{f', {place}' if place else ''}."
+        entries.append((None if holder else entry.get("box"), line))
 
+    if layout:
+        # Left to right, as the frame reads; what has no box comes after.
+        entries.sort(key=lambda e: (_box_left(e[0]) is None, _box_left(e[0]) or 0.0))
+    lines.extend(line for _box, line in entries)
+
+    if layout:
+        lines.append(
+            (
+                "Each person keeps the exact face, hair, skin tone and "
+                "proportions of their reference picture. Everyone shares the "
+                "one light of the place, with matching shadows, at a natural "
+                "scale against what is around them. "
+                if cast
+                else ""
+            )
+            + "The frame shows only "
+            + ("these people, " if cast else "")
+            + "these things and the place."
+        )
     if kind == "clip":
         lines.append(
             "Everyone keeps their face, hair and clothes from start to end; "
             "the place stays the same place."
         )
     return {
-        "prompt": " ".join(lines),
+        "prompt": ("\n" if layout else " ").join(lines),
         "negative": NEGATIVE,
         "references": references,
         "loras": loras,

@@ -13946,8 +13946,20 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   and the reference pictures it names by number: the location's view the
   camera takes, each person's reference (when they bring `refs`) and their
   outfit's angle (the Back from the Reverse view, the ¾ when the pose says
-  so), then the props. A box becomes words ("on the left, in the
-  foreground"); a prop held by someone says so. Only `max_references` are
+  so), then the props. A still whose place is pictured and with anything in
+  a box is **laid out**: the prompt pins the place to picture 1 ("stays
+  exactly as in that picture, seen from the same camera viewpoint"), says how
+  many people in words and that there is no one else, writes one line per
+  boxed item from left to right with the box as placement words
+  (`layout_words`: which fifth of the frame, narrow, moderate or broad, and
+  from which band of the height down to which), and closes with one light
+  for everyone. It carries no number but the picture tags: MiniMax H3 Image
+  draws numbers it is given as axis labels (ComfyUI-H3Image-LayoutKit's
+  finding, whose wording this follows). The boxes are drawn over the place's
+  picture, so the camera's shot size is not said. Pictures are still numbered
+  in cast order, then props. A clip, or a still with no boxes, keeps the
+  short form, where a box is a few words ("on the left, in the foreground").
+  A prop held by someone says so instead of where it is. Only `max_references` are
   named (the workflow's picture inputs), so a workflow that takes fewer
   still gets every item in words. A person who brings `lora` adds their
   attached LoRAs. A clip from a still has that still as its one reference.

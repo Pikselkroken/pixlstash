@@ -3,6 +3,7 @@
 import gc
 import json
 import os
+import re
 import tempfile
 import uuid
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from pixlstash.services.studio import (
     Person,
     TilePicture,
     compose_shot,
+    layout_words,
     place_words,
     sheet_tile,
     sheet_tiles,
@@ -109,19 +111,24 @@ def test_a_three_person_shot_names_everyone_in_their_outfit_with_the_prop_held()
     # follow; Juno brings his LoRA (none attached), Theo his words.
     assert shot["references"][:3] == [10, 100, 42]
     assert shot["references"] == [10, 100, 42, 51, 61, 71]
-    assert "a neon-lit street, wet asphalt (picture 1)" in prompt
-    assert "3 people" in prompt
+    assert "a neon-lit street, wet asphalt, the place shown in picture 1" in prompt
+    assert "exactly three people" in prompt
     assert (
-        "On the left in the foreground, Mira, a woman with short red hair (the person in picture 2)"
-        in prompt
+        "At the far left edge of the frame, occupying a narrow area of the frame "
+        "width, from the upper third down to the bottom of the frame: Mira, a woman "
+        "with short red hair (the person in picture 2), wearing a mustard-yellow "
+        "raincoat (picture 3), hailing the taxi. Pose: turned ¾ to the left." in prompt
     )
-    assert "wearing a mustard-yellow raincoat (picture 3), hailing the taxi" in prompt
-    assert "Pose: turned ¾ to the left." in prompt
     assert (
-        "In the centre in the foreground, Juno" in prompt
+        "In the centre of the frame, occupying a narrow area of the frame width, "
+        "from the upper third down to the bottom of the frame: Juno"
+        in prompt
         and "wearing a cobalt-blue raincoat (picture 4)" in prompt
     )
-    assert "On the right in the background, Theo" in prompt
+    assert (
+        "In the right third of the frame, occupying a narrow area of the frame "
+        "width, from the middle of the frame down to the lower third: Theo" in prompt
+    )
     assert "A red stick umbrella (picture 6), open, held by Juno." in prompt
     assert "Heavy rain, night." in prompt
     assert shot["loras"] == []
@@ -138,7 +145,7 @@ def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
         picture_tag="<Picture {n}>",
     )
     prompt = shot["prompt"]
-    assert "a neon-lit street, wet asphalt (<Picture 1>)" in prompt
+    assert "the place shown in <Picture 1>" in prompt
     assert "short red hair (the person in <Picture 2>)" in prompt
     assert "wearing a mustard-yellow raincoat (<Picture 3>)" in prompt
     assert "(picture " not in prompt
@@ -173,8 +180,18 @@ def test_the_reverse_view_takes_the_location_s_reverse_and_the_outfits_backs():
     )
     assert shot["references"][0] == 11
     assert {44, 54, 64} <= set(shot["references"])
-    assert "seen from its reverse view" in shot["prompt"]
-    assert shot["prompt"].startswith("A wide shot")
+    # The boxes are drawn over the Reverse picture's frame: it is the shot.
+    assert "the place shown in picture 1" in shot["prompt"]
+    unboxed = [{k: v for k, v in m.items() if k != "box"} for m in cast]
+    plain = compose_shot(
+        _scene(cast=unboxed, camera={"shot": "wide", "view": 1}),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+    )
+    assert "seen from its reverse view" in plain["prompt"]
+    assert plain["prompt"].startswith("A wide shot")
 
 
 def test_only_as_many_references_as_the_workflow_takes_are_named():
@@ -222,6 +239,85 @@ def test_a_clip_from_the_scene_is_a_clip_with_every_reference():
     )
     assert shot["prompt"].startswith("A short video clip, a medium shot")
     assert shot["references"][0] == 10
+
+
+def test_a_laid_out_shot_reads_left_to_right_and_numbers_in_cast_order():
+    """The lines follow the frame; the pictures keep the cast's order."""
+    people, outfits, cast = _three_people()
+    cast = [cast[2], cast[0], cast[1]]  # Theo (right), Mira (left), Juno (centre)
+    shot = compose_shot(
+        _scene(cast=cast), location=STREET, people=people, outfits=outfits, props={}
+    )
+    prompt = shot["prompt"]
+    assert prompt.index("Mira") < prompt.index("Juno") < prompt.index("Theo")
+    # Theo is first in the cast: his suit is picture 2, then Mira's face.
+    assert shot["references"][:3] == [10, 61, 100]
+    assert "teal wool suit (picture 2)" in prompt
+
+
+def test_a_laid_out_shot_says_no_number_but_its_picture_tags():
+    """MiniMax draws numbers it is given; only the picture tags carry any."""
+    people, outfits, cast = _three_people()
+    duck = {31: Item("Duck", "a yellow rubber duck", [71])}
+    shot = compose_shot(
+        _scene(
+            cast=cast, props=[{"set_id": 31, "state": "", "box": [0.8, 0.3, 0.1, 0.1]}]
+        ),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=duck,
+        picture_tag="<Picture {n}>",
+    )
+    words = re.sub(r"<Picture \d+>", "", shot["prompt"])
+    assert not re.search(r"\d", words), words
+    assert "At the far right edge of the frame" in shot["prompt"]
+
+
+def test_an_unboxed_scene_or_a_clip_keeps_the_plain_wording():
+    people, outfits, cast = _three_people()
+    unboxed = [{k: v for k, v in m.items() if k != "box"} for m in cast]
+    plain = compose_shot(
+        _scene(cast=unboxed), location=STREET, people=people, outfits=outfits, props={}
+    )
+    assert plain["prompt"].startswith("A medium shot in a neon-lit street")
+    assert "3 people, each a different person" in plain["prompt"]
+    clip = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+    )
+    assert "the place shown in" not in clip["prompt"]
+    assert "On the left in the foreground, Mira" in clip["prompt"]
+
+
+@pytest.mark.parametrize(
+    "box, words",
+    [
+        (
+            [0.0, 0.6, 0.1, 0.15],
+            "at the far left edge of the frame, occupying a narrow area of the "
+            "frame width, within the lower third",
+        ),
+        (
+            [0.3, 0.3, 0.4, 0.7],
+            "in the centre of the frame, occupying a broad area of the frame "
+            "width, from the upper third down to the bottom of the frame",
+        ),
+        (
+            [0.6, 0.0, 0.3, 0.1],
+            "in the right third of the frame, occupying a moderate area of the "
+            "frame width, within the top of the frame",
+        ),
+        (None, ""),
+        (["a", 0, 0, 0], ""),
+    ],
+)
+def test_a_box_is_laid_out_in_words(box, words):
+    assert layout_words(box) == words
 
 
 @pytest.mark.parametrize(
