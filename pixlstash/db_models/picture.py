@@ -1509,6 +1509,8 @@ class Picture(SQLModel, table=True):
             # `stack_leader_filter`. This branch used to be a fourth private
             # copy of it, and the copy was the slow shape.
             leader_scope: list = []
+            if picture_ids is not None:
+                leader_scope.append(cls.id.in_(picture_ids))
             if project_id is not None or only_unassigned_project:
                 project_members = select(PictureProjectMember.picture_id).where(
                     PictureProjectMember.picture_id == cls.id

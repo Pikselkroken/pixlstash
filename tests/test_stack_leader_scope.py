@@ -42,6 +42,7 @@ from sqlmodel import Session, SQLModel, create_engine, exists, insert, select
 
 # Importing the models registers them on SQLModel.metadata.
 from pixlstash.db_models import Picture, PictureStack, SortMechanism
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 _file_names = itertools.count()
 
@@ -249,6 +250,28 @@ def test_single_non_cover_member_in_scope_still_renders_one_tile(session):
     found = Picture.find(session, stack_leaders_only=True, id=[member.id])
     assert [pic.id for pic in found] == [member.id]
     assert found[0].stack_id is not None
+
+
+def test_unassigned_grid_keeps_a_stack_whose_cover_is_outside_the_id_filter(
+    session,
+):
+    """The No character grid narrows its leaders by the id filter, as find() does."""
+    stack = _new_stack(session)
+    cover = _add_picture(session, stack_id=stack, stack_position=0)
+    member = _add_picture(session, stack_id=stack, stack_position=1)
+
+    def unassigned_leaders(picture_ids=None) -> set[int]:
+        pictures = Picture.find_unassigned(
+            session,
+            stack_leaders_only=True,
+            unassigned_by="character",
+            picture_ids=picture_ids,
+        )
+        return {pic.id for pic in pictures}
+
+    # The route hands the id filter over as a temp-table select.
+    assert unassigned_leaders(scope_id_subquery(session, [member.id])) == {member.id}
+    assert unassigned_leaders() == {cover.id}
 
 
 def test_unstacked_pictures_are_never_collapsed(session):
