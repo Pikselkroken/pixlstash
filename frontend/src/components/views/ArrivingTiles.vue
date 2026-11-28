@@ -62,7 +62,7 @@ function bytesPair(sent, total) {
 }
 
 function stageText(run) {
-  if (run.stage === "uploading") return "Uploading";
+  if (run.stage === "uploading") return "Importing";
   if (run.stage === "checking") {
     return run.stopping ? "Stopping" : "Checking for duplicates";
   }
@@ -304,7 +304,7 @@ function markIcon(tile) {
 
 function tileLabel(tile) {
   const what = {
-    uploading: "uploading",
+    uploading: "importing",
     checking: "checking for duplicates",
     new: "new, importing",
     landed: "added",
@@ -462,7 +462,7 @@ onBeforeUnmount(() => {
       >
         <div v-if="run.stage === 'uploading'" class="arr-note">
           <VIcon size="14">mdi-tray-arrow-up</VIcon>
-          Keep this tab open until the upload finishes
+          Keep this tab open until the files are copied in
         </div>
         <div
           v-if="run.stage !== 'error' && shownTiles(run).length"
