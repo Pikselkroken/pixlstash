@@ -249,3 +249,27 @@ describe("ArrivingTiles cancel while checking", () => {
     expect(wrapper.text()).not.toContain("Cancel");
   });
 });
+
+describe("ArrivingTiles upload note", () => {
+  it("asks a browser to keep its tab open", async () => {
+    const store = useImportArrivalsStore();
+    store.begin("r1", [new File(["x"], "a.png")]);
+    await mountTiles();
+    expect(wrapper.find(".arr-note").text()).toBe(
+      "Keep this tab open until the upload finishes",
+    );
+  });
+
+  it("says nothing about tabs in the desktop app", async () => {
+    window.pixlstashDesktop = {};
+    try {
+      const store = useImportArrivalsStore();
+      store.begin("r1", [new File(["x"], "a.png")]);
+      await mountTiles();
+      expect(wrapper.find(".arr-what").text()).toBe("Uploading");
+      expect(wrapper.find(".arr-note").exists()).toBe(false);
+    } finally {
+      delete window.pixlstashDesktop;
+    }
+  });
+});
