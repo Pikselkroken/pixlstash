@@ -22,7 +22,10 @@ import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 
+import cv2
+import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
@@ -746,3 +749,30 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         assert read_orientation(str(elsewhere / "beach.png")) == 1
     finally:
         _cleanup(linked_sub)
+
+
+def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
+    server, tmp_path
+):
+    """A scan stores a reference video with no format until the quality task
+    reads it, and the grid asks for it by its extension meanwhile. Its
+    extension is what it is held to: the same clip asked for as a PNG is not."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    clip = folder / "clip.mp4"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
+    for _ in range(3):
+        writer.write(np.zeros((16, 16, 3), np.uint8))
+    writer.release()
+    pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
+    owner = TestClient(server.api)
+    login = owner.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+
+    served = owner.get(f"/pictures/{pic_id}.mp4")
+    as_png = owner.get(f"/pictures/{pic_id}.png")
+
+    assert (served.status_code, served.content) == (200, clip.read_bytes())
+    assert as_png.status_code == 400

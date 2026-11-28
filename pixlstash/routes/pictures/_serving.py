@@ -75,7 +75,12 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
-        if pic.format.lower() != ext.lower():
+        # A scanned or folder-imported video has no format until the quality
+        # task fills it in from the extension.
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
+        if fmt_lower != ext.lower():
             logger.error(
                 f"Requested extension '{ext}' does not match picture format '{pic.format}' for id={pic.id}"
             )
@@ -83,8 +88,6 @@ def register_routes(router, server):
                 status_code=400,
                 detail="Requested extension does not match picture format",
             )
-
-        fmt_lower = pic.format.lower()
 
         # Determine whether the active token requires a watermark.
         _token_scope = getattr(request.state, "token_scope", None)
