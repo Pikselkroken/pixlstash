@@ -140,47 +140,74 @@ def place_words(box) -> str:
     return side + depth
 
 
-def _band_down(v: float) -> str:
-    """Which band of the frame's height *v* (0 top, 1 bottom) falls in."""
-    if v < 0.15:
-        return "the top of the frame"
-    if v < 0.35:
-        return "the upper third"
-    if v < 0.55:
-        return "the middle of the frame"
-    if v < 0.8:
-        return "the lower third"
-    return "the bottom of the frame"
+# Where an edge of a box falls, as the nearest of these shares of the frame,
+# in words: MiniMax H3 Image draws numbers it is given as axis labels.
+_SHARES = (
+    (0.1, "one tenth"),
+    (0.2, "a fifth"),
+    (0.25, "a quarter"),
+    (0.3, "three tenths"),
+    (1 / 3, "a third"),
+    (0.4, "two fifths"),
+    (0.5, "half"),
+    (0.6, "three fifths"),
+    (2 / 3, "two thirds"),
+    (0.7, "seven tenths"),
+    (0.75, "three quarters"),
+    (0.8, "four fifths"),
+    (0.9, "nine tenths"),
+)
+
+
+def _share(v: float) -> str | None:
+    """The share of the frame *v* is nearest, or None at an edge (0 or 1)."""
+    if v < 0.05 or v > 0.95:
+        return None
+    return min(_SHARES, key=lambda share: abs(share[0] - v))[1]
+
+
+def _span(start: float, end: float, axis: str, low: str, high: str) -> str:
+    """From where to where along one axis, in shares of the frame."""
+    a, b = _share(start), _share(end)
+    if a is not None and a == b:
+        return f"at about {a} of the way {axis}"
+    if a is None and b is None:
+        return f"from the {low} to the {high} of the frame"
+    if a is None:
+        return f"from the {low} of the frame to {b} of the way {axis}"
+    if b is None:
+        return f"from {a} of the way {axis} to the {high} of the frame"
+    return f"from {a} to {b} of the way {axis}"
 
 
 def layout_words(box) -> str:
-    """Where a box stands as placement words: which fifth of the frame, how
-    wide, and from which band of its height down to which.
+    """Where a box stands as placement words: how big it is, where its left
+    and right edges fall across the frame and its top and bottom down it, as
+    shares of the frame ("from a fifth to two fifths of the way across").
 
     No numbers: MiniMax H3 Image draws numbers it is given as axis labels on
-    the picture (found by ComfyUI-H3Image-LayoutKit, whose placement wording
-    this follows).
+    the picture (found by ComfyUI-H3Image-LayoutKit). Edges in shares put a box
+    about a tenth of the frame closer than thirds did, on the same scene.
     """
     try:
         x, y, w, h = (float(v) for v in box)
     except (TypeError, ValueError):
         return ""
-    centre = x + w / 2
-    across = (
-        "at the far left edge of the frame"
-        if centre < 0.18
-        else "in the left third of the frame"
-        if centre < 0.38
-        else "in the centre of the frame"
-        if centre < 0.62
-        else "in the right third of the frame"
-        if centre < 0.82
-        else "at the far right edge of the frame"
+    if w <= 0 or h <= 0:
+        return ""
+    area = w * h
+    size = (
+        "small"
+        if area < 0.015
+        else "fairly small"
+        if area < 0.05
+        else "medium-sized"
+        if area < 0.15
+        else "large"
     )
-    width = "a broad" if w >= 0.4 else "a moderate" if w >= 0.25 else "a narrow"
-    top, bottom = _band_down(y), _band_down(min(y + h, 0.999))
-    span = f"within {top}" if top == bottom else f"from {top} down to {bottom}"
-    return f"{across}, occupying {width} area of the frame width, {span}"
+    across = _span(x, x + w, "across", "left edge", "right edge")
+    down = _span(y, y + h, "down", "top", "bottom")
+    return f"{size}, {across}, {down}"
 
 
 # A laid-out shot says how many people in words, as it says everything else.
@@ -242,6 +269,48 @@ def compose_shot(
     from_picture_id: int | None = None,
     max_references: int = 8,
     picture_tag: str = PICTURE_TAGS[0],
+    composition: bool = False,
+) -> dict:
+    """The prompt, references, LoRAs and collage of one shot of *scene*.
+
+    With *composition*, a laid-out still (see ``_compose_shot``) also gets its
+    collage: the reference that takes the number after the last is the collage,
+    so one reference fewer is named, the prompt gains the collage sentence, and
+    ``composition`` lists the boxed items' pictures, left to right. When no item
+    is boxed and cited, the shot is what it would be without *composition*, and
+    ``composition`` is empty.
+    """
+    arguments = dict(
+        location=location,
+        people=people,
+        outfits=outfits,
+        props=props,
+        kind=kind,
+        from_picture_id=from_picture_id,
+        picture_tag=picture_tag,
+    )
+    if composition and kind == "still" and from_picture_id is None:
+        # The collage takes one picture number, so one reference fewer.
+        collaged = _compose_shot(
+            scene, max_references=max_references - 1, collage=True, **arguments
+        )
+        if collaged["composition"]:
+            return collaged
+    return _compose_shot(scene, max_references=max_references, **arguments)
+
+
+def _compose_shot(
+    scene: Scene,
+    *,
+    location: Item | None,
+    people: dict[int, Person],
+    outfits: dict[int, Item],
+    props: dict[int, Item],
+    kind: str = "still",
+    from_picture_id: int | None = None,
+    max_references: int = 8,
+    picture_tag: str = PICTURE_TAGS[0],
+    collage: bool = False,
 ) -> dict:
     """The prompt and the reference pictures for one shot of *scene*.
 
@@ -259,6 +328,13 @@ def compose_shot(
     prompt closes with one light for everyone. The boxes are drawn over that
     picture's frame, so the camera's shot size is not said. Otherwise a box
     is a few words of where (``place_words``).
+
+    *collage* (a laid-out still only) adds the collage's sentence after the
+    opening paragraph and names the collage's number, the one after the last
+    reference, and returns in ``composition`` each boxed item's picture and box,
+    in the order the prompt lists them. Left out: held props, and items whose
+    picture is not cited (a person's own reference when they bring refs, else
+    their outfit's cited angle; a prop's cited angle).
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
@@ -350,9 +426,9 @@ def compose_shot(
             f"{count}, each a different person, everyone fully in the picture."
         )
 
-    # (box or None, line) in cast then prop order, which is the order the
-    # pictures are numbered in.
-    entries: list[tuple[object, str]] = []
+    # (box or None, line, picture drawn from or None) in cast then prop order,
+    # which is the order the pictures are numbered in.
+    entries: list[tuple[object, str, int | None]] = []
     names: dict[int, str] = {}
     for member in cast:
         who = people[member["character_id"]]
@@ -361,18 +437,25 @@ def compose_shot(
         parts = [who.name]
         if who.description:
             parts.append(who.description)
+        # The picture this person is drawn from in a collage: their own
+        # reference when they bring refs, else their outfit's angle.
+        drawn_from = None
         if brings == "refs":
             for ref in who.reference_ids[:1]:
                 cited = cite(ref)
                 if cited:
                     parts[-1] += cited.replace(" (", " (the person in ", 1)
+                    drawn_from = ref
         elif brings == "lora":
             loras.extend(sha for sha in who.loras if sha not in loras)
         outfit = outfits.get(member.get("outfit_set_id"))
         if outfit is not None:
             wear = outfit.description or outfit.name
             pick = _pick(outfit.picture_ids, _angle(member.get("pose"), view))
-            parts.append(f"wearing {wear}{cite(pick)}")
+            wear_cited = cite(pick)
+            parts.append(f"wearing {wear}{wear_cited}")
+            if brings != "refs" and wear_cited:
+                drawn_from = pick
         if (member.get("doing") or "").strip():
             parts.append(member["doing"].strip())
         text = ", ".join(parts)
@@ -386,12 +469,12 @@ def compose_shot(
             line = (
                 f"{where_words[:1].upper()}{where_words[1:]}: " if where_words else ""
             )
-            entries.append((member.get("box"), f"{line}{text}.{pose}"))
+            entries.append((member.get("box"), f"{line}{text}.{pose}", drawn_from))
         else:
             place = place_words(member.get("box"))
             if place:
                 text = f"{place.capitalize()}, {text}"
-            entries.append((None, f"{text}.{pose}"))
+            entries.append((None, f"{text}.{pose}", None))
 
     for entry in scene.props or []:
         prop = props.get(entry.get("set_id"))
@@ -399,7 +482,8 @@ def compose_shot(
             continue
         what = prop.description or prop.name
         pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
-        text = f"{what}{cite(pick)}"
+        prop_cited = cite(pick)
+        text = f"{what}{prop_cited}"
         if (entry.get("state") or "").strip():
             text += f", {entry['state'].strip()}"
         holder = names.get(entry.get("held_by"))
@@ -411,12 +495,40 @@ def compose_shot(
         else:
             place = place_words(entry.get("box"))
             line = f"{text[:1].upper()}{text[1:]}{f', {place}' if place else ''}."
-        entries.append((None if holder else entry.get("box"), line))
+        entries.append(
+            (
+                None if holder else entry.get("box"),
+                line,
+                pick if prop_cited and not holder else None,
+            )
+        )
 
     if layout:
         # Left to right, as the frame reads; what has no box comes after.
         entries.sort(key=lambda e: (_box_left(e[0]) is None, _box_left(e[0]) or 0.0))
-    lines.extend(line for _box, line in entries)
+    lines.extend(line for _box, line, _drawn in entries)
+
+    composition_out: list[dict] = []
+    if layout and collage:
+        composition_out = [
+            {"picture_id": drawn, "box": [float(v) for v in box]}
+            for box, _line, drawn in entries
+            if drawn is not None and _box_left(box) is not None
+        ]
+    if composition_out:
+        # The collage is the picture after the last reference; the sentence
+        # goes straight after the opening that pins the place.
+        collage_tag = tag.format(n=len(references) + 1)
+        collage_tag = collage_tag[:1].upper() + collage_tag[1:]
+        lines.insert(
+            1,
+            f"{collage_tag} is only a rough cut-and-paste collage of the intended "
+            "composition. Take from it only where each person and thing is placed "
+            "in the frame, their relative size and their depth; ignore its cut-out "
+            "look, the rectangles, and the backgrounds inside them. The finished "
+            f"frame is a real photograph of the place in {tag.format(n=1)}, not "
+            "the collage.",
+        )
 
     if layout:
         lines.append(
@@ -442,6 +554,7 @@ def compose_shot(
         "negative": NEGATIVE,
         "references": references,
         "loras": loras,
+        "composition": composition_out,
     }
 
 
@@ -453,6 +566,7 @@ def shot_for(
     from_picture_id: int | None = None,
     max_references: int = 8,
     picture_tag: str = PICTURE_TAGS[0],
+    composition: bool = False,
 ) -> dict:
     """``compose_shot`` with the scene's location, cast, outfits and props read."""
     people: dict[int, Person] = {}
@@ -484,6 +598,7 @@ def shot_for(
         from_picture_id=from_picture_id,
         max_references=max_references,
         picture_tag=picture_tag,
+        composition=composition,
     )
 
 

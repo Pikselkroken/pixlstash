@@ -11,6 +11,14 @@ from pathlib import Path
 
 import pytest
 
+from pixlstash.services.workflow_composition import (
+    aspect_crop,
+    build_collage,
+    canvas_megapixels,
+    insert_crop,
+    set_canvas_megapixels,
+    shown_size,
+)
 from pixlstash.services.workflow_fan_out import (
     FanOutError,
     fan_out_capacity,
@@ -476,3 +484,159 @@ def test_every_node_on_a_two_node_chain_reads_its_own_upstream():
         "image2": "3_pic1",
         "image3": "3_pic2",
     }
+
+
+# --- the Studio's collage, canvas crop and canvas size ----------------------
+
+
+def test_a_collage_takes_the_slot_after_the_pictures_and_no_loader_is_cloned():
+    """Two fixed slots, one picture and a collage: the picture takes image2, the
+    collage image3, and only the picture's loader is cloned."""
+    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
+    fan_out_picture_input(
+        graph, [("1", _target())], [10], OBJECT_INFO, collage="composition"
+    )
+
+    assert _links_of(graph, "2") == {
+        "image1": "1",
+        "image2": "1_pic1",
+        "image3": "composition",
+    }
+    assert "1_composition" not in graph and "1_pic2" not in graph
+
+
+def test_a_collage_runs_through_the_path_it_is_fed_by():
+    """loader -> resize -> encoder: the collage reads the resize's clone, as a
+    picture's own clone would."""
+    graph = {
+        "1": _loader(),
+        "2": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["1", 0]}},
+        "3": {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {"image1": ["2", 0]},
+        },
+    }
+    fan_out_picture_input(graph, [("1", _target())], [], OBJECT_INFO, collage="comp")
+
+    assert _links_of(graph, "3") == {"image1": "2", "image2": "2_composition"}
+    assert graph["2_composition"]["inputs"]["image"] == ["comp", 0]
+    assert graph["3"]["inputs"]["image2"] == ["2_composition", 0]
+
+
+def test_a_collage_counts_against_the_capacity_and_refuses_before_wiring():
+    """Capacity 2 (image2, image3): a picture and a collage fit, two pictures
+    and a collage do not, and a refused request leaves the graph as it was."""
+    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
+    before = copy.deepcopy(graph)
+    with pytest.raises(FanOutError, match="at most 2 more pictures; 3 were sent"):
+        fan_out_picture_input(
+            graph, [("1", _target())], [10, 11], OBJECT_INFO, collage="composition"
+        )
+    assert graph == before
+
+
+@pytest.mark.parametrize(
+    "size, aspect, crop",
+    [
+        ((1000, 1000), "16:9", (1000, 562, 0, 219)),
+        ((1920, 1080), "1:1", (1080, 1080, 420, 0)),
+        ((1600, 900), "16:9", (1600, 900, 0, 0)),
+        ((1000, 2000), "16:9", (1000, 562, 0, 719)),
+    ],
+)
+def test_an_aspect_crop_is_the_largest_centred_crop_and_only_trims(size, aspect, crop):
+    assert aspect_crop(size, aspect) == crop
+
+
+@pytest.mark.parametrize(
+    "stored, orientation, shown",
+    [((4000, 3000), 1, (4000, 3000)), ((4000, 3000), 6, (3000, 4000))],
+)
+def test_a_stored_size_is_turned_by_its_exif_orientation(stored, orientation, shown):
+    assert shown_size(*stored, orientation) == shown
+    assert shown_size(None, 3000, 1) is None
+
+
+def test_an_inserted_crop_takes_the_image_links_and_not_the_mask():
+    """Every IMAGE reader of the loader reads the crop; a mask read does not move."""
+    graph = {
+        "1": _loader(),
+        "2": {"class_type": "ImageScale", "inputs": {"image": ["1", 0]}},
+        "3": {"class_type": "SomeMaskConsumer", "inputs": {"mask": ["1", 1]}},
+    }
+    insert_crop(graph, "1", (500, 500, 250, 0), "1_canvas")
+
+    assert graph["1_canvas"]["inputs"] == {
+        "image": ["1", 0],
+        "width": 500,
+        "height": 500,
+        "x": 250,
+        "y": 0,
+    }
+    assert graph["2"]["inputs"]["image"] == ["1_canvas", 0]
+    assert graph["3"]["inputs"]["mask"] == ["1", 1]
+
+
+def test_a_collage_pastes_each_picture_scaled_into_its_box_in_order():
+    graph = {"1": _loader()}
+    fed = build_collage(
+        graph,
+        base=("1", 0),
+        loader_id="1",
+        target=_target(),
+        pictures=[(50, [0.1, 0.2, 0.3, 0.4]), (60, [0.5, 0.5, 0.25, 0.25])],
+        size=(1000, 800),
+        collage_id="composition",
+    )
+
+    assert fed == [
+        (50, {"path": ["1_composition1", "inputs", "image"], "template": None}),
+        (60, {"path": ["1_composition2", "inputs", "image"], "template": None}),
+    ]
+    assert graph["scale_composition1"]["inputs"] == {
+        "image": ["1_composition1", 0],
+        "upscale_method": "lanczos",
+        "width": 300,
+        "height": 320,
+        "crop": "center",
+    }
+    assert graph["paste_composition1"]["inputs"] == {
+        "destination": ["1", 0],
+        "source": ["scale_composition1", 0],
+        "x": 100,
+        "y": 160,
+        "resize_source": False,
+    }
+    assert graph["composition"]["class_type"] == "ImageCompositeMasked"
+    assert graph["composition"]["inputs"] == {
+        "destination": ["paste_composition1", 0],
+        "source": ["scale_composition2", 0],
+        "x": 500,
+        "y": 400,
+        "resize_source": False,
+    }
+
+
+def test_the_built_in_krea_canvas_is_one_megapixel_and_takes_a_new_size():
+    graph = json.loads((BUILT_IN / "Krea 2 Scene (PixlStash).json").read_text())
+    assert canvas_megapixels(graph) == 1.0
+    set_canvas_megapixels(graph, 4)
+    assert graph["canvas_scale"]["inputs"]["megapixels"] == 4.0
+    assert graph["7"]["inputs"]["resolution.megapixels"] == 1.0
+
+
+def test_the_built_in_minimax_canvas_is_sixteen_megapixels():
+    graph = json.loads(
+        (BUILT_IN / "MiniMax H3 Image Scene (PixlStash).json").read_text()
+    )
+    assert canvas_megapixels(graph) == 16.0
+
+
+def test_the_built_in_krea_canvas_is_not_cloned_with_a_picture():
+    """The canvas reads picture 1 but feeds no numbered slot: no clone of it."""
+    graph = json.loads((BUILT_IN / "Krea 2 Scene (PixlStash).json").read_text())
+    fan_out_picture_input(graph, [("1", _target())], [10, 11], OBJECT_INFO)
+
+    assert not [k for k in graph if k.startswith("canvas") and "_pic" in k]
+    assert graph["canvas_latent"]["inputs"]["width"] == ["canvas_size", 0]
+    assert graph["15"]["inputs"]["latent_image"] == ["canvas_latent", 0]

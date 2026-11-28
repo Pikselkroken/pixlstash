@@ -13596,6 +13596,335 @@ def test_a_built_in_krea_scene_wires_a_second_reference_into_both_slots(
     assert images("7") == {"images.image0": ["1", 0], "images.image1": [clone, 0]}
 
 
+def _set_shape(server, picture_id: int, width: int, height: int, orientation=None):
+    """Give a picture a stored size, which a crop or a collage reads."""
+
+    def write(session):
+        picture = session.get(Picture, picture_id)
+        picture.width = width
+        picture.height = height
+        picture.orientation = orientation
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+def _krea_scene(i2i, monkeypatch) -> dict:
+    graph = json.loads((BUILT_IN_SCENES / "Krea 2 Scene (PixlStash).json").read_text())
+    _scene_object_info(monkeypatch, graph)
+    i2i.graph = graph
+    return graph
+
+
+def test_a_scene_collage_is_one_more_picture_wired_after_the_fanned_ones(
+    i2i, monkeypatch
+):
+    """Krea's collage: picture 1 and the fanned second are the slots before it, the
+    collage is wired into the next free slot of both inputs, its boxed picture is
+    uploaded once as a loader clone, and nothing is saved from it.
+
+    Wrong if the collage is written over a fanned slot, if its picture is not
+    uploaded, if the collage's paste is sized off the wrong base, or if a
+    SaveImage appears for it (it must never be imported into the library).
+    """
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "scene-collage-subject.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "scene-collage-second.png")
+    third = _add_picture(i2i.server, i2i.tmp_path, "scene-collage-third.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(graph, "1"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [second],
+                    "composition": [{"picture_id": third, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert sorted(_uploaded_ids(i2i)) == sorted(
+        str(p) for p in (subject, second, third)
+    )
+    new = [k for k in submitted if k not in graph]
+    [clone_second] = [
+        k
+        for k in new
+        if submitted[k].get("class_type") == "LoadImage"
+        and _uploaded_id(submitted[k]["inputs"]["image"]) == str(second)
+    ]
+    [clone_third] = [
+        k
+        for k in new
+        if submitted[k].get("class_type") == "LoadImage"
+        and _uploaded_id(submitted[k]["inputs"]["image"]) == str(third)
+    ]
+    images = lambda node: {  # noqa: E731
+        k: v for k, v in submitted[node]["inputs"].items() if k.startswith("image")
+    }
+    assert images("6") == {
+        "image1": ["1", 0],
+        "image2": [clone_second, 0],
+        "image3": ["composition", 0],
+    }
+    assert images("7") == {
+        "images.image0": ["1", 0],
+        "images.image1": [clone_second, 0],
+        "images.image2": ["composition", 0],
+    }
+    assert submitted["composition"]["class_type"] == "ImageCompositeMasked"
+    assert submitted["composition"]["inputs"]["destination"] == ["1", 0]
+    assert submitted["scale_composition1"]["inputs"]["image"] == [clone_third, 0]
+    assert submitted["scale_composition1"]["inputs"]["width"] == 300
+    assert submitted["scale_composition1"]["inputs"]["height"] == 200
+    assert submitted["composition"]["inputs"]["x"] == 100
+    assert submitted["composition"]["inputs"]["y"] == 100
+    saves = [k for k, n in submitted.items() if n.get("class_type") == "SaveImage"]
+    assert saves == ["17"], saves
+    assert not [k for k in new if k.startswith("canvas") and "_pic" in k]
+
+
+def test_a_collage_alone_takes_the_first_free_slot_of_each_input(i2i, monkeypatch):
+    """A scene with one reference and a collage, no fanned picture: the collage is
+    the next slot after picture 1 on both of Krea's inputs."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "collage-alone-subject.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "collage-alone-boxed.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(graph, "1"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert sorted(_uploaded_ids(i2i)) == sorted(str(p) for p in (subject, boxed))
+    assert {
+        k: v for k, v in submitted["6"]["inputs"].items() if k.startswith("image")
+    } == {
+        "image1": ["1", 0],
+        "image2": ["composition", 0],
+    }
+    assert submitted["7"]["inputs"]["images.image1"] == ["composition", 0]
+    assert submitted["composition"]["class_type"] == "ImageCompositeMasked"
+
+
+def test_a_collage_past_the_capacity_is_refused_before_anything_uploads(
+    i2i, monkeypatch
+):
+    """Capacity 0 (names stop at image1): the collage is one picture, so a 400."""
+    _fan_out_object_info(monkeypatch, limit=2)
+    i2i.graph = _fan_out_graph()
+    subject = _add_picture(i2i.server, i2i.tmp_path, "c-over-subject.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "c-over-boxed.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "composition": [{"picture_id": boxed, "box": [0, 0, 1, 1]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert "at most 0 more pictures; 1 were sent" in r.json()["detail"]
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_a_composition_needs_a_picture_and_boxes_inside_the_frame(i2i):
+    """A selection has no one picture to build on, and a box must lie in the frame."""
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-shape.png")
+    label = _label_of(i2i.graph, "5")
+
+    def post(entry):
+        return i2i.owner.post(
+            f"{API}/workflows/run",
+            json={
+                "workflow_id": RUN_WF,
+                "inputs": [{"slot_label": label, "input_name": "image", **entry}],
+            },
+        )
+
+    box = [0.1, 0.1, 0.2, 0.2]
+    one = {"picture_id": picture, "box": box}
+    assert post({"picture_id": None, "composition": [one]}).status_code == 422
+    assert (
+        post(
+            {"picture_id": picture, "composition": [{"picture_id": picture}]}
+        ).status_code
+        == 422
+    )
+    for bad in ([0.1, 0.1, 0, 0.2], [1.5, 0.1, 0.2, 0.2], [0.1, 0.1, 0.2]):
+        assert (
+            post(
+                {
+                    "picture_id": picture,
+                    "composition": [{"picture_id": picture, "box": bad}],
+                }
+            ).status_code
+            == 422
+        ), bad
+    assert post({"picture_id": picture, "composition": [one] * 17}).status_code == 422
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_a_canvas_aspect_crops_picture_one_and_leaves_its_clones_whole(
+    i2i, monkeypatch
+):
+    """1:1 on a 1000x500 picture: the crop is the 500x500 middle, read by picture 1
+    and everything downstream of it; the fanned clone keeps the whole picture."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "canvas-crop-subject.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "canvas-crop-second.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    body = {
+        "workflow_id": RUN_WF,
+        "canvas": {"aspect": "1:1"},
+        "inputs": [
+            {
+                "slot_label": _label_of(graph, "1"),
+                "input_name": "image",
+                "picture_id": subject,
+                "more_picture_ids": [second],
+            }
+        ],
+    }
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert submitted["1_canvas"]["inputs"] == {
+        "image": ["1", 0],
+        "width": 500,
+        "height": 500,
+        "x": 250,
+        "y": 0,
+    }
+    assert submitted["6"]["inputs"]["image1"] == ["1_canvas", 0]
+    assert submitted["canvas_scale"]["inputs"]["image"] == ["1_canvas", 0]
+    assert submitted["6"]["inputs"]["image2"] == ["1_pic1", 0]
+    assert "1_pic1_canvas" not in submitted
+
+
+def test_a_canvas_crop_keeps_a_minimax_pictures_tag_and_its_capacity(i2i, monkeypatch):
+    """The crop hides the loader from its MiniMax conditioner, so the tag must be
+    read before it: `<Picture {n}>` still, and the input's 98 more pictures."""
+    graph = json.loads(
+        (BUILT_IN_SCENES / "MiniMax H3 Image Scene (PixlStash).json").read_text()
+    )
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = graph
+    picture = _add_picture(i2i.server, i2i.tmp_path, "minimax-crop.png")
+    _set_shape(i2i.server, picture, 1000, 500)
+    pre = _preflight(
+        i2i.owner,
+        workflow_id=RUN_WF,
+        canvas={"aspect": "1:1"},
+        inputs=[
+            {
+                "slot_label": _label_of(graph, "1"),
+                "input_name": "image",
+                "picture_id": picture,
+            }
+        ],
+    )
+    described = _inputs_of(pre)[_label_of(graph, "1")]
+    assert described["picture_tag"] == "<Picture {n}>", described
+    assert described["more_pictures"] == 98, described
+
+
+def test_a_collage_is_built_on_the_crop_when_the_canvas_has_an_aspect(i2i, monkeypatch):
+    """The collage's base is picture 1 after the crop, and its frame is the crop's:
+    a 1000x500 picture at 1:1 is 500x500, so a box's pixels are half the size they
+    would be on the whole picture."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "crop-collage-subject.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "crop-collage-boxed.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "canvas": {"aspect": "1:1"},
+            "inputs": [
+                {
+                    "slot_label": _label_of(graph, "1"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert submitted["composition"]["inputs"]["destination"] == ["1_canvas", 0]
+    assert submitted["scale_composition1"]["inputs"]["width"] == 150
+    assert submitted["scale_composition1"]["inputs"]["height"] == 200
+    assert submitted["composition"]["inputs"]["x"] == 50
+    assert submitted["composition"]["inputs"]["y"] == 100
+
+
+def test_the_canvas_size_is_written_to_the_canvas_and_the_workflow_says_its_own(
+    i2i, monkeypatch
+):
+    """Krea's canvas is 1 MP as saved; a request of 4 MP writes 4.0 into it.
+
+    The pre-flight names the workflow's own size, so a panel can say what the
+    request replaces; a run without a canvas keeps 1.0. (MiniMax's 16 MP is the
+    same node, pinned by the unit test; its models are not on the fake ComfyUI.)
+    """
+    graph = _krea_scene(i2i, monkeypatch)
+    picture = _add_picture(i2i.server, i2i.tmp_path, "canvas-size.png")
+    inputs = [
+        {
+            "slot_label": _label_of(graph, "1"),
+            "input_name": "image",
+            "picture_id": picture,
+        }
+    ]
+    pre = _preflight(i2i.owner, workflow_id=RUN_WF)
+    assert pre["groups"][0]["canvas"] == {"megapixels": 1.0}, pre["groups"][0]
+
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={"workflow_id": RUN_WF, "canvas": {"megapixels": 4}, "inputs": inputs},
+    )
+    assert r.status_code == 200, r.text
+    assert i2i.submitted[0]["graph"]["canvas_scale"]["inputs"]["megapixels"] == 4.0
+
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={"workflow_id": RUN_WF, "inputs": inputs}
+    )
+    assert r.status_code == 200, r.text
+    assert i2i.submitted[1]["graph"]["canvas_scale"]["inputs"]["megapixels"] == 1.0
+
+
 def test_the_selection_can_be_sent_to_one_input_by_name(i2i):
     """`picture_id: null` is "my selection goes here", for two open inputs."""
     i2i.graph = _i2i_graph(references=1)

@@ -233,6 +233,7 @@ def fan_out_picture_input(
     loaders: list[tuple[str, dict]],
     picture_ids: list[int],
     object_info: dict | None,
+    collage: str | None = None,
 ) -> list[FannedPicture]:
     """Clone each picture's path once per extra picture, wired into the next slots.
 
@@ -240,15 +241,23 @@ def fan_out_picture_input(
     target's path ends ``[node_id, "inputs", field]``, and the clone's target is
     the same path on the loader's clone. *graph* is changed in place: the clone
     nodes are added and the consumers gain their new inputs. Nothing is changed
-    when *picture_ids* is empty.
+    when *picture_ids* is empty and there is no *collage*.
+
+    *collage* is the id of a composed picture the caller adds to *graph* after
+    this call (``workflow_composition.build_collage``). It takes the slot after
+    the pictures: its output is wired as a picture's clone would be, through the
+    same path nodes, and no loader is cloned for it. The id must not be in
+    *graph* yet, and it counts against the capacity.
 
     Raises:
         FanOutError: more pictures than the input can take (the message gives
             the capacity), or a loader whose target does not end in an input
             field of its own node.
     """
-    if not picture_ids or not loaders:
+    if not loaders or (not picture_ids and collage is None):
         return []
+    if collage is not None and collage in graph:
+        raise ValueError(f"The collage id {collage} is already a node of the graph.")
     loader_ids = [node_id for node_id, _target in loaders]
     targets = dict(loaders)
     for node_id, target in loaders:
@@ -259,53 +268,78 @@ def fan_out_picture_input(
                 "of its own inputs."
             )
     plan = _wiring(graph, loader_ids, object_info)
-    if len(picture_ids) > len(plan):
+    sent = len(picture_ids) + (collage is not None)
+    if sent > len(plan):
         raise FanOutError(
             f"This picture input takes at most {len(plan)} more "
-            f"picture{'' if len(plan) == 1 else 's'}; {len(picture_ids)} were sent."
+            f"picture{'' if len(plan) == 1 else 's'}; {sent} were sent."
         )
     # Every clone is cut from the graph as it was, before this call wires it.
     original = copy.deepcopy(graph)
-    taken = set(graph)
+    taken = set(graph) | ({collage} if collage is not None else set())
     fanned = []
-    for k, picture_id in enumerate(picture_ids):
+    for k in range(sent):
+        is_collage = k == len(picture_ids)
         clone_targets = []
         for node_id in loader_ids:
             wired = plan[k][node_id]
-            mapping = {node_id: _unused_id(f"{node_id}_pic{k + 1}", taken)}
-            taken.add(mapping[node_id])
-            for end, _key in wired:
-                for upstream, node in end.path:
-                    if node not in mapping:
-                        mapping[node] = _unused_id(f"{node}_pic{k + 1}", taken)
-                        taken.add(mapping[node])
-                        clone = copy.deepcopy(original[node])
-                        # The one link a path node has is from its upstream.
-                        [chain_key] = [
-                            key
-                            for key, value in clone["inputs"].items()
-                            if _is_link(value)
-                        ]
-                        clone["inputs"][chain_key] = [mapping[upstream], IMAGE_OUTPUT]
-                        graph[mapping[node]] = clone
-            graph[mapping[node_id]] = copy.deepcopy(original[node_id])
+            if is_collage:
+                # The collage's output stands where the loader's clone would.
+                mapping = {node_id: collage}
+                suffix = "composition"
+            else:
+                mapping = {node_id: unused_id(f"{node_id}_pic{k + 1}", taken)}
+                taken.add(mapping[node_id])
+                suffix = f"pic{k + 1}"
+            _clone_path(graph, original, wired, mapping, suffix, taken)
+            if not is_collage:
+                graph[mapping[node_id]] = copy.deepcopy(original[node_id])
             for end, key in wired:
                 graph[end.consumer]["inputs"][key] = [
                     mapping[end.source],
                     IMAGE_OUTPUT,
                 ]
-            path = targets[node_id]["path"]
-            clone_targets.append(
-                {
-                    **targets[node_id],
-                    "path": [*path[:-3], mapping[node_id], "inputs", path[-1]],
-                }
-            )
-        fanned.append(FannedPicture(picture_id, clone_targets))
+            if not is_collage:
+                path = targets[node_id]["path"]
+                clone_targets.append(
+                    {
+                        **targets[node_id],
+                        "path": [*path[:-3], mapping[node_id], "inputs", path[-1]],
+                    }
+                )
+        if not is_collage:
+            fanned.append(FannedPicture(picture_ids[k], clone_targets))
     return fanned
 
 
-def _unused_id(candidate: str, taken: set[str]) -> str:
+def _clone_path(
+    graph: dict,
+    original: dict,
+    wired: list[tuple[_End, str]],
+    mapping: dict[str, str],
+    suffix: str,
+    taken: set[str],
+) -> None:
+    """Clone the path nodes *wired* reads, each reading its upstream's clone.
+
+    *mapping* holds the loader's id (or the collage's) and grows with each
+    clone's id; *taken* is the set of ids already used and grows too.
+    """
+    for end, _key in wired:
+        for upstream, node in end.path:
+            if node not in mapping:
+                mapping[node] = unused_id(f"{node}_{suffix}", taken)
+                taken.add(mapping[node])
+                clone = copy.deepcopy(original[node])
+                # The one link a path node has is from its upstream.
+                [chain_key] = [
+                    key for key, value in clone["inputs"].items() if _is_link(value)
+                ]
+                clone["inputs"][chain_key] = [mapping[upstream], IMAGE_OUTPUT]
+                graph[mapping[node]] = clone
+
+
+def unused_id(candidate: str, taken: set[str]) -> str:
     """*candidate*, or the first ``candidate.<n>`` no node already has."""
     unused, n = candidate, 0
     while unused in taken:

@@ -10530,6 +10530,37 @@ server or I/O.
   check the first picture does, through `_upload_files`. No registry entry changed.
 - **Not shown in `picture_inputs`.** The group's `picture_inputs` describes the
   input's own picture; its extra pictures appear only in the submitted graph.
+- **The collage** (`RunInput.composition`, `services/workflow_composition.py`).
+  A list of `{picture_id, box}` (at most 16; `box` is `[x, y, w, h]` as fractions
+  of the frame, `x` and `y` in 0..1, `w` and `h` above 0 and at most 1; a bad box
+  is a 422, as is `composition` without a `picture_id`). The Studio's `POST
+  .../shot` answers it with `composition: true`. After the input's fan-out, the
+  run pastes each picture, scaled (`ImageScale`, lanczos, centre crop) to its box's
+  pixel size, over picture 1 at the box's corner (`ImageCompositeMasked`), chained
+  in order. The last paste is the collage, wired as one more picture: into the slot
+  after the fanned pictures, through the same path clones a picture takes
+  (`fan_out_picture_input(collage=...)`; no loader is cloned for it). Each boxed
+  picture is a loader clone `<loader>_composition<k>`, fed and checked like a fan-out
+  clone, so it is uploaded once. The collage counts against the input's capacity
+  (`more_picture_ids` plus one must fit, else the same 400), needs a picture request
+  (a selection or a graph's own file is a 400), and is never saved: no `SaveImage`
+  is added. Picture 1's size is read as it is shown (`read_picture_shapes`: EXIF
+  orientation 5-8 turns the stored size a quarter).
+- **The canvas** (`RunRequest.canvas`: `aspect`, `megapixels`, each null for the
+  workflow's own). `aspect` centre-crops each picture-request input's picture 1 to
+  the ratio (`aspect_crop`: the largest centred crop, trimming only). The crop is an
+  `ImageCrop` (`<loader>_canvas`) inserted after the fan-out, so clones are not cut,
+  and every IMAGE reader of the loader moves onto it: the canvas, the conditioning
+  and the collage's base all read the crop. The prompt tag is read before the crop,
+  since the crop hides the loader from a MiniMax conditioner. `megapixels` is set on
+  every `ImageScaleToTotalPixels` that a `GetImageSize` reads (`set_canvas_megapixels`).
+  The pre-flight's `RunGroup.canvas` is `{"megapixels": <the workflow's own>}`, or
+  null when the graph has no canvas node.
+- **The Krea scene's canvas** (`Krea 2 Scene (PixlStash).json`) is `canvas_scale`
+  (1 MP, resolution steps 16) into `canvas_size` (`GetImageSize`) into an
+  `EmptySD3LatentImage` the sampler reads; `ReferenceMultiLatent` keeps its own 1 MP
+  reference resolution. Neither canvas node is cloned: nothing numbered lies below
+  them.
 
 #### Resolving a model reference at submit
 
@@ -13951,8 +13982,10 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   exactly as in that picture, seen from the same camera viewpoint"), says how
   many people in words and that there is no one else, writes one line per
   boxed item from left to right with the box as placement words
-  (`layout_words`: which fifth of the frame, narrow, moderate or broad, and
-  from which band of the height down to which), and closes with one light
+  (`layout_words`: small to large, then where the box's edges fall as shares
+  of the frame in words, "from half to three fifths of the way across, from
+  two fifths to four fifths of the way down"; thirds of the frame left people
+  a fifth of the frame off, shares about a tenth), and closes with one light
   for everyone. It carries no number but the picture tags: MiniMax H3 Image
   draws numbers it is given as axis labels (ComfyUI-H3Image-LayoutKit's
   finding, whose wording this follows). The boxes are drawn over the place's
@@ -13963,6 +13996,16 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   named (the workflow's picture inputs), so a workflow that takes fewer
   still gets every item in words. A person who brings `lora` adds their
   attached LoRAs. A clip from a still has that still as its one reference.
+  With `composition: true` a laid-out still also gets its **collage**: the
+  picture after the last reference is the collage, named in the prompt straight
+  after the opening, so one reference fewer is named. `composition` lists each
+  boxed, cited item's picture and box in prompt order: a person who brings `refs`
+  is drawn from their own reference, one who does not from their outfit's cited
+  angle, a prop from its cited angle; held props are left out. With no room for
+  the collage, or nothing boxed and cited, the shot is what it is without it and
+  `composition` is empty. The scene's `camera` also keeps `aspect` and
+  `megapixels` (null for the location's own shape and the workflow's own size),
+  which the client sends as the run's `canvas`; the shot does not read them.
 - **The run** is `POST /workflows/run`, started by the client with the
   workflow the owner picked. Its run keys go to `POST
   /studio/scenes/{id}/runs`, and `GET /studio/scenes/{id}` files each run that

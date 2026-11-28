@@ -350,6 +350,7 @@ from pixlstash.services.workflow_library_service import (
     read_kept_picture_files,
     read_library_ids,
     read_picture_pixels,
+    read_picture_shapes,
     read_picture_sizes,
     read_oldest_kept_by_pixel_sha,
     read_recipe_activity,
@@ -357,11 +358,21 @@ from pixlstash.services.workflow_library_service import (
     stack_for_picture,
 )
 from pixlstash.services.workflow_bindings import BINDINGS_KEY
+from pixlstash.services.workflow_composition import (
+    CanvasAspect,
+    CanvasMegapixels,
+    aspect_crop,
+    build_collage,
+    canvas_megapixels,
+    insert_crop,
+    set_canvas_megapixels,
+)
 from pixlstash.services.workflow_fan_out import (
     FanOutError,
     fan_out_capacity,
     fan_out_picture_input,
     picture_tag,
+    unused_id,
 )
 from pixlstash.utils.comfyui_utilities import (
     find_comfy_workflow,
@@ -1686,6 +1697,28 @@ class RunValue(ParameterAddress):
     value: bool | int | float | str
 
 
+class RunComposition(BaseModel):
+    """One boxed item of a collage: a picture pasted into its box over the input.
+
+    ``box`` is ``[x, y, w, h]`` as fractions of the input's frame (the picture 1
+    the run draws on, after any canvas crop). ``w`` and ``h`` are above zero.
+    """
+
+    picture_id: int = Field(ge=1, le=MAX_PICTURE_ID)
+    box: list[float] = Field(min_length=4, max_length=4)
+
+    @field_validator("box")
+    @classmethod
+    def _inside_the_frame(cls, box: list[float]) -> list[float]:
+        x, y, w, h = box
+        if not (0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1 and 0 < h <= 1):
+            raise ValueError(
+                "A composition box is [x, y, w, h] as fractions of the frame: "
+                "x and y from 0 to 1, w and h above 0 and at most 1."
+            )
+        return box
+
+
 class RunInput(ParameterAddress):
     """One picture input this run fills, by the address the pre-flight gave.
 
@@ -1697,12 +1730,18 @@ class RunInput(ParameterAddress):
     into the next free image slot of what the input feeds
     (`services/workflow_fan_out.py`). They need a ``picture_id`` to fan out
     from: a selection has no single picture to clone.
+
+    ``composition`` is a collage built from the input's picture 1 and these
+    boxed pictures, wired in as one more picture after the fanned ones
+    (`services/workflow_composition.py`). It counts against the input's
+    capacity and is never saved to the library. It needs a ``picture_id`` too.
     """
 
     picture_id: int | None = Field(None, ge=1, le=MAX_PICTURE_ID)
     more_picture_ids: list[Annotated[int, Field(ge=1, le=MAX_PICTURE_ID)]] = Field(
         default_factory=list, max_length=MAX_MORE_PICTURES
     )
+    composition: list[RunComposition] | None = Field(default=None, max_length=16)
 
     @model_validator(mode="after")
     def _more_needs_a_picture(self):
@@ -1711,7 +1750,24 @@ class RunInput(ParameterAddress):
                 "more_picture_ids needs a picture_id: extra pictures fan out from "
                 "one picture, not from a selection."
             )
+        if self.composition and self.picture_id is None:
+            raise ValueError(
+                "composition needs a picture_id: the collage is built on one "
+                "picture, not on a selection."
+            )
         return self
+
+
+class RunCanvas(BaseModel):
+    """The canvas a scene run draws on; null in each is the workflow's own.
+
+    ``aspect`` centre-crops the input's picture 1 before anything reads it.
+    ``megapixels`` sets every canvas node's size (an ``ImageScaleToTotalPixels``
+    that a ``GetImageSize`` reads).
+    """
+
+    aspect: CanvasAspect | None = None
+    megapixels: CanvasMegapixels | None = None
 
 
 class RunDestination(BaseModel):
@@ -1940,6 +1996,10 @@ class RunRequest(BaseModel):
     # "lcm" and null run the graph as saved; "euler" samples the run's copy
     # with Euler in place of LCM, and is a no-op on a graph without the choice.
     sampler: Literal["lcm", "euler"] | None = None
+    # The canvas a scene run draws on (`RunCanvas`): an aspect that centre-crops
+    # each picture-input's picture 1, and the megapixels of the canvas nodes.
+    # Absent, or null in each, runs the workflow as saved.
+    canvas: RunCanvas | None = None
     # Curated text for the model family added after the prompt (backend §25).
     # Absent is off, and that is load-bearing: a JSON layout prompt or a
     # `prompt: null` replay stays byte for byte what it was. With it applied,
@@ -2698,6 +2758,10 @@ class RunGroup(BaseModel):
     # that is refused, because it is a fact about the recipe and the graph and
     # holds whatever ComfyUI says: `[{filename, sha256, node_id, reason}]`.
     unplaced_loras: list[dict] = Field(default_factory=list)
+    # The canvas size this workflow draws at on its own: the first canvas node's
+    # megapixels (`workflow_composition.canvas_megapixels`), so a panel can say
+    # "Workflow's own (16 MP)". Null when the graph has no canvas node.
+    canvas: dict | None = None
     # Every picture input of the graph, enumerated from the graph this run
     # resolved with the workflow's stored setup laid over it (#1457). It is
     # the WHOLE set, which is what makes the whole-set
@@ -7009,31 +7073,82 @@ def create_router(server) -> APIRouter:
             for row in stored
         ]
 
-    def _fan_out_feeds(
+    def _picture_feeds(
         graph: dict,
         item: CardInput,
         targets: list[dict],
-        picture_ids: list[int],
+        picture_id: int,
+        more: list[int],
+        composed: list[RunComposition],
+        aspect: CanvasAspect | None,
         object_info: dict | None,
     ) -> list[Feed]:
-        """Clone *item*'s loaders for *picture_ids*, one feed per picture.
+        """The feeds a requested picture's input takes beyond its own picture.
 
-        Refused as a 400 with the capacity when the input cannot take them all:
-        nothing is dropped, and nothing is cloned for a request that fails.
+        The fanned pictures come first, on the graph as the input has it, so the
+        canvas crop and the collage are inserted after and the clones do not copy
+        them. Then *aspect* centre-crops every loader's picture (picture 1), and
+        *composed* builds the collage on that crop, its pictures fed as clones are.
+
+        Refused as a 400 when the input cannot take them all (the capacity counts
+        the collage), or when the picture's size is not known to crop or lay it out.
         """
+        by_id = item.class_type == PIXLSTASH_PICTURE_LOADER
+        collage_id = unused_id("composition", set(graph)) if composed else None
         try:
             fanned = fan_out_picture_input(
                 graph,
                 list(zip(item.node_ids, targets)),
-                picture_ids,
+                more,
                 object_info,
+                collage=collage_id,
             )
         except FanOutError as exc:
             raise HTTPException(status_code=400, detail=f"{item.title}: {exc}") from exc
-        by_id = item.class_type == PIXLSTASH_PICTURE_LOADER
-        return [
+        feeds = [
             Feed(picture.targets, picture.picture_id, by_id=by_id) for picture in fanned
         ]
+        size = None
+        if aspect is not None or composed:
+            size = read_picture_shapes(server.vault, [picture_id]).get(picture_id)
+            if size is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{item.title}: the picture's size is not known yet, so it "
+                        "cannot be cropped to the canvas or laid out as a collage."
+                    ),
+                )
+        base = item.node_ids[0]
+        if aspect is not None:
+            box = aspect_crop(size, aspect)
+            crops: dict[str, str] = {}
+            for node_id in item.node_ids:
+                crops[node_id] = unused_id(
+                    f"{node_id}_canvas", set(graph) | set(crops.values())
+                )
+                insert_crop(graph, node_id, box, crops[node_id])
+            base = crops[item.node_ids[0]]
+            size = box[:2]
+        if composed:
+            try:
+                fed = build_collage(
+                    graph,
+                    base=(base, 0),
+                    loader_id=item.node_ids[0],
+                    target=targets[0],
+                    pictures=[(c.picture_id, c.box) for c in composed],
+                    size=size,
+                    collage_id=collage_id,
+                )
+            except FanOutError as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"{item.title}: {exc}"
+                ) from exc
+            feeds.extend(
+                Feed([target], composed_id, by_id=by_id) for composed_id, target in fed
+            )
+        return feeds
 
     def _fill_inputs(
         graph: dict,
@@ -7044,6 +7159,9 @@ def create_router(server) -> APIRouter:
         made_from: dict[tuple[str, str], int] | None = None,
         more_requested: dict[tuple[str, str], list[int]] | None = None,
         object_info: dict | None = None,
+        composition_requested: dict[tuple[str, str], list[RunComposition]]
+        | None = None,
+        aspect: CanvasAspect | None = None,
     ) -> tuple[list[RunPictureInput], list[Feed], list[run_service.Reason]]:
         """Answer every picture input, and refuse the ones nothing answers.
 
@@ -7054,7 +7172,10 @@ def create_router(server) -> APIRouter:
         the owner keeps in ComfyUI's input folder runs as it always did.
 
         A request's ``more_picture_ids`` for an input are cloned into *graph*
-        here, after its own feed, so they are fed and checked like it.
+        here, after its own feed, so they are fed and checked like it. Its
+        ``composition`` is built here too, and *aspect* crops its picture 1 (a
+        picture request only: a selection or a graph's own file has no one
+        picture to crop).
 
         Returns:
             ``(described, feeds, reasons)``: every input as the response shows
@@ -7062,12 +7183,19 @@ def create_router(server) -> APIRouter:
             naming the open ones, if any.
         """
         more_requested = more_requested or {}
-        # Each input's capacity is read off the card as it stands, before any
-        # input's clones are wired into it.
+        composition_requested = composition_requested or {}
+        # Each input's capacity and prompt tag are read off the card as it
+        # stands, before any input's clones, crop or collage is wired into it: a
+        # crop between a loader and its MiniMax conditioner would hide the link
+        # the tag is read from.
         capacity = {
             (item.slot_label, item.input_name): fan_out_capacity(
                 graph, list(item.node_ids), object_info
             )
+            for item in card_inputs
+        }
+        tags = {
+            (item.slot_label, item.input_name): picture_tag(graph, list(item.node_ids))
             for item in card_inputs
         }
         pinned = read_oldest_kept_by_pixel_sha(
@@ -7098,20 +7226,32 @@ def create_router(server) -> APIRouter:
                 if all(targets):
                     by_id = item.class_type == PIXLSTASH_PICTURE_LOADER
                     feeds.append(Feed(targets, fill.picture_id, by_id=by_id))
-                    more = more_requested.get((item.slot_label, item.input_name))
-                    if more:
-                        # Fans out from the requested picture only; a selection
-                        # or a graph's own file has no one picture to clone.
-                        if how != "request":
-                            raise HTTPException(
-                                status_code=400,
-                                detail=(
-                                    f"{item.title} is not filled by a picture "
-                                    "request, so more pictures cannot fan out from it."
-                                ),
-                            )
+                    key = (item.slot_label, item.input_name)
+                    more = more_requested.get(key) or []
+                    composed = composition_requested.get(key) or []
+                    # Fans out from the requested picture only; a selection or a
+                    # graph's own file has no one picture to clone or crop.
+                    if how == "request" and (more or composed or aspect):
                         feeds.extend(
-                            _fan_out_feeds(graph, item, targets, more, object_info)
+                            _picture_feeds(
+                                graph,
+                                item,
+                                targets,
+                                fill.picture_id,
+                                more,
+                                composed,
+                                aspect,
+                                object_info,
+                            )
+                        )
+                    elif more or composed:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"{item.title} is not filled by a picture "
+                                "request, so more pictures and a composition "
+                                "cannot be built from it."
+                            ),
                         )
                 else:
                     # A loader PixlStash cannot hand an uploaded file to. Named
@@ -7164,7 +7304,7 @@ def create_router(server) -> APIRouter:
                     picture_missing=pin_gone,
                     fill=how,
                     more_pictures=capacity[(item.slot_label, item.input_name)],
-                    picture_tag=picture_tag(graph, list(item.node_ids)),
+                    picture_tag=tags[(item.slot_label, item.input_name)],
                 )
             )
         reasons = (
@@ -7941,6 +8081,11 @@ def create_router(server) -> APIRouter:
             for entry in body.inputs
             if entry.more_picture_ids
         }
+        composition_requested = {
+            (entry.slot_label, entry.input_name): entry.composition
+            for entry in body.inputs
+            if entry.composition
+        }
         # Addresses some resolved card actually has; see the check after the loop.
         addressed: set[tuple[str, str]] = set()
         reached_inputs = False
@@ -8491,6 +8636,14 @@ def create_router(server) -> APIRouter:
                     else r
                     for r in found
                 ]
+            # The workflow's own canvas is read before a request's size is
+            # written over it, so the pre-flight can say what it would replace.
+            own_canvas = canvas_megapixels(graph)
+            group.canvas = (
+                {"megapixels": own_canvas} if own_canvas is not None else None
+            )
+            if body.canvas is not None and body.canvas.megapixels is not None:
+                set_canvas_megapixels(graph, body.canvas.megapixels)
             # After `judge` and after the bypass, on the graph that will be
             # submitted, and before anything is uploaded: every refusal is
             # decided in this function, so a request that refuses leaves
@@ -8510,6 +8663,8 @@ def create_router(server) -> APIRouter:
                 else None,
                 more_requested=more_requested,
                 object_info=object_info,
+                composition_requested=composition_requested,
+                aspect=body.canvas.aspect if body.canvas is not None else None,
             )
             group.picture_inputs = described
             found += unfilled

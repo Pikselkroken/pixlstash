@@ -114,20 +114,20 @@ def test_a_three_person_shot_names_everyone_in_their_outfit_with_the_prop_held()
     assert "a neon-lit street, wet asphalt, the place shown in picture 1" in prompt
     assert "exactly three people" in prompt
     assert (
-        "At the far left edge of the frame, occupying a narrow area of the frame "
-        "width, from the upper third down to the bottom of the frame: Mira, a woman "
+        "Medium-sized, from one tenth to a quarter of the way across, from a fifth "
+        "to nine tenths of the way down: Mira, a woman "
         "with short red hair (the person in picture 2), wearing a mustard-yellow "
         "raincoat (picture 3), hailing the taxi. Pose: turned ¾ to the left." in prompt
     )
     assert (
-        "In the centre of the frame, occupying a narrow area of the frame width, "
-        "from the upper third down to the bottom of the frame: Juno"
+        "Medium-sized, from two fifths to three fifths of the way across, from a "
+        "fifth to nine tenths of the way down: Juno"
         in prompt
         and "wearing a cobalt-blue raincoat (picture 4)" in prompt
     )
     assert (
-        "In the right third of the frame, occupying a narrow area of the frame "
-        "width, from the middle of the frame down to the lower third: Theo" in prompt
+        "Fairly small, from three quarters to four fifths of the way across, from "
+        "half to seven tenths of the way down: Theo" in prompt
     )
     assert "A red stick umbrella (picture 6), open, held by Juno." in prompt
     assert "Heavy rain, night." in prompt
@@ -271,7 +271,103 @@ def test_a_laid_out_shot_says_no_number_but_its_picture_tags():
     )
     words = re.sub(r"<Picture \d+>", "", shot["prompt"])
     assert not re.search(r"\d", words), words
-    assert "At the far right edge of the frame" in shot["prompt"]
+    assert "Small, from four fifths to nine tenths of the way across" in shot["prompt"]
+
+
+def _laid_out(**fields):
+    people, outfits, cast = _three_people()
+    return compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        **fields,
+    )
+
+
+def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes():
+    """A person who brings refs is drawn from their reference; one who does not,
+    from their outfit's angle. The collage is named as the picture after the last
+    reference, straight after the opening that pins the place."""
+    shot = _laid_out(composition=True)
+    # Mira's pose ("turned ¾") picks the outfit's second angle, 42.
+    assert shot["references"] == [10, 100, 42, 51, 61]
+    assert shot["composition"] == [
+        {"picture_id": 100, "box": [0.05, 0.2, 0.2, 0.7]},
+        {"picture_id": 51, "box": [0.4, 0.2, 0.2, 0.7]},
+        {"picture_id": 61, "box": [0.75, 0.5, 0.1, 0.2]},
+    ]
+    assert shot["prompt"].split("\n")[1].startswith("Picture 6 is only a rough")
+    assert "the place in picture 1, not the collage." in shot["prompt"]
+
+
+def test_a_collage_leaves_one_reference_room_for_itself():
+    """Three references: the collage takes the third number, so one reference
+    fewer is named."""
+    shot = _laid_out(composition=True, max_references=3)
+    assert shot["references"] == [10, 100]
+    assert shot["composition"] == [{"picture_id": 100, "box": [0.05, 0.2, 0.2, 0.7]}]
+    assert "Picture 3 is only a rough" in shot["prompt"]
+
+
+def test_a_collage_with_no_room_for_it_is_the_shot_without_one():
+    """Nothing boxed is cited with two references: the shot is as it would be
+    without a collage, and lists none."""
+    shot = _laid_out(composition=True, max_references=2)
+    assert shot == _laid_out(max_references=2)
+    assert shot["composition"] == []
+
+
+def test_a_collage_leaves_out_a_held_prop_and_keeps_an_unheld_boxed_one():
+    people, outfits, cast = _three_people()
+    duck = {31: Item("Duck", "a yellow rubber duck", [71])}
+    held = _scene(
+        cast=cast,
+        props=[{"set_id": 31, "state": "", "held_by": 1, "box": [0.8, 0.3, 0.1, 0.1]}],
+    )
+    shot = compose_shot(
+        held,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=duck,
+        composition=True,
+    )
+    assert [c["picture_id"] for c in shot["composition"]] == [100, 51, 61]
+
+    loose = _scene(
+        cast=cast,
+        props=[{"set_id": 31, "state": "", "box": [0.8, 0.3, 0.1, 0.1]}],
+    )
+    shot = compose_shot(
+        loose,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=duck,
+        composition=True,
+    )
+    assert [c["picture_id"] for c in shot["composition"]] == [100, 51, 61, 71]
+
+
+def test_an_unboxed_shot_or_a_clip_is_unchanged_by_a_collage_request():
+    people, outfits, cast = _three_people()
+    unboxed = [{k: v for k, v in m.items() if k != "box"} for m in cast]
+    plain = compose_shot(
+        _scene(cast=unboxed), location=STREET, people=people, outfits=outfits, props={}
+    )
+    asked = compose_shot(
+        _scene(cast=unboxed),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        composition=True,
+    )
+    assert asked == plain and asked["composition"] == []
+    clip = _laid_out(kind="clip", composition=True)
+    assert clip["composition"] == [] and "collage" not in clip["prompt"]
 
 
 def test_an_unboxed_scene_or_a_clip_keeps_the_plain_wording():
@@ -299,18 +395,23 @@ def test_an_unboxed_scene_or_a_clip_keeps_the_plain_wording():
     [
         (
             [0.0, 0.6, 0.1, 0.15],
-            "at the far left edge of the frame, occupying a narrow area of the "
-            "frame width, within the lower third",
+            "fairly small, from the left edge of the frame to one tenth of the way "
+            "across, from three fifths to three quarters of the way down",
         ),
         (
             [0.3, 0.3, 0.4, 0.7],
-            "in the centre of the frame, occupying a broad area of the frame "
-            "width, from the upper third down to the bottom of the frame",
+            "large, from three tenths to seven tenths of the way across, from "
+            "three tenths of the way down to the bottom of the frame",
         ),
         (
             [0.6, 0.0, 0.3, 0.1],
-            "in the right third of the frame, occupying a moderate area of the "
-            "frame width, within the top of the frame",
+            "fairly small, from three fifths to nine tenths of the way across, "
+            "from the top of the frame to one tenth of the way down",
+        ),
+        (
+            [0.62, 0.55, 0.04, 0.08],
+            "small, from three fifths to two thirds of the way across, at about "
+            "three fifths of the way down",
         ),
         (None, ""),
         (["a", 0, 0, 0], ""),
@@ -623,6 +724,37 @@ def test_a_name_of_spaces_alone_is_no_name(env):
     url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
     assert client.patch(url, json={"name": "  "}).status_code == 422
     assert client.get(url).json()["name"] == "Kept"
+
+
+def test_a_scene_camera_keeps_its_canvas_aspect_and_megapixels(env):
+    client = env.client
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Canvas"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    camera = {"shot": "wide", "view": 1, "aspect": "16:9", "megapixels": 8}
+    resp = client.patch(url, json={"camera": camera})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"] == camera
+    assert client.get(url).json()["camera"] == camera
+
+    resp = client.patch(url, json={"camera": {"aspect": None, "megapixels": None}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"]["aspect"] is None
+    assert resp.json()["camera"]["megapixels"] is None
+    for refused in ({"aspect": "5:4"}, {"megapixels": 3}):
+        resp = client.patch(url, json={"camera": refused})
+        assert resp.status_code == 422, refused
+
+
+def test_a_shot_with_composition_answers_a_collage_list_even_when_empty(env):
+    """No location, so no layout and no collage: the key is there and empty."""
+    client = env.client
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Bare"}).json()
+    resp = client.post(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}/shot",
+        json={"composition": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["composition"] == []
 
 
 def test_a_scene_naming_a_missing_set_is_refused(env):

@@ -39,6 +39,7 @@ from pixlstash.db_models.studio import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import studio
 from pixlstash.services.comfyui_service import run_outcome
+from pixlstash.services.workflow_composition import CanvasAspect, CanvasMegapixels
 
 logger = get_logger(__name__)
 
@@ -71,6 +72,10 @@ class Camera(BaseModel):
 
     shot: Literal["wide", "medium", "close"] = "medium"
     view: int = Field(default=0, ge=0, le=3)
+    # The canvas a run draws on: None is the location picture's own shape, and
+    # the workflow's own size, for each.
+    aspect: Optional[CanvasAspect] = None
+    megapixels: Optional[CanvasMegapixels] = None
 
 
 class Setting(BaseModel):
@@ -120,6 +125,15 @@ class ShotRequest(BaseModel):
     max_references: int = Field(default=8, ge=0, le=100)
     # How the workflow's model names a reference: the pre-flight's `picture_tag`.
     picture_tag: Literal["picture {n}", "<Picture {n}>"] = "picture {n}"
+    # Whether a laid-out still also gets its collage (see `Shot.composition`).
+    composition: bool = False
+
+
+class ShotComposition(BaseModel):
+    """One boxed item of a collage: its picture, and its box in the frame."""
+
+    picture_id: int
+    box: list[float] = Field(min_length=4, max_length=4)
 
 
 class Shot(BaseModel):
@@ -127,6 +141,9 @@ class Shot(BaseModel):
     negative: str
     references: list[int]
     loras: list[str]
+    # The collage's pictures, left to right, one per boxed and cited item; empty
+    # unless the request asked for `composition` and the shot is laid out.
+    composition: list[ShotComposition] = Field(default_factory=list)
 
 
 class RunStarted(BaseModel):
@@ -725,7 +742,10 @@ def create_router(server) -> APIRouter:
             "`max_references` (the workflow's picture inputs) are named, "
             "written as `picture_tag` says the workflow's model reads them. A "
             "clip `from_picture_id` (a still take) has that still as its one "
-            "reference. Stores nothing."
+            "reference. With `composition`, a laid-out still also gets its "
+            "collage: the picture after the last reference, named in the prompt, "
+            "and listed in `composition` with each boxed item's picture and box, "
+            "for `POST /workflows/run`'s input `composition`. Stores nothing."
         ),
         response_model=Shot,
     )
@@ -751,6 +771,7 @@ def create_router(server) -> APIRouter:
                 from_picture_id=payload.from_picture_id,
                 max_references=payload.max_references,
                 picture_tag=payload.picture_tag,
+                composition=payload.composition,
             )
 
         return server.vault.db.run_immediate_read_task(read)

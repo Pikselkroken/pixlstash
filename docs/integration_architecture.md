@@ -848,6 +848,22 @@ nothing is truncated. Each `RunGroup.picture_inputs` entry gains `more_pictures`
 a client can say how many it may send and how a prompt names them. The extra
 pictures are not listed in `picture_inputs`; they show in the submitted graph.
 
+**`inputs[].composition` is a collage of boxed pictures on the input**, and
+`canvas` sizes the run's scene. `composition` is a list of `{picture_id, box}`
+(at most 16; `box` is `[x, y, w, h]` as fractions of the frame, each in 0..1, with
+`w` and `h` above 0), needs the input's `picture_id` (422 otherwise), and counts
+against the input's capacity like one more `more_picture_ids` entry (the same 400).
+The Studio's `POST /studio/scenes/{id}/shot` with `composition: true` answers the
+list to send: `composition: [{picture_id, box}]`, empty unless the shot is laid out.
+Its pictures and the collage are never saved to the library. `canvas` is `{aspect,
+megapixels}` (each one of the scene camera's values, or null for the workflow's
+own): `aspect` centre-crops the input's picture 1 and `megapixels` sizes the canvas
+node. `RunGroup` gains `canvas` (`{megapixels}` the workflow's own, or null), which
+a client reads for "Workflow's own (16 MP)". The scene's `camera` gains `aspect`
+(`16:9`, `1:1`, `4:3`, `3:2`, `21:9`, `3:4`, `2:3`, `9:16`, or null) and
+`megapixels` (`1`, `2`, `4`, `8`, `16`, or null; 16 is the most ComfyUI's `ImageScaleToTotalPixels` takes), stored and returned by the
+scene routes like `shot` and `view`.
+
 **`replay: true` says the one picture named is the workflow's own output**
 ("Run recipe"), not a picture to run it over. A picture input then takes what
 that picture's run loaded, where the library still holds it (`fill:

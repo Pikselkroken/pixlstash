@@ -149,8 +149,8 @@
         0
       ],
       "latent_image": [
-        "7",
-        2
+        "canvas_latent",
+        0
       ]
     },
     "class_type": "SamplerCustomAdvanced"
@@ -185,6 +185,50 @@
     "class_type": "PrimitiveStringMultiline",
     "_meta": {
       "title": "Prompt"
+    }
+  },
+  "canvas_scale": {
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "megapixels": 1.0,
+      "resolution_steps": 16
+    },
+    "class_type": "ImageScaleToTotalPixels",
+    "_meta": {
+      "title": "Canvas from picture 1"
+    }
+  },
+  "canvas_size": {
+    "inputs": {
+      "image": [
+        "canvas_scale",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "Canvas size"
+    }
+  },
+  "canvas_latent": {
+    "inputs": {
+      "width": [
+        "canvas_size",
+        0
+      ],
+      "height": [
+        "canvas_size",
+        1
+      ],
+      "batch_size": 1
+    },
+    "class_type": "EmptySD3LatentImage",
+    "_meta": {
+      "title": "Scene canvas"
     }
   }
 }
