@@ -17,7 +17,9 @@ from pixlstash.services.inpaint_conversion import (
 from pixlstash.services.outpaint_conversion import (
     EDIT_PROMPT,
     FILL_MODEL,
+    QWEN_IMAGE_21,
     convert_to_outpaint,
+    edit_outpaint_graph,
     fill_outpaint_graph,
 )
 from pixlstash.services.workflow_hash import reduce_api_graph
@@ -577,6 +579,20 @@ def test_a_klein_or_qwen_21_source_outpaints_on_its_own_edit_model(source, built
     [found] = detect_workflow_io(out).positive_prompt_nodes
     assert EDIT_PROMPT in out[found]["inputs"].values()
     assert reduced_workflow_type(reduce_api_graph(out)) == "outpaint"
+
+
+@pytest.mark.parametrize(
+    "name, build",
+    [
+        ("FLUX.1 Fill Outpaint.json", fill_outpaint_graph),
+        ("Qwen-Image 2.1 Outpaint.json", lambda: edit_outpaint_graph(QWEN_IMAGE_21)),
+    ],
+    ids=["fill", "qwen_image_21"],
+)
+def test_the_outpaint_built_ins_are_the_graphs_conversion_builds(name, build):
+    """The shipped Outpaint workflows are the converter's graphs, so a fix to
+    one reaches both. Wrong if a built-in drifts from its generator."""
+    assert _built_in(name) == build()
 
 
 @pytest.mark.parametrize("clip_type", ["flux", "sd3", None])
