@@ -1454,9 +1454,11 @@ def test_each_item_sheet_names_its_four_views_and_the_item_once():
     assert "(4) bottom right, back view" in outfit
     assert "The outfit is a mustard raincoat." in outfit
     # Nobody inside it, and nothing the description does not name: a jumper
-    # gets no legs or shoes.
+    # gets no trousers, and trousers no top (a collar asked for drew a shirt).
     assert "invisible mannequin" in outfit and "no head, neck, skin" in outfit
-    assert "framed to the garments described" in outfit and "shoes" in outfit
+    assert "show only the garments the outfit names" in outfit
+    assert "no top, shirt, jacket, trousers, skirt, shoes" in outfit
+    assert "collar" not in outfit
     assert "soles of the shoes" not in outfit
     assert "worn by" not in outfit and "cropped at the chin" not in outfit
     location = item_sheet_prompt(kind="location", description="a pine trail")
