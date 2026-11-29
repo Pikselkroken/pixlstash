@@ -1,0 +1,87 @@
+{
+  "at": "2026-11-29T12:56:07.002Z",
+  "cause": "after the question was approved and the first ideas filed",
+  "order": [
+    "8-build-a-fixed-set-of-test-scenes-and-a-w",
+    "9-re-render-the-finished-shot-once-more-at",
+    "11-cut-props-out-of-their-background-before",
+    "12-size-each-person-s-box-from-the-location",
+    "10-relight-each-person-s-reference-picture",
+    "13-start-the-generation-from-a-rough-compos",
+    "14-generate-the-empty-place-first-then-pain"
+  ],
+  "notes": {
+    "8-build-a-fixed-set-of-test-scenes-and-a-w": {
+      "impact": 3,
+      "odds": 3,
+      "line": "Every other idea is judged against this baseline and scoring, so it goes first.",
+      "why": {
+        "impact": "Without fixed scenes and a size and naturalness score, no idea here can be called positive.",
+        "odds": "It needs only existing workflows, a person detector and blind comparisons, all within reach.",
+        "path": "Ideas 9 to 14 all measure against it."
+      }
+    },
+    "9-re-render-the-finished-shot-once-more-at": {
+      "impact": 3,
+      "odds": 2,
+      "line": "The cheapest direct attack on the cut-out look: one extra low-strength pass over the whole frame.",
+      "why": {
+        "impact": "If it works it fixes light and edges for people and props at once, with no change to the collage.",
+        "odds": "Low-denoise passes are a known way to harmonise, but they may soften faces or shift sizes.",
+        "path": "Needs idea 8's scenes and scores."
+      }
+    },
+    "11-cut-props-out-of-their-background-before": {
+      "impact": 2,
+      "odds": 3,
+      "line": "A small, likely win: props now arrive as hard rectangles with their own background.",
+      "why": {
+        "impact": "It helps props only, not people.",
+        "odds": "Removing a background is reliable, and the rectangle is a clear cause of the card look.",
+        "path": "Needs idea 8's scenes and scores."
+      }
+    },
+    "12-size-each-person-s-box-from-the-location": {
+      "impact": 3,
+      "odds": 2,
+      "line": "Answers the size-between-people half of the question, which no other idea touches.",
+      "why": {
+        "impact": "Wrong relative sizes make a picture look composited even when its light is right.",
+        "odds": "Depth and horizon estimates from one picture are rough, and ordinary heights vary.",
+        "path": "Needs idea 8's size ratio to show that the model follows the adjusted boxes."
+      }
+    },
+    "10-relight-each-person-s-reference-picture": {
+      "impact": 2,
+      "odds": 2,
+      "line": "Aims at the light the references carry, but adds a model and risks the likeness.",
+      "why": {
+        "impact": "It helps only where reference light and place light differ, and idea 9 may cover most of it.",
+        "odds": "Relighting models can change faces, and the scene model may ignore reference light anyway.",
+        "path": "Needs idea 8; worth less if idea 9 already removes the light mismatch."
+      }
+    },
+    "13-start-the-generation-from-a-rough-compos": {
+      "impact": 2,
+      "odds": 1,
+      "line": "A partial redraw from a paste-up may keep the very cut-out look it is meant to remove.",
+      "why": {
+        "impact": "It could fix size and blending together.",
+        "odds": "A cut-reference paste-up already gave oversized people (idea 1), and a partial redraw tends to keep pasted edges.",
+        "path": "Needs idea 8."
+      }
+    },
+    "14-generate-the-empty-place-first-then-pain": {
+      "impact": 3,
+      "odds": 1,
+      "line": "The biggest rebuild: high payoff if it holds, but seams and likeness loss are likely.",
+      "why": {
+        "impact": "Keeps the place exact and makes each person match their surroundings.",
+        "odds": "Inpainting one person at a time with a reference often loses the likeness or leaves seams at the box edge.",
+        "path": "Needs idea 8, and is worth trying only if ideas 9 and 13 fall short."
+      }
+    }
+  },
+  "pinned": {},
+  "moved": {}
+}
