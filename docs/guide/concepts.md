@@ -458,9 +458,10 @@ the rule changes the task:
   filters in `CharacterSheetStep.sortCards` and the checks in `checkCard`
   (a settable width and height, the model family from the shelf,
   `reference_inputs`, `sheet_layout`).
-- **Studio stills and clips:** `StudioScene.vue`'s `stillOptions` (any
-  non-video card, the cast's pictures into its open picture inputs) and
-  `clipOptions` (`video` cards, a video saver).
+- **Studio stills and clips:** `utils/studioWorkflows.js`
+  (`isSceneStillWorkflow`: an image card with `reference_inputs`, never a
+  sheet, hidden, draft or pipeline workflow; `isSceneClipCandidate`: a `video`
+  card, listed once its pre-flight finds a picture input).
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -471,7 +472,7 @@ the rule changes the task:
 | Character sheets | right-click a person › *Generate character sheets…* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Sheets from a reference picture | *Generate character sheets…* › *Draw from* › *Reference and text* | `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Outfit, location and prop sheets | Studio › a person › *Wardrobe* › *New outfit…*; *Locations* or *Props* › *New sheets…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone (**unstable**) |
-| Studio stills and clips | Studio › a scene › *Shoot* › *Stills with* / *Clips with* | `frontend/src/components/views/StudioScene.vue` | none | none: text alone (**unstable**) |
+| Studio stills and clips | Studio › a scene › *Shoot* › *Stills with* / *Clips with* | `frontend/src/components/views/StudioScene.vue`, `frontend/src/utils/studioWorkflows.js` | none | none: text alone (**unstable**) |
 
 ### Studio
 

@@ -1533,13 +1533,14 @@ export const CONCEPTS = [
       {
         id: "studio-shot-workflow",
         name: "Studio stills and clips",
-        sentence: "A scene's Shoot runs any workflow you choose, and puts the cast's reference pictures in its picture inputs.",
+        sentence: "A scene's Shoot makes a still from the scene's pictures, and a clip from a still, with workflows built to take them in.",
         entry: "Studio › a scene › Shoot › Stills with or Clips with",
         needs: [],
         unstable: true,
         steps: [
-          { say: "For stills, any picture workflow will do. Give it one Load Image per picture it should read: the cast's pictures go in, up to as many as it has." },
-          { say: "For clips, end the workflow with a video saver (Save Video, Save WEBM, Save Animated, or Video Combine): only those are listed under Clips with." },
+          { say: "For stills, wire each Load Image into an edit model's reference input and start the sampler from an empty latent, as for sheets from a reference picture. The scene's pictures go in, up to as many as it has." },
+          { say: "Keep \"sheet\" out of its name: Shoot never lists sheet workflows, hidden ones or drafts." },
+          { say: "For clips, start from one Load Image, the still, and end with a video saver (Save Video, Save WEBM, Save Animated, or Video Combine). Clips with lists only video workflows that take a picture." },
         ],
       },
     ],
