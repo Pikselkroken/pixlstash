@@ -1,0 +1,12 @@
+{
+  "idea": "1-paste-each-person-s-reference-photo-cut",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "A portrait reference put a head where the whole person should be, and MiniMax drew people about 1.6 times the size of their box, so it was replaced by grey figures.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

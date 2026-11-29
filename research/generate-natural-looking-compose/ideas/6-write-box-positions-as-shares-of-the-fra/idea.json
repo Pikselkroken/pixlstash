@@ -1,0 +1,10 @@
+{
+  "id": "6-write-box-positions-as-shares-of-the-fra",
+  "number": 6,
+  "title": "Write box positions as shares of the frame in words rather than thirds",
+  "body": "The prompt first placed people with coarse words such as left third or centre; it was changed to spell out each box's edges as fractions in words, such as 'from a fifth to two fifths of the way across'.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

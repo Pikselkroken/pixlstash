@@ -1,0 +1,10 @@
+{
+  "id": "14-generate-the-empty-place-first-then-pain",
+  "number": 14,
+  "title": "Generate the empty place first, then paint each person into their box with an inpainting model",
+  "body": "Instead of drawing the whole scene in one go, keep the location picture and fill in each person's box in turn. An inpainting model (one that redraws only a masked area while seeing the rest of the picture), such as the FLUX.1 Fill or Qwen-Image 2.1 models PixlStash already ships for outpainting, would be given the person's reference. What we believe is going on: when the model only redraws inside the box, it sees the real light and surfaces around it and has to match them, and the box sets the size. It may instead give hard seams at the box edge, or lose the person's likeness. This idea works if the place itself is unchanged outside the boxes, each person's size ratio is close to 1.0, and the naturalness choice prefers it over the single pass.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

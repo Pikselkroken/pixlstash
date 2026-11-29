@@ -1,0 +1,12 @@
+{
+  "idea": "7-grow-small-prop-boxes-to-a-minimum-size",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "inconclusive",
+  "finding": "Added after a wine glass boxed at 127 by 112 pixels in a 2560-pixel frame drifted out of its box; the 8% value was tuned on that one scene.",
+  "wouldSettle": "A test of it against the question; this was reconstructed, not run.",
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

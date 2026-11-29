@@ -1,0 +1,12 @@
+{
+  "idea": "3-draw-the-grey-figures-into-the-location",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "inconclusive",
+  "finding": "The PR reports people at about 1.05 to 1.2 times their figure instead of 1.4 to 1.8 times. This fixes most of the size-against-box problem on the shots checked, but the people and props still look pasted in, and nothing was measured on a fixed set.",
+  "wouldSettle": "A test of it against the question; this was reconstructed, not run.",
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

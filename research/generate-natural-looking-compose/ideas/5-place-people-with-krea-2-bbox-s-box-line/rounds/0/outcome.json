@@ -1,0 +1,12 @@
+{
+  "idea": "5-place-people-with-krea-2-bbox-s-box-line",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "inconclusive",
+  "finding": "A code comment records that it places things by their box lines but redraws the room or fills boxes with what does not fit, so MiniMax was made the default; nothing was measured.",
+  "wouldSettle": "A test of it against the question; this was reconstructed, not run.",
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

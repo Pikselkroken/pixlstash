@@ -1,0 +1,10 @@
+{
+  "id": "9-re-render-the-finished-shot-once-more-at",
+  "number": 9,
+  "title": "Re-render the finished shot once more at low strength so everything is lit together",
+  "body": "After the scene is generated, run it through the same or a similar image model again, starting from the finished picture and changing only a little of it (a denoise of roughly 0.2 to 0.4, where 1.0 would redraw everything). What we believe is going on: in the single pass the model copies each person's appearance from their reference photo, which was taken under different light, so they keep their own light and edges. A gentle second pass over the whole frame lets the model redraw light, shadows and edges for everything at once, while the layout and the faces stay mostly as they are. This idea works if the blind naturalness choice prefers the two-pass shot in most pairs on the test scenes, with each person's size ratio and face similarity to their reference (scored by a face-recognition model) no worse than before.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

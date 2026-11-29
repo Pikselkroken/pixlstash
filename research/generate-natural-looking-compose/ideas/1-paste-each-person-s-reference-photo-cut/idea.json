@@ -1,0 +1,10 @@
+{
+  "id": "1-paste-each-person-s-reference-photo-cut",
+  "number": 1,
+  "title": "Paste each person's reference photo, cut to their box, into the scene collage",
+  "body": "The first version of the scene collage cut each person's reference picture (or outfit picture, when they had no face reference) to the size of their box and pasted it into the reference collage given to MiniMax H3 Image, so the model would copy both the person and their place.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.738Z",
+  "reopenings": []
+}

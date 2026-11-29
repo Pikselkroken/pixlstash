@@ -1,0 +1,10 @@
+{
+  "id": "10-relight-each-person-s-reference-picture",
+  "number": 10,
+  "title": "Relight each person's reference picture to match the location's light before sending it",
+  "body": "Before the shot is generated, change each cast member's reference photo so that its light matches the location's light: the same direction, warmth and brightness. A relighting model such as IC-Light, which relights a subject to match a given background, can do this. What we believe is going on: the model takes people's appearance from references lit for a studio or another place, and copies that light into the scene, which is part of the cardboard look. Relit references would give it nothing to copy that clashes. This idea works if the naturalness choice prefers the relit shots on scenes where the reference light and the location light clearly differ, and face similarity to the original reference stays within a small margin.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

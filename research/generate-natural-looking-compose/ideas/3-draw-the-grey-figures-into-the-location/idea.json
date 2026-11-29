@@ -1,0 +1,10 @@
+{
+  "id": "3-draw-the-grey-figures-into-the-location",
+  "number": 3,
+  "title": "Draw the grey figures into the location's own picture instead of a separate collage",
+  "body": "The grey figures and prop rectangles are drawn over the location picture itself, and that blocked-in picture replaces the clean location as picture 1 for MiniMax H3 Image, with the prompt telling the model to replace each grey figure with its person at exactly that size.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

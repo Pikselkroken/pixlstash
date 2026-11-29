@@ -1,0 +1,10 @@
+{
+  "id": "7-grow-small-prop-boxes-to-a-minimum-size",
+  "number": 7,
+  "title": "Grow small prop boxes to a minimum size in the collage",
+  "body": "A prop whose box is narrower than 8% of the frame is pasted into the collage at that minimum width around its centre, while the prompt keeps the box as drawn.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

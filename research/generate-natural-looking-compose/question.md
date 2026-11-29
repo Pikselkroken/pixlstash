@@ -1,0 +1,1 @@
+How can a Studio scene shot (a location picture with cast and props placed in boxes) come out as one natural-looking photograph, where the people and things share the place's light, shadows and perspective and are sized correctly against the place and each other, instead of looking like cardboard cut-outs pasted in, starting from the collage-in-place approach of open PR #2879?

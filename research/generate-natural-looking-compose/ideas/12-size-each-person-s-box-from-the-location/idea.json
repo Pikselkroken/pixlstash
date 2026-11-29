@@ -1,0 +1,10 @@
+{
+  "id": "12-size-each-person-s-box-from-the-location",
+  "number": 12,
+  "title": "Size each person's box from the location's perspective so people at the same depth match",
+  "body": "Today a person is as big as the box the user drew, so two people standing side by side can be given boxes of different heights, and someone at the back can be drawn as tall as someone at the front. The idea is to estimate the location's ground and horizon from its picture, using a depth model (one that guesses how far away each pixel is) or the horizon line, and then check or adjust each person's box height for where their feet stand, using an ordinary adult height. What we believe is going on: wrong relative sizes alone make a picture look composited, even when the light is right. This idea works if, on test scenes whose boxes are deliberately drawn wrong, the adjusted boxes give heights that agree with the depth estimate within about 10%, and the naturalness choice prefers them.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

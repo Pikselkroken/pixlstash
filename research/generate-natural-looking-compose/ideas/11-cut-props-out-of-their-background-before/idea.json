@@ -1,0 +1,10 @@
+{
+  "id": "11-cut-props-out-of-their-background-before",
+  "number": 11,
+  "title": "Cut props out of their background before pasting them into the collage",
+  "body": "Today each prop is pasted into the collage as a hard rectangle that still carries its picture's background. A wine glass, for example, arrives as a square of white studio backdrop. The idea is to remove the background with a matting model first, so only the object's own outline is pasted. What we believe is going on: the model treats the rectangle as part of the scene and keeps a flat card-like patch, and the prompt's request to drop the rectangle is only partly followed. This idea works if, on the test scenes with props, fewer shots show a visible rectangle or halo around the prop (counted by eye), and the naturalness choice prefers the cut-out version.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

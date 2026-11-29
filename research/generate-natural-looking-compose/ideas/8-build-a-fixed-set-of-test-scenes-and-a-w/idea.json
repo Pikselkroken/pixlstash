@@ -1,0 +1,10 @@
+{
+  "id": "8-build-a-fixed-set-of-test-scenes-and-a-w",
+  "number": 8,
+  "title": "Build a fixed set of test scenes and a way to score how natural and how well sized a shot is",
+  "body": "Before any change can be judged, put together about ten Studio scenes that cover the hard cases: one person and several, people near and far from the camera, a small prop and a large one, indoor and outdoor light. Shoot each one a few times with the current MiniMax H3 Image Scene workflow on PR #2879's branch, which draws grey stand-in figures into the location picture. Score two things. For size, find each person in the result with a person detector and divide the height of what was found by the height of the box they were given (1.0 is perfect). For the cut-out look, have a person or a vision-language model (an AI that answers questions about a picture) compare two shots blind and say which looks more like one real photograph. The idea works if the size ratio repeats within about 0.1 across seeds and the naturalness choice agrees with a person's choice on most pairs, because every later idea is measured against this baseline.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

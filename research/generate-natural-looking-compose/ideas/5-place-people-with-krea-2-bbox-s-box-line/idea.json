@@ -1,0 +1,10 @@
+{
+  "id": "5-place-people-with-krea-2-bbox-s-box-line",
+  "number": 5,
+  "title": "Place people with Krea 2 BBOX's box-line prompt instead of a collage",
+  "body": "The Krea 2 Scene workflow uses a model trained to read bounding boxes, given as [x0,y0,x1,y1] on a 0 to 1000 grid in a short grounded prompt, with the location as a reference picture.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}

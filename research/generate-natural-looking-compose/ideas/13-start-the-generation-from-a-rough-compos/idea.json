@@ -1,0 +1,10 @@
+{
+  "id": "13-start-the-generation-from-a-rough-compos",
+  "number": 13,
+  "title": "Start the generation from a rough composite instead of an empty canvas",
+  "body": "Both scene workflows now start from pure noise (denoise 1.0) and only look at the collage as a reference. The idea is to build a rough photo composite: the location, with each person's full-body outfit picture cut from its background and scaled into their box. Generation then starts from that composite at partial strength, say a denoise of 0.6 to 0.8. What we believe is going on: starting from the composite fixes where everything is and how big it is, while the partial redraw lets the model blend light and edges, a known way to harmonise a paste-up. The risk is that the model keeps too much of the paste-up and the cut-out look survives. This idea works if the size ratio is at least as good as PR #2879's grey figures and the naturalness choice prefers it, at whichever denoise value is best.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-11-29T12:55:37.739Z",
+  "reopenings": []
+}
