@@ -949,6 +949,37 @@ describe("useDedupStore - cover and exclusion", () => {
     store.toggleExcluded(g, first);
     expect(store.coverIdFor(g)).toBe(idsOf(g)[1]);
   });
+  // A digit or Compare can name a left-out unit; it must not become a cover
+  // the label hides and the server refuses.
+  it("never answers a left-out unit as the cover", async () => {
+    servePage([group("g1", 3)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    store.toggleExcluded(g, idsOf(g)[2]);
+    store.setCover(g.signature, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+    // Nor does the refused choice come back once the unit is put back.
+    store.toggleExcluded(g, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+  });
+
+  // X acts on the member cursor, which stays on a unit after it moves out, so
+  // a second X puts that unit back rather than leaving out the next cover.
+  it("keeps the member cursor on a unit after it is left out", async () => {
+    servePage([group("g1", 4)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    const first = idsOf(g)[0];
+    expect(store.cursorIdFor(g)).toBe(first);
+    store.setCursor(g.signature, first);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.cursorIdFor(g)).toBe(first);
+    expect(store.isUnitOut(g, store.unitsFor(g)[0])).toBe(true);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.excludedFor(g.signature)).toEqual([]);
+  });
 });
 
 describe("useDedupStore - verdicts and auto-advance", () => {
@@ -2703,6 +2734,26 @@ describe("locked-set candidates", () => {
     store.setCover("g1", idsOf(g)[0]);
     expect(store.coverIdFor(g)).not.toBe(idsOf(g)[0]);
     expect(idsOf(g).slice(1)).toContain(store.coverIdFor(g));
+  });
+
+  // X can never move a locked unit, so no gesture (Compare included) may park
+  // the member cursor on one and turn the next X into a dead key.
+  it("keeps the member cursor off a locked candidate", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    store.setCursor("g1", idsOf(g)[2]);
+    expect(store.cursorIdFor(g)).toBe(idsOf(g)[1]);
+  });
+
+  // A cursor set before the lock arrived must not survive it either.
+  it("drops a member cursor whose unit has since been locked", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    const relocked = withLocked("g1", 3, 1);
+    expect(store.cursorIdFor(relocked)).toBe(store.coverIdFor(relocked));
+    expect(store.cursorIdFor(relocked)).not.toBe(idsOf(g)[1]);
   });
 
   it("refuses to re-include a locked candidate, and says which refusal it was", async () => {
