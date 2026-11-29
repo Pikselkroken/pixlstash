@@ -6464,12 +6464,30 @@ function canvasToBlob(canvas, type) {
   });
 }
 
+/**
+ * The frame on screen as a new picture: the built-in `extract_frame` plugin
+ * reads it from the original at the video's current time, as a JPEG dated
+ * like the video, in this video's stack.
+ */
+function extractFrame(target = null) {
+  const info = mediaActionInfo(target);
+  if (info?.mediaKind !== "video") return;
+  if (String(info.id) !== String(image.value?.id)) return;
+  emit("run-plugin", {
+    pluginName: "extract_frame",
+    pictureIds: [info.id],
+    parameters: { time: videoRef.value?.currentTime || 0 },
+    stack: true,
+  });
+}
+
 defineExpose({
   // The picture on screen, which the grid selects when the reader closes.
   currentPicture: () => image.value,
   saveMedia,
   saveMediaAs,
   copyMedia,
+  extractFrame,
   showRunResult,
   // A picture just made from this one (a crop, a filter), without a compare.
   showPicture: (id) => showEditResult(id, null),

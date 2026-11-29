@@ -137,9 +137,38 @@ def _source_exif_bytes(source_path: str | None) -> bytes | None:
         return None
 
 
+def _video_still_jpeg(image: Image.Image, taken_at: datetime | None) -> bytes:
+    """A still from a video, as a JPEG carrying the video's date.
+
+    A video frame has no still-image metadata to inherit, so the one thing
+    stamped is the date: ``DateTimeOriginal`` in UTC with its offset, which
+    ``ImageUtils.extract_created_at_from_metadata`` reads back as the new
+    picture's ``created_at``, so the still sorts beside its clip. A naive
+    *taken_at* is UTC, as every stored ``created_at`` is.
+    """
+    save_kwargs: dict[str, Any] = {"quality": 95}
+    if taken_at is not None:
+        if taken_at.tzinfo is None:
+            taken_at = taken_at.replace(tzinfo=timezone.utc)
+        stamp = taken_at.astimezone(timezone.utc).strftime("%Y:%m:%d %H:%M:%S")
+        exif = Image.Exif()
+        exif[0x0132] = stamp  # DateTime
+        sub_ifd = exif.get_ifd(ExifTags.IFD.Exif)
+        sub_ifd[0x9003] = stamp  # DateTimeOriginal
+        sub_ifd[0x9011] = "+00:00"  # OffsetTimeOriginal
+        save_kwargs["exif"] = exif.tobytes()
+    buf = BytesIO()
+    image.convert("RGB").save(buf, format="JPEG", **save_kwargs)
+    return buf.getvalue()
+
+
 def _save_output_images(
-    image: Any, source_format: str, source_path: str | None = None
+    image: Any,
+    source_format: str,
+    source_path: str | None = None,
+    taken_at: datetime | None = None,
 ) -> tuple[bytes, str]:
+    """Encode one plugin output; *taken_at* dates a still taken from a video."""
     normalized = (source_format or "PNG").upper()
 
     if (
@@ -159,9 +188,7 @@ def _save_output_images(
             raise ValueError(
                 "Plugin output for video sources must be PIL image or encoded bytes"
             )
-        normalized = "PNG"
-        # A video frame saved as PNG has no still-image metadata to inherit.
-        source_path = None
+        return _video_still_jpeg(image, taken_at), ".jpg"
 
     if isinstance(image, (bytes, bytearray)):
         if normalized in {"JPG", "JPEG"}:
@@ -758,10 +785,14 @@ def apply_plugin_to_pictures(
 
     output_entries: list[tuple[bytes, str]] = []
     for idx, output in enumerate(outputs):
-        _pic, _, source_format, source_path = loaded[idx]
+        pic, _, source_format, source_path = loaded[idx]
         # The in-memory PIL image came from ``Image.fromarray`` and so has an
         # empty ``.info``; embedded metadata has to be re-read from the file.
-        output_entries.append(_save_output_images(output, source_format, source_path))
+        output_entries.append(
+            _save_output_images(
+                output, source_format, source_path, taken_at=pic.created_at
+            )
+        )
 
     new_ids, duplicate_ids, ordered_output_ids = import_derived_outputs(
         server, [pic for pic, *_ in loaded], output_entries, stack=stack

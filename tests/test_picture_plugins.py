@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import numpy as np
+import pytest
 
 from datetime import datetime, timezone
 from io import BytesIO
@@ -448,6 +449,95 @@ def test_encoded_plugin_output_is_returned_untouched():
             b"jpegbytes",
             ".jpg",
         )
+
+
+# ----------------------------------------------------------------------
+# Extract frame: one frame of a video as a dated JPEG
+# ----------------------------------------------------------------------
+
+
+def _mean_grey(image: Image.Image) -> float:
+    return float(np.asarray(image.convert("L")).mean())
+
+
+def test_extract_frame_takes_the_frame_on_screen_at_the_time():
+    """Frame i of the test clip is grey i * 20 at 12 fps: the frame shown at t
+    is the one that started at or before t, and a time past the end is the
+    last frame rather than an error."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("extract_frame")
+    assert plugin is not None
+    assert (plugin.supports_images, plugin.supports_videos) == (False, True)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "clip.mp4")
+        _write_test_video(source, 32, 24, 6)
+        for seconds, grey in ((0.0, 0), (3 / 12, 60), (0.24, 40), (99.0, 100)):
+            frame = plugin.run_video(source, {"time": seconds})
+            assert frame.size == (32, 24)
+            assert abs(_mean_grey(frame) - grey) < 8, (seconds, _mean_grey(frame))
+
+        # Refused, not guessed: a bad time and a still picture both fail.
+        for bad in ("soon", "nan", "inf", float("-inf")):
+            with pytest.raises(ValueError, match="number of seconds"):
+                plugin.run_video(source, {"time": bad})
+        with pytest.raises(ValueError, match="videos only"):
+            plugin.run([Image.new("RGB", (8, 8))])
+
+
+def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
+    """Through ``apply_plugin_to_pictures``: the still is a JPEG whose EXIF
+    date, read back the way import reads it, is the video's ``created_at``
+    (stored naive, meaning UTC)."""
+    from types import SimpleNamespace
+
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    video_date = datetime(2024, 5, 17, 18, 30, 5)
+    captured = {}
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "clip.mp4")
+        _write_test_video(source, 32, 24, 6)
+        video = SimpleNamespace(id=7, created_at=video_date, description="")
+        first_frame = Image.new("RGB", (32, 24))
+        monkeypatch.setattr(
+            service,
+            "_load_input_images",
+            lambda _server, _ids: [(video, first_frame, "MP4", source)],
+        )
+
+        def fake_import(_server, sources, entries, *, stack=True):
+            captured["entries"] = entries
+            captured["stack"] = stack
+            return [8], [], [8]
+
+        monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+        plugin = get_image_plugin_manager().get_plugin("extract_frame")
+        result = service.apply_plugin_to_pictures(None, plugin, [7], {"time": 0.25})
+
+    assert result["created_picture_ids"] == [8]
+    assert captured["stack"] is True
+    [(data, ext)] = captured["entries"]
+    assert ext == ".jpg"
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == "JPEG"
+        assert abs(_mean_grey(out) - 60) < 8
+    assert ImageUtils.extract_created_at_from_metadata(data) == video_date.replace(
+        tzinfo=timezone.utc
+    )
+
+
+def test_video_still_without_a_date_invents_none():
+    from pixlstash.image_plugins.service import _save_output_images
+
+    data, ext = _save_output_images(Image.new("RGB", (8, 8)), "MP4", None)
+    assert ext == ".jpg"
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == "JPEG"
+        assert not out.getexif()
 
 
 # ---------------------------------------------------------------------------
