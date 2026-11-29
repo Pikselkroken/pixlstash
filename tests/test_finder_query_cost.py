@@ -43,9 +43,9 @@ import pytest
 from PIL import Image
 from sqlalchemy import event
 from sqlalchemy.orm.exc import DetachedInstanceError
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from pixlstash.db_models import Face, Picture
+from pixlstash.db_models import Character, Face, Picture, PictureStack
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
@@ -254,56 +254,188 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
         )
 
 
-def test_likeness_stack_leader_sibling_lookup_uses_the_stack_index(tmp_path):
-    """The scoped-leader clause's correlated sibling lookup is keyed on stack_id.
+def _seed_unassigned_stacks(vault, stacks: int) -> tuple[int, list[int]]:
+    """Seed *stacks* two-member stacks of unassigned faces plus one named reference.
 
-    The sibling row is narrowed by ``stack_id`` and by ``deleted``. Written as
-    two equality terms, ``ix_picture_stack_id`` and ``ix_picture_deleted`` tie
-    (no ``sqlite_stat1``) and creation order decides. When ``ix_picture_deleted``
-    won, each face row walked every live picture: one CHARACTER_LIKENESS page
-    cost 6.5 s on a 12k-picture library against 0.13 s. The clause now writes
-    the deleted test as ``deleted IS NOT 1``, which no index can serve, so the
-    only candidates left are the stack_id indexes and the plan cannot flip.
-
-    ``metadata.create_all()`` builds the indexes in set order, so a single
-    fresh database is a coin flip and would pass half the time without the
-    fix. The two competing indexes are therefore rebuilt in BOTH orders and
-    the plan asserted after each.
+    Every stacked picture carries one unnamed face, except the position-0 member
+    of one extra stack, which has none: its position-1 member must represent it,
+    which is the case the scoped-leader rule exists for. Returns the reference
+    character id and the candidate ids the route would pass for Unassigned (every
+    stacked picture; the reference picture is named, so it is not one).
     """
-    from sqlmodel import select
+    features = np.ones(16, dtype=np.float32).tobytes()
 
-    from pixlstash.scoring.character_likeness import _scoped_stack_leader_clause
-
-    def rebuild(session: Session, *ddl: str):
-        for statement in ddl:
-            session.connection().exec_driver_sql(statement)
-        session.commit()
-
-    deleted_last = (
-        "DROP INDEX ix_picture_deleted",
-        "CREATE INDEX ix_picture_deleted ON picture (deleted)",
-    )
-    stack_last = (
-        "DROP INDEX ix_picture_stack_id",
-        "CREATE INDEX ix_picture_stack_id ON picture (stack_id)",
-    )
-
-    with Vault(image_root=str(tmp_path)) as vault:
-        _seed(vault, tmp_path, count=4, with_faces=True)
-        statement = (
-            select(Picture.id)
-            .where(Picture.deleted.is_(False))
-            .where(_scoped_stack_leader_clause("ALL", None))
-            .compile(vault.db._engine, compile_kwargs={"literal_binds": True})
-        )
-        for order in (deleted_last, stack_last):
-            vault.db.run_task(rebuild, *order)
-            plan = _explain(vault, str(statement), ())
-            sibling_lines = [line for line in plan if "picture_1" in line]
-            assert sibling_lines, f"no sibling lookup in plan {plan}"
-            assert all("ix_picture_stack_id" in line for line in sibling_lines), (
-                f"sibling lookup is not keyed on stack_id; plan was {plan}"
+    def seed(session: Session):
+        character = Character(name="Reference")
+        session.add(character)
+        reference = Picture(file_path="ref.png", format="png", deleted=False)
+        session.add(reference)
+        session.flush()
+        session.add(
+            Face(
+                picture_id=reference.id,
+                character_id=character.id,
+                frame_index=0,
+                face_index=0,
+                features=features,
             )
+        )
+        candidates = []
+        for stack_index in range(stacks + 1):
+            stack = PictureStack()
+            session.add(stack)
+            session.flush()
+            for position in (0, 1):
+                picture = Picture(
+                    file_path=f"s{stack_index}_{position}.png",
+                    format="png",
+                    deleted=False,
+                    stack_id=stack.id,
+                    stack_position=position,
+                )
+                session.add(picture)
+                session.flush()
+                candidates.append(picture.id)
+                if stack_index == stacks and position == 0:
+                    continue  # the leaderless stack: its cover has no face
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        frame_index=0,
+                        face_index=0,
+                        features=features,
+                    )
+                )
+        session.commit()
+        return character.id, candidates
+
+    return vault.db.run_task(seed)
+
+
+class _ProgressTicks:
+    """Count SQLite VM progress ticks spent executing statements matching *needle*.
+
+    A tick is 1,000 VM instructions. Both likeness queries finish their whole
+    aggregate or sort before the first row comes back, so the ticks counted
+    during ``execute`` cover the work. Unlike wall time this is deterministic,
+    so a ratio between two sizes is stable on a loaded CI runner.
+    """
+
+    def __init__(self, engine, needle: str):
+        self._engine = engine
+        self._needle = needle
+        self.ticks = 0
+        self.statements: list[tuple[str, object]] = []
+
+    def _tick(self) -> int:
+        self.ticks += 1
+        return 0
+
+    def _before(self, conn, cursor, statement, parameters, context, executemany):
+        if self._needle in " ".join(statement.split()).lower():
+            self.statements.append((statement, parameters))
+            conn.connection.driver_connection.set_progress_handler(self._tick, 1000)
+
+    def _after(self, conn, cursor, statement, parameters, context, executemany):
+        conn.connection.driver_connection.set_progress_handler(None, 1000)
+
+    def __enter__(self):
+        event.listen(self._engine, "before_cursor_execute", self._before)
+        event.listen(self._engine, "after_cursor_execute", self._after)
+        return self
+
+    def __exit__(self, *exc_info):
+        event.remove(self._engine, "before_cursor_execute", self._before)
+        event.remove(self._engine, "after_cursor_execute", self._after)
+        return False
+
+
+def test_unassigned_likeness_count_and_page_cost_is_linear_in_the_candidate_list(
+    tmp_path,
+):
+    """Unassigned + CHARACTER_LIKENESS with stacks collapsed costs O(rows) (#2869).
+
+    The route always passes a candidate list for Unassigned (every unassigned
+    picture id). The scoped-leader clause used to put that list inside a
+    correlated sibling ``EXISTS``, which SQLite served as
+    ``ix_picture_stack_id (stack_id=? AND rowid=?)``: the whole ``IN`` list
+    walked once per face row, quadratic in library size. 4.96 s for the count
+    on a 12k-picture library. Growing the data 4x must grow the work about 4x
+    (the quadratic shape measured ~15x), and the leaderless stack must still
+    show once.
+    """
+    from types import SimpleNamespace
+
+    from pixlstash.scoring.character_likeness import (
+        count_pictures_by_character_likeness,
+        find_pictures_by_character_likeness_sql,
+    )
+
+    def measure(path, stacks: int):
+        with Vault(image_root=str(path)) as vault:
+            reference_id, candidates = _seed_unassigned_stacks(vault, stacks)
+            server = SimpleNamespace(vault=vault)
+            engine = vault.db._engine
+            with _ProgressTicks(engine, "count(distinct(face.picture_id))") as cnt:
+                total = count_pictures_by_character_likeness(
+                    server,
+                    "UNASSIGNED",
+                    candidate_ids=candidates,
+                    stack_leaders_only=True,
+                )
+            with _ProgressTicks(engine, "character_face_likeness") as page:
+                rows = find_pictures_by_character_likeness_sql(
+                    server,
+                    "UNASSIGNED",
+                    reference_id,
+                    offset=0,
+                    limit=10_000,
+                    descending=True,
+                    candidate_ids=candidates,
+                    stack_leaders_only=True,
+                )
+            statement, parameters = cnt.statements[0]
+            plan = _explain(vault, statement, parameters)
+            stack_ids = vault.db.run_immediate_read_task(
+                lambda session: dict(
+                    session.exec(
+                        select(Picture.id, Picture.stack_id).where(
+                            Picture.id.in_([row["id"] for row in rows])
+                        )
+                    ).all()
+                )
+            )
+            # The leaderless stack's position-1 member is the last one seeded.
+            leaderless_child = candidates[-1]
+            return total, rows, stack_ids, cnt.ticks, page.ticks, plan, leaderless_child
+
+    small, large = 50, 200
+    results = {}
+    for stacks in (small, large):
+        path = tmp_path / str(stacks)
+        path.mkdir()
+        results[stacks] = measure(path, stacks)
+
+    for stacks, (total, rows, stack_ids, _, _, plan, child) in results.items():
+        # One tile per stack, the leaderless one included.
+        assert total == stacks + 1
+        assert len(rows) == total
+        assert len(set(stack_ids.values())) == len(rows), "a stack shows twice"
+        assert child in stack_ids, "the faceless-cover stack lost its in-scope child"
+        assert not any("stack_id=?" in line and "rowid=?" in line for line in plan), (
+            f"the candidate list is probed per sibling row; plan was {plan}"
+        )
+
+    count_ratio = results[large][3] / max(results[small][3], 1)
+    page_ratio = results[large][4] / max(results[small][4], 1)
+    assert count_ratio < 6, (
+        f"count work grew {count_ratio:.1f}x for 4x the data "
+        f"({results[small][3]} -> {results[large][3]} ticks)"
+    )
+    assert page_ratio < 6, (
+        f"page work grew {page_ratio:.1f}x for 4x the data "
+        f"({results[small][4]} -> {results[large][4]} ticks)"
+    )
 
 
 # ── column width ────────────────────────────────────────────────────────────

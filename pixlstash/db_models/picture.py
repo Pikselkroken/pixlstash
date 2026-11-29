@@ -1757,7 +1757,10 @@ class Picture(SQLModel, table=True):
         member that is itself in scope.** This is the single implementation of
         it. Before this there were three - the id-list branch here, the
         project branch here, and a fourth written for `find_unassigned` - and
-        only the first had been made fast.
+        only the first had been made fast. The likeness sort's stack collapse
+        (`_scoped_stack_leader_clause`) was a fifth, and now delegates here too:
+        its correlated copy cost 4.96 s for an Unassigned count on 12k pictures,
+        0.01 s through this filter (#2869).
 
         **The shape is the measured one, not the obvious one.** Comparing each
         candidate row against an aliased sibling re-evaluates the scope for
