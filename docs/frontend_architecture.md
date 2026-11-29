@@ -8878,7 +8878,7 @@ inside its lightboxes, so the rail is empty on `/studio`.
   (`StudioSceneTakes.vue` in the sidebar, `useStudioStore.selectedTakes`, the
   gestures of `StudioItem`'s pictures): click selects, Ctrl adds, Shift
   ranges, Esc clears before the scene closes, Delete sends them to the
-  Scrapheap, a right-click opens the same verbs, and a double click opens the
+  Scrapheap (the selection clears at once, so a repeated Delete sends once), a right-click opens the same verbs, and a double click opens the
   regular Lightbox. The verbs, in the `StudioSelectionBar` floating over the
   foot of the stage and in the menu: *Make a clip from this still* (one still
   selected, a video workflow that takes a picture), *Take out of the takes*
@@ -8932,12 +8932,13 @@ inside its lightboxes, so the rail is empty on `/studio`.
   double-click on a card's name or the lightbox title (`renameCard`: a
   scene's, a person's or the set's own route). The sidebar's opens the item
   with `?rename=1`, a one-shot the lightbox (or a scene's name field) takes.
-  The grid ignores its keys while a field has them. *Name from description*
+  The grid ignores its keys while a field or its open card menu has them. *Name from description*
   names the selected outfits, locations and props from their sets'
   descriptions, every one whose name differs.
 - **A person's lightbox shows their reference pictures** (`GET
   /characters/{id}/reference_pictures`) above the wardrobe, each opening in
-  the Lightbox on a double-click or Enter, or says where they are chosen.
+  the Lightbox on a double-click or Enter, or says where they are chosen; a
+  read that failed says so in a notice instead, never "none yet".
 - **An item is named from what its sheets draw** when no name is typed
   (`utils/itemNames.nameFromDescription`: the description's first clause,
   without its article, capitalised, at most 40 characters on a word), the

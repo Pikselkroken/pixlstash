@@ -1368,12 +1368,16 @@ async function dropTakes() {
 async function deleteTakes() {
   const ids = [...selectedTakes.value];
   if (!ids.length) return;
+  // Cleared before the request: a held Delete repeats its keydown, and the
+  // same ids must not be sent twice. Put back if the delete fails.
+  selectedTakes.value = [];
   try {
     await deletePictures(ids);
-    selectedTakes.value = [];
     await load();
     emit("changed");
   } catch (e) {
+    console.warn("Couldn't delete the takes", props.sceneId, ids, e);
+    selectedTakes.value = ids;
     noticeStore.error(`Couldn't delete the takes. ${errorMessage(e, "Please try again.")}`, {
       key: "studio-take-delete",
     });

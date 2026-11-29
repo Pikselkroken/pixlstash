@@ -81,6 +81,7 @@ vi.mock("../../api/characters", () => ({
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
@@ -384,6 +385,19 @@ describe("selecting Studio cards", () => {
     expect(menu()).toBeNull();
   });
 
+  it("leaves the grid's keys to the card menu while it is open", async () => {
+    const wrapper = await mountAt("/studio?section=scenes");
+    await wrapper.find('[data-key="scene:1"]').trigger("contextmenu");
+    await flushPromises();
+    // Focus stays on the card the menu was opened on: its keys reach the grid.
+    await wrapper.find('[data-key="scene:1"]').trigger("keydown", { key: "Delete" });
+    await wrapper.find('[data-key="scene:1"]').trigger("keydown", { key: "a", ctrlKey: true });
+    await flushPromises();
+    expect(api.confirm).not.toHaveBeenCalled();
+    expect(selected(wrapper)).toEqual(["scene:1"]);
+    expect(menu()).not.toBeNull();
+  });
+
   it("duplicates a scene with its cast, props, setting and camera under a free name", async () => {
     api.createScene.mockResolvedValue({ id: 9 });
     const wrapper = await mountAt("/studio?section=scenes");
@@ -640,6 +654,14 @@ describe("renaming Studio items", () => {
     ]);
   });
 
+  it("renames the item on F2 with one of its pictures selected, as its title says", async () => {
+    const wrapper = await mountAt("/studio?section=locations&open=location:30");
+    await wrapper.find('[data-testid="studio-pic-31"]').trigger("click");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
+    await flushPromises();
+    expect(wrapper.find('[data-testid="studio-item-rename"]').exists()).toBe(true);
+  });
+
   it("renames an item from its lightbox title, and opens renaming from a sidebar Rename", async () => {
     api.patchCharacter.mockResolvedValue({});
     const wrapper = await mountAt("/studio?section=cast&open=cast:5");
@@ -677,6 +699,15 @@ describe("a person's reference pictures", () => {
   it("says where they come from when there are none", async () => {
     const wrapper = await mountAt("/studio?section=cast&open=cast:6");
     expect(wrapper.find('[data-testid="studio-refs-none"]').text()).toContain("Juno's faces in Media");
+  });
+
+  it("does not say there are none when the read failed, and says it failed", async () => {
+    api.getReferencePictures.mockRejectedValue(new Error("server down"));
+    const notices = useNoticeStore();
+    const error = vi.spyOn(notices, "error");
+    const wrapper = await mountAt("/studio?section=cast&open=cast:6");
+    expect(wrapper.find('[data-testid="studio-refs-none"]').exists()).toBe(false);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("Couldn't read the reference pictures"), expect.anything());
   });
 });
 
@@ -1284,6 +1315,21 @@ describe("a scene", () => {
     await flushPromises();
     expect(api.deletePictures).toHaveBeenCalledWith([902]);
     expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).toBeNull();
+  });
+
+  it("sends a repeated Delete for the selected takes once", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    let finish;
+    api.deletePictures.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    await mountAt("/studio?open=scene:1");
+    await select(901);
+    // A held key repeats its keydown while the first delete is in flight.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }));
+    finish({});
+    await flushPromises();
+    expect(api.deletePictures).toHaveBeenCalledTimes(1);
+    expect(api.deletePictures).toHaveBeenCalledWith([901]);
   });
 
   it("deletes the selected takes with Delete, and Esc clears them before the scene closes", async () => {

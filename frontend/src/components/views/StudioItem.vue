@@ -645,10 +645,15 @@ watch(
       const body = await getReferencePictures(id);
       if (props.itemId !== id) return;
       references.value = body?.reference_picture_ids ?? [];
+      referencesRead.value = true;
     } catch (e) {
       console.warn("Couldn't read the person's reference pictures", id, e);
-    } finally {
-      if (props.itemId === id) referencesRead.value = true;
+      // Not "none yet": the read failed, so the hint stays off.
+      if (props.itemId === id) {
+        noticeStore.error(`Couldn't read the reference pictures. ${errorMessage(e, "Please try again.")}`, {
+          key: "studio-references",
+        });
+      }
     }
   },
   { immediate: true },
@@ -715,7 +720,7 @@ function onKey(event) {
     closeMenu({ refocus: true });
   } else if (event.key === "Escape" && selected.value.length) selected.value = [];
   else if (event.key === "Delete" && selected.value.length) deleteSelected();
-  else if (event.key === "F2" && !selected.value.length) {
+  else if (event.key === "F2") {
     event.preventDefault();
     startTitle();
   }

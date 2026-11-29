@@ -884,7 +884,10 @@ function onBackgroundClick(event) {
 function onGridKey(event) {
   // Typing a name: Delete, Ctrl+A and Esc are the field's, not the grid's.
   if (event.target?.closest?.("input, textarea")) return;
-  if (event.key === "Escape" && selectedKeys.value.length && !cardMenu.value) {
+  // The card menu's keys are its own (Esc closes it, see onEscape): focus can
+  // stay on the card it was opened on, so the grid must not act under it.
+  if (cardMenu.value) return;
+  if (event.key === "Escape" && selectedKeys.value.length) {
     event.preventDefault();
     event.stopPropagation();
     selectedKeys.value = [];
