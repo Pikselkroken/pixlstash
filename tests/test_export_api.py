@@ -290,6 +290,44 @@ def test_export_status_unknown_task_returns_404():
         temp_dir.cleanup()
 
 
+def _exported_stems(client, params):
+    from tests.utils import API_PREFIX
+
+    resp = client.get(
+        "/pictures/export",
+        params=params + [("caption_mode", "none"), ("use_original_file_names", "true")],
+    )
+    assert resp.status_code == 200, resp.text
+    task_id = resp.json()["task_id"]
+    _wait_for_export(client, task_id)
+    resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+    assert resp.status_code == 200
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        return sorted(os.path.splitext(n)[0] for n in zf.namelist())
+
+
+def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
+    temp_dir, client, server = _setup()
+    try:
+        cover = _upload_picture(client, "Bad1.png")
+        member = _upload_picture(client, "Bad2.png")
+        _upload_picture(client, "Reference1.png")
+        resp = client.post("/stacks", json={"picture_ids": [cover, member]})
+        assert resp.status_code == 200, resp.text
+        # The grid sends a collapsed stack as its cover's id alone.
+        selection = [("id", cover)]
+        whole = [("include_stack_members", "true")]
+
+        assert _exported_stems(client, []) == ["Bad1", "Reference1"]
+        assert _exported_stems(client, selection) == ["Bad1"]
+        assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
+        assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # Export to folder (#291): writes straight onto the host disk instead of
 # packaging a ZIP to download, then opens the destination in the host file
