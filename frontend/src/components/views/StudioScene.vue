@@ -157,7 +157,8 @@
               :data-mark="mark.key"
               :data-testid="`scene-mark-${mark.key}`"
               tabindex="0"
-              role="button"
+              role="group"
+              aria-roledescription="box"
               :aria-label="`${mark.label}. Drag or use the arrow keys to place; drag the corner or Alt and the arrow keys to size; drag it onto the shelf to take it out.`"
               @pointerdown.stop="startDrag($event, mark, 'move')"
               @keydown="onMarkKey($event, mark)"
@@ -1309,8 +1310,13 @@ function onStageDragOver(event) {
   dropPreview.value = { box, caption: `${shelfName(drag)} · ${placeWords(box)}` };
 }
 
+// Left for good, not onto a box inside: by the pointer, since drag events do
+// not reliably carry `relatedTarget`.
 function onStageDragLeave(event) {
-  if (!stageEl.value?.contains(event.relatedTarget)) clearDrop();
+  const r = stageEl.value?.getBoundingClientRect();
+  const inside =
+    r?.width > 0 && event.clientX > r.left && event.clientX < r.right && event.clientY > r.top && event.clientY < r.bottom;
+  if (!inside) clearDrop();
 }
 
 /** A drop on a box of its kind recasts it; anywhere else adds a box there. */
@@ -1398,8 +1404,17 @@ function pickerNew() {
   const p = picker.value;
   closePicker();
   if (!p) return;
-  if (p.type === "person") shelfNew("cast", (person) => recast({ type: "person", index: p.index }, person.id));
-  else shelfNew("prop");
+  if (p.type !== "person") {
+    shelfNew("prop");
+    return;
+  }
+  // Found again by who stands there: the cast may change while the editor is open.
+  const was = draft.value.cast[p.index]?.character_id;
+  shelfNew("cast", (person) => {
+    const index = draft.value?.cast.findIndex((m) => m.character_id === was) ?? -1;
+    if (index >= 0) recast({ type: "person", index }, person.id);
+    else addPerson(person.id);
+  });
 }
 
 function pickerRemove() {

@@ -1508,7 +1508,7 @@ export const CONCEPTS = [
         id: "stage-scene",
         name: "Stage a scene",
         sentence: "Place your cast on a location and set each person's outfit and pose.",
-        entry: "a scene › place the cast on the location (drag, or the arrow keys); Outfit, Pose, Brings per person",
+        entry: "a scene › drag the cast and props from the shelf onto the location, then place them (drag, or the arrow keys); Outfit, Pose, Likeness by per person",
         needs: ["scene"],
         unstable: true,
         steps: [
