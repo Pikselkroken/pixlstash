@@ -78,8 +78,8 @@ def _capture_admission_leases(monkeypatch, server) -> list:
     leases: list[int | None] = []
     original = server.auth.register_authenticated_websocket
 
-    def _register(websocket):
-        lease = original(websocket)
+    def _register(websocket, generation):
+        lease = original(websocket, generation)
         leases.append(lease)
         return lease
 
@@ -823,6 +823,31 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
         with contextlib.suppress(*_HARNESS_TEARDOWN):
             updates_context.__exit__(None, None, None)
         server.auth.reopen_auth_after_restore()
+
+
+def test_a_handshake_checked_across_a_restore_is_refused(
+    server, owner_client, monkeypatch
+):
+    """A restore that closes and reopens the gate while a handshake's
+    credential is being checked refuses it with 1012, since the check read the
+    state the restore replaced. The next handshake is admitted."""
+    original = server.auth.authenticate_websocket
+
+    def _check_then_restore(websocket):
+        ws_auth = original(websocket)
+        server.auth.close_auth_for_restore()
+        server.auth.reopen_auth_after_restore()
+        return ws_auth
+
+    monkeypatch.setattr(server.auth, "authenticate_websocket", _check_then_restore)
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with owner_client.websocket_connect(WS_UPDATES):
+            pass
+    assert refused.value.code == 1012
+
+    monkeypatch.setattr(server.auth, "authenticate_websocket", original)
+    with owner_client.websocket_connect(WS_UPDATES) as ws:
+        ws.send_json({"type": "set_filters"})
 
 
 class _ClosingSocket:

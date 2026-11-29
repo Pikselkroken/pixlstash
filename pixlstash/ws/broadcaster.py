@@ -489,13 +489,16 @@ class WsBroadcasterMixin:
                     return
                 # A token-cache miss runs bcrypt and waits on the vault, which
                 # on the loop would stall every other request and stream.
+                restore_generation = self.auth.restore_admission_generation()
                 ws_auth = await run_in_threadpool(
                     self.auth.authenticate_websocket, websocket
                 )
                 if ws_auth is None:
                     await websocket.close(code=1008)
                     return
-                admission_lease = self.auth.register_authenticated_websocket(websocket)
+                admission_lease = self.auth.register_authenticated_websocket(
+                    websocket, restore_generation
+                )
                 if admission_lease is None:
                     await websocket.close(code=1012)
                     return

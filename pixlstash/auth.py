@@ -743,6 +743,10 @@ class AuthService:
         # and only reopens it after reset_after_restore() succeeds.
         self._restore_admission_condition = threading.Condition()
         self._restore_auth_gate_closed = False
+        # Counts the gate's closes. A WebSocket's credential check runs outside
+        # the condition, so a whole restore can close and reopen the gate while
+        # it runs; registration compares against the count sampled before it.
+        self._restore_generation = 0
         self._restore_admission_serial = 0
         self._active_restore_http_leases: set[int] = set()
         self._active_restore_websockets: dict[int, tuple] = {}
@@ -787,18 +791,32 @@ class AuthService:
             self._active_restore_http_leases.discard(lease)
             self._restore_admission_condition.notify_all()
 
-    def register_authenticated_websocket(self, websocket) -> Optional[int]:
+    def restore_admission_generation(self) -> int:
+        """The gate's close count, which a WebSocket samples before its check."""
+        with self._restore_admission_condition:
+            return self._restore_generation
+
+    def register_authenticated_websocket(
+        self, websocket, generation: int
+    ) -> Optional[int]:
         """Register an authenticated WebSocket for its entire handler lifetime.
 
         Authentication and registration are deliberately separate: token
         verification may touch the database and must not hold the admission
         condition. Registration is the final, atomic admission check before
         ``accept()``; a restore that closed the barrier in the meantime wins.
+
+        Args:
+            websocket: The handshake's ``WebSocket``.
+            generation: ``restore_admission_generation()`` as sampled before
+                the credential check. A different count means a restore closed
+                the gate since, so the check may have read the replaced
+                database, and the socket is refused even if the gate reopened.
         """
         loop = asyncio.get_running_loop()
         task = asyncio.current_task()
         with self._restore_admission_condition:
-            if self._restore_auth_gate_closed:
+            if self._restore_auth_gate_closed or generation != self._restore_generation:
                 return None
             lease = self._next_restore_admission_id()
             self._active_restore_websockets[lease] = (websocket, loop, task)
@@ -852,6 +870,7 @@ class AuthService:
         deadline = time.monotonic() + self._RESTORE_DRAIN_TIMEOUT_SECONDS
         with self._restore_admission_condition:
             self._restore_auth_gate_closed = True
+            self._restore_generation += 1
             if restore_request_lease is not None:
                 self._active_restore_http_leases.discard(restore_request_lease)
             sockets = list(self._active_restore_websockets.items())
