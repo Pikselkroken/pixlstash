@@ -1,9 +1,10 @@
 {
-  "at": "2026-11-29T12:56:07.002Z",
-  "cause": "after the question was approved and the first ideas filed",
+  "at": "2026-11-29T13:00:55.686Z",
+  "cause": "after idea 15 was filed",
   "order": [
     "8-build-a-fixed-set-of-test-scenes-and-a-w",
     "9-re-render-the-finished-shot-once-more-at",
+    "15-related-to-idea-9-stop-the-main-render-a",
     "11-cut-props-out-of-their-background-before",
     "12-size-each-person-s-box-from-the-location",
     "10-relight-each-person-s-reference-picture",
@@ -18,7 +19,7 @@
       "why": {
         "impact": "Without fixed scenes and a size and naturalness score, no idea here can be called positive.",
         "odds": "It needs only existing workflows, a person detector and blind comparisons, all within reach.",
-        "path": "Ideas 9 to 14 all measure against it."
+        "path": "Ideas 9 to 15 all measure against it."
       }
     },
     "9-re-render-the-finished-shot-once-more-at": {
@@ -28,7 +29,17 @@
       "why": {
         "impact": "If it works it fixes light and edges for people and props at once, with no change to the collage.",
         "odds": "Low-denoise passes are a known way to harmonise, but they may soften faces or shift sizes.",
-        "path": "Needs idea 8's scenes and scores."
+        "path": "Needs idea 8's scenes and scores; idea 15 is a variant of it and reads best beside it."
+      }
+    },
+    "15-related-to-idea-9-stop-the-main-render-a": {
+      "impact": 3,
+      "odds": 2,
+      "line": "A variant of idea 9 that changes the main render itself rather than adding a pass, so it sits right after it.",
+      "why": {
+        "impact": "If the main render below full denoise blends things by itself, the extra pass in idea 9 is not needed.",
+        "odds": "Like idea 9 it relies on a partial redraw, which may keep pasted edges or shift sizes; its description is still to be written.",
+        "path": "Needs idea 8's scores, and is best compared against idea 9's result."
       }
     },
     "11-cut-props-out-of-their-background-before": {
@@ -56,9 +67,9 @@
       "odds": 2,
       "line": "Aims at the light the references carry, but adds a model and risks the likeness.",
       "why": {
-        "impact": "It helps only where reference light and place light differ, and idea 9 may cover most of it.",
+        "impact": "It helps only where reference light and place light differ, and ideas 9 and 15 may cover most of it.",
         "odds": "Relighting models can change faces, and the scene model may ignore reference light anyway.",
-        "path": "Needs idea 8; worth less if idea 9 already removes the light mismatch."
+        "path": "Needs idea 8; worth less if idea 9 or 15 already removes the light mismatch."
       }
     },
     "13-start-the-generation-from-a-rough-compos": {
@@ -78,10 +89,21 @@
       "why": {
         "impact": "Keeps the place exact and makes each person match their surroundings.",
         "odds": "Inpainting one person at a time with a reference often loses the likeness or leaves seams at the box edge.",
-        "path": "Needs idea 8, and is worth trying only if ideas 9 and 13 fall short."
+        "path": "Needs idea 8, and is worth trying only if ideas 9, 13 and 15 fall short."
       }
     }
   },
   "pinned": {},
-  "moved": {}
+  "moved": {
+    "15-related-to-idea-9-stop-the-main-render-a": 9,
+    "11-cut-props-out-of-their-background-before": -1,
+    "12-size-each-person-s-box-from-the-location": -1,
+    "10-relight-each-person-s-reference-picture": -1,
+    "13-start-the-generation-from-a-rough-compos": -1,
+    "14-generate-the-empty-place-first-then-pain": -1,
+    "4-give-the-collage-to-krea-2-and-moss-imag": -1,
+    "5-place-people-with-krea-2-bbox-s-box-line": -1,
+    "6-write-box-positions-as-shares-of-the-fra": -1,
+    "7-grow-small-prop-boxes-to-a-minimum-size": -1
+  }
 }
