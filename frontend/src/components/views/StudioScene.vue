@@ -1861,7 +1861,7 @@ function onTakeMenuKey(event) {
 
 function onOutside() {
   closeTakeMenu({ refocus: true });
-  closePicker();
+  closePicker({ refocus: true });
 }
 
 // The sidebar's row menu stars it too, and the Studio reads it again.

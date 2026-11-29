@@ -1887,6 +1887,14 @@ describe("the shelf under a scene's stage", () => {
     expect(document.body.querySelector('[data-testid="scene-picker"]')).toBeNull();
     expect(wrapper.find('[data-testid="scene-back"]').text()).toMatch(/Scene/);
     expect(wrapper.emitted("close")).toBeUndefined();
+
+    // A press outside closes it too, and gives focus back to the label.
+    const label = wrapper.find('[data-testid="scene-label-person-0"]');
+    await label.trigger("click");
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="scene-picker"]')).toBeNull();
+    expect(document.activeElement).toBe(label.element);
   });
 
   it("takes a box out from its label, its inspector, Delete or the shelf", async () => {
