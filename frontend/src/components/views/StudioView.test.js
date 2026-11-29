@@ -885,6 +885,10 @@ describe("placeholders for what is drawing in the background", () => {
     const places = await mountAt("/studio?section=locations");
     const titles = places.findAll('[role="listitem"] .studio-card__title').map((t) => t.text());
     expect(titles).toEqual(["Attic", "Neon rain street", "The Office", "Zen garden"]);
+    // A Shift range counts cards, not the placeholders between them.
+    await places.find('[data-key="location:35"]').trigger("click");
+    await places.find('[data-key="location:30"]').trigger("click", { shiftKey: true });
+    expect(selected(places)).toEqual(["location:30", "location:35"]);
     places.unmount();
 
     useSheetDrawsStore().keep("outfit:5", { kind: "outfit", character: { id: 5, name: "Mira" }, label: "Beanie", snapshot: drawing(["o1"]) });
