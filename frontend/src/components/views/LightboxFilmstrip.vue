@@ -305,15 +305,14 @@ function onViewportPointerDown(event) {
     x: event.clientX,
     left: viewportRef.value.scrollLeft,
   };
+  // Any release ends it, also one outside the strip before the pan took the
+  // pointer; otherwise a later press elsewhere would pan from this origin.
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
 }
 
 function onViewportPointerMove(event) {
   if (!drag || event.pointerId !== drag.pointerId) return;
-  // Released outside the strip before the pan took the pointer.
-  if (!(event.buttons & 1)) {
-    endDrag();
-    return;
-  }
   const el = viewportRef.value;
   const dx = event.clientX - drag.x;
   if (!dragging.value) {
@@ -328,7 +327,10 @@ function onViewportPointerMove(event) {
 function endDrag() {
   drag = null;
   dragging.value = false;
+  window.removeEventListener("pointerup", endDrag);
+  window.removeEventListener("pointercancel", endDrag);
 }
+onUnmounted(endDrag);
 
 // The click that ends a pan (when the browser sends one) goes nowhere. The
 // flag is cleared by the next press; a keyboard click (no press, detail 0)

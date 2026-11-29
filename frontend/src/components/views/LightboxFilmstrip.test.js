@@ -274,14 +274,10 @@ describe("LightboxFilmstrip scrolling", () => {
     const { strip, el } = mountScrolling(500);
     const thumb = strip.findAll(".filmstrip-thumb")[1];
     pointer(thumb, "pointerdown", "mouse", 300);
-    // Back over the strip later with no button held: a hover, not a pan.
-    const hover = new MouseEvent("pointermove", {
-      bubbles: true,
-      clientX: 100,
-      buttons: 0,
-    });
-    Object.assign(hover, { pointerType: "mouse", pointerId: 1 });
-    thumb.element.dispatchEvent(hover);
+    // Released over the stage, before the pan took the pointer.
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    // A later press elsewhere, dragged across the strip, pans nothing.
+    pointer(thumb, "pointermove", "mouse", 100);
     pointer(thumb, "pointermove", "mouse", 50);
     expect(el.scrollLeft).toBe(500);
   });
