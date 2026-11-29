@@ -50,6 +50,24 @@ THUMBNAIL_WEBP_METHOD = 2
 # cap (extreme panoramas). The bitmap is never upscaled beyond the source.
 THUMBNAIL_SHORT_EDGE = 384
 THUMBNAIL_LONG_EDGE_CAP = 1024
+#: How far above the thumbnail the cheap integer shrink (JPEG ``draft``,
+#: ``Image.reduce``) stops before LANCZOS finishes the job. Pillow documents
+#: 3.0 as indistinguishable from resampling the full frame.
+_THUMBNAIL_REDUCING_GAP = 3.0
+#: EXIF orientation -> the transpose that makes the frame upright, as in
+#: ``ImageOps.exif_transpose``; the last four swap width and height.
+_EXIF_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+_SWAPPING_TRANSPOSES = frozenset(
+    _EXIF_TRANSPOSE[orientation] for orientation in (5, 6, 7, 8)
+)
 #: A video's storyboard: this many evenly spaced frames, first to last, laid
 #: left to right in one WebP, each scaled to this height (2x for an ~80 CSS px
 #: strip). The lightbox mirrors the count.
@@ -864,23 +882,47 @@ class ImageUtils:
         from pixlstash.utils.image_processing.face_utils import FaceUtils
 
         try:
+            transpose = None
             if isinstance(img, Image.Image):
-                pil_img = img.copy()
-                pil_img = ImageOps.exif_transpose(pil_img)
+                pil_img = img
+                # The same tag ``ImageOps.exif_transpose`` reads; applied to the
+                # small bitmap at the end instead of to the full frame up front.
+                transpose = _EXIF_TRANSPOSE.get(
+                    pil_img.getexif().get(ORIENTATION_TAG, 1)
+                )
             else:
                 pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-            if pil_img.mode not in ("RGB", "L"):
-                pil_img = pil_img.convert("RGB")
 
-            src_w, src_h = pil_img.width, pil_img.height
+            # Size from the upright frame, shrink in the stored one: every
+            # full-resolution step left before the resize costs ~0.1-0.3 s on a
+            # phone photo, a transpose of the thumbnail almost nothing (#2843).
+            swap = transpose in _SWAPPING_TRANSPOSES
+            raw_w, raw_h = pil_img.size
+            src_w, src_h = (raw_h, raw_w) if swap else (raw_w, raw_h)
             dims = ImageUtils.thumbnail_bitmap_size(
                 src_w, src_h, short_edge, long_edge_cap
             )
             if dims is None:
                 return None
             bmp_w, bmp_h = dims
-            if (bmp_w, bmp_h) != (src_w, src_h):
-                pil_img = pil_img.resize((bmp_w, bmp_h), resample=Image.LANCZOS)
+            raw_target = (bmp_h, bmp_w) if swap else (bmp_w, bmp_h)
+            if raw_target != (raw_w, raw_h):
+                # An unloaded JPEG decodes at 1/2-1/8 scale, never below
+                # _THUMBNAIL_REDUCING_GAP x the target; a no-op for anything
+                # else. It changes the caller's ``img.size``, so read it first.
+                pil_img.draft(
+                    None, tuple(_THUMBNAIL_REDUCING_GAP * s for s in raw_target)
+                )
+            if pil_img.mode not in ("RGB", "L"):
+                pil_img = pil_img.convert("RGB")
+            if pil_img.size != raw_target:
+                pil_img = pil_img.resize(
+                    raw_target,
+                    resample=Image.LANCZOS,
+                    reducing_gap=_THUMBNAIL_REDUCING_GAP,
+                )
+            if transpose is not None:
+                pil_img = pil_img.transpose(transpose)
 
             thumbnail_bytes = ImageUtils._encode_thumbnail(pil_img)
             if thumbnail_bytes is None:
