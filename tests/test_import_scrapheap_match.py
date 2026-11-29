@@ -34,7 +34,9 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    Tag,
 )
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
@@ -868,6 +870,47 @@ def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, pa
         assert status["imported_count"] == 1, status
 
     assert _picture_ids(srv) == scanned, "one file, one row: the scan's"
+
+
+def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch):
+    """The scan's row has the pending sentinel but cannot see a sidecar that
+    sits in staging; adopting it must give it the captions instead."""
+    srv, client = owner_server
+    real = ImageUtils.create_picture_from_bytes
+    scanned: list[int] = []
+
+    def scan_gets_there_first(*args, **kwargs):
+        picture = real(*args, **kwargs)
+
+        def index(session):
+            row = Picture(
+                file_path=picture.file_path,
+                pixel_sha=picture.pixel_sha,
+                size_bytes=picture.size_bytes,
+            )
+            session.add(row)
+            session.flush()
+            session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
+            session.commit()
+            return row.id
+
+        scanned.append(srv.vault.db.run_task(index))
+        return picture
+
+    monkeypatch.setattr(
+        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
+    )
+    status = _staging_import(
+        client,
+        [("a.png", _png_bytes(color=(12, 34, 56))), ("a.txt", b"hat, sky")],
+    )
+    assert status["imported_count"] == 1, status
+    assert _picture_ids(srv) == scanned
+
+    tags = srv.vault.db.run_task(
+        lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
+    )
+    assert tags == {"hat", "sky"}, tags
 
 
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
