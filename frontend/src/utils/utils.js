@@ -404,6 +404,16 @@ export function rangeCovers(ranges, start, end) {
   );
 }
 
+/**
+ * Whether a thumbnail batch may mark its range as loaded: only when every slot
+ * it read already held a picture. A placeholder slot (no id yet) is filled by a
+ * later stream batch, and a range marked loaded before then never fetches the
+ * thumbnails of the pictures that land in it.
+ */
+export function everySlotHasPicture(slots) {
+  return slots.every((slot) => slot?.id != null);
+}
+
 export function shiftRangesForDelta(ranges, start, delta, end = null) {
   if (!Array.isArray(ranges) || !ranges.length || delta === 0) return ranges;
   const result = [];

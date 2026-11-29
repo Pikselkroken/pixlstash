@@ -1480,6 +1480,7 @@ import {
   getInfoFont,
   isRangeOverlap,
   normalizePluginProgressMessage,
+  everySlotHasPicture,
   rangeCovers,
   sleep,
 } from "../../utils/utils.js";
@@ -8206,7 +8207,9 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
         scheduleThumbnailRetry(img.id, targetIndex, requestEpoch);
       }
     }
-    loadedRanges.value.push([start, end]);
+    // Placeholders in the snapshot are filled by a later stream batch, which
+    // then asks for this range again; marking it loaded now would refuse that.
+    if (everySlotHasPicture(gridImages)) loadedRanges.value.push([start, end]);
     if (overlayNeedsRedraw) {
       triggerFaceOverlayRedraw();
     }
@@ -9021,10 +9024,43 @@ function removeImagesById(imageIds) {
   void refreshExpandedStacksAfterFetch();
 }
 
+/**
+ * How many pictures an export of *images* writes: `covers` counts a stack once,
+ * as the server exports it by default; `all` counts every picture in it, by
+ * its badge or by the members drawn, whichever is more.
+ */
+function countExportPictures(images) {
+  const stacks = new Map();
+  let singles = 0;
+  for (const img of images) {
+    if (!img?.id) continue;
+    const stackId = getPictureStackId(img);
+    if (stackId == null) {
+      singles += 1;
+      continue;
+    }
+    const entry = stacks.get(stackId) ?? { drawn: 0, badge: 0 };
+    entry.drawn += 1;
+    entry.badge = Math.max(entry.badge, getStackBadgeCount(img));
+    stacks.set(stackId, entry);
+  }
+  let all = singles;
+  for (const { drawn, badge } of stacks.values()) all += Math.max(drawn, badge);
+  return { covers: singles + stacks.size, all };
+}
+
 function getExportCount() {
-  const selectedCount = selectedImageIds.value.length;
-  const totalCount = allGridImages.value.filter((img) => img && img.id).length;
-  return { selectedCount, totalCount };
+  const selected = new Set(
+    selectedImageIds.value.map((id) => String(getPictureId(id))),
+  );
+  return {
+    selectedCount: countExportPictures(
+      allGridImages.value.filter((img) =>
+        selected.has(String(getPictureId(img?.id))),
+      ),
+    ),
+    totalCount: countExportPictures(allGridImages.value),
+  };
 }
 
 // ============================================================
@@ -9096,6 +9132,9 @@ async function exportCurrentViewToZip(options = {}) {
   }
   if (useOriginalFileNames) {
     extraParams.append("use_original_file_names", "true");
+  }
+  if (options.includeStackMembers === true) {
+    extraParams.append("include_stack_members", "true");
   }
   if (resolution) {
     extraParams.append("resolution", resolution);
@@ -9227,6 +9266,9 @@ async function exportCurrentViewToFolder(options = {}) {
   }
   if (useOriginalFileNames) {
     extraParams.append("use_original_file_names", "true");
+  }
+  if (options.includeStackMembers === true) {
+    extraParams.append("include_stack_members", "true");
   }
   if (resolution) {
     extraParams.append("resolution", resolution);
