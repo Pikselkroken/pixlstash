@@ -22,10 +22,11 @@ once no reader depends on it.
 """
 
 from sqlalchemy import exists
-from sqlmodel import Column, Field, ForeignKey, Integer, SQLModel, select
+from sqlmodel import Column, Field, ForeignKey, Integer, select
 
 from .character import Character
 from .picture_set import PictureSet
+from .library import LibraryScoped
 
 __all__ = [
     "CharacterProjectMember",
@@ -37,7 +38,7 @@ __all__ = [
 ]
 
 
-class CharacterProjectMember(SQLModel, table=True):
+class CharacterProjectMember(LibraryScoped, table=True):
     """Many-to-many membership link between characters and projects.
 
     Attributes:
@@ -65,7 +66,7 @@ class CharacterProjectMember(SQLModel, table=True):
     )
 
 
-class PictureSetProjectMember(SQLModel, table=True):
+class PictureSetProjectMember(LibraryScoped, table=True):
     """Many-to-many membership link between picture sets and projects.
 
     Attributes:

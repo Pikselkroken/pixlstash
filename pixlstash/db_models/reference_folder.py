@@ -1,7 +1,8 @@
 from typing import Optional, List, TYPE_CHECKING
 
 from sqlalchemy import Boolean, Column
-from sqlmodel import Field, SQLModel, Relationship
+from sqlmodel import Field, Relationship
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
@@ -13,7 +14,7 @@ class ReferenceFolderStatus:
     MOUNT_ERROR = "mount_error"
 
 
-class ReferenceFolder(SQLModel, table=True):
+class ReferenceFolder(LibraryScoped, table=True):
     """A user-configured external folder indexed in place by PixlStash.
 
     Attributes:

@@ -3633,3 +3633,98 @@ def test_sqlite_connection_string_guardrail_has_teeth():
         assert _hand_built_sqlite_strings(snippet), snippet
     assert not _hand_built_sqlite_strings("u = sqlite_file_uri(p, read_only=True)")
     assert not _hand_built_sqlite_strings('u = f"template-file:{name}".encode()')
+
+
+# ---------------------------------------------------------------------------
+# Every vault table says which library its rows belong to
+# ---------------------------------------------------------------------------
+
+
+def test_every_vault_table_is_library_classified():
+    """Each vault table is classified, and each scoped one carries ``library_id``.
+
+    A table nobody classified is a table whose rows a library filter would
+    never see; a scoped table without an indexed, NOT NULL ``library_id`` cannot
+    be filtered or exported by library at all (``pixlstash/library_scope.py``).
+    """
+    import pixlstash.db_models  # noqa: F401  (registers every model)
+    from sqlmodel import SQLModel
+
+    from pixlstash.library_scope import (
+        GLOBAL,
+        GLOBAL_REASONS,
+        OWNED,
+        SCOPED,
+        TABLE_CLASSES,
+    )
+
+    # The app's own models only: a test module may map a scratch table into
+    # the same metadata (tests/test_scope_table.py), and in a shard it is
+    # imported first.
+    tables = {
+        m.local_table.name: m.local_table
+        for m in SQLModel._sa_registry.mappers
+        if m.class_.__module__.startswith("pixlstash.")
+    }
+    # Anti-vacuity: the walk must be over the real vault schema.
+    assert len(tables) >= 50 and TABLE_CLASSES.get("picture") == OWNED
+
+    assert sorted(set(tables) - set(TABLE_CLASSES)) == [], "unclassified tables"
+    assert sorted(set(TABLE_CLASSES) - set(tables)) == [], "classified, not a table"
+    assert set(GLOBAL_REASONS) == {
+        t for t, c in TABLE_CLASSES.items() if c == GLOBAL
+    }, "every GLOBAL table needs a reason, and only those"
+
+    problems = []
+    for name, table in sorted(tables.items()):
+        column = table.columns.get("library_id")
+        if TABLE_CLASSES[name] not in SCOPED:
+            if column is not None:
+                problems.append(f"{name}: not scoped but carries library_id")
+            continue
+        if column is None:
+            problems.append(f"{name}: scoped but has no library_id")
+            continue
+        if column.nullable:
+            problems.append(f"{name}: library_id is nullable")
+        if not any(
+            index.columns.keys()[:1] == ["library_id"] for index in table.indexes
+        ):
+            problems.append(f"{name}: library_id is not indexed")
+    assert problems == []
+
+
+def test_a_new_scoped_row_leaves_library_id_to_the_database():
+    """Constructing a scoped row must not put ``library_id`` in it.
+
+    ``session.merge`` copies every attribute the new instance holds onto the
+    stored row, so a Python default of None became ``UPDATE ... SET
+    library_id=NULL`` (bulk set replace, the run follower's generation rows).
+    Left unset, the INSERT takes the server default and a merge keeps the
+    stored value.
+    """
+    import pixlstash.db_models  # noqa: F401
+    from sqlalchemy import create_engine
+    from sqlmodel import Session, SQLModel
+
+    from pixlstash.db_models import Picture
+    from pixlstash.library_scope import scoped_tables
+
+    scoped = set(scoped_tables())
+    models = [
+        m.class_ for m in SQLModel._sa_registry.mappers if m.local_table.name in scoped
+    ]
+    assert len(models) == len(scoped)
+    assert [m.__name__ for m in models if "library_id" in m().__dict__] == []
+
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        picture = Picture(file_path="a.png")
+        session.add(picture)
+        session.commit()
+        merged = session.merge(Picture(id=picture.id, file_path="b.png"))
+        session.commit()
+        session.refresh(merged)
+        assert (merged.file_path, merged.library_id) == ("b.png", 1)
+    engine.dispose()

@@ -33,7 +33,8 @@ tables: a reader drops a row whose item is gone.
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlmodel import JSON, Column, Field, ForeignKey, Integer, SQLModel
+from sqlmodel import JSON, Column, Field, ForeignKey, Integer
+from .library import LibraryScoped
 
 SCENE = "scene"
 CAST = "cast"
@@ -49,7 +50,7 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class Scene(SQLModel, table=True):
+class Scene(LibraryScoped, table=True):
     """A cast in a location, doing something, with props."""
 
     __tablename__ = "scene"
@@ -80,7 +81,7 @@ class Scene(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_now, nullable=False)
 
 
-class SceneTake(SQLModel, table=True):
+class SceneTake(LibraryScoped, table=True):
     """One picture a shoot of a scene made."""
 
     __tablename__ = "scene_take"
@@ -107,7 +108,7 @@ class SceneTake(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now, nullable=False)
 
 
-class StudioItem(SQLModel, table=True):
+class StudioItem(LibraryScoped, table=True):
     """A picture set the Studio uses as an outfit, a location or a prop."""
 
     __tablename__ = "studio_item"
@@ -123,7 +124,7 @@ class StudioItem(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now, nullable=False)
 
 
-class StudioFavourite(SQLModel, table=True):
+class StudioFavourite(LibraryScoped, table=True):
     """One starred Studio item, by kind and id."""
 
     __tablename__ = "studio_favourite"

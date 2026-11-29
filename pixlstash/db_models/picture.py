@@ -12,7 +12,6 @@ from sqlalchemy.types import LargeBinary
 from sqlmodel import (
     Boolean,
     Column,
-    SQLModel,
     Field,
     Relationship,
     exists,
@@ -40,6 +39,7 @@ from .tag_prediction import TagPrediction
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.sql_chunking import chunked
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .character import Character
@@ -218,7 +218,7 @@ def _scope_predicates_for_leaders(
     return predicates
 
 
-class Picture(SQLModel, table=True):
+class Picture(LibraryScoped, table=True):
     ExportType: ClassVar[type["ExportType"]] = ExportType
     # Left out of ``metadata_fields()`` (#1197): a screenshot's words and boxes
     # run to kilobytes, which every metadata and search row would carry.
@@ -1374,13 +1374,14 @@ class Picture(SQLModel, table=True):
         """
         # colour_shares is left out for the same reason as the OCR columns: it is a
         # raw JSON string here, and the metadata route serves it shaped as a list.
-        # drawn_faces_checked is the drawn-face pass's own bookkeeping.
+        # drawn_faces_checked is the drawn-face pass's own bookkeeping, and
+        # library_id the vault's (pixlstash/library_scope.py).
         return (
             cls.scalar_fields()
             - cls.large_binary_fields()
             - cls.OCR_FIELDS
             - cls.FULL_SHA_FIELDS
-            - {"colour_shares", "drawn_faces_checked"}
+            - {"colour_shares", "drawn_faces_checked", "library_id"}
         )
 
     @classmethod
