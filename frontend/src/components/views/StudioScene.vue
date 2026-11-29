@@ -94,12 +94,14 @@
             <template v-if="moreViews.length" #after>
               <v-menu v-model="moreViewsOpen" location="bottom start" :offset="4">
                 <template #activator="{ props: menuProps }">
+                  <!-- Not one of the track's radios: its keys stay its own. -->
                   <button
                     type="button"
                     class="scene-camera__more"
                     :aria-label="`${moreViews.length} more pictures to shoot from`"
                     v-bind="menuProps"
                     data-testid="scene-view-more"
+                    @keydown.stop
                   >
                     +{{ moreViews.length }}
                   </button>
@@ -128,39 +130,40 @@
               </v-menu>
             </template>
           </Segmented>
-        </template>
-        <span class="scene-camera__div" aria-hidden="true"></span>
-        <Segmented
-          v-model="draft.camera.hold"
-          variant="media"
-          :options="HOLDS"
-          aria-label="Camera may move"
-          data-testid="scene-hold"
-          @update:model-value="save(['camera'])"
-        >
-          <template #media="{ option }">
-            <svg class="scene-camera__glyph" viewBox="0 0 56 40" fill="currentColor" aria-hidden="true">
-              <template v-if="option.id === 'loose'">
-                <circle cx="28" cy="20" r="2.2" />
-                <circle cx="28" cy="20" r="13" fill="none" stroke="currentColor" stroke-dasharray="2 2" />
-                <rect x="25" y="32" width="6" height="4.5" rx="1" />
-                <rect x="11" y="12" width="6" height="4.5" rx="1" fill-opacity=".45" />
-                <rect x="37" y="6" width="6" height="4.5" rx="1" fill-opacity=".45" />
-                <rect x="40" y="24" width="6" height="4.5" rx="1" fill-opacity=".45" />
-              </template>
-              <template v-else>
-                <circle cx="28" cy="9" r="2.2" />
-                <polygon points="28,30 21,11 35,11" fill-opacity=".28" />
-                <template v-if="option.id === 'near'">
-                  <path d="M15 29q13 8 26 0" fill="none" stroke="currentColor" stroke-dasharray="2 2" />
-                  <rect x="12" y="27" width="6" height="4.5" rx="1" fill-opacity=".45" />
-                  <rect x="38" y="27" width="6" height="4.5" rx="1" fill-opacity=".45" />
+          <!-- The hold is how far from the picture: no picture, nothing to hold. -->
+          <span class="scene-camera__div" aria-hidden="true"></span>
+          <Segmented
+            v-model="draft.camera.hold"
+            variant="media"
+            :options="HOLDS"
+            aria-label="Camera may move"
+            data-testid="scene-hold"
+            @update:model-value="save(['camera'])"
+          >
+            <template #media="{ option }">
+              <svg class="scene-camera__glyph" viewBox="0 0 56 40" fill="currentColor" aria-hidden="true">
+                <template v-if="option.id === 'loose'">
+                  <circle cx="28" cy="20" r="2.2" />
+                  <circle cx="28" cy="20" r="13" fill="none" stroke="currentColor" stroke-dasharray="2 2" />
+                  <rect x="25" y="32" width="6" height="4.5" rx="1" />
+                  <rect x="11" y="12" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                  <rect x="37" y="6" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                  <rect x="40" y="24" width="6" height="4.5" rx="1" fill-opacity=".45" />
                 </template>
-                <rect x="25" y="30" width="6" height="4.5" rx="1" />
-              </template>
-            </svg>
-          </template>
-        </Segmented>
+                <template v-else>
+                  <circle cx="28" cy="9" r="2.2" />
+                  <polygon points="28,30 21,11 35,11" fill-opacity=".28" />
+                  <template v-if="option.id === 'near'">
+                    <path d="M15 29q13 8 26 0" fill="none" stroke="currentColor" stroke-dasharray="2 2" />
+                    <rect x="12" y="27" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                    <rect x="38" y="27" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                  </template>
+                  <rect x="25" y="30" width="6" height="4.5" rx="1" />
+                </template>
+              </svg>
+            </template>
+          </Segmented>
+        </template>
       </div>
 
       <p v-if="loadError" class="studio-error" role="alert">{{ loadError }}</p>

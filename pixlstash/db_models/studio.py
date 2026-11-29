@@ -66,9 +66,11 @@ class Scene(SQLModel, table=True):
         default=None,
         sa_column=Column(Integer, ForeignKey("pictureset.id", ondelete="SET NULL")),
     )
-    # ``{shot, view}``: how close (``wide``, ``medium``, ``close``) and which
-    # of the location's four views it is taken from (0 Wide, 1 Reverse, 2
-    # Left, 3 Right), so one scene can be shot from more than one side.
+    # ``{shot, view, hold}``: how close (``wide``, ``medium``, ``close``),
+    # which of the location's pictures it is taken from (by place in the set;
+    # a sheet's are 0 Front, 1 Reverse, 2 Left, 3 Right), so one scene can be
+    # shot from more than one side, and how far the camera may move from that
+    # picture (``exact``, ``near``, ``loose``).
     camera: dict = Field(default_factory=dict, sa_column=Column(JSON))
     setting: dict = Field(default_factory=dict, sa_column=Column(JSON))
     cast: list = Field(default_factory=list, sa_column=Column(JSON))

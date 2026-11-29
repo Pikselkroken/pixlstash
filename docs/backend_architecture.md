@@ -13789,7 +13789,7 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   prose from the description alone, four angles two by two on one sheet (an
   outfit's Front, ¾, Side, Back on an invisible mannequin, framed to the
   garments described, on a 4:5 sheet from `item_canvas` so a jumper fills its
-  panel; a location's Wide, Reverse, Left, Right and a prop's Front, ¾, Side,
+  panel; a location's Front (a wide view), Reverse, Left, Right and a prop's Front, ¾, Side,
   Back on the 5:3 one). The step lists
   MiniMax H3 Image workflows first and, among them, the shipped ones
   (`WorkflowCard.built_in`): an owner's graph may sample several seeds a run
