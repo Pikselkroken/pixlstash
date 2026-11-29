@@ -2546,7 +2546,9 @@ refuse a row whose declared foreign key names a parent in another library.
 Nothing filters on `library_id` yet. A new vault table must be classified
 (`test_every_vault_table_is_library_classified`), and a new foreign key between
 scoped tables needs its triggers in its own migration (`test_0155_…` reads the
-edges from the models).
+edges from the models). A migration that rebuilds a scoped table
+(`batch_alter_table`) drops the triggers on it and must recreate them, and an
+`ALTER` of a parent re-parses the triggers naming its children's `library_id`.
 
 Startup is deliberately two-phase:
 

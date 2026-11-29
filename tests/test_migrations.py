@@ -1280,6 +1280,10 @@ def test_0121_creates_saved_recipe_on_a_fresh_and_on_an_existing_vault():
             # over a database that already had it.
             _assert_saved_recipe_shape(conn, "the baseline's create_all()")
             conn.execute("DROP TABLE saved_recipe")
+            # 0155's trigger on picture names saved_recipe.library_id, which the
+            # replayed 0121 does not create; left in place it breaks 0140's
+            # ALTER of picture, so rewind it with the table.
+            conn.execute("DROP TRIGGER lib_saved_recipe_source_picture_id_parent")
             _insert_minimal_row(conn, "picture", file_path="source.png")
             conn.execute(
                 "UPDATE alembic_version SET version_num = '0120_add_picture_ocr_text'"
@@ -2362,7 +2366,7 @@ def test_0155_scopes_a_populated_vault_to_its_one_library():
     import pixlstash.db_models  # noqa: F401
     from sqlmodel import SQLModel
 
-    from pixlstash.library_scope import scope_edges, scope_trigger_names
+    from pixlstash.library_scope import scope_edges, scope_trigger_names, scoped_tables
 
     previous = "0154_add_picture_drawn_faces_checked"
     expected_triggers = {
@@ -2404,6 +2408,13 @@ def test_0155_scopes_a_populated_vault_to_its_one_library():
                 ("cat", 1)
             ]
             assert _scope_triggers(conn) == expected_triggers
+            indexes = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                )
+            }
+            assert {f"ix_{table}_library_id" for table in scoped_tables()} <= indexes
 
             # An insert that leaves library_id out still lands in library 1.
             _insert_minimal_row(conn, "tag", picture_id=7, tag="dog")

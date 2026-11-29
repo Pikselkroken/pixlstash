@@ -6,10 +6,10 @@ The first step towards several libraries in one vault. ``library`` holds one row
 DEFAULT 1`` and an index on it. SQLite adds a column with a constant default
 without rewriting the table, so existing rows read as library 1 at no cost; only
 the indexes are built. Triggers refuse a row that points at a parent in another
-library (``library_scope.scope_trigger_sql``).
+library.
 
-Nothing reads ``library_id`` yet. The table and edge lists are frozen here
-rather than read from the models, so a table added later gets its column and
+Nothing reads ``library_id`` yet. The table and edge lists and the trigger SQL
+are frozen here rather than read from the models or ``library_scope``, so a table added later gets its column and
 triggers from its own migration; the guardrail checks a fresh vault has them.
 
 Revision ID: 0155_library_id_on_vault_tables
@@ -21,8 +21,6 @@ from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
-
-from pixlstash.library_scope import scope_trigger_names, scope_trigger_sql
 
 # revision identifiers, used by Alembic.
 revision: str = "0155_library_id_on_vault_tables"
@@ -139,6 +137,34 @@ def _index_name(table: str) -> str:
     return f"ix_{table}_library_id"
 
 
+def _trigger_names(child: str, column: str) -> list[str]:
+    stem = f"lib_{child}_{column}"
+    return [f"{stem}_ins", f"{stem}_upd", f"{stem}_parent"]
+
+
+def _trigger_sql(child: str, column: str, parent: str, parent_column: str) -> list[str]:
+    """Child insert, child update and parent library change, each refusing a
+    parent in another library. A NULL reference, or one naming no parent row,
+    is left to the foreign key itself."""
+    ins, upd, par = _trigger_names(child, column)
+    message = f"{child}.{column} names a {parent} in another library"
+    mismatch = (
+        f"NEW.{column} IS NOT NULL AND NEW.library_id != "
+        f"(SELECT library_id FROM {parent} WHERE {parent_column} = NEW.{column})"
+    )
+    refuse = f"BEGIN SELECT RAISE(ABORT, '{message}'); END"
+    return [
+        f"CREATE TRIGGER IF NOT EXISTS {ins} BEFORE INSERT ON {child} "
+        f"WHEN {mismatch} {refuse}",
+        f"CREATE TRIGGER IF NOT EXISTS {upd} BEFORE UPDATE OF library_id, {column} "
+        f"ON {child} WHEN {mismatch} {refuse}",
+        f"CREATE TRIGGER IF NOT EXISTS {par} BEFORE UPDATE OF library_id "
+        f"ON {parent} WHEN NEW.library_id != OLD.library_id AND EXISTS "
+        f"(SELECT 1 FROM {child} WHERE {column} = OLD.{parent_column} "
+        f"AND library_id != NEW.library_id) {refuse}",
+    ]
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     inspector = sa.inspect(bind)
@@ -177,14 +203,14 @@ def upgrade() -> None:
     for child, column, parent, parent_column in _EDGES:
         if column not in columns.get(child, ()) or parent not in columns:
             continue
-        for statement in scope_trigger_sql(child, column, parent, parent_column):
+        for statement in _trigger_sql(child, column, parent, parent_column):
             bind.exec_driver_sql(statement)
 
 
 def downgrade() -> None:
     bind = op.get_bind()
     for child, column, _parent, _parent_column in _EDGES:
-        for name in scope_trigger_names(child, column):
+        for name in _trigger_names(child, column):
             bind.exec_driver_sql(f"DROP TRIGGER IF EXISTS {name}")
     inspector = sa.inspect(bind)
     tables = set(inspector.get_table_names())

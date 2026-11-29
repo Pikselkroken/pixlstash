@@ -1374,13 +1374,14 @@ class Picture(LibraryScoped, table=True):
         """
         # colour_shares is left out for the same reason as the OCR columns: it is a
         # raw JSON string here, and the metadata route serves it shaped as a list.
-        # drawn_faces_checked is the drawn-face pass's own bookkeeping.
+        # drawn_faces_checked is the drawn-face pass's own bookkeeping, and
+        # library_id the vault's (pixlstash/library_scope.py).
         return (
             cls.scalar_fields()
             - cls.large_binary_fields()
             - cls.OCR_FIELDS
             - cls.FULL_SHA_FIELDS
-            - {"colour_shares", "drawn_faces_checked"}
+            - {"colour_shares", "drawn_faces_checked", "library_id"}
         )
 
     @classmethod

@@ -16,10 +16,13 @@ fails the build on an unclassified table and on a scoped table whose
 ``library_id`` is missing, nullable or unindexed.
 
 **A row may only point at rows of its own library.** For every declared
-foreign key between two scoped tables, :func:`scope_trigger_sql` gives three
-triggers that refuse a mismatch: an insert or update of the child naming a
-parent in another library, and a change of the parent's library that would
-leave a child behind. References kept in plain columns rather than declared
+foreign key between two scoped tables (:func:`scope_edges`), the migration that
+added it creates three triggers, named by :func:`scope_trigger_names`, that
+refuse a mismatch: an insert or update of the child naming a parent in another
+library, and a change of the parent's library that would leave a child behind.
+Migration 0155 holds the SQL; a later migration adding an edge copies it.
+``guest_score.picture_id`` is a declared foreign key from an ``IDENTITY``
+table, which carries no ``library_id``, so it has none. References kept in plain columns rather than declared
 foreign keys (``character.thumbnail_picture_id``,
 ``character_reference_member.picture_id``, ``studio_favourite.item_id``,
 ``adapter_attachment.entity_id``, ``library_settings.similarity_character``,
@@ -144,40 +147,3 @@ def scope_trigger_names(child: str, column: str) -> list[str]:
     """Return the names of the triggers guarding ``child.column``."""
     stem = f"lib_{child}_{column}"
     return [f"{stem}_ins", f"{stem}_upd", f"{stem}_parent"]
-
-
-def scope_trigger_sql(
-    child: str, column: str, parent: str, parent_column: str
-) -> list[str]:
-    """Return the ``CREATE TRIGGER`` statements guarding one foreign key.
-
-    A NULL reference, and one naming no parent row at all, is left to the
-    foreign key itself: the triggers only refuse a parent that exists in
-    another library.
-
-    Args:
-        child: The referencing table.
-        column: Its foreign-key column.
-        parent: The referenced table.
-        parent_column: The referenced column.
-
-    Returns:
-        Three statements: child insert, child update, parent library change.
-    """
-    ins, upd, par = scope_trigger_names(child, column)
-    message = f"{child}.{column} names a {parent} in another library"
-    mismatch = (
-        f"NEW.{column} IS NOT NULL AND NEW.library_id != "
-        f"(SELECT library_id FROM {parent} WHERE {parent_column} = NEW.{column})"
-    )
-    refuse = f"BEGIN SELECT RAISE(ABORT, '{message}'); END"
-    return [
-        f"CREATE TRIGGER IF NOT EXISTS {ins} BEFORE INSERT ON {child} "
-        f"WHEN {mismatch} {refuse}",
-        f"CREATE TRIGGER IF NOT EXISTS {upd} BEFORE UPDATE OF library_id, {column} "
-        f"ON {child} WHEN {mismatch} {refuse}",
-        f"CREATE TRIGGER IF NOT EXISTS {par} BEFORE UPDATE OF library_id "
-        f"ON {parent} WHEN NEW.library_id != OLD.library_id AND EXISTS "
-        f"(SELECT 1 FROM {child} WHERE {column} = OLD.{parent_column} "
-        f"AND library_id != NEW.library_id) {refuse}",
-    ]
