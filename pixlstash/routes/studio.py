@@ -132,9 +132,11 @@ class ShotRequest(BaseModel):
 
 
 class ShotComposition(BaseModel):
-    """One boxed item of a collage: its picture, and its box in the frame."""
+    """One boxed item of a collage and its box in the frame: a thing's picture,
+    or a person as ``figure: "person"`` (a grey figure of their size)."""
 
-    picture_id: int
+    picture_id: Optional[int] = None
+    figure: Optional[Literal["person"]] = None
     box: list[float] = Field(min_length=4, max_length=4)
 
 
@@ -482,7 +484,9 @@ def create_router(server) -> APIRouter:
                         PictureSetMember.set_id.in_(set_ids),
                         Picture.deleted.is_(False),
                     )
-                    .order_by(PictureSetMember.picture_id)
+                    # Stills first, in angle order, then videos: a view number
+                    # names the same picture here as in the shot's `angles`.
+                    .order_by(Picture.is_video, PictureSetMember.picture_id)
                 ).all():
                     members[set_id].append(picture_id)
 

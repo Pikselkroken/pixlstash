@@ -853,11 +853,13 @@ pictures are not listed in `picture_inputs`; they show in the submitted graph.
 
 **`inputs[].composition` is a collage of boxed pictures on the input**, and
 `canvas` sizes the run's scene. `composition` is a list of `{picture_id, box}`
-(at most 16; `box` is `[x, y, w, h]` as fractions of the frame, each in 0..1, with
+or `{figure: "person", box}` (a person's grey figure, no picture; one of the
+two, else 422) (at most 16; `box` is `[x, y, w, h]` as fractions of the frame, each in 0..1, with
 `w` and `h` above 0), needs the input's `picture_id` (422 otherwise), and counts
 against the input's capacity like one more `more_picture_ids` entry (the same 400).
 The Studio's `POST /studio/scenes/{id}/shot` with `composition: true` answers the
-list to send: `composition: [{picture_id, box}]`, empty unless the shot is laid out.
+list to send: a figure per boxed person and `{picture_id, box}` per boxed prop,
+empty unless the shot is laid out.
 Its pictures and the collage are never saved to the library. `canvas` is `{aspect,
 megapixels}` (each one of the scene camera's values, or null for the workflow's
 own): `aspect` centre-crops the input's picture 1 and `megapixels` sizes the canvas

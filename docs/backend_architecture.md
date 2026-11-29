@@ -10587,7 +10587,8 @@ server or I/O.
 - **Not shown in `picture_inputs`.** The group's `picture_inputs` describes the
   input's own picture; its extra pictures appear only in the submitted graph.
 - **The collage** (`RunInput.composition`, `services/workflow_composition.py`).
-  A list of `{picture_id, box}` (at most 16; `box` is `[x, y, w, h]` as fractions
+  A list of `{picture_id, box}` or `{figure: "person", box}`, one of the two
+  (at most 16; `box` is `[x, y, w, h]` as fractions
   of the frame, `x` and `y` in 0..1, `w` and `h` above 0 and at most 1; a bad box
   is a 422, as is `composition` without a `picture_id`). The Studio's `POST
   .../shot` answers it with `composition: true`. After the input's fan-out, the
@@ -10597,7 +10598,14 @@ server or I/O.
   (`MIN_CUT_OUT`, `cut_out_box`) is pasted larger around its centre, keeping its
   shape and staying in the frame (it grows only until one side reaches the
   frame's edge): MiniMax lets a cut-out that small drift. The
-  prompt keeps the box as drawn. The last paste is the collage, wired as one more picture: into the slot
+  prompt keeps the box as drawn. A `figure` is a person: a grey figure filling
+  exactly their box (`figure_pieces`: head at the top, legs to the bottom,
+  turned a quarter, head left, in a box wider than tall), drawn with core nodes
+  (`SolidMask` pieces added by `MaskComposite`, an `EmptyImage` in grey,
+  pasted through that mask) and never grown, since its size is the person's.
+  A person's reference photo cut to the box put a portrait's head where the
+  whole person should be, and MiniMax drew people about 1.6 times their box;
+  with figures they fill it. The last paste is the collage, wired as one more picture: into the slot
   after the fanned pictures, through the same path clones a picture takes
   (`fan_out_picture_input(collage=...)`; no loader is cloned for it). Each boxed
   picture is a loader clone `<loader>_composition<k>`, fed and checked like a fan-out
@@ -14120,12 +14128,18 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   With `composition: true` a laid-out still also gets its **collage**: the
   picture after the last reference is the collage, named in the prompt straight
   after the opening, so one reference fewer is named. `composition` lists each
-  boxed, cited item's picture and box in prompt order: a person is drawn from
-  their own cited reference, else their outfit's cited angle, a prop from its
-  cited angle; held props are left out. Every boxed person needs a cut-out: the
-  collage only places what it shows. With no room for
-  the collage, or nothing boxed and cited, the shot is what it is without it and
-  `composition` is empty. The scene's `camera` also keeps `aspect` and
+  boxed item in prompt order (only still pictures are ever references:
+  `angles` and a person's reference faces leave out videos, such as the shots
+  video More angles files in a location's set, and deleted pictures; the
+  overview lists a set's stills first, so a view number names the same
+  picture on the stage and in the shot): every boxed person as `{figure: "person", box}`
+  (a grey figure of their size, needing no picture), a prop as its cited
+  angle; held props are left out. With figures the collage sentence says each
+  figure is that person's height, and the closing line keeps faces, hair and
+  skin from the references but says their size comes from the figure, not
+  the reference picture (the old "proportions of their reference picture" and
+  "natural scale" let a portrait set the size). With nothing boxed the shot is
+  what it is without it and `composition` is empty. The scene's `camera` also keeps `aspect` and
   `megapixels` (null for the location's own shape and the workflow's own size),
   which the client sends as the run's `canvas`; the shot does not read them.
 - **The run** is `POST /workflows/run`, started by the client with the
