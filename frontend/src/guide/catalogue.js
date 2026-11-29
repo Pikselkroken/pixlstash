@@ -1430,7 +1430,7 @@ export const CONCEPTS = [
       "Pad Image for Outpainting", "Set Latent Noise Mask", "VAE Encode", "image to image",
       "img2img", "edit model", "reference", "sheet workflow", "character sheet workflow",
       "outfit sheet", "location sheet", "prop sheet", "item sheet", "Studio workflow",
-      "video workflow", "API format", "export",
+      "API format", "export",
     ],
     illustration: "the Workflows grid with an Inpaint and an Outpaint card side by side.",
     tasks: [
@@ -1532,15 +1532,14 @@ export const CONCEPTS = [
       },
       {
         id: "studio-shot-workflow",
-        name: "Studio stills and clips",
-        sentence: "A scene's Shoot makes a still from the scene's pictures, and a clip from a still, with workflows built to take them in.",
-        entry: "Studio › a scene › Shoot › Stills with or Clips with",
+        name: "Studio stills",
+        sentence: "A scene's Shoot makes a still from the scene's pictures, with a workflow built to take them in.",
+        entry: "Studio › a scene › Shoot › Stills with",
         needs: [],
         unstable: true,
         steps: [
           { say: "For stills, wire each Load Image into an edit model's reference input and start the sampler from an empty latent, as for sheets from a reference picture. The scene's pictures go in, up to as many as it has." },
           { say: "Keep \"sheet\" out of its name: Shoot never lists sheet workflows, hidden ones or drafts." },
-          { say: "For clips, start from one Load Image, the still, and end with a video saver (Save Video, Save WEBM, Save Animated, or Video Combine). Clips with lists only video workflows that take a picture." },
         ],
       },
     ],

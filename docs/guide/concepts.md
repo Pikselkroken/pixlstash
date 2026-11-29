@@ -436,7 +436,7 @@ Make a ComfyUI workflow of your own that PixlStash can run, edit pictures with a
 - **Goal:** Generate · **Workspace:** Workflows
 - **Needs:** none (a reference: what to build in ComfyUI needs nothing in the library)
 - **Startup:** no · **New:** no
-- **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, video workflow, API format, export
+- **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, API format, export
 - **Illustration:** the Workflows grid with an Inpaint and an Outpaint card side by side.
 
 Every task is text alone: its steps are done in ComfyUI, so they ring nothing
@@ -458,10 +458,9 @@ the rule changes the task:
   filters in `CharacterSheetStep.sortCards` and the checks in `checkCard`
   (a settable width and height, the model family from the shelf,
   `reference_inputs`, `sheet_layout`).
-- **Studio stills and clips:** `utils/studioWorkflows.js`
-  (`isSceneStillWorkflow`: an image card with `reference_inputs`, never a
-  sheet, hidden, draft or pipeline workflow; `isSceneClipCandidate`: a `video`
-  card, listed once its pre-flight finds a picture input).
+- **Studio stills:** `utils/studioWorkflows.js` (`isSceneStillWorkflow`: an
+  image card with `reference_inputs`, never a sheet, hidden, draft or pipeline
+  workflow). Clips are left out while the Studio's clips are switched off.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -472,7 +471,7 @@ the rule changes the task:
 | Character sheets | right-click a person › *Generate character sheets…* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Sheets from a reference picture | *Generate character sheets…* › *Draw from* › *Reference and text* | `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Outfit, location and prop sheets | Studio › a person › *Wardrobe* › *New outfit…*; *Locations* or *Props* › *New sheets…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone (**unstable**) |
-| Studio stills and clips | Studio › a scene › *Shoot* › *Stills with* / *Clips with* | `frontend/src/components/views/StudioScene.vue`, `frontend/src/utils/studioWorkflows.js` | none | none: text alone (**unstable**) |
+| Studio stills | Studio › a scene › *Shoot* › *Stills with* | `frontend/src/components/views/StudioScene.vue`, `frontend/src/utils/studioWorkflows.js` | none | none: text alone (**unstable**) |
 
 ### Studio
 
