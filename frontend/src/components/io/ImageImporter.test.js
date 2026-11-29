@@ -141,6 +141,20 @@ describe("ImageImporter staging", () => {
     expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
   });
 
+  it("does not count a batch waiting for a connection as stalled", async () => {
+    // Queued 20 s for one of the browser's connections to the host, sending
+    // nothing, then sent whole.
+    api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {
+      setTimeout(() => onUploadProgress({ loaded: 100, total: 100 }), 20_000);
+      return hanging(signal);
+    });
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+    expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(false);
+  });
+
   it("still retries an upload that stalls before its last byte", async () => {
     hangAfter(50);
     await startImport();
