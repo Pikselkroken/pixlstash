@@ -113,6 +113,7 @@ test.describe('lightbox filmstrip', () => {
 
     // The next plain click is a click again.
     const target = await thumbAt(page, 0.5)
+    expect(target).not.toBeNull()
     await page.mouse.click(target.x, target.y)
     await expect.poll(() => lightbox.mainImage.getAttribute('src')).not.toBe(shown)
   })
