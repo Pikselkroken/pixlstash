@@ -1798,6 +1798,10 @@ const zoomAnnouncement = zoom.announcement;
 const isPanning = ref(false);
 const lastPointer = ref({ x: 0, y: 0 });
 const lightboxExpandedStackIds = ref(new Set());
+// Stacks unfolded on the reader's behalf, to show a member reached without
+// opening its stack (the stack chip's arrows, a member opened directly). They
+// stay folded as far as ← and → go, and fold again once the reader leaves.
+const lightboxAutoExpandedStackIds = new Set();
 const lightboxExpandedStackMembers = ref(new Map());
 const lightboxExpandedStackLoading = ref(new Set());
 const lightboxStackSignatures = ref(new Map());
@@ -1872,6 +1876,7 @@ const allImageLeaderByStackId = computed(() => {
 
 function resetLightboxStackState() {
   lightboxExpandedStackIds.value = new Set();
+  lightboxAutoExpandedStackIds.clear();
   lightboxExpandedStackMembers.value = new Map();
   lightboxExpandedStackLoading.value = new Set();
   lightboxStackSignatures.value = new Map();
@@ -2458,13 +2463,38 @@ async function ensureLightboxFilmstripForImage() {
   if (!shouldExpand) return;
   const stackCount = getLightboxStackCount(image.value);
   if (stackCount <= 1) return;
-  if (!lightboxExpandedStackIds.value.has(stackId)) {
-    const nextIds = new Set(lightboxExpandedStackIds.value);
-    nextIds.add(stackId);
-    lightboxExpandedStackIds.value = nextIds;
-  }
+  unfoldStackForReader(stackId);
   await ensureLightboxStackMembersLoaded(stackId, image.value);
 }
+
+/** Unfold a folded stack to show one of its members; see the set above. */
+function unfoldStackForReader(stackId) {
+  if (lightboxExpandedStackIds.value.has(stackId)) return;
+  lightboxAutoExpandedStackIds.add(stackId);
+  lightboxExpandedStackIds.value = new Set([
+    ...lightboxExpandedStackIds.value,
+    stackId,
+  ]);
+}
+
+// Leaving a stack unfolded on the reader's behalf folds it again, so the next
+// ← or → into it lands on its cover.
+watch(
+  () => getPictureStackId(image.value),
+  (stackId, previousStackId) => {
+    if (
+      !previousStackId ||
+      stackId === previousStackId ||
+      !lightboxAutoExpandedStackIds.has(previousStackId)
+    ) {
+      return;
+    }
+    lightboxAutoExpandedStackIds.delete(previousStackId);
+    const nextIds = new Set(lightboxExpandedStackIds.value);
+    nextIds.delete(previousStackId);
+    lightboxExpandedStackIds.value = nextIds;
+  },
+);
 
 function getLightboxLocalStackMembers(stackId) {
   if (!stackId) return [];
@@ -2722,6 +2752,8 @@ function getLightboxStackLeaderId(stackId) {
 async function toggleFilmstripStackExpand(item) {
   const stackId = getPictureStackId(item);
   if (!stackId) return;
+  // The reader's own choice now: it stays as they leave it.
+  lightboxAutoExpandedStackIds.delete(stackId);
   if (lightboxExpandedStackIds.value.has(stackId)) {
     const currentStackId = getPictureStackId(image.value);
     if (currentStackId === stackId && image.value?.id != null) {
@@ -2796,12 +2828,7 @@ function stepStack(direction) {
   if (!place || !stackId) return;
   const ids = getLightboxStackOrder(stackId);
   const targetId = ids[(place.position + direction + ids.length) % ids.length];
-  if (!lightboxExpandedStackIds.value.has(stackId)) {
-    lightboxExpandedStackIds.value = new Set([
-      ...lightboxExpandedStackIds.value,
-      stackId,
-    ]);
-  }
+  unfoldStackForReader(stackId);
   setLightboxImageById(targetId);
 }
 
@@ -3032,8 +3059,15 @@ function showPrevImage() {
 function navigateLightboxImage(direction) {
   const sorted = filmstripImages.value;
   if (!image.value || !sorted.length) return;
-  const idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
+  let idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
   if (idx === -1) return;
+  // A stack unfolded only to show this member is still folded to ← and →:
+  // step from the end of its run, so the step leaves the stack.
+  const stackId = getPictureStackId(image.value);
+  if (stackId && lightboxAutoExpandedStackIds.has(stackId)) {
+    const inStack = (i) => getPictureStackId(sorted[i]) === stackId;
+    while (inStack(idx + direction)) idx += direction;
+  }
   const nextIdx = (idx + direction + sorted.length) % sorted.length;
   setLightboxImageById(sorted[nextIdx]?.id ?? null);
 }
@@ -4102,8 +4136,8 @@ const zoomButtonTitle = computed(() => {
     : `Zoom ${pct} - click to fit (Z)`;
 });
 
-// The filmstrip scrolls on its own, natively, as the grid does: the wheel and
-// a trackpad move it by the pixel, and clicking a thumb leaves it where it is,
+// The filmstrip scrolls on its own, natively, as the grid does: the wheel, a
+// trackpad and a mouse drag move it by the pixel, and clicking a thumb leaves it where it is,
 // so the second thumb stays second. It follows the picture on screen only when
 // that picture would leave view (LightboxFilmstrip `reveal`), and every open
 // starts centred, even on the picture it was closed on.
@@ -4111,10 +4145,10 @@ const zoomButtonTitle = computed(() => {
 // A band under the stage (#2163): each thumb as tall as the band allows and as
 // wide as its picture's own shape, clamped so a panorama does not fill the
 // strip and a sliver can still be hit.
-const FILMSTRIP_THUMB_H = 56; // LightboxFilmstrip's --filmstrip-thumb-h
+const FILMSTRIP_THUMB_H = 96; // LightboxFilmstrip's --filmstrip-thumb-h
 const FILMSTRIP_GAP = 2;
-const FILMSTRIP_MIN_W = 24;
-const FILMSTRIP_MAX_W = 140;
+const FILMSTRIP_MIN_W = 40;
+const FILMSTRIP_MAX_W = 240;
 const FILMSTRIP_RENDER_BUFFER = 20;
 // The thumbs in view, as the strip last reported them.
 const filmstripVisible = ref({ first: 0, last: 0 });

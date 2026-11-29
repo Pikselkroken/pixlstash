@@ -90,4 +90,30 @@ test.describe('lightbox filmstrip', () => {
     await page.waitForTimeout(750)
     expect((await activePlacement(page))?.centreOffset ?? Infinity).toBeLessThan(2)
   })
+
+  test('pans with a mouse drag, which opens no picture', async ({ page, lightbox }) => {
+    await lightbox.openFromGrid()
+    const viewport = page.locator('.filmstrip-viewport')
+    await expect(page.locator('.filmstrip-thumb--active')).toBeVisible()
+    const scrollLeft = () => viewport.evaluate((el) => el.scrollLeft)
+    const shown = await lightbox.mainImage.getAttribute('src')
+    const before = await scrollLeft()
+
+    // Dragged leftwards across the thumbs, the strip follows the hand.
+    const start = await thumbAt(page, 0.7)
+    expect(start).not.toBeNull()
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    await page.mouse.move(start.x - 100, start.y, { steps: 5 })
+    await page.mouse.move(start.x - 200, start.y, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(scrollLeft).toBe(before + 200)
+    await page.waitForTimeout(300)
+    expect(await lightbox.mainImage.getAttribute('src')).toBe(shown)
+
+    // The next plain click is a click again.
+    const target = await thumbAt(page, 0.5)
+    await page.mouse.click(target.x, target.y)
+    await expect.poll(() => lightbox.mainImage.getAttribute('src')).not.toBe(shown)
+  })
 })

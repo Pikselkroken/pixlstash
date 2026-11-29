@@ -222,6 +222,47 @@ describe("LightboxFilmstrip scrolling", () => {
     expect(el.scrollLeft).toBe(0);
   });
 
+  // jsdom has no PointerEvent: a MouseEvent carrying its two fields.
+  function pointer(target, type, pointerType, clientX = 0) {
+    const event = new MouseEvent(type, { bubbles: true, clientX });
+    Object.assign(event, { pointerType, pointerId: 1 });
+    target.element.dispatchEvent(event);
+  }
+
+  it("pans with a mouse drag, and the drag opens no picture", async () => {
+    const { strip, el } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "mouse", 300);
+    // A wobble is still a click.
+    pointer(thumb, "pointermove", "mouse", 302);
+    expect(el.scrollLeft).toBe(500);
+    pointer(thumb, "pointermove", "mouse", 180);
+    expect(el.scrollLeft).toBe(620);
+    pointer(thumb, "pointermove", "mouse", 400);
+    expect(el.scrollLeft).toBe(400);
+    pointer(thumb, "pointerup", "mouse", 400);
+    await thumb.trigger("click");
+    expect(strip.emitted("select")).toBeUndefined();
+    el.dispatchEvent(new Event("scroll"));
+    expect(strip.emitted("visible-range").at(-1)).toEqual([
+      { first: 4, last: 11 },
+    ]);
+
+    // The next press is a click again.
+    pointer(thumb, "pointerdown", "mouse", 300);
+    pointer(thumb, "pointerup", "mouse", 300);
+    await thumb.trigger("click");
+    expect(strip.emitted("select")).toEqual([[5]]);
+  });
+
+  it("leaves a touch to pan natively", () => {
+    const { strip, el } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "touch", 300);
+    pointer(thumb, "pointermove", "touch", 100);
+    expect(el.scrollLeft).toBe(500);
+  });
+
   it("leaves the arrow keys to the lightbox instead of scrolling", () => {
     const { strip } = mountScrolling();
     const thumb = strip.find(".filmstrip-thumb").element;
