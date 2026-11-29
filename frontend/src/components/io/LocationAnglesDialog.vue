@@ -1312,7 +1312,7 @@ async function useNew() {
     }
   }
   const set = madeSet;
-  // No video when the location is the chosen picture alone.
+  // A location of the chosen picture alone was never filmed: no video.
   const ids = [source.value, videoId, ...kept.value].filter((id) => id != null);
   await restoreScrapheap([source.value, ...kept.value]);
   // The kept views and the start picture go back with a Discard until they
@@ -1350,7 +1350,6 @@ async function useNew() {
 /** A new location of the chosen wide picture alone: no video, no views. */
 function useAlone() {
   if (!isNew.value || phase.value !== "describe" || !source.value) return;
-  kept.value = [];
   return use();
 }
 
@@ -1384,7 +1383,8 @@ async function use() {
     emit("done", kept.value.length);
     emit("close");
   } catch (e) {
-    error.value = `Couldn't put the views in ${placeName.value}. ${errorMessage(e, "Please try again.")}`;
+    const what = kept.value.length ? "the views" : "the picture";
+    error.value = `Couldn't put ${what} in ${placeName.value}. ${errorMessage(e, "Please try again.")}`;
   } finally {
     working.value = false;
   }
