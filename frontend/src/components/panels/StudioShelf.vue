@@ -44,7 +44,23 @@
             @dragend="emit('drag', null)"
             @keydown.enter.prevent="emit($event.shiftKey ? 'recast' : 'add', col.kind, item.id)"
           >
-            <img v-if="item.picture" :src="pictureThumbnailUrl(item.picture)" alt="" draggable="false" loading="lazy" />
+            <!-- A person shows their face, cropped by the server from their
+                 face box; with no face found, their whole picture. -->
+            <img
+              v-if="col.kind === 'cast' && !faceless.has(item.id)"
+              :src="characterThumbnailUrl(item.id)"
+              alt=""
+              draggable="false"
+              loading="lazy"
+              @error="faceless.add(item.id)"
+            />
+            <img
+              v-else-if="item.picture"
+              :src="pictureThumbnailUrl(item.picture)"
+              alt=""
+              draggable="false"
+              loading="lazy"
+            />
             <v-icon v-else size="22" class="shelf-none">{{ STUDIO_KINDS[col.kind].icon }}</v-icon>
           </div>
           <span v-if="col.kind === 'cast' && inScene.has(item.id)" class="shelf-badge" aria-hidden="true"
@@ -79,14 +95,17 @@
  * shelf says what is being dragged (`drag`) and what Enter asks for: `add`,
  * or with Shift `recast` the selected box. Find filters both columns.
  */
-import { computed } from "vue";
+import { computed, reactive } from "vue";
 import { VIcon } from "vuetify/components";
 import AppInput from "../widgets/AppInput.vue";
+import { characterThumbnailUrl } from "../../api/characters";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { STUDIO_KINDS } from "../../utils/studioKinds";
 
 const props = defineProps({
-  /** `{ id, name, picture }` each; `picture` is a picture id or null. */
+  /** `{ id, name, picture }` each; `picture` is a picture id or null. A
+   * person's tile shows their face crop, `picture` when that fails to load
+   * (404: no face found). */
   cast: { type: Array, default: () => [] },
   props: { type: Array, default: () => [] },
   /** The cast ids already in the scene. */
@@ -101,6 +120,9 @@ const props = defineProps({
 const emit = defineEmits(["add", "recast", "new", "drag"]);
 
 const find = defineModel("find", { type: String, default: "" });
+// Cast ids whose face crop failed to load, almost always a 404 for no face
+// found (an <img> cannot see the status): they show `picture` until remount.
+const faceless = reactive(new Set());
 
 const matches = (item) => item.name.toLowerCase().includes(find.value.trim().toLowerCase());
 const columns = computed(() => [
