@@ -50,7 +50,7 @@ const OVERVIEW = {
 let router;
 let mounted = null;
 
-async function mountAt(path, { inProject = true } = {}) {
+async function mountAt(path, { inProject = true, attach = false } = {}) {
   router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -69,6 +69,7 @@ async function mountAt(path, { inProject = true } = {}) {
   store.overview = structuredClone(OVERVIEW);
   store.loaded = true;
   const wrapper = mount(StudioSidebar, {
+    attachTo: attach ? document.body : undefined,
     global: {
       plugins: [router],
       stubs: {
@@ -302,6 +303,30 @@ describe("the open scene's takes in the Studio sidebar", () => {
     // Clicked again, it goes back to the stage.
     await takes.find("[data-testid=scene-take-900]").trigger("click");
     expect(store.selectedTakes).toEqual([]);
+  });
+
+  it("ranges from the take clicked last, as the picture grid does", async () => {
+    useStudioStore().sceneTakes = {
+      ...TAKES,
+      takes: [...TAKES.takes, { picture_id: 902, kind: "still" }],
+    };
+    const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
+    const store = useStudioStore();
+    const take = (id) => wrapper.find(`[data-testid=scene-take-${id}]`);
+    await take(900).trigger("click");
+    await take(902).trigger("click", { ctrlKey: true });
+    await take(901).trigger("click", { shiftKey: true });
+    expect(store.selectedTakes).toEqual([901, 902]);
+  });
+
+  it("returns focus to the row when an outside press closes its menu", async () => {
+    const wrapper = await mountAt("/studio?section=scenes", { inProject: false, attach: true });
+    await rightClick(wrapper, "studio-row-scenes");
+    expect(verbs(wrapper).length).toBeGreaterThan(0);
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find("[data-testid=studio-menu]").exists()).toBe(false);
+    expect(document.activeElement).toBe(wrapper.find('[data-testid="studio-row-scenes"]').element);
   });
 
   it("selects them as the picture grid does, and opens one in the Lightbox", async () => {

@@ -25,5 +25,6 @@ export function nameFromDescription(description) {
 /** Whether *name* is one the Studio gave an item for want of one ("New
  * outfit", "New outfit copy 2"), so a better one may replace it. */
 export function isPlaceholderName(name, newName) {
-  return new RegExp(`^${newName}( copy( \\d+)?)?( \\(.*\\))?$`, "i").test(String(name || "").trim());
+  const escaped = String(newName || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped}( copy( \\d+)?)?( \\(.*\\))?$`, "i").test(String(name || "").trim());
 }

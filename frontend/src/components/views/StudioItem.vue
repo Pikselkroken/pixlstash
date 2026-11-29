@@ -425,14 +425,20 @@ const noun = computed(() => STUDIO_KINDS[props.kind]?.label.toLowerCase() ?? "it
 // ── The pictures' selection ───────────────────────────────────────────────
 const selected = ref([]);
 
+// The Shift anchor is the picture clicked last, as the photo grid's is.
+let lastPicked = null;
+
 function onPictureClick(pid, index, event) {
   const ids = item.value?.picture_ids ?? [];
   if (event?.shiftKey) {
-    const anchor = ids.findIndex((id) => selected.value.includes(id));
+    const anchor = ids.indexOf(lastPicked);
     const from = anchor < 0 ? index : anchor;
     const [start, end] = from <= index ? [from, index] : [index, from];
     selected.value = ids.slice(start, end + 1);
-  } else if (event?.ctrlKey || event?.metaKey) {
+    return;
+  }
+  lastPicked = pid;
+  if (event?.ctrlKey || event?.metaKey) {
     selected.value = selected.value.includes(pid)
       ? selected.value.filter((id) => id !== pid)
       : [...selected.value, pid];
@@ -516,9 +522,12 @@ let menuTrigger = null;
 async function openPictureMenu(pid, event) {
   if (!selected.value.includes(pid)) selected.value = [pid];
   menuTrigger = event.currentTarget ?? null;
-  menu.value = { x: event.clientX, y: event.clientY };
+  const opened = { x: event.clientX, y: event.clientY };
+  menu.value = opened;
   // Kept inside the window by its own drawn size, as the card menu is.
   await nextTick();
+  // Closed during the wait (Esc, an outside press): it stays closed.
+  if (menu.value !== opened) return;
   const w = menuEl.value?.offsetWidth ?? 0;
   const h = menuEl.value?.offsetHeight ?? 0;
   menu.value = {
@@ -551,7 +560,7 @@ function onMenuKey(event) {
 }
 
 function onOutside() {
-  closeMenu();
+  closeMenu({ refocus: true });
 }
 
 const neighbours = computed(() => {
@@ -707,19 +716,31 @@ async function stopUsing() {
   }
 }
 
-function onKey(event) {
+// Esc is taken in the capture phase, before the app's own Esc handler on
+// window: a press that closes the menu or clears the selection goes no
+// further, so the lightbox and the app's Escape owners never see it. An Esc
+// that clears nothing falls through to onKey, which closes the lightbox.
+function onEscape(event) {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
   if (locationDraw.dialogOpen || outfitPickerOpen.value) return;
-  if (event.defaultPrevented || event.target?.closest?.("input, textarea, [role=dialog]")) return;
-  // Esc closes the menu, then clears the selection, and only then the lightbox.
-  // With the menu open its keys are its own: no stepping or deleting under it.
-  if (menu.value && event.key !== "Escape") return;
-  if (event.key === "Escape" && menu.value) {
-    // The menu's alone: no other Esc handler closes what is under it.
+  if (event.target?.closest?.("input, textarea, [role=dialog]")) return;
+  if (menu.value) {
     event.preventDefault();
     event.stopImmediatePropagation();
     closeMenu({ refocus: true });
-  } else if (event.key === "Escape" && selected.value.length) selected.value = [];
-  else if (event.key === "Delete" && selected.value.length) deleteSelected();
+  } else if (selected.value.length) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    selected.value = [];
+  }
+}
+
+function onKey(event) {
+  if (locationDraw.dialogOpen || outfitPickerOpen.value) return;
+  if (event.defaultPrevented || event.target?.closest?.("input, textarea, [role=dialog]")) return;
+  // With the menu open its keys are its own: no stepping or deleting under it.
+  if (menu.value && event.key !== "Escape") return;
+  if ((event.key === "Delete" || event.key === "Backspace") && selected.value.length) deleteSelected();
   else if (event.key === "F2") {
     event.preventDefault();
     startTitle();
@@ -729,10 +750,12 @@ function onKey(event) {
   else if (event.key === "ArrowRight") step(1);
 }
 onMounted(() => {
+  window.addEventListener("keydown", onEscape, true);
   window.addEventListener("keydown", onKey);
   document.addEventListener("mousedown", onOutside);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("keydown", onKey);
   document.removeEventListener("mousedown", onOutside);
 });

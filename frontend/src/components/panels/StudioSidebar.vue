@@ -421,7 +421,7 @@ function onMenuKey(event) {
 }
 
 function onOutside() {
-  closeMenu();
+  closeMenu({ refocus: true });
 }
 
 function onEscape(event) {

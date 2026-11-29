@@ -260,10 +260,10 @@
             </span>
             <!-- A person's sheets drawing in the background. -->
             <DrawProgress
-              v-if="card.kind === 'cast' && sheetDraws.of('character', card.id).length"
-              :job="sheetDraws.of('character', card.id)[0]"
+              v-if="card.kind === 'cast' && castDraws(card.id).length"
+              :job="castDraws(card.id)[0]"
               :data-testid="`studio-sheets-progress-${card.id}`"
-              @open="reopenSheets(sheetDraws.of('character', card.id)[0])"
+              @open="reopenSheets(castDraws(card.id)[0])"
             />
             <DrawProgress
               v-if="card.kind === 'location' && locationDraw.jobFor(card.id)"
@@ -505,6 +505,11 @@ const sectionDraws = computed(() =>
 );
 
 /** Open the sheet dialog on a draw kept while it runs. */
+// A person's card shows their likeness sheets drawing, else their outfit sheets.
+function castDraws(id) {
+  return [...sheetDraws.of("character", id), ...sheetDraws.of("outfit", id)];
+}
+
 function reopenSheets(draw) {
   emit("item-sheets", { kind: draw.kind, character: draw.character, sheet: true });
 }
@@ -843,14 +848,20 @@ const selectedCards = computed(() =>
   cards.value.filter((card) => selectedKeys.value.includes(cardKey(card))),
 );
 
+// The Shift anchor is the card clicked last, as the photo grid's is.
+let lastPicked = null;
+
 function onCardClick(card, index, event) {
   const key = cardKey(card);
   if (event?.shiftKey) {
-    const anchor = cards.value.findIndex((c) => selectedKeys.value.includes(cardKey(c)));
+    const anchor = cards.value.findIndex((c) => cardKey(c) === lastPicked);
     const from = anchor < 0 ? index : anchor;
     const [start, end] = from <= index ? [from, index] : [index, from];
     selectedKeys.value = cards.value.slice(start, end + 1).map(cardKey);
-  } else if (event?.ctrlKey || event?.metaKey) {
+    return;
+  }
+  lastPicked = key;
+  if (event?.ctrlKey || event?.metaKey) {
     selectedKeys.value = selectedKeys.value.includes(key)
       ? selectedKeys.value.filter((k) => k !== key)
       : [...selectedKeys.value, key];
@@ -897,7 +908,7 @@ function onGridKey(event) {
   } else if (event.key === "F2" && selectedCards.value.length === 1) {
     event.preventDefault();
     startRename(selectedCards.value[0]);
-  } else if (event.key === "Delete" && selectedCards.value.length) {
+  } else if ((event.key === "Delete" || event.key === "Backspace") && selectedCards.value.length) {
     event.preventDefault();
     removeCards(selectedCards.value);
   } else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
@@ -1040,7 +1051,7 @@ function onMenuKey(event) {
 }
 
 function onOutside() {
-  closeMenu();
+  closeMenu({ refocus: true });
 }
 
 function onEscape(event) {

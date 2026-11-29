@@ -87,6 +87,7 @@ import { useTasksStore } from "../../stores/useTasksStore";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
 import StudioView from "./StudioView.vue";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
+import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
 
 const OVERVIEW = {
   scenes: [
@@ -396,6 +397,57 @@ describe("selecting Studio cards", () => {
     expect(api.confirm).not.toHaveBeenCalled();
     expect(selected(wrapper)).toEqual(["scene:1"]);
     expect(menu()).not.toBeNull();
+  });
+
+  it("ranges from the card clicked last, as the photo grid does", async () => {
+    const overview = structuredClone(OVERVIEW);
+    overview.scenes.push({
+      id: 3, kind: "scene", name: "Harbour", location_set_id: null, cast_ids: [], outfit_ids: [],
+      prop_ids: [], take_count: 0, running: 0, cover_picture_id: null, favourite: false,
+    });
+    api.getStudioOverview.mockResolvedValue(overview);
+    const wrapper = await mountAt("/studio?section=scenes");
+    await wrapper.find('[data-key="scene:1"]').trigger("click");
+    await wrapper.find('[data-key="scene:3"]').trigger("click", { ctrlKey: true });
+    await wrapper.find('[data-key="scene:2"]').trigger("click", { shiftKey: true });
+    await flushPromises();
+    // From scene 3, the card clicked last, not from scene 1 the first selected.
+    expect(selected(wrapper)).toEqual(["scene:2", "scene:3"]);
+  });
+
+  it("closes the pill's Project popover once a project is picked", async () => {
+    const wrapper = await mountAt("/studio?section=scenes");
+    await wrapper.find('[data-key="scene:1"]').trigger("click");
+    await wrapper.find('[data-key="scene:2"]').trigger("click", { ctrlKey: true });
+    const bar = wrapper.findComponent(StudioSelectionBar);
+    bar.vm.projectOpen = true;
+    await flushPromises();
+    bar.findComponent(AddToEntityControl).vm.$emit("selected", { projectId: 9, action: "added" });
+    await flushPromises();
+    expect(bar.vm.projectOpen).toBe(false);
+    // The popover's menu takes the keyboard as the count menu does.
+    expect(bar.findAll(".ctx-menu").map((m) => m.attributes("tabindex"))).toContain("-1");
+  });
+
+  it("deletes the selected cards with Backspace, as the photo grid does", async () => {
+    api.confirm.mockResolvedValue(true);
+    api.deleteScene.mockResolvedValue({});
+    const wrapper = await mountAt("/studio?section=scenes");
+    await wrapper.find('[data-key="scene:2"]').trigger("click");
+    await wrapper.find('[data-key="scene:2"]').trigger("keydown", { key: "Backspace" });
+    await flushPromises();
+    expect(api.deleteScene).toHaveBeenCalledWith(2);
+  });
+
+  it("returns focus to the card when an outside press closes its menu", async () => {
+    const wrapper = await mountAt("/studio?section=scenes");
+    const card = wrapper.find('[data-key="scene:1"]');
+    await card.trigger("contextmenu");
+    await flushPromises();
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(card.element);
   });
 
   it("duplicates a scene with its cast, props, setting and camera under a free name", async () => {
@@ -777,6 +829,19 @@ describe("placeholders for what is drawing in the background", () => {
     expect(other.find('[data-testid="studio-outfit-placeholder"]').exists()).toBe(false);
   });
 
+  it("puts a person's bar under their card while their outfit sheets draw", async () => {
+    useTasksStore().comfyuiRuns = [{ run_id: "r1", percent: 40 }];
+    useSheetDrawsStore().keep("outfit:5", {
+      kind: "outfit",
+      character: { id: 5, name: "Mira" },
+      label: "Raincoat",
+      snapshot: drawing(["r1"]),
+    });
+    const wrapper = await mountAt("/studio?section=cast");
+    expect(wrapper.find('[data-testid="studio-sheets-progress-5"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="studio-sheets-progress-6"]').exists()).toBe(false);
+  });
+
   it("puts a bar under a person whose sheets are drawing, and placeholders in Locations", async () => {
     const draws = useSheetDrawsStore();
     draws.keep("5", { kind: "character", character: { id: 5, name: "Mira" }, label: "Mira's sheets", snapshot: drawing(["c1"]) });
@@ -924,6 +989,43 @@ describe("a location's pictures", () => {
     await flushPromises();
     expect(api.deletePictures).not.toHaveBeenCalled();
     expect(router.currentRoute.value.query.open).toBe("location:30");
+  });
+
+  it("ranges from the picture clicked last, as the photo grid does", async () => {
+    const wrapper = await mountAt("/studio?section=locations&open=location:30");
+    await pic(wrapper, 31).trigger("click");
+    await pic(wrapper, 34).trigger("click", { ctrlKey: true });
+    await pic(wrapper, 33).trigger("click", { shiftKey: true });
+    expect(chosen(wrapper)).toEqual(["studio-pic-33", "studio-pic-34"]);
+  });
+
+  it("deletes the selected pictures with Backspace, as the photo grid does", async () => {
+    api.deletePictures.mockResolvedValue({});
+    const wrapper = await mountAt("/studio?section=locations&open=location:30");
+    await pic(wrapper, 32).trigger("click");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace" }));
+    await flushPromises();
+    expect(api.deletePictures).toHaveBeenCalledWith([32]);
+  });
+
+  it("returns focus to the picture when an outside press closes its menu", async () => {
+    const wrapper = await mountAt("/studio?section=locations&open=location:30");
+    await pic(wrapper, 31).trigger("contextmenu");
+    await flushPromises();
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="studio-pics-menu"]')).toBeNull();
+    expect(document.activeElement).toBe(pic(wrapper, 31).element);
+  });
+
+  it("does not bring the menu back when Esc closes it while it is opening", async () => {
+    const wrapper = await mountAt("/studio?section=locations&open=location:30");
+    const opening = pic(wrapper, 31).trigger("contextmenu");
+    // Esc lands after the menu is drawn and before its reposition runs.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await opening;
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="studio-pics-menu"]')).toBeNull();
   });
 });
 
@@ -1297,6 +1399,7 @@ describe("a scene", () => {
   });
 
   it("takes the selected takes out of the scene, and deletes from the menu the sidebar asks for", async () => {
+    api.confirm.mockResolvedValue(true);
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
     api.removeTake.mockResolvedValue({ takes: [TAKES[2]] });
     api.deletePictures.mockResolvedValue({});
@@ -1317,7 +1420,47 @@ describe("a scene", () => {
     expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).toBeNull();
   });
 
+  it("asks before deleting takes, and keeps them when the ask is declined", async () => {
+    api.confirm.mockResolvedValue(false);
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.deletePictures.mockResolvedValue({});
+    await mountAt("/studio?open=scene:1");
+    await select(901);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }));
+    await flushPromises();
+    expect(api.confirm).toHaveBeenCalledTimes(1);
+    expect(api.deletePictures).not.toHaveBeenCalled();
+    expect(useStudioStore().selectedTakes).toEqual([901]);
+  });
+
+  it("takes an Esc that clears the takes before a window listener registered earlier", async () => {
+    const earlier = vi.fn();
+    window.addEventListener("keydown", earlier);
+    try {
+      await mountAt("/studio?open=scene:1");
+      await select(900);
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushPromises();
+      expect(useStudioStore().selectedTakes).toEqual([]);
+      expect(earlier).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", earlier);
+    }
+  });
+
+  it("deletes the selected takes with Backspace, as the photo grid does", async () => {
+    api.confirm.mockResolvedValue(true);
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.deletePictures.mockResolvedValue({});
+    await mountAt("/studio?open=scene:1");
+    await select(900);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace" }));
+    await flushPromises();
+    expect(api.deletePictures).toHaveBeenCalledWith([900]);
+  });
+
   it("sends a repeated Delete for the selected takes once", async () => {
+    api.confirm.mockResolvedValue(true);
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
     let finish;
     api.deletePictures.mockReturnValue(new Promise((resolve) => (finish = resolve)));
@@ -1333,6 +1476,7 @@ describe("a scene", () => {
   });
 
   it("deletes the selected takes with Delete, and Esc clears them before the scene closes", async () => {
+    api.confirm.mockResolvedValue(true);
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
     api.deletePictures.mockResolvedValue({});
     await mountAt("/studio?open=scene:1");
@@ -1400,6 +1544,71 @@ describe("a scene", () => {
     await wrapper.find('[data-testid="scene-clip"]').trigger("click");
     await flushPromises();
     expect(api.runWorkflowCard.mock.calls[1][0].lightning).toBe(false);
+  });
+
+  it("keeps a video workflow listed, not checked, when its pre-flight fails", async () => {
+    api.preflightWorkflowRun.mockRejectedValue(new Error("server down"));
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    const options = wrapper
+      .findAllComponents({ name: "AppSelect" })
+      .map((select) => select.props("options"))
+      .find((opts) => opts.some((o) => o.value === "manual:i2v"));
+    expect(options.find((o) => o.value === "manual:i2v").label).toBe(
+      "MiniMax H3: Image to Video · not checked",
+    );
+  });
+
+  it("takes an Esc that clears a selection before a window listener registered earlier", async () => {
+    const earlier = vi.fn();
+    window.addEventListener("keydown", earlier);
+    try {
+      const wrapper = await mountAt("/studio?section=locations&open=location:30");
+      await wrapper.find('[data-testid="studio-pic-31"]').trigger("click");
+      expect(wrapper.findAll(".studio-angle__pick[aria-pressed=true]")).toHaveLength(1);
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flushPromises();
+      expect(wrapper.findAll(".studio-angle__pick[aria-pressed=true]")).toHaveLength(0);
+      expect(earlier).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", earlier);
+    }
+  });
+
+  it("does not bring the take menu back when Esc closes it while it is opening", async () => {
+    await mountAt("/studio?open=scene:1");
+    const store = useStudioStore();
+    store.takeMenuRequest = { sceneId: 1, pictureId: 901, clientX: 10, clientY: 10, currentTarget: null };
+    // The request's watcher has drawn the menu; its reposition is still waiting.
+    await Promise.resolve();
+    expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).toBeNull();
+  });
+
+  it("drops another scene's takes request, and opens no menu for it", async () => {
+    await mountAt("/studio?open=scene:1");
+    const store = useStudioStore();
+    store.takeMenuRequest = { sceneId: 2, pictureId: 901, clientX: 10, clientY: 10, currentTarget: null };
+    await flushPromises();
+    expect(store.takeMenuRequest).toBeNull();
+    expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).toBeNull();
+  });
+
+  it("returns focus to the take when an outside press closes its menu", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    await mountAt("/studio?open=scene:1");
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    useStudioStore().takeMenuRequest = { sceneId: 1, pictureId: 901, clientX: 10, clientY: 10, currentTarget: trigger };
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).not.toBeNull();
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="scene-takes-menu"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
   });
 
   it("offers no video workflow that takes no picture, and says why a clip cannot be made", async () => {

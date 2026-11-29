@@ -24,4 +24,11 @@ describe("an item's name from its description", () => {
     expect(isPlaceholderName("New outfit (Juno)", "New outfit")).toBe(true);
     expect(isPlaceholderName("Mustard raincoat", "New outfit")).toBe(false);
   });
+
+  it("matches a placeholder whose name holds regex characters, without throwing", () => {
+    expect(isPlaceholderName("New outfit (blue)", "New outfit (blue)")).toBe(true);
+    expect(isPlaceholderName("New outfit (blue) copy 2", "New outfit (blue)")).toBe(true);
+    expect(isPlaceholderName("a+b", "a+b")).toBe(true);
+    expect(isPlaceholderName("aab", "a+b")).toBe(false);
+  });
 });

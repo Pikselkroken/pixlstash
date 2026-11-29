@@ -2694,8 +2694,8 @@ filtered by.
 - **Keys on the grid**: arrows move the cursor, Space adds to the selection,
   Ctrl/Cmd+A selects all shown, `H` favourites, `R` runs (the rail footer's
   keycap; the focused card is selected alone first if it was not in the
-  selection, and a draft does nothing), F2 renames, Delete deletes behind its
-  confirmation, Shift+F10 / ContextMenu open the card menu.
+  selection, and a draft does nothing), F2 renames, Delete or Backspace
+  deletes behind its confirmation, Shift+F10 / ContextMenu open the card menu.
 - **Filters** (F7) is the picture grid's cascade on the toolbar's funnel,
   `WorkflowFilterMenu.vue`: the same `.tbm` root of `.fm-row` kinds under
   section labels, each opening a pick-one submenu beside it, so a reader who
@@ -8877,9 +8877,12 @@ inside its lightboxes, so the rail is empty on `/studio`.
 - **A scene's takes select as a picture grid's pictures do**
   (`StudioSceneTakes.vue` in the sidebar, `useStudioStore.selectedTakes`, the
   gestures of `StudioItem`'s pictures): click selects, Ctrl adds, Shift
-  ranges, Esc clears before the scene closes, Delete sends them to the
-  Scrapheap (the selection clears at once, so a repeated Delete sends once), a right-click opens the same verbs, and a double click opens the
-  regular Lightbox. The verbs, in the `StudioSelectionBar` floating over the
+  ranges from the take clicked last, Esc clears before the scene closes
+  (taken in the capture phase, so an Esc that clears a selection never reaches
+  the app's window handler),
+  Delete or Backspace asks first and then sends them to the Scrapheap (one
+  ask at a time; the selection clears once they are sent), a right-click
+  opens the same verbs, and a double click opens the regular Lightbox. The verbs, in the `StudioSelectionBar` floating over the
   foot of the stage and in the menu: *Make a clip from this still* (one still
   selected, a video workflow that takes a picture), *Take out of the takes*
   (they stay in the library) and *Delete*. One take selected shows on the
@@ -8892,7 +8895,8 @@ inside its lightboxes, so the rail is empty on `/studio`.
 - **Shoot offers only the workflows that can shoot a scene**
   (`utils/studioWorkflows.js`): a still on an image workflow with at least
   one reference input, a clip on a video workflow whose pre-flight names a
-  picture input (asked once per card). Hidden ones, drafts, sheet workflows
+  picture input (asked once per card; one whose check failed stays listed
+  as *not checked*, since it may take one). Hidden ones, drafts, sheet workflows
   and the Studio's own pipeline built-ins (Location Shots, Restore a Frame,
   the sheet and wide-picture ones) are never offered; with none left the
   picker says so and the clip button says why it is off. The built-in

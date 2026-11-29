@@ -26,16 +26,22 @@ const read = computed(() =>
 const openInLightbox = useOpenInLightbox();
 const isOn = (pictureId) => store.selectedTakes.includes(pictureId);
 
+// The Shift anchor is the take clicked last, as the photo grid's is.
+let lastPicked = null;
+
 function pick(pictureId, event) {
   const selected = store.selectedTakes;
   const ids = read.value?.takes.map((t) => t.picture_id) ?? [];
   if (event?.shiftKey) {
     const index = ids.indexOf(pictureId);
-    const anchor = ids.findIndex((id) => selected.includes(id));
+    const anchor = ids.indexOf(lastPicked);
     const from = anchor < 0 ? index : anchor;
     const [start, end] = from <= index ? [from, index] : [index, from];
     store.selectedTakes = ids.slice(start, end + 1);
-  } else if (event?.ctrlKey || event?.metaKey) {
+    return;
+  }
+  lastPicked = pictureId;
+  if (event?.ctrlKey || event?.metaKey) {
     store.selectedTakes = selected.includes(pictureId)
       ? selected.filter((id) => id !== pictureId)
       : [...selected, pictureId];

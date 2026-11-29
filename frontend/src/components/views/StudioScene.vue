@@ -1124,13 +1124,21 @@ const stillOptions = computed(() =>
 );
 // A clip starts from a still: a video workflow that takes a picture, as its
 // pre-flight says (a card cannot). Each is asked once.
+// true, false, or null where the pre-flight failed: such a workflow stays
+// listed, marked as not checked, since it may well take one.
 const takesPicture = ref({});
 const clipCards = computed(() =>
-  cards.value.filter((c) => isSceneClipCandidate(c) && takesPicture.value[c.id] === true),
+  cards.value.filter(
+    (c) =>
+      isSceneClipCandidate(c) && (takesPicture.value[c.id] === true || takesPicture.value[c.id] === null),
+  ),
 );
 const clipOptions = computed(() =>
   clipCards.value.length
-    ? clipCards.value.map((c) => ({ label: c.name, value: c.id }))
+    ? clipCards.value.map((c) => ({
+        label: takesPicture.value[c.id] === null ? `${c.name} · not checked` : c.name,
+        value: c.id,
+      }))
     : [{ label: "No video workflow here starts from a picture", value: "", disabled: true }],
 );
 
@@ -1142,6 +1150,7 @@ async function weighClipWorkflows(list) {
         if (alive) takesPicture.value = { ...takesPicture.value, [card.id]: inputs.length > 0 };
       } catch (e) {
         console.warn("Couldn't ask whether a video workflow takes a picture", card.id, e);
+        if (alive) takesPicture.value = { ...takesPicture.value, [card.id]: null };
       }
     }),
   );
@@ -1364,23 +1373,36 @@ async function dropTakes() {
   }
 }
 
-/** Delete the selected takes: to the Scrapheap, where they can be restored. */
+/** Delete the selected takes, after asking: to the Scrapheap, where they can be restored. */
+let takesDeleteAsked = false;
 async function deleteTakes() {
   const ids = [...selectedTakes.value];
-  if (!ids.length) return;
-  // Cleared before the request: a held Delete repeats its keydown, and the
-  // same ids must not be sent twice. Put back if the delete fails.
-  selectedTakes.value = [];
+  // One ask at a time: a held Delete repeats its keydown while the dialog is up.
+  if (!ids.length || takesDeleteAsked) return;
+  takesDeleteAsked = true;
   try {
-    await deletePictures(ids);
-    await load();
-    emit("changed");
-  } catch (e) {
-    console.warn("Couldn't delete the takes", props.sceneId, ids, e);
-    selectedTakes.value = ids;
-    noticeStore.error(`Couldn't delete the takes. ${errorMessage(e, "Please try again.")}`, {
-      key: "studio-take-delete",
+    const ok = await confirm({
+      title: ids.length === 1 ? "Delete this take?" : `Delete ${ids.length} takes?`,
+      message: "They go to the Scrapheap, where they can be restored.",
+      confirmLabel: "Delete",
+      danger: true,
     });
+    if (!ok) return;
+    // Cleared before the request, and put back if the delete fails.
+    selectedTakes.value = [];
+    try {
+      await deletePictures(ids);
+      await load();
+      emit("changed");
+    } catch (e) {
+      console.warn("Couldn't delete the takes", props.sceneId, ids, e);
+      selectedTakes.value = ids;
+      noticeStore.error(`Couldn't delete the takes. ${errorMessage(e, "Please try again.")}`, {
+        key: "studio-take-delete",
+      });
+    }
+  } finally {
+    takesDeleteAsked = false;
   }
 }
 
@@ -1394,8 +1416,10 @@ let takeMenuTrigger = null;
 watch(
   () => store.takeMenuRequest,
   (asked) => {
-    if (!asked || asked.sceneId !== props.sceneId) return;
+    if (!asked) return;
+    // Another scene's request is not this one's to show: it is dropped here.
     store.takeMenuRequest = null;
+    if (asked.sceneId !== props.sceneId) return;
     openTakeMenu(asked.pictureId, asked);
   },
 );
@@ -1404,9 +1428,12 @@ watch(
 async function openTakeMenu(pictureId, at) {
   if (!selectedTakes.value.includes(pictureId)) selectedTakes.value = [pictureId];
   takeMenuTrigger = at.currentTarget ?? null;
-  takeMenu.value = { x: at.clientX, y: at.clientY };
+  const opened = { x: at.clientX, y: at.clientY };
+  takeMenu.value = opened;
   // Kept inside the window by its own drawn size, as the card menu is.
   await nextTick();
+  // Closed during the wait (Esc, an outside press): it stays closed.
+  if (takeMenu.value !== opened) return;
   const w = takeMenuEl.value?.offsetWidth ?? 0;
   const h = takeMenuEl.value?.offsetHeight ?? 0;
   takeMenu.value = {
@@ -1439,7 +1466,7 @@ function onTakeMenuKey(event) {
 }
 
 function onOutside() {
-  closeTakeMenu();
+  closeTakeMenu({ refocus: true });
 }
 
 // The sidebar's row menu stars it too, and the Studio reads it again.
@@ -1487,6 +1514,28 @@ function drawOutfit(characterId) {
   emit("item-sheets", { kind: "outfit", character: { id: characterId, name: personName(characterId) } });
 }
 
+// Esc is taken in the capture phase, before the app's own Esc handler on
+// window: a press that closes the take menu or clears a selection goes no
+// further. An Esc that clears nothing falls through to onKey, which closes
+// the scene.
+function onEscape(event) {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
+  if (takeMenu.value) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeTakeMenu({ refocus: true });
+  } else if (selectedTakes.value.length) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    selectedTakes.value = [];
+  } else if (selection.value) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    selection.value = null;
+  }
+}
+
 function onKey(event) {
   if (event.defaultPrevented) return;
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -1495,27 +1544,17 @@ function onKey(event) {
     return;
   }
   if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
-  // With the menu open its keys are its own; Esc closes it alone.
-  if (takeMenu.value) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      closeTakeMenu({ refocus: true });
-    }
-    return;
-  }
-  if (event.key === "Delete" && selectedTakes.value.length) {
+  // With the menu open its keys are its own.
+  if (takeMenu.value) return;
+  if ((event.key === "Delete" || event.key === "Backspace") && selectedTakes.value.length) {
     deleteTakes();
     return;
   }
-  if (event.key === "Escape") {
-    if (selectedTakes.value.length) selectedTakes.value = [];
-    else if (selection.value) selection.value = null;
-    else emit("close");
-  }
+  if (event.key === "Escape") emit("close");
 }
 
 onMounted(async () => {
+  window.addEventListener("keydown", onEscape, true);
   window.addEventListener("keydown", onKey);
   document.addEventListener("mousedown", onOutside);
   await load();
@@ -1530,6 +1569,7 @@ onBeforeUnmount(() => {
     clearTimeout(saveTimer);
     save([]);
   }
+  window.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("keydown", onKey);
   document.removeEventListener("mousedown", onOutside);
   if (store.sceneTakes?.sceneId === props.sceneId) {

@@ -310,6 +310,19 @@ describe("Show all pictures using these workflows (#1797)", () => {
   });
 });
 
+describe("Shift+click ranges from the row clicked last", () => {
+  it("extends from the row clicked last, not the first one selected", async () => {
+    const wrapper = await grid(1008);
+    const store = useWorkflowsStore();
+    const rows = wrapper.findAll(".wfv-row");
+    const keys = rows.map((row) => row.attributes("data-key"));
+    await rows[0].trigger("click");
+    await rows[3].trigger("click", { ctrlKey: true });
+    await rows[1].trigger("click", { shiftKey: true });
+    expect([...store.selectedKeys].sort()).toEqual([keys[1], keys[2], keys[3]].sort());
+  });
+});
+
 describe("Ctrl+A", () => {
   it("selects every card from the empty background, with nothing selected", async () => {
     const wrapper = await grid(1008);

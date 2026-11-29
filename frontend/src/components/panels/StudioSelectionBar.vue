@@ -85,13 +85,13 @@
           tooltip="Put in a project, or take out of one"
         />
       </template>
-      <div class="ctx-menu">
+      <div class="ctx-menu" tabindex="-1" @keydown="onMenuKeydown">
         <AddToEntityControl
           type="project"
           placement="right"
           :subject-ids="project.subjectIds"
           :membership="project.membership"
-          @selected="emit('project', $event)"
+          @selected="projectOpen = false; emit('project', $event)"
         />
       </div>
     </v-menu>
