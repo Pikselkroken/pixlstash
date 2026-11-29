@@ -518,6 +518,10 @@ class ExportUtils:
         # Strip unless asked to keep (#2417): the export is a way out like any
         # other share.
         keep_generation_data = bool(background_data.get("keep_generation_data", False))
+        # A stack exports its cover alone unless asked for all of it.
+        include_stack_members = bool(
+            background_data.get("include_stack_members", False)
+        )
 
         if export_type_d != Picture.ExportType.FULL:
             caption_mode_d = "tags"
@@ -573,6 +577,7 @@ class ExportUtils:
             "select_fields": select_fields,
             "use_original_file_names": use_original_file_names,
             "keep_generation_data": keep_generation_data,
+            "include_stack_members": include_stack_members,
             "tag_format_d": tag_format_d,
             "bbox_mode_d": bbox_mode_d,
         }
@@ -616,6 +621,52 @@ class ExportUtils:
         return result
 
     @staticmethod
+    def _with_stack_members(server, pics, select_fields, only_deleted):
+        """Replace each stack among *pics* with all of its members.
+
+        The members take the place of the stack's first picture in *pics*,
+        in stack order (cover first). Live members only, or deleted ones only
+        when exporting the Scrapheap, so a stack never brings in a picture
+        from the other side of the bin.
+        """
+        if not any(getattr(p, "stack_id", None) is not None for p in pics):
+            return pics
+        # Local import to break a cycle: stack_membership imports
+        # pixlstash.utils.service, whose __init__ imports this module.
+        from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+
+        def fetch(session):
+            ids = expand_picture_ids_to_stacks(
+                session, [p.id for p in pics], include_deleted=only_deleted
+            )
+            return Picture.find(
+                session,
+                id=ids,
+                select_fields=select_fields,
+                only_deleted=only_deleted,
+            )
+
+        members: dict = {}
+        for pic in server.vault.db.run_task(fetch):
+            if pic.stack_id is not None:
+                members.setdefault(pic.stack_id, []).append(pic)
+        for stack in members.values():
+            stack.sort(
+                key=lambda p: (p.stack_position is None, p.stack_position or 0, p.id)
+            )
+
+        result = []
+        seen_stacks = set()
+        for pic in pics:
+            stack_id = getattr(pic, "stack_id", None)
+            if stack_id is None:
+                result.append(pic)
+            elif stack_id not in seen_stacks:
+                seen_stacks.add(stack_id)
+                result.extend(members.get(stack_id) or [pic])
+        return result
+
+    @staticmethod
     def _fetch_character_picture_ids(server, character_id: int, only_deleted: bool):
         """Resolve a character id to its picture ids via the Face table.
 
@@ -655,7 +706,8 @@ class ExportUtils:
         written straight into a folder.
 
         Returns:
-            The pictures to export, scope-filtered and stack-deduplicated.
+            The pictures to export, scope-filtered and stack-deduplicated
+            (each stack whole instead with ``include_stack_members``).
             Empty when nothing matched or the caller's token cannot see any of
             it.
         """
@@ -675,7 +727,11 @@ class ExportUtils:
                 select_fields=select_fields,
                 include_deleted=only_deleted,
             )
-        elif set_id is not None:
+        # A set export from the grid goes through the listing below, so the
+        # view's filters (min score, media type, ...) apply as the grid shows
+        # them. The whole set is taken only for the training builder (no
+        # request) and a search, whose query branch would leave the set.
+        elif set_id is not None and (request is None or query):
             logger.debug("Exporting pictures set {} ".format(set_id))
 
             def fetch_members(session, set_id):
@@ -747,7 +803,6 @@ class ExportUtils:
                 return_ids_only=True,
                 exclude_query_params={
                     "query",
-                    "set_id",
                     "threshold",
                     "caption_mode",
                     "include_character_name",
@@ -757,6 +812,7 @@ class ExportUtils:
                     "destination",
                     "tag_format",
                     "bbox_mode",
+                    "include_stack_members",
                 },
             )
             if ordered_ids:
@@ -768,6 +824,12 @@ class ExportUtils:
                 )
                 pic_map = {pic.id: pic for pic in pics}
                 pics = [pic_map.get(pid) for pid in ordered_ids if pid in pic_map]
+
+        # Before the scope filter, so a member the token cannot see is dropped.
+        if params.get("include_stack_members"):
+            pics = ExportUtils._with_stack_members(
+                server, pics, select_fields, only_deleted
+            )
 
         # Enforce token scope: remove any pictures the token is not
         # authorised to access before packaging the export.
@@ -783,7 +845,8 @@ class ExportUtils:
             "deduplication."
         )
 
-        pics = ExportUtils._deduplicate_stacks(pics)
+        if not params.get("include_stack_members"):
+            pics = ExportUtils._deduplicate_stacks(pics)
         logger.debug(
             f"Export task {task_id}: {len(pics)} pictures after stack deduplication."
         )

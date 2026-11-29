@@ -106,38 +106,49 @@
     </div>
 
     <div class="tbm-section">
-      <v-switch
-        v-model="tbExportIncludeCharacterNameModel"
-        label="Include character name"
-        color="primary"
-        density="compact"
-        hide-details
-        :disabled="
-          tbExportCaptionModeModel === 'none' ||
-          exportStore.exportTypeLocksCaptions
-        "
-      />
-      <v-switch
-        v-model="tbExportUseOriginalFileNamesModel"
-        label="Use original file names"
-        color="primary"
-        density="compact"
-        hide-details
-      />
-      <!-- Starts from, and writes, Settings › Privacy & sharing (#2417). -->
-      <v-switch
-        class="tb-export-keep-workflow"
-        :model-value="prefs.keepWorkflowOnExport"
-        label="Keep the workflow"
-        color="primary"
-        density="compact"
-        hide-details
-        aria-describedby="tb-export-keep-workflow-hint"
-        :disabled="isReadOnly"
-        @update:model-value="(v) => prefs.saveKeepWorkflowOnExport(v)"
-      />
+      <div class="tbm-grid-2 tb-export-switches">
+        <v-switch
+          v-model="tbExportIncludeCharacterNameModel"
+          label="Character name"
+          color="primary"
+          density="compact"
+          hide-details
+          :disabled="
+            tbExportCaptionModeModel === 'none' ||
+            exportStore.exportTypeLocksCaptions
+          "
+        />
+        <v-switch
+          v-model="tbExportUseOriginalFileNamesModel"
+          label="Original file names"
+          color="primary"
+          density="compact"
+          hide-details
+        />
+        <!-- Off: a stack exports its cover alone. -->
+        <v-switch
+          v-model="exportStore.exportIncludeStackMembers"
+          class="tb-export-whole-stacks"
+          label="Whole stacks"
+          color="primary"
+          density="compact"
+          hide-details
+        />
+        <!-- Starts from, and writes, Settings › Privacy & sharing (#2417). -->
+        <v-switch
+          class="tb-export-keep-workflow"
+          :model-value="prefs.keepWorkflowOnExport"
+          label="Keep the workflow"
+          color="primary"
+          density="compact"
+          hide-details
+          aria-describedby="tb-export-keep-workflow-hint"
+          :disabled="isReadOnly"
+          @update:model-value="(v) => prefs.saveKeepWorkflowOnExport(v)"
+        />
+      </div>
       <p id="tb-export-keep-workflow-hint" class="tb-export-hint">
-        Starts from Settings › Privacy & sharing.
+        Keep the workflow starts from Settings › Privacy & sharing.
       </p>
     </div>
 
@@ -251,9 +262,15 @@ function onFolderSelected(path) {
   margin-top: var(--space-4);
 }
 
-/* Stack the two switches with the section's group gap. */
-.tb-export-panel .v-switch + .v-switch {
-  margin-top: var(--space-2);
+/* Vuetify's switch label is 1rem at 0.6 opacity; take the UI ramp, as the
+   settings panes do, so two switches fit side by side. */
+.tb-export-switches :deep(.v-label) {
+  font-size: var(--text-sm);
+  opacity: 1;
+  color: rgb(var(--v-theme-on-panel));
+}
+.tb-export-switches :deep(.v-switch) {
+  --v-input-control-height: 32px;
 }
 
 .tb-export-hint {
