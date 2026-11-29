@@ -161,6 +161,8 @@ class PictureImportTask(BaseTask):
         self._processed_count = 0
         self.outcomes: list[dict] = []
         self._stop_event = threading.Event()
+        # The planner this import holds, so a renewal reaches the same one.
+        self._yield_planner = None
 
     @property
     def priority(self) -> TaskPriority:
@@ -195,6 +197,7 @@ class PictureImportTask(BaseTask):
         if planner is None:
             return self._import_staged_files()
         owner = f"import:{self.id}"
+        self._yield_planner = planner
         planner.hold(owner, IMPORT_YIELD_LEASE_S)
         logger.info(
             "import yield: holding background work (owner=%s staging_id=%s)",
@@ -209,9 +212,8 @@ class PictureImportTask(BaseTask):
 
     def _renew_yield(self) -> None:
         """Renew this import's hold on the work planner for another lease."""
-        planner = getattr(self._vault, "_work_planner", None)
-        if planner is not None:
-            planner.hold(f"import:{self.id}", IMPORT_YIELD_LEASE_S)
+        if self._yield_planner is not None:
+            self._yield_planner.hold(f"import:{self.id}", IMPORT_YIELD_LEASE_S)
 
     def _import_staged_files(self):
         started = time.monotonic()
