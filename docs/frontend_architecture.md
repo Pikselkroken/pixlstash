@@ -555,8 +555,10 @@ call.
 only in Settings › Libraries & imports, so nothing on this path can contradict the
 "Nothing is moved" the button promised one screen earlier.
 
-The component is presentational: it holds a hidden file input, clears its
-`value` after each `change` so the same files can be chosen twice in a row, and
+The component is presentational: it holds a hidden file input and a hidden
+folder input (*Add a folder…*, `webkitdirectory`: the folder and every
+subfolder in it), clears each one's `value` after
+each `change` so the same files can be chosen twice in a row, and
 hands the chosen files up **unfiltered**. `ImageGrid.importChosenFiles` drops
 what PixlStash cannot read, against the same `isSupportedImportFile` and under
 the same `import-unsupported-files` notice key the two drop paths use — an OS

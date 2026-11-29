@@ -60,6 +60,7 @@ describe("what it offers", () => {
     expect(buttonLabels(wrapper)).toEqual([
       "Choose a folder…",
       "Add files…",
+      "Add a folder…",
       "Connect…",
     ]);
   });
@@ -71,7 +72,7 @@ describe("what it offers", () => {
     const variants = optionVariants(mountState());
 
     expect(variants[0]).toBe("primary");
-    expect(variants.slice(1)).toEqual(["secondary", "secondary"]);
+    expect(variants.slice(1)).toEqual(["secondary", "secondary", "secondary"]);
   });
 
   it("never says 'database'", async () => {
@@ -96,7 +97,7 @@ describe("what the buttons do", () => {
     const buttons = wrapper.findAll(".library-empty__option button");
 
     await buttons[0].trigger("click");
-    await buttons[2].trigger("click");
+    await buttons[3].trigger("click");
 
     expect(wrapper.emitted("choose-folder")).toHaveLength(1);
     expect(wrapper.emitted("connect-comfyui")).toHaveLength(1);
@@ -127,6 +128,35 @@ describe("what the buttons do", () => {
     });
     await input.trigger("change");
 
+    expect(wrapper.emitted("add-files")[0][0]).toEqual(files);
+  });
+
+  it("offers a folder with its subfolders, handed up like chosen files", async () => {
+    // A folder input hands up every file under the folder, subfolders included.
+    const wrapper = mountState();
+    const input = wrapper.get("input[webkitdirectory]");
+    const opened = vi
+      .spyOn(input.element, "click")
+      .mockImplementation(() => {});
+    const files = ["holiday/a.png", "holiday/beach/b.jpg"].map((path) =>
+      Object.defineProperty(
+        new File(["x"], path.split("/").pop()),
+        "webkitRelativePath",
+        { value: path },
+      ),
+    );
+
+    await wrapper
+      .findAll(".library-empty__option button")
+      .find((b) => b.text() === "Add a folder…")
+      .trigger("click");
+    Object.defineProperty(input.element, "files", {
+      value: files,
+      configurable: true,
+    });
+    await input.trigger("change");
+
+    expect(opened).toHaveBeenCalledTimes(1);
     expect(wrapper.emitted("add-files")[0][0]).toEqual(files);
   });
 

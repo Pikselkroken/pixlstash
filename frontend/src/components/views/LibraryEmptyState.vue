@@ -31,9 +31,14 @@ const rootPictureCountCapped = computed(
 );
 
 const fileInput = ref(null);
+const folderInput = ref(null);
 
 function pickFiles() {
   fileInput.value?.click();
+}
+
+function pickFolder() {
+  folderInput.value?.click();
 }
 
 function filesChosen(event) {
@@ -111,12 +116,18 @@ function filesChosen(event) {
           <span class="library-empty__text">
             <span class="library-empty__heading">Drop pictures in</span>
             <span class="library-empty__detail">
-              Drag them anywhere on this window, or choose them here.
+              Drag them anywhere on this window, or choose files or a folder
+              here.
             </span>
           </span>
-          <AppButton size="sm" variant="secondary" @click="pickFiles">
-            Add files…
-          </AppButton>
+          <span class="library-empty__actions">
+            <AppButton size="sm" variant="secondary" @click="pickFiles">
+              Add files…
+            </AppButton>
+            <AppButton size="sm" variant="secondary" @click="pickFolder">
+              Add a folder…
+            </AppButton>
+          </span>
         </li>
 
         <li class="library-empty__option">
@@ -146,6 +157,16 @@ function filesChosen(event) {
         type="file"
         multiple
         :accept="IMPORT_FILE_ACCEPT"
+        tabindex="-1"
+        aria-hidden="true"
+        @change="filesChosen"
+      />
+      <input
+        ref="folderInput"
+        class="library-empty__file-input"
+        type="file"
+        webkitdirectory
+        multiple
         tabindex="-1"
         aria-hidden="true"
         @change="filesChosen"
@@ -266,6 +287,11 @@ function filesChosen(event) {
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-on-background), 0.72);
   line-height: var(--leading-snug);
+}
+
+.library-empty__actions {
+  display: flex;
+  gap: var(--space-2);
 }
 
 /* Off-screen rather than `display: none`: some browsers refuse to open the
