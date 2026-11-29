@@ -964,4 +964,51 @@ describe("More angles", () => {
     expect(wrapper.find('[data-testid="la-draw"]').exists()).toBe(true);
     expect(wrapper.find(".la-error").exists()).toBe(false);
   });
+
+  it("never takes a video a Use put in its set, even when clearing its frames fails", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    // The video and the kept views go into the set; clearing the frames then fails.
+    api.deletePictures.mockRejectedValueOnce(new Error("offline"));
+    await wrapper.find('[data-testid="la-use"]').trigger("click");
+    await flushPromises();
+    expect(api.bulkAddPicturesToSet).toHaveBeenCalledWith(30, [500, 601, 603]);
+    expect(wrapper.find(".la-error").exists()).toBe(true);
+
+    api.deletePictures.mockClear();
+    await wrapper.find('[data-testid="la-discard"]').trigger("click");
+    await flushPromises();
+    // The frames the Use could not clear go now; the location's video stays.
+    expect(api.deletePictures).toHaveBeenCalledWith([701, 702, 703]);
+    expect(api.deletePictures.mock.calls.some(([ids]) => ids.includes(500))).toBe(false);
+  });
+
+  it("starts no run for a draw stopped while it was still getting its workflows", async () => {
+    let answer;
+    api.listWorkflowCards.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="la-stop"]').trigger("click");
+    answer({
+      cards: [
+        { id: "manual:shots", name: "MiniMax H3 Location Shots (PixlStash)" },
+        { id: "manual:restore", name: "MiniMax H3 Restore a Frame (PixlStash)" },
+      ],
+    });
+    await flushPromises();
+    expect(api.buildLocationShotsPrompt).not.toHaveBeenCalled();
+    expect(api.runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.find(".la-error").exists()).toBe(false);
+  });
+
+  it("tells the Studio the views are no longer being made once they are ready to pick", async () => {
+    const draws = useLocationDrawStore();
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-discard"]').exists()).toBe(true);
+    expect(draws.job).toMatchObject({ ready: true, making: null, count: null });
+  });
 });

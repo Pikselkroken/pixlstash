@@ -548,6 +548,9 @@ const widePrompt = ref("");
 const llm = ref(null);
 const embellishing = ref(false);
 let videoId = null;
+// True once a Use put the video in its set: it is the location's then, and no
+// Discard may send it to the Scrapheap, whatever the Use did after that.
+let videoInSet = false;
 let frameIds = [];
 // A new location's set once made: a Use that failed after it is retried
 // into the same set rather than making a second one under a taken name.
@@ -753,8 +756,9 @@ function stop() {
  * from the moment their runs ended (only the restored views are held), so
  * to the Scrapheap, not left behind. */
 function dropMade() {
-  const made = [...(videoId != null ? [videoId] : []), ...frameIds];
+  const made = [...(videoId != null && !videoInSet ? [videoId] : []), ...frameIds];
   videoId = null;
+  videoInSet = false;
   frameIds = [];
   if (!made.length) return;
   deletePictures(made).catch((e) =>
@@ -942,12 +946,14 @@ async function embellish() {
 async function drawWide() {
   if (working.value || !description.value.trim()) return;
   const again = candidates.value.length > 0;
+  const mine = drawing;
   working.value = true;
   error.value = "";
   phase.value = "working";
   try {
     report("Getting the workflow ready…", 0, { count: WIDE_COUNT, making: "wide" });
     const { cards } = await listWorkflowCards();
+    ifStopped(mine);
     const card = builtIn(cards, WIDE_WORKFLOW);
     const [{ card: full }, wide] = await Promise.all([
       getWorkflowCard(card.id),
@@ -956,6 +962,7 @@ async function drawWide() {
     // The owner's prompt when they wrote or changed one; shown either way.
     const prompt = widePrompt.value.trim() || wide.prompt;
     widePrompt.value = prompt;
+    ifStopped(mine);
     const sizes = (full?.defaults || []).filter((d) => ["width", "height"].includes(d.input_name));
     if (!sizes.length) throw new Error(`${WIDE_WORKFLOW} has no picture size to set.`);
     const drawingWide = `Drawing ${WIDE_COUNT} wide pictures…`;
@@ -974,6 +981,7 @@ async function drawWide() {
       hold: true,
       label: `New location · ${placeName.value}`,
     });
+    ifStopped(mine);
     const drawn = (await finished(keys, (f) => report(drawingWide, 0.02 + 0.98 * f)))
       .map((ids) => ids.at(-1))
       .filter((id) => id != null);
@@ -997,8 +1005,14 @@ async function drawWide() {
     drawStore.report(again ? { status: "Wide pictures to choose from", fraction: 1, ready: true } : null);
     settle(`${error.value}`, { level: "error" });
   } finally {
-    working.value = false;
+    if (mine === drawing) working.value = false;
   }
+}
+
+/** Throws when the draw that asked was stopped, or the session changed, while
+ * it awaited: from then on it starts no run and touches no picture. */
+function ifStopped(mine) {
+  if (mine !== drawing) throw new Error("Stopped.");
 }
 
 /** How far *keys* have got together, 0-1: an ended run whole, a running one
@@ -1046,12 +1060,14 @@ async function finished(keys, onProgress = null) {
 
 async function draw() {
   if (!source.value || working.value) return;
+  const mine = drawing;
   working.value = true;
   error.value = "";
   phase.value = "working";
   try {
     report("Getting the workflows ready…", 0, { count: shots.value.length, making: "views" });
     const { cards } = await listWorkflowCards();
+    ifStopped(mine);
     const endsOnPicture = lastSource.value != null;
     const shotsCard = builtIn(cards, endsOnPicture ? SHOTS_FIRST_LAST_WORKFLOW : SHOTS_WORKFLOW);
     const restoreCard = builtIn(cards, RESTORE_WORKFLOW);
@@ -1060,6 +1076,7 @@ async function draw() {
       inputsOf(restoreCard.id),
       durationOf(shotsCard.id),
     ]);
+    ifStopped(mine);
     if (!shotInputs.length || (endsOnPicture && shotInputs.length < 2) || restoreInputs.length < 2) {
       throw new Error("The More angles workflows have lost their picture inputs. Restore them from the built-in workflows.");
     }
@@ -1075,6 +1092,7 @@ async function draw() {
       ...(endsOnPicture ? { last_picture: true } : {}),
     });
 
+    ifStopped(mine);
     report("Filming the place…", 0.02);
     const videoKey = await start({
       workflow_id: shotsCard.id,
@@ -1089,14 +1107,13 @@ async function draw() {
       report("Filming the place…", 0.02 + 0.58 * f),
     );
     videoId = videoPictures.at(-1);
+    videoInSet = false;
     if (videoId == null) throw new Error("The video run made nothing.");
 
     report("Taking the new views out of the video…", 0.6);
-    ({ picture_ids: frameIds } = await takeLocationShots(
-      videoId,
-      shots.value.length,
-      endsOnPicture,
-    ));
+    const taken = await takeLocationShots(videoId, shots.value.length, endsOnPicture);
+    ifStopped(mine);
+    frameIds = taken.picture_ids;
 
     const restoring = `Restoring ${frameIds.length} views…`;
     report(restoring, 0.62);
@@ -1117,6 +1134,7 @@ async function draw() {
           label: `More angles · ${placeName.value}`,
         }),
       );
+      ifStopped(mine);
     }
     const restored = (
       await finished(restoreKeys, (f) => report(restoring, 0.62 + 0.36 * f))
@@ -1128,6 +1146,7 @@ async function draw() {
       source.value,
       frameIds.map((frameId, i) => ({ frame_id: frameId, restored_id: restored[i] })),
     );
+    ifStopped(mine);
     // A shot short or extra and the names no longer line up with the rows:
     // which one the model ran together is not known, so number them.
     const named = checked.length === shots.value.length;
@@ -1137,7 +1156,7 @@ async function draw() {
     }));
     kept.value = checked.filter((v) => v.ok).map((v) => v.restored_id);
     phase.value = "pick";
-    report(`${views.value.length} new views to pick`, 1, { ready: true });
+    report(`${views.value.length} new views to pick`, 1, { ready: true, making: null, count: null });
     settle(`The new views of ${placeName.value} are ready to pick.`);
   } catch (e) {
     // A run that failed leaves the others drawing: stop them too.
@@ -1158,7 +1177,7 @@ async function draw() {
     );
     settle(error.value, { level: "error" });
   } finally {
-    working.value = false;
+    if (mine === drawing) working.value = false;
   }
 }
 
@@ -1234,6 +1253,7 @@ async function useNew() {
   broughtBack.delete(source.value);
   for (const id of kept.value) broughtBack.add(id);
   await bulkAddPicturesToSet(set.id, ids);
+  videoInSet = true;
   for (const id of kept.value) broughtBack.delete(id);
   // The set is the location: the Studio lists it as one (#2819), once it
   // holds the pictures, so a Use that fails leaves no empty location there.
@@ -1245,6 +1265,7 @@ async function useNew() {
   if (frameIds.length) await deletePictures(frameIds);
   // The video is the location's now: no Discard may take it.
   videoId = null;
+  videoInSet = false;
   frameIds = [];
   sendBack([...broughtBack]);
   candidates.value = [];
@@ -1268,10 +1289,14 @@ async function use() {
     // Back to the Scrapheap with a Discard until they are in the location.
     for (const id of kept.value) broughtBack.add(id);
     await bulkAddPicturesToSet(props.location.id, [videoId, ...kept.value]);
+    // The video is the location's now: no Discard may take it, even if the
+    // frames' cleanup below fails.
+    videoInSet = true;
     for (const id of kept.value) broughtBack.delete(id);
     if (frameIds.length) await deletePictures(frameIds);
     // The video is the location's now: no Discard may take it.
     videoId = null;
+    videoInSet = false;
     frameIds = [];
     // A view kept by a Use that failed, then dropped before this one.
     sendBack([...broughtBack]);
