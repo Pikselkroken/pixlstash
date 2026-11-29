@@ -1342,8 +1342,9 @@ async function addSet() {
 }
 
 /* A card is as wide as its picture at that height (`--tile-aspect`), so a
-   row's tops and bottoms line up and nothing is cropped. Its name and a
-   draw's progress take the card's width and never widen it. */
+   row's pictures line up and nothing is cropped; only a pane narrower than
+   the card squeezes it, and then its picture is cropped at the sides. Its
+   name and a draw's progress take the card's width and never widen it. */
 .studio-grid--tiles > .studio-cell {
   flex: none;
   max-width: 100%;
