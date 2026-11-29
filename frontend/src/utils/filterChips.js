@@ -152,7 +152,9 @@ export function scoreChipValue(min, max, unscored) {
 // "15 Jan 2026" for a "YYYY-MM-DD" day, read as the user's local day.
 function dayLabel(day) {
   const [y, m, d] = day.split("-").map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+  const at = new Date(2000, 0, 1);
+  at.setFullYear(y, m - 1, d); // the constructor reads a year below 100 as 19xx
+  return at.toLocaleDateString(undefined, {
     day: "numeric",
     month: "short",
     year: "numeric",

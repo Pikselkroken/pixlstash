@@ -359,4 +359,12 @@ describe("date filter", () => {
     s.resetFilters();
     expect(dateFilterParams(s)).toEqual([]);
   });
+
+  it("keeps a year below 100 rather than reading it as 19xx", () => {
+    const s = useFilterStore();
+    s.dateFromFilter = "0050-06-01";
+    const [[, sent]] = dateFilterParams(s);
+    expect(new Date(sent).getFullYear()).toBe(50);
+    expect(dateChipValue("0050-06-01", "")).not.toContain("1950");
+  });
 });

@@ -193,10 +193,13 @@ export function colourFilterParams(store) {
 }
 
 // Local midnight of a "YYYY-MM-DD" day, `days` later, as a UTC instant: the
-// user's day, not UTC's.
+// user's day, not UTC's. `setFullYear`, because the constructor reads a year
+// below 100 as 19xx.
 function localDayStart(day, days = 0) {
   const [y, m, d] = day.split("-").map(Number);
-  return new Date(y, m - 1, d + days).toISOString();
+  const start = new Date(2000, m - 1, d + days);
+  start.setFullYear(y, m - 1, d + days);
+  return start.toISOString();
 }
 
 /**

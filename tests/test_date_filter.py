@@ -200,7 +200,11 @@ def test_a_stack_shows_by_its_member_inside_the_range(server):
 
 
 def test_a_smart_set_keeps_a_date_rule_and_refuses_a_bad_one():
-    kept = normalise_filter(f"created_from={FEB_START}&sort=DATE")
-    assert kept == "created_from=2026-02-01T00%3A00%3A00Z"
+    kept = normalise_filter(
+        f"created_from={FEB_START}&created_before={MAR_START}&sort=DATE"
+    )
+    assert kept == (
+        "created_from=2026-02-01T00%3A00%3A00Z&created_before=2026-03-01T00%3A00%3A00Z"
+    )
     with pytest.raises(SmartFilterError):
         normalise_filter("created_before=soon")
