@@ -1343,11 +1343,35 @@ async function addSet() {
 }
 
 /* ── the sheet tiles ──────────────────────────────────────────────────────
-   Two across at 1280px, four at 1920px; 8px between cards, 2px between the
-   panels of one card (the seam of a sheet, so wider reads as two items). */
+   Rows of cards one height: two 5:3 sheets across at 1280px, four at 1920px;
+   8px between cards, 2px between the panels of one card (the seam of a
+   sheet, so wider reads as two items). */
 .studio-grid--tiles {
-  grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+  --tile-height: 240px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: var(--space-4) var(--space-3);
+}
+
+/* A card is as wide as its picture at that height (`--tile-aspect`), so a
+   row's pictures line up and nothing is cropped; only a pane narrower than
+   the card squeezes it, and then its picture is cropped at the sides. Its
+   name and a draw's progress take the card's width and never widen it. */
+.studio-grid--tiles > .studio-cell {
+  flex: none;
+  max-width: 100%;
+}
+
+.studio-grid--tiles .studio-tile-media,
+.studio-grid--tiles :deep(.draw-placeholder__frame) {
+  width: auto;
+  height: var(--tile-height);
+}
+
+.studio-grid--tiles .studio-card__line,
+.studio-grid--tiles :deep(.draw-progress) {
+  contain: inline-size;
 }
 
 /* `--tile-aspect` is the pictures' own shape where it is known. */
