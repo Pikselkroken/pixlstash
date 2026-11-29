@@ -10615,13 +10615,15 @@ server or I/O.
   pasted through that mask) and never grown, since its size is the person's.
   A person's reference photo cut to the box put a portrait's head where the
   whole person should be, and MiniMax drew people about 1.6 times their box;
-  with figures they fill it. The last paste is the collage, wired as one more picture: into the slot
-  after the fanned pictures, through the same path clones a picture takes
-  (`fan_out_picture_input(collage=...)`; no loader is cloned for it). Each boxed
+  with figures they fill it. The last paste is the collage, and it stands in for
+  picture 1: every node that read the picture (or its canvas crop) reads the
+  collage instead (`read_instead`), the collage's own pastes excepted. As one more
+  picture after the references, people still came out 1.4-1.8 times their
+  figures; drawn into the place's own picture, which MiniMax keeps close to
+  as it is, they come out about their figure's size. Each boxed
   picture is a loader clone `<loader>_composition<k>`, fed and checked like a fan-out
-  clone, so it is uploaded once. The collage counts against the input's capacity
-  (`more_picture_ids` plus one must fit, else the same 400; the pre-flight's
-  `more_pictures` leaves that slot out), needs a picture request (a selection or a
+  clone, so it is uploaded once. The collage takes no slot of the capacity,
+  needs a picture request (a selection or a
   graph's own file is a 400), and is never saved: no `SaveImage` is added. Each box
   is `[x, y, w, h]` wholly inside the frame (`x + w` and `y + h` at most 1, a 422). Picture 1's size is read as it is shown (`read_picture_shapes`: EXIF
   orientation 5-8 turns the stored size a quarter).
@@ -14139,9 +14141,11 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   still is `<Picture 1>`, the shot's first frame (`keyframe completion`), and
   the people's and things' pictures follow it, so faces and clothes hold as
   they move. Prose with lower-case "picture 2" left the references unattached.
-  With `composition: true` a laid-out still also gets its **collage**: the
-  picture after the last reference is the collage, named in the prompt straight
-  after the opening, so one reference fewer is named. `composition` lists each
+  With `composition: true` a laid-out still also gets its **collage**: the run
+  draws it over the place's picture, so picture 1 is the place with the scene
+  blocked in, and its sentence follows the opening (which then leaves out
+  "everything there stays exactly as in that picture": the figures are not to be
+  kept). `composition` lists each
   boxed item in prompt order (only still pictures are ever references:
   `angles` and a person's reference faces leave out videos, such as the shots
   video More angles files in a location's set, and deleted pictures; the
@@ -14149,9 +14153,10 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   picture on the stage and in the shot): every boxed person as `{figure: "person", box}`
   (a grey figure of their size, needing no picture), a prop as its cited
   angle; held props are left out. With figures the collage sentence says each
-  figure is that person's height, and the closing line keeps faces, hair and
-  skin from the references but says their size comes from the figure, not
-  the reference picture (the old "proportions of their reference picture" and
+  person replaces their grey figure, head at its top and feet at its bottom,
+  no taller and no wider, and the closing line keeps faces, hair and
+  skin from the references but says their size comes from the grey figure in
+  picture 1, not the reference picture (the old "proportions of their reference picture" and
   "natural scale" let a portrait set the size). With nothing boxed the shot is
   what it is without it and `composition` is empty. The scene's `camera` also keeps `aspect` and
   `megapixels` (null for the location's own shape and the workflow's own size),

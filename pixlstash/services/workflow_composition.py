@@ -92,17 +92,23 @@ def insert_crop(
         "class_type": "ImageCrop",
         "_meta": {"title": "Canvas crop"},
     }
+    read_instead(graph, loader_id, crop_id, skip={crop_id})
+
+
+def read_instead(graph: dict, source_id: str, new_id: str, skip: set[str]) -> None:
+    """Every node not in *skip* that reads *source_id*'s IMAGE (output 0) reads
+    *new_id*'s instead; mask links are left as they are."""
     for node_id, node in graph.items():
-        if node_id == crop_id or not isinstance(node, dict):
+        if node_id in skip or not isinstance(node, dict):
             continue
         for key, value in (node.get("inputs") or {}).items():
             if (
                 isinstance(value, list)
                 and len(value) == 2
-                and str(value[0]) == str(loader_id)
+                and str(value[0]) == str(source_id)
                 and value[1] == IMAGE_OUTPUT
             ):
-                node["inputs"][key] = [crop_id, IMAGE_OUTPUT]
+                node["inputs"][key] = [new_id, IMAGE_OUTPUT]
 
 
 # The shortest side a collage cut-out is pasted at, as a share of the frame's

@@ -556,52 +556,6 @@ def test_every_node_on_a_two_node_chain_reads_its_own_upstream():
 # --- the Studio's collage, canvas crop and canvas size ----------------------
 
 
-def test_a_collage_takes_the_slot_after_the_pictures_and_no_loader_is_cloned():
-    """Two fixed slots, one picture and a collage: the picture takes image2, the
-    collage image3, and only the picture's loader is cloned."""
-    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
-    fan_out_picture_input(
-        graph, [("1", _target())], [10], OBJECT_INFO, collage="composition"
-    )
-
-    assert _links_of(graph, "2") == {
-        "image1": "1",
-        "image2": "1_pic1",
-        "image3": "composition",
-    }
-    assert "1_composition" not in graph and "1_pic2" not in graph
-
-
-def test_a_collage_runs_through_the_path_it_is_fed_by():
-    """loader -> resize -> encoder: the collage reads the resize's clone, as a
-    picture's own clone would."""
-    graph = {
-        "1": _loader(),
-        "2": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["1", 0]}},
-        "3": {
-            "class_type": "TextEncodeQwenImageEditPlus",
-            "inputs": {"image1": ["2", 0]},
-        },
-    }
-    fan_out_picture_input(graph, [("1", _target())], [], OBJECT_INFO, collage="comp")
-
-    assert _links_of(graph, "3") == {"image1": "2", "image2": "2_composition"}
-    assert graph["2_composition"]["inputs"]["image"] == ["comp", 0]
-    assert graph["3"]["inputs"]["image2"] == ["2_composition", 0]
-
-
-def test_a_collage_counts_against_the_capacity_and_refuses_before_wiring():
-    """Capacity 2 (image2, image3): a picture and a collage fit, two pictures
-    and a collage do not, and a refused request leaves the graph as it was."""
-    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
-    before = copy.deepcopy(graph)
-    with pytest.raises(FanOutError, match="at most 2 more pictures; 3 were sent"):
-        fan_out_picture_input(
-            graph, [("1", _target())], [10, 11], OBJECT_INFO, collage="composition"
-        )
-    assert graph == before
-
-
 @pytest.mark.parametrize(
     "size, aspect, crop",
     [

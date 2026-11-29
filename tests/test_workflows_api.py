@@ -13709,14 +13709,14 @@ def _krea_scene(i2i, monkeypatch) -> dict:
     return graph
 
 
-def test_a_scene_collage_is_one_more_picture_wired_after_the_fanned_ones(
+def test_a_scene_collage_stands_in_for_picture_1_before_the_fanned_ones(
     i2i, monkeypatch
 ):
-    """Krea's collage: picture 1 and the fanned second are the slots before it, the
-    collage is wired into the next free slot of both inputs, its boxed picture is
+    """Krea's collage: drawn over picture 1, it is what both inputs read in
+    picture 1's slot, the fanned second keeps the next, its boxed picture is
     uploaded once as a loader clone, and nothing is saved from it.
 
-    Wrong if the collage is written over a fanned slot, if its picture is not
+    Wrong if the collage takes a slot of its own, if its picture is not
     uploaded, if the collage's paste is sized off the wrong base, or if a
     SaveImage appears for it (it must never be imported into the library).
     """
@@ -13763,14 +13763,12 @@ def test_a_scene_collage_is_one_more_picture_wired_after_the_fanned_ones(
         k: v for k, v in submitted[node]["inputs"].items() if k.startswith("image")
     }
     assert images("6") == {
-        "image1": ["1", 0],
+        "image1": ["composition", 0],
         "image2": [clone_second, 0],
-        "image3": ["composition", 0],
     }
     assert images("7") == {
-        "images.image0": ["1", 0],
+        "images.image0": ["composition", 0],
         "images.image1": [clone_second, 0],
-        "images.image2": ["composition", 0],
     }
     assert submitted["composition"]["class_type"] == "ImageCompositeMasked"
     assert submitted["composition"]["inputs"]["destination"] == ["1", 0]
@@ -13784,9 +13782,9 @@ def test_a_scene_collage_is_one_more_picture_wired_after_the_fanned_ones(
     assert not [k for k in new if k.startswith("canvas") and "_pic" in k]
 
 
-def test_a_collage_alone_takes_the_first_free_slot_of_each_input(i2i, monkeypatch):
-    """A scene with one reference and a collage, no fanned picture: the collage is
-    the next slot after picture 1 on both of Krea's inputs."""
+def test_a_collage_alone_stands_in_for_picture_1_on_each_input(i2i, monkeypatch):
+    """A scene with one reference and a collage, no fanned picture: both of
+    Krea's inputs read the collage where they read picture 1, and nothing more."""
     graph = _krea_scene(i2i, monkeypatch)
     subject = _add_picture(i2i.server, i2i.tmp_path, "collage-alone-subject.png")
     boxed = _add_picture(i2i.server, i2i.tmp_path, "collage-alone-boxed.png")
@@ -13811,18 +13809,16 @@ def test_a_collage_alone_takes_the_first_free_slot_of_each_input(i2i, monkeypatc
     assert sorted(_uploaded_ids(i2i)) == sorted(str(p) for p in (subject, boxed))
     assert {
         k: v for k, v in submitted["6"]["inputs"].items() if k.startswith("image")
-    } == {
-        "image1": ["1", 0],
-        "image2": ["composition", 0],
-    }
-    assert submitted["7"]["inputs"]["images.image1"] == ["composition", 0]
+    } == {"image1": ["composition", 0]}
+    assert {
+        k: v for k, v in submitted["7"]["inputs"].items() if k.startswith("images.")
+    } == {"images.image0": ["composition", 0]}
     assert submitted["composition"]["class_type"] == "ImageCompositeMasked"
 
 
-def test_a_collage_past_the_capacity_is_refused_before_anything_uploads(
-    i2i, monkeypatch
-):
-    """Capacity 0 (names stop at image1): the collage is one picture, so a 400."""
+def test_a_collage_needs_no_free_slot(i2i, monkeypatch):
+    """Capacity 0 (names stop at image1): the collage takes picture 1's slot,
+    so it still runs, the consumer reading the collage there."""
     _fan_out_object_info(monkeypatch, limit=2)
     i2i.graph = _fan_out_graph()
     subject = _add_picture(i2i.server, i2i.tmp_path, "c-over-subject.png")
@@ -13843,9 +13839,11 @@ def test_a_collage_past_the_capacity_is_refused_before_anything_uploads(
             ],
         },
     )
-    assert r.status_code == 400, r.text
-    assert "at most 0 more pictures; 1 were sent" in r.json()["detail"]
-    assert i2i.uploads == [] and i2i.submitted == []
+    assert r.status_code == 200, r.text
+    assert i2i.submitted[0]["graph"]["7"]["inputs"]["images.image1"] == [
+        "composition",
+        0,
+    ]
 
 
 def test_a_composition_needs_a_picture_and_boxes_inside_the_frame(i2i):
@@ -13975,8 +13973,8 @@ def test_a_canvas_aspect_is_refused_on_an_input_a_selection_fills(i2i):
     assert i2i.submitted == []
 
 
-def test_the_pre_flight_leaves_the_collage_its_slot(i2i, monkeypatch):
-    """A composition takes one of the input's slots, so the pre-flight counts one less."""
+def test_the_pre_flight_counts_every_slot_with_a_collage(i2i, monkeypatch):
+    """A composition takes no slot of the input's, so the pre-flight counts them all."""
     _fan_out_object_info(monkeypatch)
     i2i.graph = _fan_out_graph()
     picture = _add_picture(i2i.server, i2i.tmp_path, "c-pre-slot.png")
@@ -13996,14 +13994,14 @@ def test_the_pre_flight_leaves_the_collage_its_slot(i2i, monkeypatch):
         ],
     )
     described = _inputs_of(pre)[_label_of(i2i.graph, "5")]
-    assert described["more_pictures"] == 97, described
+    assert described["more_pictures"] == 98, described
 
 
 def test_a_picture_of_unknown_size_is_refused_for_its_size_before_any_clone_is_wired(
     i2i, monkeypatch
 ):
-    """With no room for a collage's slot and a picture of unknown size, the refusal
-    is the size: it is read before the clones are wired, so nothing is wired first."""
+    """A collage on a picture of unknown size is refused for the size, read
+    before the clones are wired, so nothing is wired first."""
     _fan_out_object_info(monkeypatch, limit=2)
     i2i.graph = _fan_out_graph()
     picture = _add_picture(i2i.server, i2i.tmp_path, "size-unknown.png")
@@ -14146,6 +14144,7 @@ def test_a_collage_is_built_on_the_crop_when_the_canvas_has_an_aspect(i2i, monke
     submitted = i2i.submitted[0]["graph"]
 
     assert submitted["composition"]["inputs"]["destination"] == ["1_canvas", 0]
+    assert submitted["6"]["inputs"]["image1"] == ["composition", 0]
     assert submitted["scale_composition1"]["inputs"]["width"] == 150
     assert submitted["scale_composition1"]["inputs"]["height"] == 200
     assert submitted["composition"]["inputs"]["x"] == 50

@@ -411,8 +411,8 @@ def compose_shot(
     (``_grounded_shot``), and gets no collage.
 
     With *composition*, a laid-out still (see ``_compose_shot``) also gets its
-    collage: the reference that takes the number after the last is the collage,
-    so one reference fewer is named, the prompt gains the collage sentence, and
+    collage: the run draws it over the place's picture, which it then stands in
+    for as picture 1, the prompt gains the collage sentence, and
     ``composition`` lists the boxed items' pictures, left to right. When no item
     is boxed and cited, the shot is what it would be without *composition*, and
     ``composition`` is empty.
@@ -452,9 +452,8 @@ def compose_shot(
             max_references=max_references,
         )
     if composition and kind == "still" and from_picture_id is None:
-        # The collage takes one picture number, so one reference fewer.
         collaged = _compose_shot(
-            scene, max_references=max_references - 1, collage=True, **arguments
+            scene, max_references=max_references, collage=True, **arguments
         )
         if collaged["composition"]:
             return collaged
@@ -857,9 +856,9 @@ def _compose_shot(
     picture's frame, so the camera's shot size is not said. Otherwise a box
     is a few words of where (``place_words``).
 
-    *collage* (a laid-out still only) adds the collage's sentence after the
-    opening paragraph and names the collage's number, the one after the last
-    reference, and returns in ``composition`` each boxed item's picture and box,
+    *collage* (a laid-out still only) has picture 1 be the place with the
+    collage drawn over it, adds the collage's sentence after the opening
+    paragraph, and returns in ``composition`` each boxed item's picture and box,
     in the order the prompt lists them. Left out: held props, and items whose
     picture is not cited (a person's own cited reference, else their outfit's
     cited angle; a prop's cited angle).
@@ -908,9 +907,14 @@ def _compose_shot(
         hold = camera.get("hold") if camera.get("hold") in HOLDS else "exact"
         if layout:
             held = {
-                "exact": f", the place shown in {tag.format(n=1)}: everything "
-                "there stays exactly as in that picture, seen from the same "
-                "camera viewpoint",
+                # With the collage drawn on it, the place is kept, not the figures.
+                "exact": f", the place shown in {tag.format(n=1)}"
+                + (
+                    ""
+                    if collage
+                    else ": everything there stays exactly as in that picture"
+                )
+                + ", seen from the same camera viewpoint",
                 "near": f", the place shown in {tag.format(n=1)}, {HOLDS['near']}",
                 "loose": f"; {tag.format(n=1)} shows the place, and {HOLDS['loose']}",
             }[hold]
@@ -1050,25 +1054,33 @@ def _compose_shot(
         ]
     figures = any("figure" in c for c in composition_out)
     if composition_out:
-        # The collage is the picture after the last reference; the sentence
-        # goes straight after the opening that pins the place.
-        collage_tag = tag.format(n=len(references) + 1)
-        collage_tag = collage_tag[:1].upper() + collage_tag[1:]
+        # The collage is drawn over the place's picture, picture 1: drawn there
+        # the model keeps to its boxes' sizes, as a picture of its own it did
+        # not. The sentence goes straight after the opening that pins the place.
+        place = tag.format(n=1)
         lines.insert(
             1,
-            f"{collage_tag} is only a rough cut-and-paste collage of the intended "
-            "composition. Take from it only where each person and thing is placed "
-            "in the frame, their relative size and their depth; ignore its cut-out "
-            "look, the rectangles, and the backgrounds inside them."
+            f"{place[:1].upper()}{place[1:]} is the place with the scene blocked in."
             + (
-                " Each grey figure is one of the people: they are exactly as tall "
-                "as their figure, the top of their head at its top and their feet "
-                "at its bottom."
+                " Each flat grey figure in it stands exactly where one of the "
+                "people is, at exactly their size. In the photograph each person "
+                "replaces their grey figure: the top of their head at the top of "
+                "the figure, their feet at its bottom, no taller and no wider; no "
+                "grey figure is left."
                 if figures
                 else ""
             )
-            + " The finished frame is a real photograph of the place in "
-            f"{tag.format(n=1)}, not the collage.",
+            + (
+                f" A pasted rectangle in {place} marks where a thing is; the "
+                "thing is there, without the rectangle."
+                if any("picture_id" in c for c in composition_out)
+                else ""
+            )
+            + (
+                f" Everything else stays exactly as in {place}."
+                if hold == "exact"
+                else ""
+            ),
         )
 
     if layout:
@@ -1079,7 +1091,8 @@ def _compose_shot(
                     # drawn as big as it is there.
                     "Each person keeps the exact face, hair and skin tone of "
                     "their reference picture; how big they are comes from their "
-                    "figure in the collage, not from the reference picture. "
+                    f"grey figure in {tag.format(n=1)}, not from the reference "
+                    "picture. "
                     "Everyone shares the one light of the place, with matching "
                     "shadows. "
                     if figures
