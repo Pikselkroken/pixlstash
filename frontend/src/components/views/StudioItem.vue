@@ -126,42 +126,43 @@
               </p>
               <h3 class="studio-heading">Wardrobe</h3>
               <div v-if="wardrobe.length || outfitDraws.length" class="studio-grid">
-                <!-- Outfit sheets drawing for them in the background. -->
-                <DrawPlaceholder
-                  v-for="draw in outfitDraws"
-                  :key="draw.key"
-                  :job="draw"
-                  :label="draw.name"
-                  icon="mdi-hanger"
-                  :aspect="4 / 5"
-                  testid="studio-outfit-placeholder"
-                  @open="reopenSheets(draw)"
-                />
-                <button
-                  v-for="outfit in wardrobe"
-                  :key="outfit.id"
-                  type="button"
-                  class="studio-card"
-                  @click="emit('go', 'outfit', outfit.id)"
-                >
-                  <span
-                    class="studio-card__ph"
-                    :style="outfit.aspect ? { '--tile-aspect': outfit.aspect } : undefined"
+                <!-- Outfit sheets drawing for them in the background, each
+                     where the outfit will land. -->
+                <template v-for="{ key, draw, item: outfit } in wardrobeTiles" :key="key">
+                  <DrawPlaceholder
+                    v-if="draw"
+                    :job="draw"
+                    :label="draw.name"
+                    icon="mdi-hanger"
+                    :aspect="4 / 5"
+                    testid="studio-outfit-placeholder"
+                    @open="reopenSheets(draw)"
+                  />
+                  <button
+                    v-else
+                    type="button"
+                    class="studio-card"
+                    @click="emit('go', 'outfit', outfit.id)"
                   >
-                    <img
-                      v-if="outfit.picture_ids[0]"
-                      :src="pictureThumbnailUrl(outfit.picture_ids[0])"
-                      alt=""
-                      loading="lazy"
-                    />
-                  </span>
-                  <span class="studio-card__name"
-                    >{{ outfit.name
-                    }}<span class="studio-card__meta"
-                      >{{ outfit.picture_ids.length }} angles</span
-                    ></span
-                  >
-                </button>
+                    <span
+                      class="studio-card__ph"
+                      :style="outfit.aspect ? { '--tile-aspect': outfit.aspect } : undefined"
+                    >
+                      <img
+                        v-if="outfit.picture_ids[0]"
+                        :src="pictureThumbnailUrl(outfit.picture_ids[0])"
+                        alt=""
+                        loading="lazy"
+                      />
+                    </span>
+                    <span class="studio-card__name"
+                      >{{ outfit.name
+                      }}<span class="studio-card__meta"
+                        >{{ outfit.picture_ids.length }} angles</span
+                      ></span
+                    >
+                  </button>
+                </template>
               </div>
               <p v-else class="studio-hint">
                 No outfits yet. New outfit… draws one as sheets of four angles.
@@ -372,7 +373,7 @@ import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
-import { addOutfitToWardrobe, renameCard } from "../../utils/studioCardActions";
+import { addOutfitToWardrobe, renameCard, withDraws } from "../../utils/studioCardActions";
 import {
   ITEM_ANGLES,
   KIND_LIST,
@@ -411,6 +412,7 @@ const angleDraw = computed(() =>
 const outfitDraws = computed(() =>
   props.kind === "cast" ? sheetDraws.of("outfit", props.itemId) : [],
 );
+const wardrobeTiles = computed(() => withDraws(wardrobe.value, outfitDraws.value));
 
 /** Open the sheet dialog on a draw kept while it runs. */
 function reopenSheets(draw) {

@@ -38,7 +38,13 @@ const emit = defineEmits(["open"]);
 </script>
 
 <style scoped>
+/* It grows into the height its parent offers (a grid row's, a flex
+   column's), so it stands as tall as the cards beside it; alone, the frame's
+   aspect sets its height. */
 .draw-placeholder {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
   min-width: 0;
 }
 
@@ -49,6 +55,7 @@ const emit = defineEmits(["open"]);
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
+  flex: 1 0 auto;
   width: 100%;
   aspect-ratio: var(--tile-aspect, 16 / 9);
   padding: var(--space-3);

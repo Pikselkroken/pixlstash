@@ -8992,6 +8992,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   Locations or Props and in the wearer's lightbox, a bar under the person
   whose sheets they are, progress from each run's percent in Tasks, ready
   once none is left. A click opens the dialog on the draw.
+  A new location not made yet is one of these placeholders too. Each sits
+  where its item will land (`withDraws` in `utils/studioCardActions.js`: by
+  name in byte order, as the overview sorts sets) and grows to its row's
+  height, as tall as the cards beside it.
 - **The takes are in the sidebar**, not under the stage. `StudioScene`
   publishes what it last read to `useStudioStore.sceneTakes`
   (`{ sceneId, takes, runs }`) and clears it on close; the sidebar's

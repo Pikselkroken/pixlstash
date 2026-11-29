@@ -20,6 +20,24 @@ import { ITEM_KINDS } from "./sheetKinds";
 /** A card's key in a selection: kinds share ids, so the kind is in it. */
 export const cardKey = (card) => `${card.kind}:${card.id}`;
 
+/**
+ * *items* with each draw's placeholder where its item will land:
+ * `[{ key, item, index }]` for an item (`index` its place in *items*),
+ * `[{ key, draw }]` for a draw. The overview lists sets by name in byte order
+ * (SQLite's `ORDER BY PictureSet.name`), as `<` compares, and a draw's `name`
+ * is the one its set is made with.
+ */
+export function withDraws(items, draws) {
+  const left = [...draws].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const asTile = (draw) => ({ key: `draw:${draw.key}`, draw });
+  const out = [];
+  items.forEach((item, index) => {
+    while (left.length && left[0].name < item.name) out.push(asTile(left.shift()));
+    out.push({ key: cardKey(item), item, index });
+  });
+  return [...out, ...left.map(asTile)];
+}
+
 const SET_KINDS = new Set(["outfit", "location", "prop"]);
 
 /** Why a card cannot be duplicated, or "" when it can. */

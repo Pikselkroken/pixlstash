@@ -865,6 +865,26 @@ describe("placeholders for what is drawing in the background", () => {
     expect(tiles[0].text()).toContain("Filming the place…");
     expect(tiles[0].find(".draw-progress__track span").attributes("style")).toContain("width: 30%");
   });
+
+  it("puts each placeholder where its item will land, among the cards by name", async () => {
+    const overview = structuredClone(OVERVIEW);
+    overview.locations.push({ id: 35, name: "Zen garden", picture_ids: [], favourite: false, scene_count: 0 });
+    // The overview lists sets by name, as the server sorts them.
+    overview.outfits.unshift({ id: 27, name: "Apron", character_id: 5, picture_ids: [28], favourite: false, scene_count: 0 });
+    api.getStudioOverview.mockResolvedValue(overview);
+    useSheetDrawsStore().keep("location:", { kind: "location", character: null, label: "Attic", snapshot: drawing(["l1"]) });
+    useLocationDrawStore().report({ locationId: null, name: "The Office", status: "Filming the place…", fraction: 0.4, ready: false });
+    const places = await mountAt("/studio?section=locations");
+    const titles = places.findAll('[role="listitem"] .studio-card__title').map((t) => t.text());
+    expect(titles).toEqual(["Attic", "Neon rain street", "The Office", "Zen garden"]);
+    places.unmount();
+
+    useSheetDrawsStore().keep("outfit:5", { kind: "outfit", character: { id: 5, name: "Mira" }, label: "Beanie", snapshot: drawing(["o1"]) });
+    const person = await mountAt("/studio?section=cast&open=cast:5");
+    const wardrobe = person.find('[data-testid="studio-outfit-placeholder"]').element.parentElement;
+    const names = ["Apron", "Beanie", "Mustard raincoat"];
+    expect([...wardrobe.children].map((c, i) => c.textContent.includes(names[i]))).toEqual([true, true, true]);
+  });
 });
 
 describe("a location draw in the background", () => {
@@ -888,7 +908,7 @@ describe("a location draw in the background", () => {
     const card = wrapper.find('[data-testid="studio-new-location-draw"]');
     expect(card.text()).toContain("Hotel room");
     expect(card.element.parentElement.textContent).toContain("Wide pictures to choose from");
-    await card.trigger("click");
+    await card.find(".draw-placeholder__frame").trigger("click");
     expect(draws.dialogOpen).toBe(true);
     draws.report(null);
     await flushPromises();
