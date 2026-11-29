@@ -87,6 +87,12 @@ import { useOperationStore } from "./useOperationStore";
 /** How many groups one queue page holds. */
 export const QUEUE_PAGE_SIZE = 20;
 
+/**
+ * Most actions one `POST /dedup/verdicts/batch` accepts. Mirrors
+ * `VerdictBatchRequestModel.actions` max_length; a larger selection 422'd.
+ */
+export const VERDICT_BATCH_MAX_ACTIONS = 500;
+
 /** Rows retained ahead of an in-place undo reload's viewport anchor. */
 const WINDOW_RELOAD_CONTEXT = QUEUE_PAGE_SIZE;
 
@@ -2156,15 +2162,17 @@ export const useDedupStore = defineStore("dedup", () => {
     if (targets.length > 1) {
       const gestureId = batchId || newOperationBatchId();
       busy.value = true;
+      const progress = { done: 0 };
       try {
-        const result = await applyVerdictBatch(
+        const result = await applyVerdictBatchInChunks(
           targets.map((target) => ({
             verdict: "stacked",
             signature: target.signature,
             coverPictureId: coverIdFor(target),
             excludedPictureIds: effectiveExcludedFor(target),
           })),
-          { batchId: gestureId },
+          gestureId,
+          progress,
         );
         commitStackedGroups(targets);
         clearSelection();
@@ -2177,14 +2185,21 @@ export const useDedupStore = defineStore("dedup", () => {
         };
       } catch (err) {
         error.value = err;
-        console.warn("[dedup] failed to apply the bulk stack gesture", err);
+        console.warn(
+          `[dedup] failed to apply the bulk stack gesture after ${progress.done} of ${targets.length} groups`,
+          err,
+        );
+        if (progress.done) {
+          commitStackedGroups(targets.slice(0, progress.done));
+          narrateVerdictOperation();
+        }
         if (isAmbiguousMutationError(err)) {
           await reconcileAfterUncertainMutation(err);
         }
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
-          completed: 0,
+          completed: progress.done,
           requested: targets.length,
         };
       } finally {
@@ -2302,13 +2317,15 @@ export const useDedupStore = defineStore("dedup", () => {
     if (targets.length > 1) {
       const gestureId = batchId || newOperationBatchId();
       busy.value = true;
+      const progress = { done: 0 };
       try {
-        const result = await applyVerdictBatch(
+        const result = await applyVerdictBatchInChunks(
           targets.map((target) => ({
             verdict: "keep_separate",
             signature: target.signature,
           })),
-          { batchId: gestureId },
+          gestureId,
+          progress,
         );
         commitSeparatedGroups(targets);
         clearSelection();
@@ -2321,16 +2338,20 @@ export const useDedupStore = defineStore("dedup", () => {
       } catch (err) {
         error.value = err;
         console.warn(
-          "[dedup] failed to apply the bulk keep-separate gesture",
+          `[dedup] failed to apply the bulk keep-separate gesture after ${progress.done} of ${targets.length} groups`,
           err,
         );
+        if (progress.done) {
+          commitSeparatedGroups(targets.slice(0, progress.done));
+          narrateVerdictOperation();
+        }
         if (isAmbiguousMutationError(err)) {
           await reconcileAfterUncertainMutation(err);
         }
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
-          completed: 0,
+          completed: progress.done,
           requested: targets.length,
         };
       } finally {
@@ -2397,6 +2418,31 @@ export const useDedupStore = defineStore("dedup", () => {
     } else if (focusIndex.value >= windowStart.value + groups.value.length) {
       setFocus(windowStart.value + groups.value.length - 1);
     }
+  }
+
+  /**
+   * Send one bulk gesture in requests the server accepts, under one batch id.
+   *
+   * Each request is atomic; the gesture as a whole is not. The shared batch id
+   * keeps it one undo unit unless another write lands between two requests,
+   * in which case undo refuses rather than reversing past it.
+   *
+   * @param {Object[]} actions
+   * @param {string} batchId
+   * @param {{done: number}} progress - actions confirmed so far, kept current
+   *   so a failure can commit what already landed.
+   * @returns {Promise<{batch_id: string, results: Object[]}>}
+   */
+  async function applyVerdictBatchInChunks(actions, batchId, progress) {
+    const merged = { batch_id: batchId, results: [] };
+    for (let i = 0; i < actions.length; i += VERDICT_BATCH_MAX_ACTIONS) {
+      const chunk = actions.slice(i, i + VERDICT_BATCH_MAX_ACTIONS);
+      const result = await applyVerdictBatch(chunk, { batchId });
+      merged.batch_id = result?.batch_id ?? merged.batch_id;
+      merged.results.push(...(result?.results ?? []));
+      progress.done += chunk.length;
+    }
+    return merged;
   }
 
   function isAmbiguousMutationError(err) {
