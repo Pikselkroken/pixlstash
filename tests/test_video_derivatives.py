@@ -208,6 +208,65 @@ def test_a_rotated_clip_tiles_like_its_thumbnail(tmp_path):
     assert {f.size for f in frames} == {(16, 32)}
 
 
+@pytest.mark.parametrize(
+    "name, movflags",
+    [("front.mp4", "+faststart"), ("tail.mp4", None), ("clip.mov", None)],
+)
+def test_an_imported_video_reads_its_first_frame_from_the_library_copy(
+    tmp_path, monkeypatch, name, movflags
+):
+    """Same thumbnail, size and date as a default-threaded read, read from the
+    library copy rather than a second temporary one (#2844).
+
+    ``tail.mp4`` and ``clip.mov`` carry their moov atom after the media data,
+    which makes the demuxer seek to the end before it can read a frame.
+    """
+    exe = ffmpeg_utils.ffmpeg_executable()
+    assert exe, "No ffmpeg found: put ffmpeg on PATH or set PIXLSTASH_FFMPEG."
+    source = str(tmp_path / name)
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "lavfi"]
+    cmd += ["-i", "testsrc=d=1:s=64x32:r=10", "-c:v", "mpeg4"]
+    cmd += ["-metadata", "creation_time=2021-02-03T04:05:06Z"]
+    if movflags:
+        cmd += ["-movflags", movflags]
+    subprocess.run([*cmd, source], check=True)
+    data = open(source, "rb").read()
+    assert (data.find(b"moov") < data.find(b"mdat")) == bool(movflags)
+
+    cap = cv2.VideoCapture(source)
+    ok, expected_frame = cap.read()
+    cap.release()
+    assert ok
+    expected_thumb = ImageUtils.render_thumbnail(expected_frame)[0]
+
+    read_from = []
+    real_read = VideoUtils.read_first_video_frame_bgr
+
+    def spy(path):
+        read_from.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(VideoUtils, "read_first_video_frame_bgr", staticmethod(spy))
+    root = tmp_path / "library"
+    picture = ImageUtils.create_picture_from_bytes(str(root), data, picture_uuid=name)
+    assert read_from == [os.path.join(str(root), name)]
+
+    assert picture.is_video
+    assert (picture.width, picture.height) == (64, 32)
+    assert picture.created_at.isoformat() == "2021-02-03T04:05:06+00:00"
+    thumb = ImageUtils.get_thumbnail_path(str(root), picture.file_path)
+    assert open(thumb, "rb").read() == expected_thumb
+
+
+def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
+    root = tmp_path / "library"
+    with pytest.raises(ValueError, match="first frame"):
+        ImageUtils.create_picture_from_bytes(
+            str(root), b"neither an image nor a video", picture_uuid="bad.mp4"
+        )
+    assert not (root / "bad.mp4").exists()
+
+
 def test_render_storyboard_lays_equal_tiles_left_to_right(tmp_path):
     frames = VideoUtils.extract_storyboard_frames(
         _write_clip(str(tmp_path / "c.mp4"), 30), STORYBOARD_FRAMES
