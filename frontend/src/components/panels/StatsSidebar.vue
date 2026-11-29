@@ -682,6 +682,19 @@ onMounted(() => {
   }
 });
 
+// Read the view's stats again, then every section that is showing: after a
+// tag change, and from the head's refresh button.
+function refreshStats() {
+  fetchStats().then(() => {
+    if (coocOpen.value) fetchCooc();
+    if (confHistOpen.value) fetchConf();
+    if (activeTab.value === "pictures") fetchPicStats();
+    if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
+      fetchStatsPenalised();
+    if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
+  });
+}
+
 // When tags change on any picture, the backend cache is already cleared via the
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
 // Debounce rapid tag-change bursts (e.g. a tagging run) so we don't hit
@@ -692,16 +705,7 @@ watch(
   () => {
     if (!sidebarStore.statsOpen) return;
     clearTimeout(_wsTagUpdateTimer);
-    _wsTagUpdateTimer = setTimeout(() => {
-      fetchStats().then(() => {
-        if (coocOpen.value) fetchCooc();
-        if (confHistOpen.value) fetchConf();
-        if (activeTab.value === "pictures") fetchPicStats();
-        if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-          fetchStatsPenalised();
-        if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
-      });
-    }, 2000);
+    _wsTagUpdateTimer = setTimeout(refreshStats, 2000);
   },
 );
 onUnmounted(() => {
@@ -1264,7 +1268,8 @@ function handleResolutionBarClick(label) {
   >
     <!-- One head row on the toolbar's line (#2161): what the rail is about -
          the view, the one picture, or how many - and, while anything is
-         selected, Esc's keycap and the selection-off icon that clears it.
+         selected, Esc's keycap and the selection-off icon that clears it;
+         with nothing selected, the view's stats' refresh button.
          The close button always ends the row. -->
     <template #head>
       <h2 ref="titleRef" class="rail-title" data-testid="rail-title">
@@ -1303,6 +1308,17 @@ function handleResolutionBarClick(label) {
           @click="selectionStore.selectedImageIds = []"
         />
       </template>
+      <AppButton
+        v-if="railMode === 'none'"
+        class="rail-refresh"
+        variant="ghost"
+        size="sm"
+        icon-left="refresh"
+        icon-only
+        :loading="loading"
+        tooltip="Look again"
+        @click="refreshStats"
+      />
       <AppButton
         class="rail-close"
         variant="ghost"
@@ -2076,6 +2092,7 @@ function handleResolutionBarClick(label) {
 }
 
 .rail-clear,
+.rail-refresh,
 .rail-close {
   flex: none;
 }
