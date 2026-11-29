@@ -7,6 +7,7 @@ import tempfile
 import time
 
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 import pixlstash.routes.pictures as pictures_module  # noqa: F401  (kept for backward compat with other tests)
 from pixlstash.utils.service import picture_stats as picture_stats_module
@@ -75,6 +76,52 @@ def test_stats_basic_counts():
         assert data["score_distribution"] == []
         assert data["smart_score_distribution"] == []
         assert data["resolution_distribution"] == []
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_tagged_average_and_total_come_from_one_pass_over_the_tags():
+    """The three per-picture tag aggregates share one grouped read.
+
+    Each grouped or distinct read of ``tag.picture_id`` scans every tag row
+    in scope, so the numbers must come from one.
+    """
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        two_tags = _upload_picture(client, "Bad1.png")
+        one_tag = _upload_picture(client, "Bad2.png")
+        _upload_picture(client, "Changed1.png")
+        for pid, tag in ((two_tags, "a_tag"), (two_tags, "b_tag"), (one_tag, "a_tag")):
+            resp = client.post(f"/pictures/{pid}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+
+        grouped = []
+
+        def watch(_conn, _cursor, statement, _params, _context, _many):
+            collapsed = " ".join(statement.split()).lower()
+            if (
+                "group by tag.picture_id" in collapsed
+                or "distinct tag.picture_id" in collapsed
+            ):
+                grouped.append(collapsed)
+
+        engine = server.vault.db._engine
+        clear_stats_cache()
+        event.listen(engine, "before_cursor_execute", watch)
+        try:
+            data = client.get("/pictures/stats").json()
+        finally:
+            event.remove(engine, "before_cursor_execute", watch)
+
+        assert (data["tagged"], data["avg_tags_per_image"], data["total_tags"]) == (
+            2,
+            1.5,
+            3,
+        )
+        assert len(grouped) == 1, grouped
     finally:
         server.close()
         temp_dir.cleanup()
