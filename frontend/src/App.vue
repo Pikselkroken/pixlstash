@@ -1309,6 +1309,7 @@ defineExpose({
               <StudioView
                 v-else-if="isStudioView"
                 @item-sheets="openSheets($event)"
+                @new-person="(project, done) => sidebarRef?.createCharacter(project, done)"
               />
               <!-- A training set still being built shows its build, not its
                    grid; created, it is an ordinary set and the grid returns. -->
