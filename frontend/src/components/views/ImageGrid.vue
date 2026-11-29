@@ -7546,7 +7546,11 @@ watch(
     if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
     _resetGridState();
     updateSelectedGroupName();
-    fetchAllPicturesCount();
+    // The counts read only the person, the sets and the project (indices 0-2,
+    // 7 and 8); a set-overlap view's count is written by the grid fetch below.
+    if ([0, 1, 2, 7, 8].some((i) => next[i] !== prev?.[i])) {
+      fetchAllPicturesCount();
+    }
     debouncedFetchAllGridImages.cancel();
     fetchAllGridImages({ force: true, showProgress: true });
   },
