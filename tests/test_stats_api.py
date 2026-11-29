@@ -10,7 +10,11 @@ from fastapi.testclient import TestClient
 
 import pixlstash.routes.pictures as pictures_module  # noqa: F401  (kept for backward compat with other tests)
 from pixlstash.utils.service import picture_stats as picture_stats_module
-from pixlstash.utils.service.picture_stats import STATS_TTL, clear_stats_cache
+from pixlstash.utils.service.picture_stats import (
+    STATS_TTL,
+    clear_stats_cache,
+    get_cached_picture_stats,
+)
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
@@ -268,6 +272,26 @@ def test_stats_include_conf():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def test_stats_cache_holds_at_most_its_cap_dropping_the_oldest(monkeypatch):
+    """Distinct query params cannot grow the cache past its cap."""
+    computed = []
+
+    def compute(vault, params):
+        computed.append(params)
+        return {"for": params}
+
+    monkeypatch.setattr(picture_stats_module, "compute_picture_stats", compute)
+    monkeypatch.setattr(picture_stats_module, "STATS_CACHE_MAX_ENTRIES", 2)
+    clear_stats_cache()
+    try:
+        for key in ("a", "b", "c", "c", "a"):
+            assert get_cached_picture_stats(None, key, key) == {"for": key}
+        # "c" came from the cache; "a", the oldest of three, had been dropped.
+        assert computed == ["a", "b", "c", "a"]
+    finally:
+        clear_stats_cache()
 
 
 def test_stats_cache_expires_after_ttl(monkeypatch):
