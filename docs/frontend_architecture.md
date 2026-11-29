@@ -8836,7 +8836,8 @@ inside its lightboxes, so the rail is empty on `/studio`.
 - **Any project** lists the kinds (All scenes, Favourites, Cast, Locations,
   Props), each a grid with filters in its toolbar. **In a project** the
   sidebar lists the items under an All … row per section; the open scene
-  unfolds to its location and cast, the open person to their wardrobe.
+  unfolds to its location, cast and takes, the open person to their wardrobe.
+  With Any project the open scene's takes follow the kinds, under its name.
 - **Every sidebar row has a menu** (right-click, the Menu key, Shift+F10): a
   teleported `.ctx-menu` like Media's. A kind's row holds its grid's toolbar
   (New scene…, Add a set…, Draw … sheets…); an item's row holds Open, the
@@ -8854,6 +8855,12 @@ inside its lightboxes, so the rail is empty on `/studio`.
   hands the run keys to the scene; while any is drawing the scene is read
   every 3 s, which files finished runs as takes. A clip runs the chosen video
   workflow, from the scene or from a still take.
+- **The takes are in the sidebar**, not under the stage. `StudioScene`
+  publishes what it last read to `useStudioStore.sceneTakes`
+  (`{ sceneId, takes, runs }`) and clears it on close; the sidebar's
+  `StudioSceneTakes` draws them as a thumbnail grid and sets
+  `useStudioStore.pickedTake`, which the stage shows in place of the blocking.
+  Picking a person or prop, Esc, or clicking the lit take again clears it.
 - **More angles…** on a location's lightbox opens `io/LocationAnglesDialog`:
   a source picture from the location, a layout sentence, three views (a
   preset and words each) and the light. It runs the shots video, asks the
