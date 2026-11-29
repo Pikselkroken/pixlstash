@@ -1053,6 +1053,24 @@ describe("More angles", () => {
     });
   });
 
+  it("drops an Embellish answer that comes back after the session changed", async () => {
+    let answer;
+    api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = newLocation();
+    await flushPromises();
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    expect(api.embellishPrompt).toHaveBeenCalled();
+    useLocationDrawStore().reset();
+    await flushPromises();
+    answer({ prompt: "The last library's pub." });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("The last library's pub.");
+    const field = wrapper.find('[data-testid="la-prompt"] textarea');
+    if (field.exists()) expect(field.element.value).not.toBe("The last library's pub.");
+  });
+
   it("clears a new location's form when the session changes", async () => {
     const draws = useLocationDrawStore();
     const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });

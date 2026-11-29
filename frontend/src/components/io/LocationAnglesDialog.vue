@@ -966,13 +966,19 @@ async function embellish() {
   if (!llm.value || embellishing.value) return;
   embellishing.value = true;
   error.value = "";
+  // A session change while it is asked lets the answer go: it is the last
+  // library's prompt, and the form it would land in has been cleared.
+  const gen = cacheGen;
   try {
     if (!widePrompt.value.trim()) await writePrompt();
+    if (gen !== cacheGen) return;
     const { prompt } = await embellishPrompt(llm.value.loader, widePrompt.value);
-    if (alive) widePrompt.value = prompt;
+    if (alive && gen === cacheGen) widePrompt.value = prompt;
   } catch (e) {
     console.warn("Embellishing the wide pictures' prompt failed", llm.value?.name, e);
-    error.value = `Couldn't embellish the prompt. ${errorMessage(e, "Please try again.")}`;
+    if (gen === cacheGen) {
+      error.value = `Couldn't embellish the prompt. ${errorMessage(e, "Please try again.")}`;
+    }
   } finally {
     embellishing.value = false;
   }

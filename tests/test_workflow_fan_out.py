@@ -393,6 +393,17 @@ def test_a_graph_reads_box_lines_when_its_model_file_is_a_bbox_one():
         "inputs": {"ckpt_name": "x-bbox.safetensors"},
     }
     assert reads_box_lines(graph)
+    # A word merely containing it is no box-trained model.
+    graph["9"]["inputs"]["ckpt_name"] = "unbboxed_refine_v2.safetensors"
+    assert not reads_box_lines(graph)
+
+
+def test_an_unread_node_map_is_said_rather_than_no_room():
+    """Without ComfyUI's node map nothing can be counted: the refusal says
+    so, not that the input takes no pictures."""
+    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
+    with pytest.raises(FanOutError, match="node list could not be read"):
+        fan_out_picture_input(graph, [("1", _target())], [10], None)
 
 
 # --- chains: an IMAGE-to-IMAGE node on the way to a numbered slot ------------
