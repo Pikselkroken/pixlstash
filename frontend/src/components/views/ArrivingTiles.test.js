@@ -202,7 +202,7 @@ describe("ArrivingTiles fold caret", () => {
     expect(caret.attributes("aria-expanded")).toBe("false");
     expect(shown()).toBe(false);
     // The band keeps the stage, the progress bar and Cancel.
-    expect(wrapper.find(".arr-what").text()).toBe("Uploading");
+    expect(wrapper.find(".arr-what").text()).toBe("Importing");
     expect(wrapper.find(".arr-track").exists()).toBe(true);
     expect(wrapper.text()).toContain("Cancel");
 

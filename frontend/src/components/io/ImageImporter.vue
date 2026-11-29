@@ -481,10 +481,10 @@ async function startImport(files, options = {}) {
           if (isAbort || isTimeout) {
             lastError = new Error(
               noProgressAbortFired
-                ? "Upload stalled (no progress)"
+                ? "Copying the files in stalled (no progress)"
                 : bodySent
-                  ? "The server received the upload but did not finish saving it in time"
-                  : "Upload timed out",
+                  ? "The server received the files but did not finish saving them in time"
+                  : "Copying the files in timed out",
             );
             console.warn(
               `[IMPORT] Batch ${batchIndex} aborted (attempt ${attempt}). reason=${
@@ -517,7 +517,7 @@ async function startImport(files, options = {}) {
         cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
           console.warn("Failed to cancel staging after upload error", e),
         );
-        finalizeError(lastError ? lastError.message : "Upload failed.");
+        finalizeError(lastError ? lastError.message : "The files could not be copied in.");
         return;
       }
 
