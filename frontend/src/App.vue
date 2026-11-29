@@ -308,6 +308,7 @@ const {
 } = useUpdatesSocket({
   gridContainer,
   refreshSidebar: (options) => refreshSidebar(options),
+  refreshSidebarDebounced: () => refreshSidebarDebounced(),
   refreshSidebarPicturesDebounced: (flash) =>
     refreshSidebarPicturesDebounced(flash),
   // `?model=` scrolls the shelf to that row and selects it.
