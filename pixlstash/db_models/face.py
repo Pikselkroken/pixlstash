@@ -8,20 +8,20 @@ from sqlmodel import (
     Integer,
     select,
     String,
-    SQLModel,
     Field,
     Relationship,
     text,
     UniqueConstraint,
 )
 from typing import List, Optional, TYPE_CHECKING
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
     from .character import Character
 
 
-class Face(SQLModel, table=True):
+class Face(LibraryScoped, table=True):
     id: int = Field(default=None, primary_key=True)
 
     picture_id: int = Field(

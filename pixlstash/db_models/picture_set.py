@@ -1,7 +1,8 @@
 from sqlalchemy import Boolean
-from sqlmodel import JSON, Column, ForeignKey, Integer, Relationship, SQLModel, Field
+from sqlmodel import JSON, Column, ForeignKey, Integer, Relationship, Field
 
 from typing import List, Optional, TYPE_CHECKING
+from .library import LibraryScoped
 
 
 if TYPE_CHECKING:
@@ -10,7 +11,7 @@ if TYPE_CHECKING:
     from pixlstash.db_models.project import Project
 
 
-class PictureSetMember(SQLModel, table=True):
+class PictureSetMember(LibraryScoped, table=True):
     """
     Database model for the picture_set_members table.
     Many-to-many junction table between picture_sets and pictures.
@@ -43,7 +44,7 @@ class PictureSetMember(SQLModel, table=True):
     )
 
 
-class PictureSet(SQLModel, table=True):
+class PictureSet(LibraryScoped, table=True):
     """
     Database model for the picture_sets table.
     A picture set is a named collection of pictures.

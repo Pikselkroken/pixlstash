@@ -2534,7 +2534,21 @@ versioning (currently v2); v2 adds per-library `settings_salt` and the durable
 
 The vault carries an advisory `library_settings.library_uuid` fingerprint. It
 helps detect a folder swap, but never authorizes access and never supersedes the
-hub UUID. Startup is deliberately two-phase:
+hub UUID.
+
+**Every vault row names its library** (0155), the groundwork for several
+libraries in one vault. The vault's `library` table holds one row, `id = 1`
+(a `CHECK` keeps it that way). Each table `pixlstash/library_scope.py` classes as
+`OWNED` or `EXCLUDED` carries `library_id INTEGER NOT NULL DEFAULT 1`, indexed;
+`IDENTITY` and `GLOBAL` tables carry none. The default is what keeps every
+existing insert working, and is only correct while the `CHECK` holds. Triggers
+refuse a row whose declared foreign key names a parent in another library.
+Nothing filters on `library_id` yet. A new vault table must be classified
+(`test_every_vault_table_is_library_classified`), and a new foreign key between
+scoped tables needs its triggers in its own migration (`test_0155_…` reads the
+edges from the models).
+
+Startup is deliberately two-phase:
 
 1. The desktop preparer explicitly validates the legacy vault, reads its owner
    and tokens in deterministic order, and writes a one-shot hub operation bound

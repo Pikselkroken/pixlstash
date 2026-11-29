@@ -11,10 +11,11 @@ divides by. The row goes with its picture (``ON DELETE CASCADE``).
 
 from datetime import datetime
 
-from sqlmodel import Column, Field, ForeignKey, Integer, SQLModel, UTCDateTime
+from sqlmodel import Column, Field, ForeignKey, Integer, UTCDateTime
+from .library import LibraryScoped
 
 
-class VideoCopy(SQLModel, table=True):
+class VideoCopy(LibraryScoped, table=True):
     """One picture's playable copy and what it cost to make."""
 
     __tablename__ = "video_copy"

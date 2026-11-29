@@ -12,7 +12,6 @@ from sqlalchemy.types import LargeBinary
 from sqlmodel import (
     Boolean,
     Column,
-    SQLModel,
     Field,
     Relationship,
     exists,
@@ -40,6 +39,7 @@ from .tag_prediction import TagPrediction
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.sql_chunking import chunked
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .character import Character
@@ -218,7 +218,7 @@ def _scope_predicates_for_leaders(
     return predicates
 
 
-class Picture(SQLModel, table=True):
+class Picture(LibraryScoped, table=True):
     ExportType: ClassVar[type["ExportType"]] = ExportType
     # Left out of ``metadata_fields()`` (#1197): a screenshot's words and boxes
     # run to kilobytes, which every metadata and search row would carry.

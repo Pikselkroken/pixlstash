@@ -3633,3 +3633,55 @@ def test_sqlite_connection_string_guardrail_has_teeth():
         assert _hand_built_sqlite_strings(snippet), snippet
     assert not _hand_built_sqlite_strings("u = sqlite_file_uri(p, read_only=True)")
     assert not _hand_built_sqlite_strings('u = f"template-file:{name}".encode()')
+
+
+# ---------------------------------------------------------------------------
+# Every vault table says which library its rows belong to
+# ---------------------------------------------------------------------------
+
+
+def test_every_vault_table_is_library_classified():
+    """Each vault table is classified, and each scoped one carries ``library_id``.
+
+    A table nobody classified is a table whose rows a library filter would
+    never see; a scoped table without an indexed, NOT NULL ``library_id`` cannot
+    be filtered or exported by library at all (``pixlstash/library_scope.py``).
+    """
+    import pixlstash.db_models  # noqa: F401  (registers every model)
+    from sqlmodel import SQLModel
+
+    from pixlstash.library_scope import (
+        GLOBAL,
+        GLOBAL_REASONS,
+        OWNED,
+        SCOPED,
+        TABLE_CLASSES,
+    )
+
+    tables = SQLModel.metadata.tables
+    # Anti-vacuity: the walk must be over the real vault schema.
+    assert len(tables) >= 50 and TABLE_CLASSES.get("picture") == OWNED
+
+    assert sorted(set(tables) - set(TABLE_CLASSES)) == [], "unclassified tables"
+    assert sorted(set(TABLE_CLASSES) - set(tables)) == [], "classified, not a table"
+    assert set(GLOBAL_REASONS) == {
+        t for t, c in TABLE_CLASSES.items() if c == GLOBAL
+    }, "every GLOBAL table needs a reason, and only those"
+
+    problems = []
+    for name, table in sorted(tables.items()):
+        column = table.columns.get("library_id")
+        if TABLE_CLASSES[name] not in SCOPED:
+            if column is not None:
+                problems.append(f"{name}: not scoped but carries library_id")
+            continue
+        if column is None:
+            problems.append(f"{name}: scoped but has no library_id")
+            continue
+        if column.nullable:
+            problems.append(f"{name}: library_id is nullable")
+        if not any(
+            index.columns.keys()[:1] == ["library_id"] for index in table.indexes
+        ):
+            problems.append(f"{name}: library_id is not indexed")
+    assert problems == []

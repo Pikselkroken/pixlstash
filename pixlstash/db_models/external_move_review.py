@@ -20,10 +20,11 @@ acted on (applied or dismissed) or once a read finds nothing left to reconcile
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class ExternalMoveReview(SQLModel, table=True):
+class ExternalMoveReview(LibraryScoped, table=True):
     """One file move made outside PixlStash, not yet reconciled.
 
     Attributes:

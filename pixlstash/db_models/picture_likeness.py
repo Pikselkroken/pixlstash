@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from sqlalchemy import Column, ForeignKey, Index, bindparam, text
 from sqlmodel import (
     CheckConstraint,
-    SQLModel,
     Field,
     Relationship,
     Session,
@@ -14,9 +13,10 @@ from sqlmodel import (
 from typing import List, Optional
 
 from .picture import Picture
+from .library import LibraryScoped
 
 
-class PictureLikeness(SQLModel, table=True):
+class PictureLikeness(LibraryScoped, table=True):
     """
     Database model for the picture_likeness table.
     Stores likeness scores for each (picture, picture) combination.
@@ -182,7 +182,7 @@ class PictureLikeness(SQLModel, table=True):
         )
 
 
-class PictureLikenessQueue(SQLModel, table=True):
+class PictureLikenessQueue(LibraryScoped, table=True):
     """
     Queue for pictures that need likeness pair recalculation.
     """
@@ -232,7 +232,7 @@ class PictureLikenessQueue(SQLModel, table=True):
         session.exec(delete(cls).where(cls.picture_id.in_(ids)))
 
 
-class PictureLikenessFrontier(SQLModel, table=True):
+class PictureLikenessFrontier(LibraryScoped, table=True):
     """
     Database model for the picture_likeness_frontier table.
     Stores the current frontier of picture pairs to compute likeness for.

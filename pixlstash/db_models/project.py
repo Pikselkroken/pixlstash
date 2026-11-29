@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlmodel import Column, Field, ForeignKey, Integer, Relationship, SQLModel
+from sqlmodel import Column, Field, ForeignKey, Integer, Relationship
 
 from .picture_project import PictureProjectMember
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from pixlstash.db_models.character import Character
@@ -11,7 +12,7 @@ if TYPE_CHECKING:
     from pixlstash.db_models.picture_set import PictureSet
 
 
-class Project(SQLModel, table=True):
+class Project(LibraryScoped, table=True):
     """Database model for the project table.
 
     A project is a named container that scopes characters and picture sets.
@@ -45,7 +46,7 @@ class Project(SQLModel, table=True):
     )
 
 
-class ProjectAttachment(SQLModel, table=True):
+class ProjectAttachment(LibraryScoped, table=True):
     """Database model for the projectattachment table.
 
     Stores files copied into the vault and associated with a project.
