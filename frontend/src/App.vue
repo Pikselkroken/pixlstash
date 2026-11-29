@@ -649,10 +649,14 @@ function closeNewLocation() {
   newLocationTrigger = null;
   nextTick(() => {
     // Focus never falls to body: back to what opened the dialog, else to the
-    // Studio's row for the location it drew for.
-    const row = location
-      ? document.querySelector(`[data-testid="studio-item-location-${location.id}"]`)
-      : null;
+    // Studio's row for the location it drew for, else (a new location has no
+    // row yet) to the Locations row its draw shows under.
+    const row =
+      (location &&
+        document.querySelector(`[data-testid="studio-item-location-${location.id}"]`)) ||
+      document.querySelector(
+        '[data-testid="studio-row-locations"], [data-testid="studio-all-locations"]',
+      );
     (trigger?.isConnected ? trigger : row)?.focus?.();
   });
 }

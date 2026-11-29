@@ -229,4 +229,19 @@ describe("the location draw's focus", () => {
     wrapper.unmount();
     row.remove();
   });
+
+  it("falls to the Studio's Locations row for a new location when nothing had focus", async () => {
+    const wrapper = await mountApp();
+    const row = document.createElement("button");
+    row.setAttribute("data-testid", "studio-row-locations");
+    document.body.appendChild(row);
+    document.activeElement?.blur?.();
+    useLocationDrawStore().openFor(null);
+    await flushPromises();
+    wrapper.findComponent(LocationAnglesDialog).vm.$emit("close");
+    await flushPromises();
+    expect(document.activeElement).toBe(row);
+    wrapper.unmount();
+    row.remove();
+  });
 });
