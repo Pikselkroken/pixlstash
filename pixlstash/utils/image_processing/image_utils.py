@@ -52,7 +52,7 @@ THUMBNAIL_SHORT_EDGE = 384
 THUMBNAIL_LONG_EDGE_CAP = 1024
 #: How far above the thumbnail the cheap integer shrink (JPEG ``draft``,
 #: ``Image.reduce``) stops before LANCZOS finishes the job. Pillow documents
-#: 3.0 as indistinguishable from resampling the full frame.
+#: 3.0 as indistinguishable from resampling the full frame in most cases.
 _THUMBNAIL_REDUCING_GAP = 3.0
 #: EXIF orientation -> the transpose that makes the frame upright, as in
 #: ``ImageOps.exif_transpose``; the last four swap width and height.
@@ -869,7 +869,9 @@ class ImageUtils:
         sized by :meth:`thumbnail_bitmap_size`, plus the face-weighted square-crop
         rectangle *within* that bitmap for clients that render a square cell.
 
-        Accepts either a PIL Image or a numpy array (OpenCV BGR image).
+        Accepts either a PIL Image or a numpy array (OpenCV BGR image). A PIL
+        JPEG that is not loaded yet is drafted in place (decoded at reduced
+        scale), so its ``size`` afterwards is not the file's: read it first.
         ``face_bboxes`` are ``[x1, y1, x2, y2]`` boxes in the SOURCE image's pixel
         space (optional); when omitted the square crop is landscape-centred and
         portrait-top-anchored.
