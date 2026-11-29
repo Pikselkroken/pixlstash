@@ -55,6 +55,7 @@ import {
   scopeKey,
   QUEUE_PAGE_SIZE,
   SELECT_ALL_MAX,
+  VERDICT_BATCH_MAX_ACTIONS,
 } from "./useDedupStore";
 
 /** The bounds `GET /dedup/policy` publishes, as the shipped backend does. */
@@ -1154,6 +1155,65 @@ describe("useDedupStore - the verdict receipt", () => {
     await store.stack(store.groups[0]);
     expect(applyVerdictBatch).toHaveBeenCalledTimes(1);
     expect(useOperationStore().refresh).toHaveBeenCalledTimes(1);
+  });
+
+  // The batch route refuses more than VERDICT_BATCH_MAX_ACTIONS actions with
+  // a 422; a range selection reaches past that, and the whole gesture failed.
+  it("splits a bulk gesture over the batch cap under one batch id", async () => {
+    const n = VERDICT_BATCH_MAX_ACTIONS + 138;
+    servePage(
+      Array.from({ length: n }, (_, i) => group(`g${i + 1}`)),
+      { total: n },
+    );
+    applyVerdictBatch.mockImplementation(async (actions, { batchId }) => ({
+      batch_id: batchId,
+      results: actions.map(() => ({ skipped: [] })),
+    }));
+    const store = useDedupStore();
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    store.toggleSelected(0);
+    store.selectRange(n - 1);
+    expect(store.selectionCount).toBe(n);
+    const result = await store.stack(store.groups[0]);
+    const calls = applyVerdictBatch.mock.calls;
+    expect(calls.map(([actions]) => actions.length)).toEqual([
+      VERDICT_BATCH_MAX_ACTIONS,
+      138,
+    ]);
+    expect(new Set(calls.map(([, opts]) => opts.batchId)).size).toBe(1);
+    expect(result.failed).toBeUndefined();
+    expect(store.groups.length).toBe(0);
+  });
+
+  it("commits the requests that landed when a later one fails", async () => {
+    const n = VERDICT_BATCH_MAX_ACTIONS + 10;
+    servePage(
+      Array.from({ length: n }, (_, i) => group(`g${i + 1}`)),
+      { total: n },
+    );
+    applyVerdictBatch
+      .mockImplementationOnce(async (actions, { batchId }) => ({
+        batch_id: batchId,
+        results: actions.map(() => ({})),
+      }))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("locked"), { response: { status: 423 } }),
+      );
+    const store = useDedupStore();
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    store.toggleSelected(0);
+    store.selectRange(n - 1);
+    const result = await store.keepSeparate(store.groups[0]);
+    expect(result).toMatchObject({
+      failed: true,
+      completed: VERDICT_BATCH_MAX_ACTIONS,
+      requested: n,
+    });
+    expect(store.groups.map((g) => g.signature)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `g${VERDICT_BATCH_MAX_ACTIONS + i + 1}`),
+    );
   });
 
   it("stays silent when the verdict failed", async () => {
