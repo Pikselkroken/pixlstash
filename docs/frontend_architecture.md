@@ -8887,6 +8887,11 @@ inside its lightboxes, so the rail is empty on `/studio`.
   selected, a video workflow that takes a picture), *Take out of the takes*
   (they stay in the library) and *Delete*. One take selected shows on the
   stage, with *Back to the stage*.
+- **Scene clips are off for now** (`SCENE_CLIPS = false` in
+  `utils/studioWorkflows.js`): no *Clips with*, Lightning or *Make a clip*
+  control, no *Make a clip from this still* verb, and no clip pre-flights.
+  Clips already taken still list and play. The two bullets on clips describe
+  the controls the flag brings back.
 - **Lightning under *Clips with*** (`data-testid="scene-lightning"`): drawn
   where the clip workflow's pre-flight reports `prompt.lightning`, on by
   default, and every clip run of it (a scene's or a still's) sends

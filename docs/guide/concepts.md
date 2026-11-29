@@ -448,7 +448,7 @@ Dress your cast, draw locations and props, and stage scenes. **Unstable.**
 | More angles | Studio › a location › *More angles…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/LocationAnglesDialog.vue` | location | new views of one place from one of its pictures (**unstable**) |
 | Props | Studio › *Props* › *Add a set…* or *New sheets…*; or the Media *Sets* heading › *Draw prop sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | one prop from Front, ¾, Side and Back (**unstable**) |
 | Stage a scene | a scene › place the cast on the location (drag, or the arrow keys); *Outfit*, *Pose*, *Brings* per person | `frontend/src/components/views/StudioScene.vue` | scene | the stage with each person's mark and the inspector showing Wearing and Doing (**unstable**) |
-| Shoot takes | a scene › *Shoot* (stills or a clip); *Make a clip from this take* | `frontend/src/components/views/StudioScene.vue` | scene | the Takes strip with three stills and a clip (**unstable**) |
+| Shoot takes | a scene › *Shoot* | `frontend/src/components/views/StudioScene.vue` | scene | the Takes strip with three stills (**unstable**) |
 
 ## Edit
 
