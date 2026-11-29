@@ -763,6 +763,11 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number} pictureId
    */
   function setCursor(signature, pictureId) {
+    // A locked unit cannot be stacked and X can never move it, so the cursor
+    // never parks on one, whichever gesture (row, digits, Compare) asks.
+    const group = groups.value.find((g) => g.signature === signature);
+    const unit = group ? unitForPictureId(unitsFor(group), pictureId) : null;
+    if (unit && !unit.stackable) return;
     cursorChoices.value = { ...cursorChoices.value, [signature]: pictureId };
   }
 

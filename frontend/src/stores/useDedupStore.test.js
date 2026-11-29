@@ -2613,6 +2613,16 @@ describe("locked-set candidates", () => {
     expect(idsOf(g).slice(1)).toContain(store.coverIdFor(g));
   });
 
+  // X can never move a locked unit, so no gesture (Compare included) may park
+  // the member cursor on one and turn the next X into a dead key.
+  it("keeps the member cursor off a locked candidate", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    store.setCursor("g1", idsOf(g)[2]);
+    expect(store.cursorIdFor(g)).toBe(idsOf(g)[1]);
+  });
+
   it("refuses to re-include a locked candidate, and says which refusal it was", async () => {
     const g = withLocked("g1", 3, 2);
     const store = await openWith([g]);
