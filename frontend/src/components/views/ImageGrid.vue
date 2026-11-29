@@ -194,6 +194,7 @@
       @save-picture="handleLightboxSave"
       @save-picture-as="handleLightboxSaveAs"
       @copy-picture="handleLightboxCopy"
+      @extract-frame="handleLightboxExtractFrame"
       @share-picture="handleLightboxShare"
       @find-similar-faces="handleLightboxFindSimilarFaces"
       @reverse-image-search="handleLightboxReverseImageSearch"
@@ -8538,6 +8539,10 @@ async function handleLightboxSaveAs() {
 
 async function handleLightboxCopy() {
   await lightboxRef.value?.copyMedia?.(lightboxCtxImage.value);
+}
+
+function handleLightboxExtractFrame() {
+  lightboxRef.value?.extractFrame?.(lightboxCtxImage.value);
 }
 
 function handleLightboxShare() {

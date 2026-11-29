@@ -98,6 +98,21 @@
         >
           {{ copyPictureTitle }}
         </span>
+        <!-- Read from the original at the video's current time, so it does
+             not wait for the frame to be copyable. -->
+        <button
+          v-if="isLightboxVideo && contextImage?.id && !isReadOnly && !isScrapheapView"
+          class="ctx-item"
+          role="menuitem"
+          @click="onAction('extract-frame')"
+        >
+          <Tooltip
+            text="Add the current frame to the library as a JPEG, dated like the video, in its stack"
+            activator="parent"
+          />
+          <v-icon class="ctx-icon">mdi-image-plus-outline</v-icon>
+          Extract frame to picture
+        </button>
         <div class="ctx-sep" role="separator" />
         <template v-if="!isScrapheapView">
           <template v-if="stackEdit">
@@ -1043,6 +1058,7 @@ const emit = defineEmits([
   "save-picture",
   "save-picture-as",
   "copy-picture",
+  "extract-frame",
   "share-picture",
   "remove-picture-shares",
   "reverse-image-search",

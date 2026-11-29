@@ -135,6 +135,8 @@ pixlstash/
 │       ├── brightness_contrast.py
 │       ├── blur_sharpen.py
 │       ├── colour_filter.py
+│       ├── crop.py
+│       ├── extract_frame.py
 │       ├── pixelate.py
 │       ├── rotate.py
 │       ├── scaling.py
@@ -1522,7 +1524,7 @@ Located in [pixlstash/image_plugins/](../pixlstash/image_plugins/).
 - **`registry.PluginRegistry`** — discovers plugins (built-in + user-supplied), exposes lookup by name. **It probes `plugin_schema()` once at load**, so a plugin that raises there — or declares a `models` header that is not a list of dicts — is rejected with a recorded reason instead of taking `GET /pictures/plugins` down for every plugin at request time. `TaggerPluginManager._register_user_plugin` does the same.
 - **`service.apply_plugin_to_pictures`** — batch entry point invoked by `POST /pictures/{id}/plugin/{name}`; emits `PLUGIN_PROGRESS` events. Its import half is `service.import_derived_outputs` (the output written beside a reference-folder original, sets and projects copied, `source_picture_id` set, the top of the source's stack), shared with the Open-with edit copies (§5).
 
-Built-in plugins: `brightness_contrast`, `blur_sharpen`, `colour_filter`, `crop`, `pixelate`, `rotate`, `scaling`, plus `plugin_template.py` as a starter for custom plugins. `crop` takes its box as fractions of each picture (`left`, `top`, `width`, `height`) and is what the lightbox Edit tab's crop tool runs, so a crop lands in the original's stack like any plugin output.
+Built-in plugins: `brightness_contrast`, `blur_sharpen`, `colour_filter`, `crop`, `pixelate`, `rotate`, `scaling`, plus `plugin_template.py` as a starter for custom plugins. `crop` takes its box as fractions of each picture (`left`, `top`, `width`, `height`) and is what the lightbox Edit tab's crop tool runs, so a crop lands in the original's stack like any plugin output. `extract_frame` (videos only) takes `time` in seconds and returns that frame of the original as a still; the lightbox's "Extract frame to picture" runs it at the video's current time. **A still from a video source is saved as a JPEG (quality 95) dated like the video**: `service._video_still_jpeg` stamps the source's `created_at` as EXIF `DateTimeOriginal` with offset `+00:00`, which import reads back as the new picture's `created_at`.
 
 User-supplied image plugins are loaded from `user_data_dir("pixlstash")/image-plugins/user` (`registry.user_plugin_dir()`). **The tagger plugins use the same discovery mechanism** (§9, "User-supplied plugins") — keep the two in step rather than letting them drift, and note where they already differ: taggers also accept a package folder, built-ins win a name collision instead of losing it, and `TaggerPluginManager.plugin_dirs()` returns a `{source: path}` dict (the JSON `GET /taggers/plugin-diagnostics` emits) where `ImagePluginManager.plugin_dirs()` returns a list of tuples it iterates internally. Neither folder is served on an `ANY_TOKEN` route: the tagger path is behind the `LOCAL_OWNER_ONLY` route named above, and for image plugins both the folders and the load errors — whose `file` field was the *full* path of the failing plugin — are no longer served at all (§16.3, 2026-08-15). A consequence worth knowing before debugging one: **a broken image plugin is now reported only in the server log**, where the tagger equivalent has a local-owner-only route to render it.
 
