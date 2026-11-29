@@ -16,11 +16,18 @@
       v-show="!$slots.clip"
       ref="viewportRef"
       class="filmstrip-viewport"
+      :class="{ 'filmstrip-viewport--dragging': dragging }"
       role="group"
       aria-label="Filmstrip"
       @scroll.passive="onViewportScroll"
       @wheel="onViewportWheel"
       @keydown="onViewportKeydown"
+      @pointerdown="onViewportPointerDown"
+      @pointermove="onViewportPointerMove"
+      @pointerup="endDrag"
+      @pointercancel="endDrag"
+      @lostpointercapture="endDrag"
+      @click.capture="onViewportClickCapture"
     >
       <div class="filmstrip-sizer" :style="{ width: `${totalWidth}px` }">
         <!-- No enter/leave transitions: Vue keeps a leaving thumb in the DOM
@@ -283,6 +290,58 @@ function onViewportWheel(event) {
   el.scrollLeft += event.deltaY * unit;
 }
 
+// A mouse drags the strip along (a touch pans it natively). Past a few pixels
+// it is a pan, not a click, so the thumb it started on is not opened.
+const DRAG_START_PX = 4;
+const dragging = ref(false);
+let drag = null;
+let panned = false;
+
+function onViewportPointerDown(event) {
+  panned = false;
+  if (event.pointerType !== "mouse" || event.button !== 0) return;
+  drag = {
+    pointerId: event.pointerId,
+    x: event.clientX,
+    left: viewportRef.value.scrollLeft,
+  };
+  // Any release ends it, also one outside the strip before the pan took the
+  // pointer; otherwise a later press elsewhere would pan from this origin.
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+}
+
+function onViewportPointerMove(event) {
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  const el = viewportRef.value;
+  const dx = event.clientX - drag.x;
+  if (!dragging.value) {
+    if (Math.abs(dx) < DRAG_START_PX) return;
+    dragging.value = true;
+    panned = true;
+    el.setPointerCapture?.(event.pointerId);
+  }
+  el.scrollLeft = drag.left - dx;
+}
+
+function endDrag() {
+  drag = null;
+  dragging.value = false;
+  window.removeEventListener("pointerup", endDrag);
+  window.removeEventListener("pointercancel", endDrag);
+}
+onUnmounted(endDrag);
+
+// The click that ends a pan (when the browser sends one) goes nowhere. The
+// flag is cleared by the next press; a keyboard click (no press, detail 0)
+// always goes through.
+function onViewportClickCapture(event) {
+  if (!panned || event.detail === 0) return;
+  panned = false;
+  event.stopPropagation();
+  event.preventDefault();
+}
+
 // The arrow keys step the lightbox's picture (its window listener still gets
 // them); with a thumb focused they must not also scroll the strip natively,
 // or it drifts away from the picture they step to.
@@ -329,11 +388,12 @@ function reveal(index, { centre = false } = {}) {
 
 <style scoped>
 /* The band's height and its thumbs' are the design's layout fixtures
-   (#2163): 56px pictures with 8px of band either side. */
+   (#2163): 96px pictures, as tall as a clip's frames may be, with 8px of band
+   either side. */
 .lightbox-rail {
-  --filmstrip-thumb-h: 56px;
+  --filmstrip-thumb-h: 96px;
 
-  flex: 0 0 72px;
+  flex: 0 0 112px;
   display: flex;
   min-width: 0;
   background: rgb(var(--v-theme-dark-surface));
@@ -345,7 +405,7 @@ function reveal(index, { centre = false } = {}) {
    any waveform lane, but is never shorter than a band of pictures. */
 .lightbox-rail:has(.storyboard) {
   flex-basis: auto;
-  min-height: 72px;
+  min-height: 112px;
   padding-block: var(--space-3);
 }
 
@@ -394,6 +454,12 @@ function reveal(index, { centre = false } = {}) {
 
 .filmstrip-viewport::-webkit-scrollbar {
   display: none;
+}
+
+.filmstrip-viewport--dragging,
+.filmstrip-viewport--dragging .filmstrip-thumb {
+  cursor: grabbing;
+  user-select: none;
 }
 
 /* Short strips sit in the middle of the band; a long one starts at its

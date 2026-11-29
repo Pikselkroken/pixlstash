@@ -20,6 +20,13 @@ _MP4_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
 # Supported video file extensions (lowercase).
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
 
+# A clip this short is read straight through for its storyboard rather than
+# sought frame by frame. On some short generated mp4s a seek near the end lands
+# a few frames late and cannot reach the last ones at all, and the reported
+# frame count can overstate what is there, so the strip was refused. Reading
+# through costs well under a second at this length; longer clips seek.
+STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
+
 # The most of a file `extract_embedded_metadata` will read: the `moov` box or
 # the `Tags` element. Either is kilobytes, a few megabytes with a large
 # workflow in it. It is read once and walked through views, never copied.
@@ -427,6 +434,8 @@ class VideoUtils:
         whole strip is refused, with a warning naming the file and the frame.
         ``extract_video_frames`` is not reused because it drops failures
         without saying which, so its frames cannot be mapped back to tiles.
+        A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
+        through (see there); a longer one is sought tile by tile.
         """
         cap = cv2.VideoCapture(file_path)
         try:
@@ -442,6 +451,8 @@ class VideoUtils:
                     total,
                 )
                 return []
+            if total <= STORYBOARD_READ_THROUGH_MAX_FRAMES:
+                return VideoUtils._read_through_storyboard_frames(file_path, count)
             tile_indices = VideoUtils.storyboard_frame_indices(total, count)
             frames = {}
             for idx in sorted(set(tile_indices)):
@@ -460,6 +471,57 @@ class VideoUtils:
             return [frames[idx] for idx in tile_indices]
         finally:
             cap.release()
+
+    @staticmethod
+    def _read_through_storyboard_frames(
+        file_path: str, count: int
+    ) -> List[Image.Image]:
+        """The storyboard frames of a short clip, read in order, or ``[]``.
+
+        One pass counts the frames that can really be decoded, so the last tile
+        is the clip's true final frame; a second keeps the tiles' frames.
+        """
+        cap = cv2.VideoCapture(file_path)
+        try:
+            total = 0
+            while cap.grab():
+                total += 1
+        finally:
+            cap.release()
+        if total <= 1:
+            logger.warning(
+                "Storyboard: %s decodes %d frame(s); no storyboard is made",
+                file_path,
+                total,
+            )
+            return []
+        tile_indices = VideoUtils.storyboard_frame_indices(total, count)
+        wanted = set(tile_indices)
+        frames = {}
+        cap = cv2.VideoCapture(file_path)
+        try:
+            for idx in range(tile_indices[-1] + 1):
+                ret = cap.grab()
+                frame = None
+                if ret and idx in wanted:
+                    ret, frame = cap.retrieve()
+                    ret = ret and frame is not None
+                if not ret:
+                    logger.warning(
+                        "Storyboard: could not read frame %d of %d in %s; no "
+                        "storyboard is made",
+                        idx,
+                        total,
+                        file_path,
+                    )
+                    return []
+                if frame is not None:
+                    frames[idx] = Image.fromarray(
+                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    )
+        finally:
+            cap.release()
+        return [frames[idx] for idx in tile_indices]
 
     @staticmethod
     def extract_representative_video_frames(
