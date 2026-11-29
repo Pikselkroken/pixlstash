@@ -253,6 +253,45 @@ describe("the rail's head row", () => {
   });
 });
 
+describe("the view's stats", () => {
+  const tiles = (wrapper) =>
+    wrapper.findAll(".stats-tile").map((t) => t.text());
+
+  it("keep a newer answer when an older read fails after it started", async () => {
+    let failOlder;
+    let answerNewer;
+    getPictureStats
+      .mockImplementationOnce(
+        () => new Promise((_, reject) => (failOlder = reject)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (answerNewer = resolve)),
+      );
+    const wrapper = mountRail();
+    await flush();
+    // A view change while the first read is out: a second read starts.
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    failOlder(new Error("timeout of 60000ms exceeded"));
+    await flush();
+    answerNewer({
+      total: 111,
+      tagged: 109,
+      untagged: 2,
+      total_tags: 1987,
+      avg_tags_per_image: 17.9,
+      top_tags: [],
+    });
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(false);
+    expect(tiles(wrapper)).toEqual([
+      "111Pictures",
+      "1,987Tags",
+      "17.9Tags / picture",
+    ]);
+  });
+});
+
 describe("the head's title and the description", () => {
   const selectText = vi.fn();
   const DescriptionStub = {
