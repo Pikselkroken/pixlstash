@@ -3658,7 +3658,14 @@ def test_every_vault_table_is_library_classified():
         TABLE_CLASSES,
     )
 
-    tables = SQLModel.metadata.tables
+    # The app's own models only: a test module may map a scratch table into
+    # the same metadata (tests/test_scope_table.py), and in a shard it is
+    # imported first.
+    tables = {
+        m.local_table.name: m.local_table
+        for m in SQLModel._sa_registry.mappers
+        if m.class_.__module__.startswith("pixlstash.")
+    }
     # Anti-vacuity: the walk must be over the real vault schema.
     assert len(tables) >= 50 and TABLE_CLASSES.get("picture") == OWNED
 
