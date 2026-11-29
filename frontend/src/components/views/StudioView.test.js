@@ -1877,6 +1877,18 @@ describe("the shelf under a scene's stage", () => {
     expect(cast[1].box).toEqual(SCENE.cast[0].box);
   });
 
+  it("closes only the label's picker on an Esc from one of its rows", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    await wrapper.find('[data-testid="scene-label-person-0"]').trigger("click");
+    const row = document.body.querySelector('[data-testid="scene-picker"] [data-pick="cast-5"]');
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="scene-picker"]')).toBeNull();
+    expect(wrapper.find('[data-testid="scene-back"]').text()).toMatch(/Scene/);
+    expect(wrapper.emitted("close")).toBeUndefined();
+  });
+
   it("takes a box out from its label, its inspector, Delete or the shelf", async () => {
     const wrapper = await mountAt("/studio?open=scene:1");
     await wrapper.find('[data-testid="scene-label-prop-0"]').trigger("click");
