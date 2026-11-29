@@ -215,7 +215,7 @@ def test_picture_plugins_list_and_run_colour_filter():
 
 def test_create_picture_from_bytes_preserves_video_extension_format(monkeypatch):
     class _FakeVideoCapture:
-        def __init__(self, _path):
+        def __init__(self, *_args):
             self._read = False
 
         def read(self):

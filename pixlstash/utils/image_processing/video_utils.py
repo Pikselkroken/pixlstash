@@ -363,8 +363,15 @@ class VideoUtils:
 
     @staticmethod
     def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
-        """Read the first frame of a video file and return it as a BGR numpy array."""
-        cap = cv2.VideoCapture(file_path)
+        """Read the first frame of a video file and return it as a BGR numpy array.
+
+        Decodes on one thread. FFmpeg's default frame threading starts a
+        decoder per core and fills the whole pipeline before it hands back the
+        first frame, then joins the pool on ``release()``; for one frame on a
+        busy machine that made the read several times slower than a single
+        thread, for the same pixels (#2844).
+        """
+        cap = cv2.VideoCapture(file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1])
         ret, frame = cap.read()
         cap.release()
         if ret and frame is not None:

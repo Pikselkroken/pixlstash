@@ -1224,44 +1224,6 @@ class ImageUtils:
             raise ValueError("Failed to generate thumbnail for image bytes")
 
         if is_video:
-            # Use the real extension as the temp-file suffix so that cv2 picks
-            # the correct demuxer/codec (e.g. QuickTime for .mov).
-            video_suffix = f".{inferred_ext}" if inferred_ext else ".mp4"
-            tmp_path = None
-            cap = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=video_suffix
-                ) as tmp:
-                    tmp.write(image_bytes)
-                    tmp_path = tmp.name
-                cap = cv2.VideoCapture(tmp_path)
-                ret, frame = cap.read()
-                if not ret:
-                    logger.error("Could not read first frame from video for thumbnail.")
-                    raise ValueError("Failed to read first frame from video")
-                height, width = frame.shape[:2]
-                rendered = ImageUtils.render_thumbnail(frame)
-                if rendered is None:
-                    raise ValueError("Failed to generate thumbnail for video")
-                thumbnail_bytes, bmp_w, bmp_h, crop = rendered
-                thumb_cols = {
-                    "thumbnail_width": bmp_w,
-                    "thumbnail_height": bmp_h,
-                    "square_crop_x": crop["x"],
-                    "square_crop_y": crop["y"],
-                    "square_crop_side": crop["side"],
-                }
-            finally:
-                if cap is not None:
-                    cap.release()
-                if tmp_path is not None and os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except OSError as rm_err:
-                        logger.warning(
-                            "Failed to remove video temp file %s: %s", tmp_path, rm_err
-                        )
             if inferred_ext:
                 img_format = inferred_ext.upper()
             else:
@@ -1287,13 +1249,48 @@ class ImageUtils:
         else:
             full_path = os.path.join(image_root_path, file_name)
             picture_file_path = file_name
+        wrote_file = False
         if os.path.exists(full_path):
             size_bytes = os.path.getsize(full_path)
         else:
             os.makedirs(os.path.dirname(full_path), exist_ok=True)
             with open(full_path, "wb") as f:
                 f.write(image_bytes)
+            wrote_file = True
             size_bytes = len(image_bytes)
+
+        if is_video:
+            # The first frame comes from the library copy just written rather
+            # than from a second, temporary copy of the same bytes (#2844).
+            frame = VideoUtils.read_first_video_frame_bgr(full_path)
+            rendered = ImageUtils.render_thumbnail(frame) if frame is not None else None
+            if rendered is None:
+                logger.error(
+                    "Could not render a thumbnail from the first frame of %s "
+                    "(frame read: %s)",
+                    full_path,
+                    frame is not None,
+                )
+                # Leave the library as a rejected import always has: without it.
+                if wrote_file:
+                    try:
+                        os.remove(full_path)
+                    except OSError as rm_err:
+                        logger.warning(
+                            "Failed to remove unreadable video %s: %s",
+                            full_path,
+                            rm_err,
+                        )
+                raise ValueError("Failed to read first frame from video")
+            height, width = frame.shape[:2]
+            thumbnail_bytes, bmp_w, bmp_h, crop = rendered
+            thumb_cols = {
+                "thumbnail_width": bmp_w,
+                "thumbnail_height": bmp_h,
+                "square_crop_x": crop["x"],
+                "square_crop_y": crop["y"],
+                "square_crop_side": crop["side"],
+            }
 
         if thumbnail_bytes:
             saved_thumb = ImageUtils.write_thumbnail_bytes(
