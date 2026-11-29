@@ -9019,9 +9019,11 @@ inside its lightboxes, so the rail is empty on `/studio`.
   `single: true`, 2560x1440, held), which become the pictures to start from;
   the rest is More angles. *Use* makes the set (`createPictureSet`, listed in
   the Studio as a location) with the chosen picture, the kept views and the
-  video; the other wide pictures stay in the Scrapheap. *Draw a 2×2 sheet
-  instead* opens the sheet dialog (`openSheets({kind: "location", sheet:
-  true})`). The video model may film fewer shots than asked; the server
+  video; the other wide pictures stay in the Scrapheap. *Use this picture
+  alone* makes the location from the chosen picture alone, filming nothing.
+  *Draw a 2×2 sheet instead* opens the sheet dialog
+  (`openSheets({kind: "location", sheet: true})`). The video model may film
+  fewer shots than asked; the server
   returns the ones it made and the dialog numbers them rather than guess
   which preset went missing.
   The wide pictures' prompt is a field: *Write it from the place* fills it

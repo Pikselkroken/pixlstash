@@ -730,6 +730,42 @@ describe("More angles", () => {
     expect(api.deletePictures).toHaveBeenCalledWith([601, 603]);
   });
 
+  it("makes a new location of the chosen wide picture alone, filming nothing", async () => {
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [{ id: "manual:wide", name: "MiniMax H3 Image T2I (PixlStash)" }],
+    });
+    api.getWorkflowCard.mockResolvedValue({
+      card: { defaults: [{ slot_label: "core:w", input_name: "width" }] },
+    });
+    api.buildSheetPrompt.mockResolvedValue({ prompt: "WIDE", negative: "", width: 2560, height: 1440 });
+    api.runWorkflowCard.mockResolvedValue({ prompts: [1, 2, 3, 4].map((n) => ({ run_id: `run-w${n}` })) });
+    Object.assign(OUTPUTS, { "run-w1": [41], "run-w2": [42], "run-w3": [43], "run-w4": [44] });
+    api.createPictureSet.mockResolvedValue({ picture_set: { id: 80, name: "Snowy trail" } });
+
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    // Not before there is a picture to use.
+    expect(wrapper.find('[data-testid="la-use-alone"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="la-name"] input').setValue("Snowy trail");
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a snowy trail");
+    await wrapper.find('[data-testid="la-wide"]').trigger("click");
+    await flushPromises();
+    await wrapper.findAll(".la-source")[2].trigger("click");
+    await wrapper.find('[data-testid="la-use-alone"]').trigger("click");
+    await flushPromises();
+
+    // Only the wide pictures ran: no video, no restore.
+    expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
+    expect(api.restoreScrapheap).toHaveBeenCalledWith([43]);
+    expect(api.bulkAddPicturesToSet).toHaveBeenCalledWith(80, [43]);
+    expect(api.listSetInStudio).toHaveBeenCalledWith(80, "location");
+    expect(wrapper.emitted("done")[0]).toEqual([0, { id: 80, name: "Snowy trail" }, [43]]);
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("offers no picture-alone Use when adding angles to a location", () => {
+    expect(mountDialog().find('[data-testid="la-use-alone"]').exists()).toBe(false);
+  });
+
   it("offers the 2×2 sheet instead of a new location's video", async () => {
     const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
     await wrapper.find('[data-testid="la-sheet"]').trigger("click");
