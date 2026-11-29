@@ -17,12 +17,14 @@ import tempfile
 import threading
 import time
 import types
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
 from anyio import ClosedResourceError
+from fastapi import Response
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
@@ -78,8 +80,8 @@ def _capture_admission_leases(monkeypatch, server) -> list:
     leases: list[int | None] = []
     original = server.auth.register_authenticated_websocket
 
-    def _register(websocket, generation):
-        lease = original(websocket, generation)
+    def _register(websocket, ws_auth, generation):
+        lease = original(websocket, ws_auth, generation)
         leases.append(lease)
         return lease
 
@@ -97,15 +99,24 @@ def server():
             yield srv
 
 
-@pytest.fixture
-def owner_client(server):
-    """A TestClient logged in as the owner (carries the session cookie)."""
+_OWNER_PASSWORD = "example-owner-password"
+
+
+def _signed_in(server, **credentials) -> TestClient:
+    """A TestClient holding a new session: the owner's, or *credentials*'."""
     client = TestClient(server.api, raise_server_exceptions=True)
     r = client.post(
-        f"{API}/login", json={"username": "owner", "password": "example-owner-password"}
+        f"{API}/login",
+        json=credentials or {"username": "owner", "password": _OWNER_PASSWORD},
     )
     assert r.status_code == 200, r.text
     return client
+
+
+@pytest.fixture
+def owner_client(server):
+    """A TestClient logged in as the owner (carries the session cookie)."""
+    return _signed_in(server)
 
 
 def _read_token(owner_client, scope="READ") -> str:
@@ -486,7 +497,9 @@ def test_authenticate_websocket_cookie_is_owner(server):
     try:
         ws = _FakeHandshake(cookies={"session_id": "sess-abc"})
         auth = server.auth.authenticate_websocket(ws)
-        assert auth == WebSocketAuth(user_id=user.id, is_owner=True)
+        assert auth == WebSocketAuth(
+            user_id=user.id, is_owner=True, session_id="sess-abc"
+        )
     finally:
         server.auth.active_session_ids.pop("sess-abc", None)
 
@@ -850,14 +863,342 @@ def test_a_handshake_checked_across_a_restore_is_refused(
         ws.send_json({"type": "set_filters"})
 
 
+# ---------------------------------------------------------------------------
+# A socket ends with the credential that opened it
+# ---------------------------------------------------------------------------
+
+
+def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _tracked_socket(server, client_ws, tab: str):
+    """The server-side socket behind *client_ws*, once it has named itself *tab*.
+
+    The handler stores ``client_id`` only while it is receiving, so finding it
+    also shows the socket is still served.
+    """
+    client_ws.send_json({"type": "set_filters", "client_id": tab})
+
+    def find():
+        with server._ws_clients_lock:
+            for client in server._ws_clients:
+                if client.get("client_id") == tab:
+                    return client["ws"]
+        return None
+
+    assert _wait_until(lambda: find() is not None), f"socket {tab!r} is not served"
+    return find()
+
+
+@contextlib.contextmanager
+def _updates_socket(client, path=WS_UPDATES, **kwargs):
+    """An updates socket whose server-side close the harness may report on exit."""
+    context = client.websocket_connect(path, **kwargs)
+    websocket = context.__enter__()
+    try:
+        yield websocket
+    finally:
+        with contextlib.suppress(WebSocketDisconnect, *_HARNESS_TEARDOWN):
+            context.__exit__(None, None, None)
+
+
+@pytest.fixture
+def quick_socket_exit(server, monkeypatch):
+    """TestClient does not wake a handler when the server closes its socket,
+    so each ended socket would hold its handler for the full exit bound."""
+    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", 0.1)
+
+
+def _mint(owner_client, **fields) -> dict:
+    r = owner_client.post(
+        f"{API}/users/me/token", json={"description": "socket test", **fields}
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _served(server, websocket) -> bool:
+    with server._ws_clients_lock:
+        return any(client["ws"] is websocket for client in server._ws_clients)
+
+
+def _closed_once(server, websocket, codes) -> bool:
+    """Whether *websocket* was closed with 1008, once, and is no longer served."""
+    assert _wait_until(lambda: codes and not _served(server, websocket)), (
+        f"the socket outlived its credential (close codes {codes})"
+    )
+    return codes == [1008]
+
+
+def test_signing_out_closes_the_sessions_socket(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """Logout ends the session and the socket it opened (1008). Another
+    session's socket is still served."""
+    other = _signed_in(server)
+    with _updates_socket(owner_client) as ended_ws, _updates_socket(other) as kept_ws:
+        ended = _tracked_socket(server, ended_ws, "signed-out")
+        ended_codes = _record_close_codes(monkeypatch, ended)
+        kept_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, kept_ws, "other-session")
+        )
+
+        assert owner_client.post(f"{API}/logout").status_code == 200
+
+        assert _closed_once(server, ended, ended_codes)
+        _tracked_socket(server, kept_ws, "other-session-after")
+        assert kept_codes == []
+
+
+def test_changing_the_password_closes_every_session_socket(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """A password change ends every session, so every cookie socket closes.
+    A READ token's socket is not a session's and is still served."""
+    reader = TestClient(server.api)
+    token = _read_token(owner_client)
+    second = _signed_in(server)
+    changed = False
+    try:
+        with (
+            _updates_socket(owner_client) as first_ws,
+            _updates_socket(second) as second_ws,
+            _updates_socket(
+                reader, headers={"Authorization": f"Bearer {token}"}
+            ) as reader_ws,
+        ):
+            first = _tracked_socket(server, first_ws, "first-session")
+            first_codes = _record_close_codes(monkeypatch, first)
+            second_server_ws = _tracked_socket(server, second_ws, "second-session")
+            second_codes = _record_close_codes(monkeypatch, second_server_ws)
+            reader_codes = _record_close_codes(
+                monkeypatch, _tracked_socket(server, reader_ws, "reader")
+            )
+
+            r = owner_client.post(
+                f"{API}/users/me/auth",
+                json={
+                    "current_password": _OWNER_PASSWORD,
+                    "new_password": "example-changed-password",
+                },
+            )
+            assert r.status_code == 200, r.text
+            changed = True
+
+            assert _closed_once(server, first, first_codes)
+            assert _closed_once(server, second_server_ws, second_codes)
+            _tracked_socket(server, reader_ws, "reader-after")
+            assert reader_codes == []
+    finally:
+        if changed:
+            restorer = _signed_in(
+                server, username="owner", password="example-changed-password"
+            )
+            r = restorer.post(
+                f"{API}/users/me/auth",
+                json={
+                    "current_password": "example-changed-password",
+                    "new_password": _OWNER_PASSWORD,
+                },
+            )
+            assert r.status_code == 200, r.text
+
+
+def test_deleting_a_token_closes_its_sockets(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """The token's own socket and the socket of a session it signed in both
+    close when it is deleted, each once though two sweeps reach the session's.
+    The owner's password session socket stays."""
+    minted = _mint(owner_client, scope="ALL")
+    bearer = TestClient(server.api)
+    token_session = _signed_in(server, token=minted["token"])
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(
+            bearer, headers={"Authorization": f"Bearer {minted['token']}"}
+        ) as bearer_ws,
+        _updates_socket(token_session) as session_ws,
+    ):
+        owner_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, owner_ws, "owner")
+        )
+        by_token = _tracked_socket(server, bearer_ws, "bearer")
+        bearer_codes = _record_close_codes(monkeypatch, by_token)
+        by_session = _tracked_socket(server, session_ws, "token-session")
+        session_codes = _record_close_codes(monkeypatch, by_session)
+
+        r = owner_client.delete(f"{API}/users/me/token/{minted['token_id']}")
+        assert r.status_code == 200, r.text
+
+        assert _closed_once(server, by_token, bearer_codes)
+        assert _closed_once(server, by_session, session_codes)
+        _tracked_socket(server, owner_ws, "owner-after")
+        assert owner_codes == []
+
+
+def test_revoking_a_share_link_closes_its_socket(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """A revoked share link's socket closes; the owner's stays."""
+    shared = _mint(
+        owner_client, scope="READ", resource_type="picture_set", resource_id=9107
+    )
+    viewer = TestClient(server.api)
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(viewer, f"{WS_UPDATES}?token={shared['token']}") as link_ws,
+    ):
+        owner_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, owner_ws, "owner")
+        )
+        by_link = _tracked_socket(server, link_ws, "share-link")
+        link_codes = _record_close_codes(monkeypatch, by_link)
+
+        r = owner_client.delete(
+            f"{API}/users/me/tokens/by-resource",
+            params={"resource_type": "picture_set", "resource_id": 9107},
+        )
+        assert r.status_code == 200 and r.json()["deleted_count"] == 1, r.text
+
+        assert _closed_once(server, by_link, link_codes)
+        _tracked_socket(server, owner_ws, "owner-after")
+        assert owner_codes == []
+
+
+def test_changing_a_tokens_libraries_closes_its_sessions_sockets(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """Changing the libraries a token covers ends the sessions it signed in,
+    and their sockets. The token itself still covers the open library, so its
+    own socket is still served."""
+    minted = _mint(owner_client, scope="ALL")
+    bearer = TestClient(server.api)
+    token_session = _signed_in(server, token=minted["token"])
+    with (
+        _updates_socket(
+            bearer, headers={"Authorization": f"Bearer {minted['token']}"}
+        ) as bearer_ws,
+        _updates_socket(token_session) as session_ws,
+    ):
+        bearer_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, bearer_ws, "bearer")
+        )
+        by_session = _tracked_socket(server, session_ws, "token-session")
+        session_codes = _record_close_codes(monkeypatch, by_session)
+
+        r = owner_client.put(
+            f"{API}/users/me/token/{minted['token_id']}/libraries",
+            json={"all_libraries": True},
+        )
+        assert r.status_code == 200, r.text
+
+        assert _closed_once(server, by_session, session_codes)
+        _tracked_socket(server, bearer_ws, "bearer-after")
+        assert bearer_codes == []
+
+
+def test_a_handshake_checked_across_a_sign_out_is_refused(
+    server, owner_client, monkeypatch
+):
+    """A sign-out that lands while a handshake's session is being checked
+    refuses the handshake, since the check read the session before it ended.
+    Another session's handshake is admitted."""
+    original = server.auth.authenticate_websocket
+    session_id = owner_client.cookies.get("session_id")
+
+    def _check_then_sign_out(websocket):
+        ws_auth = original(websocket)
+        server.auth.logout(
+            Response(), types.SimpleNamespace(cookies={"session_id": session_id})
+        )
+        return ws_auth
+
+    monkeypatch.setattr(server.auth, "authenticate_websocket", _check_then_sign_out)
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with owner_client.websocket_connect(WS_UPDATES):
+            pass
+    assert refused.value.code == 1012
+
+    monkeypatch.setattr(server.auth, "authenticate_websocket", original)
+    with _signed_in(server).websocket_connect(WS_UPDATES) as ws:
+        ws.send_json({"type": "set_filters"})
+
+
+def test_a_sign_out_that_ends_no_session_refuses_no_handshake(
+    server, owner_client, monkeypatch
+):
+    """Anyone may sign out with any cookie. One that names no live session ends
+    nothing, so a handshake whose check spans it is still admitted."""
+    original = server.auth.authenticate_websocket
+    stranger = TestClient(server.api, cookies={"session_id": "example-not-a-session"})
+    sessions_before = dict(server.auth.active_session_ids)
+
+    def _check_then_stray_sign_out(websocket):
+        ws_auth = original(websocket)
+        r = stranger.post(f"{API}/logout")
+        assert r.status_code == 200, r.text
+        return ws_auth
+
+    monkeypatch.setattr(
+        server.auth, "authenticate_websocket", _check_then_stray_sign_out
+    )
+    generation = server.auth.admission_generation()
+    with owner_client.websocket_connect(WS_UPDATES) as ws:
+        ws.send_json({"type": "set_filters"})
+    assert server.auth.admission_generation() == generation
+    assert dict(server.auth.active_session_ids) == sessions_before
+
+
+def test_a_token_socket_closes_when_the_token_expires(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """A socket opened with a token closes (1008) when the token expires. A
+    socket whose token has no expiry is still served."""
+    lasting = TestClient(server.api)
+    expiring = TestClient(server.api)
+    lasting_token = _read_token(owner_client)
+    soon = datetime.now(timezone.utc) + timedelta(seconds=2.5)
+    expiring_token = _mint(owner_client, scope="READ", expires_at=soon.isoformat())
+
+    with _updates_socket(
+        lasting, headers={"Authorization": f"Bearer {lasting_token}"}
+    ) as lasting_ws:
+        lasting_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, lasting_ws, "lasting")
+        )
+        with _updates_socket(
+            expiring, headers={"Authorization": f"Bearer {expiring_token['token']}"}
+        ) as expiring_ws:
+            by_token = _tracked_socket(server, expiring_ws, "expiring")
+            expiring_codes = _record_close_codes(monkeypatch, by_token)
+
+            assert _closed_once(server, by_token, expiring_codes)
+        _tracked_socket(server, lasting_ws, "lasting-after")
+        assert lasting_codes == []
+
+
 class _ClosingSocket:
     """A server-side socket that, as uvicorn does, wakes its handler on close."""
 
     def __init__(self):
         self.closed = asyncio.Event()
+        self.application_state = WebSocketState.CONNECTED
 
     async def close(self, code, reason):
+        if self.application_state is WebSocketState.DISCONNECTED:
+            raise RuntimeError('Cannot call "send" once a close message has been sent.')
+        self.application_state = WebSocketState.DISCONNECTED
         self.closed.set()
+
+
+_RESTORE_CLOSE = {"code": 1012, "reason": "Database restore in progress"}
 
 
 def _auth_service(exit_seconds: float) -> AuthService:
@@ -881,7 +1222,7 @@ def test_the_restore_barrier_lets_a_closed_handler_end_by_itself():
     async def run():
         task = asyncio.create_task(handler())
         await asyncio.sleep(0)
-        await auth._terminate_authenticated_websocket(socket, task)
+        await auth._terminate_authenticated_websocket(socket, task, **_RESTORE_CLOSE)
         # Read before the loop runs again: the termination waited for the
         # handler rather than returning while it was only woken.
         return task, task.done()
@@ -901,7 +1242,8 @@ def test_the_restore_barrier_cancels_a_handler_that_does_not_end():
         task = asyncio.create_task(asyncio.Event().wait())
         await asyncio.sleep(0)
         await asyncio.wait_for(
-            auth._terminate_authenticated_websocket(socket, task), timeout=5
+            auth._terminate_authenticated_websocket(socket, task, **_RESTORE_CLOSE),
+            timeout=5,
         )
         await asyncio.wait({task}, timeout=5)
         ended = task.cancelled()
@@ -918,6 +1260,8 @@ def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
     auth = _auth_service(exit_seconds=0.05)
 
     class _StuckSocket:
+        application_state = WebSocketState.CONNECTED
+
         async def close(self, code, reason):
             await asyncio.Event().wait()
 
@@ -925,7 +1269,9 @@ def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
         task = asyncio.create_task(asyncio.Event().wait())
         await asyncio.sleep(0)
         termination = asyncio.create_task(
-            auth._terminate_authenticated_websocket(_StuckSocket(), task)
+            auth._terminate_authenticated_websocket(
+                _StuckSocket(), task, **_RESTORE_CLOSE
+            )
         )
         await asyncio.wait({task}, timeout=2)
         ended = task.cancelled()
