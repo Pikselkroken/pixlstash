@@ -113,9 +113,10 @@ def read_instead(graph: dict, source_id: str, new_id: str, skip: set[str]) -> No
 
 # The shortest side a collage cut-out is pasted at, as a share of the frame's
 # width. A wine glass boxed at 127 x 112 px of a 2560 px frame drifted out of
-# its box; MiniMax reads a cut-out that small as noise. ponytail: one share
+# its box at 4.4%; MiniMax reads a cut-out that small as noise. 8% drew small
+# props too big, so 6%, just above where it drifted. ponytail: one share
 # for every item, read off one scene; a per-kind minimum if props need more.
-MIN_CUT_OUT = 0.08
+MIN_CUT_OUT = 0.06
 
 
 def cut_out_box(

@@ -451,8 +451,11 @@ def test_a_collage_is_picture_1_and_lists_the_boxes():
     assert "everything there stays exactly" not in opening
     assert collage.startswith("Picture 1 is the place with the scene blocked in.")
     assert "each person replaces their grey figure" in collage
+    # Free to pose inside it, so they are not stiff cut-outs.
+    assert "not their outline: within it they pose naturally" in collage
     assert "pasted rectangle" not in collage
-    assert collage.endswith("Everything else stays exactly as in picture 1.")
+    assert "Everything else stays exactly as in picture 1." in collage
+    assert collage.endswith("nothing looks cut out or pasted in.")
     # Their size is not their reference picture's.
     assert (
         "how big they are comes from their grey figure in picture 1" in shot["prompt"]

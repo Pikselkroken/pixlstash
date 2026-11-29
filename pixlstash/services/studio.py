@@ -1066,7 +1066,12 @@ def _compose_shot(
                 "people is, at exactly their size. In the photograph each person "
                 "replaces their grey figure: the top of their head at the top of "
                 "the figure, their feet at its bottom, no taller and no wider; no "
-                "grey figure is left."
+                "grey figure is left. The figure gives only their place and size, "
+                "not their outline: within it they pose naturally in their own "
+                "way, turning, leaning and gesturing as real people do."
+                # Without it they stood front-on with their arms down, like
+                # cardboard cut-outs; "about as tall" freed the pose but let
+                # them grow 1.3-1.75x again, so the size stays exact.
                 if figures
                 else ""
             )
@@ -1080,7 +1085,11 @@ def _compose_shot(
                 f" Everything else stays exactly as in {place}."
                 if hold == "exact"
                 else ""
-            ),
+            )
+            + f" {'Everyone' if figures else 'Everything'} stands in the place's "
+            "own light, lit as the place is, with soft shadows where they touch "
+            "the ground, and with the same focus, grain and colour as the place: "
+            "nothing looks cut out or pasted in.",
         )
 
     if layout:

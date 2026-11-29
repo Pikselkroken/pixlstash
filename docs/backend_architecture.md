@@ -10604,7 +10604,7 @@ server or I/O.
   .../shot` answers it with `composition: true`. After the input's fan-out, the
   run pastes each picture, scaled (`ImageScale`, lanczos, centre crop) to its box's
   pixel size, over picture 1 at the box's corner (`ImageCompositeMasked`), chained
-  in order. A box whose shorter side is under 8% of the frame's width
+  in order. A box whose shorter side is under 6% of the frame's width
   (`MIN_CUT_OUT`, `cut_out_box`) is pasted larger around its centre, keeping its
   shape and staying in the frame (it grows only until one side reaches the
   frame's edge): MiniMax lets a cut-out that small drift. The
@@ -14154,7 +14154,10 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   (a grey figure of their size, needing no picture), a prop as its cited
   angle; held props are left out. With figures the collage sentence says each
   person replaces their grey figure, head at its top and feet at its bottom,
-  no taller and no wider, and the closing line keeps faces, hair and
+  no taller and no wider, but poses freely inside it (held to the figure's
+  outline they stood front-on like cardboard cut-outs; looser size words freed
+  the pose but let them grow 1.3-1.75 times again). It ends asking for the
+  place's own light, contact shadows and matching focus and grain, and the closing line keeps faces, hair and
   skin from the references but says their size comes from the grey figure in
   picture 1, not the reference picture (the old "proportions of their reference picture" and
   "natural scale" let a portrait set the size). With nothing boxed the shot is
