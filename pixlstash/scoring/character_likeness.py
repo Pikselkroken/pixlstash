@@ -578,7 +578,9 @@ def find_pictures_by_character_likeness_sql(
     candidate_ids: list[int] | None = None,
     deleted_only: bool = False,
     stack_leaders_only: bool = False,
-) -> list[dict]:
+    use_cache: bool = False,
+    return_ranking: bool = False,
+) -> list:
     """List pictures by character likeness using SQL ORDER BY with LIMIT/OFFSET.
 
     Uses the character_face_likeness SQLite scalar function so sorting and pagination
@@ -595,9 +597,16 @@ def find_pictures_by_character_likeness_sql(
         deleted_only: If True, restrict to deleted (scrapheap) pictures only.
         stack_leaders_only: If True, collapse each stack to one representative
             using scoped-leader semantics (see _scoped_stack_leader_clause).
+        use_cache: If True, rank the whole candidate set once through the
+            vault's ``likeness_rankings`` cache and slice the page out of it,
+            so the pages and count of one grid load share one ranking (#2870).
+        return_ranking: With ``use_cache``, return the whole cached
+            ``[(picture_id, likeness), ...]`` list instead of a page; see
+            :func:`character_likeness_ranking`.
 
     Returns:
-        List of picture metadata dicts with a "character_likeness" field added.
+        List of picture metadata dicts with a "character_likeness" field added,
+        or the ranking list when ``return_ranking`` is set.
     """
     reference_character_id = int(reference_character_id)
     timing_start = time.perf_counter()
@@ -638,10 +647,11 @@ def find_pictures_by_character_likeness_sql(
             .join(Picture, Face.picture_id == Picture.id)
             .where(deleted_filter)
             .group_by(Face.picture_id)
-            .order_by(order_expr)
-            .limit(limit)
-            .offset(offset)
+            # Picture id breaks ties, so pages of one ranking agree on order.
+            .order_by(order_expr, asc(Face.picture_id))
         )
+        if not use_cache:
+            query = query.limit(limit).offset(offset)
         if stack_leaders_only:
             query = query.where(
                 _scoped_stack_leader_clause(character_id, candidate_ids)
@@ -665,7 +675,29 @@ def find_pictures_by_character_likeness_sql(
             query = query.where(Face.picture_id.in_(candidate_ids))
         return session.exec(query).all()
 
-    rows = server.vault.db.run_immediate_read_task(run_query)
+    if use_cache:
+        # Keyed on every ranking input; the reference blob stands in for the
+        # reference faces, so a changed reference set is a different key.
+        key = (
+            refs_blob,
+            character_id,
+            bool(descending),
+            bool(deleted_only),
+            bool(stack_leaders_only),
+            frozenset(candidate_ids) if candidate_ids is not None else None,
+        )
+        ranking = server.vault.likeness_rankings.get_or_compute(
+            key,
+            lambda: [
+                (int(row[0]), float(row[1]))
+                for row in server.vault.db.run_immediate_read_task(run_query)
+            ],
+        )
+        if return_ranking:
+            return ranking
+        rows = ranking[offset : offset + limit]
+    else:
+        rows = server.vault.db.run_immediate_read_task(run_query)
     timing_after_query = time.perf_counter()
 
     if not rows:
@@ -701,6 +733,38 @@ def find_pictures_by_character_likeness_sql(
         results.append(pic_dict)
 
     return results
+
+
+def character_likeness_ranking(
+    server,
+    character_id,
+    reference_character_id,
+    descending: bool,
+    candidate_ids: list[int] | None = None,
+    deleted_only: bool = False,
+    stack_leaders_only: bool = False,
+) -> list[tuple[int, float]]:
+    """Return the whole cached likeness ranking the stream pages slice.
+
+    Same arguments as :func:`find_pictures_by_character_likeness_sql`.
+
+    Returns:
+        ``(picture_id, likeness)`` pairs in ranking order; empty when the
+        reference character has no usable reference faces. Do not mutate it.
+    """
+    return find_pictures_by_character_likeness_sql(
+        server,
+        character_id,
+        reference_character_id,
+        0,
+        0,
+        descending,
+        candidate_ids=candidate_ids,
+        deleted_only=deleted_only,
+        stack_leaders_only=stack_leaders_only,
+        use_cache=True,
+        return_ranking=True,
+    )
 
 
 def count_pictures_by_character_likeness(

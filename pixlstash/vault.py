@@ -35,6 +35,7 @@ from .db_models import (
 )
 from .pixl_logging import get_logger
 from .scoring import match_faces_to_characters
+from .scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
@@ -316,6 +317,9 @@ class Vault:
         self._changed_tags_flush_delay_s = 2.0
         self._event_listeners = []
         self._event_listeners_lock = threading.Lock()
+        # Character-likeness rankings shared by the pages of one grid load
+        # (#2870). Every event in notify() may invalidate it.
+        self.likeness_rankings = LikenessRankingCache()
         self._path_mapper = path_mapper
         # Bridges an interactive tag edit that NULLs a smart_score to the immediate,
         # origin-stamped grid refresh emitted when its background rescore lands - so the
@@ -658,6 +662,7 @@ class Vault:
             and self._work_planner.is_running()
         ):
             self._work_planner.wake()
+        self.likeness_rankings.on_event(event_type, data)
         with self._event_listeners_lock:
             listeners = list(self._event_listeners)
         for listener in listeners:
@@ -1878,6 +1883,16 @@ class Vault:
 
         result = task.result if isinstance(task.result, dict) else {}
 
+        # These commit face or picture writes that no event below announces;
+        # the likeness rankings must not outlive them.
+        if (
+            (task.type == "ReferenceFolderScanTask" and result.get("removed_count"))
+            or (task.type == "MissingFilePurgeTask" and result.get("purged"))
+            or (task.type == "SourceFaceLikenessTask" and result.get("assigned"))
+            or (task.type == "FaceModelRefreshTask" and result.get("picture_ids"))
+        ):
+            self.likeness_rankings.clear()
+
         if task.type == "ReferenceFolderScanTask":
             imported_ids = result.get("imported_picture_ids") or []
             if imported_ids:
@@ -2078,6 +2093,12 @@ class Vault:
             return
 
         if task.type == "FaceExtractionTask":
+            # New faces join the Unassigned and All likeness rankings, and this
+            # branch fires no event for them, so drop the rankings here and
+            # again as each of the task's deferred face writes lands.
+            self.likeness_rankings.clear()
+            for future in getattr(task, "pending_writes", None) or []:
+                future.add_done_callback(lambda _future: self.likeness_rankings.clear())
             self._notify_worker_ids_processed(TaskType.FACE_EXTRACTION, changed)
             picture_ids = result.get("picture_ids") or []
             if picture_ids:

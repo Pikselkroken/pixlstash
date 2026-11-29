@@ -1,4 +1,5 @@
 import base64
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from fastapi import (
@@ -18,7 +19,6 @@ from sqlalchemy import (
 from sqlmodel import Session, select
 from typing import Optional
 
-from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Detection,
     Picture,
@@ -63,11 +63,10 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_picture_project_ids,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
-from pixlstash.utils.serialization_utils import safe_model_dict
-
-from ._helpers import (
-    _score_anchor_membership_changed,
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anchor_change,
 )
+from pixlstash.utils.serialization_utils import safe_model_dict
 
 
 logger = get_logger(__name__)
@@ -775,7 +774,6 @@ def register_routes(router, server):
             found_ids: set[int] = set()
             updated_ids: list[int] = []
             skipped_ids: list[int] = []
-            reset_triggered = False
             score_updates: dict[int, int] = {}
 
             for row in score_rows:
@@ -793,36 +791,30 @@ def register_routes(router, server):
                 if old_score == new_score:
                     continue
 
-                if _score_anchor_membership_changed(old_score, new_score):
-                    reset_triggered = True
-
                 score_updates[pic_id] = new_score
                 updated_ids.append(pic_id)
 
             missing_ids = [pid for pid in picture_ids if pid not in found_ids]
 
+            reset_triggered = False
             if score_updates:
-                session.exec(
-                    update(Picture)
-                    .where(Picture.id.in_(score_updates.keys()))
-                    .values(
-                        score=case(
-                            score_updates,
-                            value=Picture.id,
-                            else_=Picture.score,
+                # Smart scores are reset only when the rating moved the anchor
+                # lists the scorer learns from (#2875).
+                with invalidate_on_anchor_change(
+                    session, context="rating pictures"
+                ) as anchors:
+                    session.exec(
+                        update(Picture)
+                        .where(Picture.id.in_(score_updates.keys()))
+                        .values(
+                            score=case(
+                                score_updates,
+                                value=Picture.id,
+                                else_=Picture.score,
+                            )
                         )
                     )
-                )
-
-            if reset_triggered:
-                session.exec(
-                    update(Picture)
-                    .where(Picture.smart_score.is_not(None))
-                    .values(smart_score=None)
-                )
-
-            if updated_ids or reset_triggered:
-                session.flush()
+                reset_triggered = anchors["reset"]
 
             return (
                 sorted(updated_ids),
@@ -1350,7 +1342,6 @@ def register_routes(router, server):
                 updated = True
 
         if updated:
-            old_score = pic.score if "score" in updated_fields else None
 
             def apply_picture_updates(session: Session, picture_id: int, fields: dict):
                 pic_db = session.get(Picture, picture_id)
@@ -1364,9 +1355,16 @@ def register_routes(router, server):
                     enforce_pictures_not_locked(
                         session, [picture_id], "edit a locked picture"
                     )
-                for field_name, field_value in fields.items():
-                    setattr(pic_db, field_name, field_value)
-                session.add(pic_db)
+                # A rating resets smart scores, in this transaction, only when
+                # it moved the scorer's anchor lists (#2875).
+                with (
+                    invalidate_on_anchor_change(session, context="rating a picture")
+                    if "score" in fields
+                    else nullcontext()
+                ):
+                    for field_name, field_value in fields.items():
+                        setattr(pic_db, field_name, field_value)
+                    session.add(pic_db)
                 session.flush()
                 session.refresh(pic_db)
                 return pic_db
@@ -1386,18 +1384,6 @@ def register_routes(router, server):
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Picture not found")
-            if "score" in updated_fields:
-                new_score = updated_fields["score"]
-
-                if _score_anchor_membership_changed(old_score, new_score):
-
-                    def _reset_smart_scores(session: Session) -> None:
-                        session.exec(update(Picture).values(smart_score=None))
-                        session.commit()
-
-                    server.vault.db.run_task(
-                        _reset_smart_scores, priority=DBPriority.LOW
-                    )
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
                 {

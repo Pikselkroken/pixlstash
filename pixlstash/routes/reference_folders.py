@@ -1745,6 +1745,9 @@ def create_router(server) -> APIRouter:
         folder_path, file_paths = server.vault.db.run_task(
             remove, priority=DBPriority.IMMEDIATE
         )
+        # The deleted pictures' faces leave the likeness rankings; no event
+        # announces them.
+        server.vault.likeness_rankings.clear()
         logger.info("Reference folder removed: %s", folder_path)
         server.vault.unwatch_reference_folder(folder_id)
 

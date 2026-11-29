@@ -712,6 +712,8 @@ def create_router(server) -> APIRouter:
 
         if ordered_ids:
             server.vault.db.run_task(update_positions, stack_id, ordered_ids)
+            # Stack routes fire no event; stack order feeds likeness rankings.
+            server.vault.likeness_rankings.clear()
 
         return ordered
 
@@ -1061,6 +1063,7 @@ def create_router(server) -> APIRouter:
             summary=f"Stacked {len(picture_ids)} picture(s)",
             **operation_log_service.request_context(request),
         )
+        server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = server.vault.db.run_task(fetch_stack_payload, stack_id)
@@ -1117,6 +1120,7 @@ def create_router(server) -> APIRouter:
             return ordered_ids
 
         result = server.vault.db.run_task(update_stack_order, stack_id, unique_ids)
+        server.vault.likeness_rankings.clear()
         if result is None:
             raise HTTPException(status_code=404, detail="Stack not found")
         return {"stack_id": stack_id, "picture_ids": result}
@@ -1203,6 +1207,7 @@ def create_router(server) -> APIRouter:
             return stack
 
         stack = server.vault.db.run_task(add_members, stack_id, picture_ids)
+        server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = safe_model_dict(stack)
@@ -1323,6 +1328,7 @@ def create_router(server) -> APIRouter:
             summary=f"Unstacked {len(picture_ids)} picture(s)",
             **operation_log_service.request_context(request),
         )
+        server.vault.likeness_rankings.clear()
         if stack is None:
             return {"status": "success", "stack_id": None, "picture_ids": picture_ids}
 
@@ -1404,6 +1410,7 @@ def create_router(server) -> APIRouter:
         ordered_ids = server.vault.db.run_task(
             update_member_position, stack_id, picture_id, position
         )
+        server.vault.likeness_rankings.clear()
         return {"stack_id": stack_id, "picture_ids": ordered_ids}
 
     # ── Keep cover only (docs/design/keep-cover-only.md) ─────────────────────

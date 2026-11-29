@@ -133,6 +133,9 @@ from pixlstash.services.stack_membership import (
 )
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anchor_change,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pixlstash.vault import Vault
@@ -415,11 +418,13 @@ def apply_metadata_union_in_session(
     best_score = max((int(pic.score or 0) for pic in pictures), default=0)
     scores_lifted = 0
     if best_score > 0:
-        for pic in pictures:
-            if int(pic.score or 0) < best_score:
-                pic.score = best_score
-                session.add(pic)
-                scores_lifted += 1
+        # A lifted rating can add a smart-score anchor (#2875).
+        with invalidate_on_anchor_change(session, context="union duplicate ratings"):
+            for pic in pictures:
+                if int(pic.score or 0) < best_score:
+                    pic.score = best_score
+                    session.add(pic)
+                    scores_lifted += 1
 
     # --- Characters: only the unambiguous single-character case ---
     character_ids = {

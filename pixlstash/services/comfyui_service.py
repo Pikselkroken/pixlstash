@@ -2508,6 +2508,10 @@ def _process_comfyui_outputs(
             # What a locked set kept live, and a saver's own ids, are ordinary
             # pictures: they still get their import event.
             announced = [pid for pid in new_ids if pid not in held_now]
+        if new_ids:
+            # Stacking and holding outputs move stacks and `deleted` with no
+            # event when every output is held.
+            pinned_server.vault.likeness_rankings.clear()
         if announced:
             # In-app ComfyUI generation is UI-initiated, but async: there is no
             # optimistic client-side copy to suppress. Emit `picture_imported`

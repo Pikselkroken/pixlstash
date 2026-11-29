@@ -1571,6 +1571,7 @@ def test_character_likeness_query_respects_project_filter(client, monkeypatch):
         candidate_ids=None,
         deleted_only=False,
         stack_leaders_only=False,
+        use_cache=False,
     ):
         ids = sorted(set(candidate_ids or []))
         return [
