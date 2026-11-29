@@ -40,8 +40,11 @@ IMAGE_OUTPUT = 0
 # beyond it has no name to take, so this also bounds the search.
 MAX_PICTURES = 100
 
-# The consumer whose prompt names pictures ``<Picture n>`` (Krea-style tags).
-MINIMAX_CONSUMER = "MiniMaxH3ImageConditioning"
+# The MiniMax H3 nodes that name their pictures `<Picture n>`: the image
+# conditioner, and the video model's reference conditioner (its `ref_images`).
+MINIMAX_CONSUMERS = frozenset(
+    {"MiniMaxH3ImageConditioning", "MiniMaxH3ReferenceToVideo"}
+)
 
 _AUTOGROW = "COMFY_AUTOGROW_V3"
 _NUMBERED = re.compile(r"(.*?)(\d+)")
@@ -369,8 +372,8 @@ def picture_tag(graph: dict, loader_ids: list[str]) -> str:
     """How a prompt names the n-th picture for the nodes these loaders feed.
 
     A template with ``{n}``: ``<Picture {n}>`` when a node the loaders feed is
-    a MiniMax image conditioner, which names its pictures that way, else
-    ``picture {n}``.
+    a MiniMax H3 image conditioner or video reference conditioner, which name
+    their pictures that way, else ``picture {n}``.
     """
     loaders = set(loader_ids)
     for node in graph.values():
@@ -380,7 +383,7 @@ def picture_tag(graph: dict, loader_ids: list[str]) -> str:
             if (
                 _is_link(value)
                 and str(value[0]) in loaders
-                and node.get("class_type") == MINIMAX_CONSUMER
+                and node.get("class_type") in MINIMAX_CONSUMERS
             ):
                 return "<Picture {n}>"
     return "picture {n}"

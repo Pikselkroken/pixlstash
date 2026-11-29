@@ -10497,7 +10497,8 @@ server or I/O.
   out, or when `object_info` is unavailable). It is read off the card as it
   stands, before any input's clones are wired in. `RunPictureInput.picture_tag`
   is a template with `{n}`: `<Picture {n}>` when a node the loader feeds is a
-  `MiniMaxH3ImageConditioning`, else `picture {n}`. `RunPictureInput.box_lines`
+  `MiniMaxH3ImageConditioning` or a `MiniMaxH3ReferenceToVideo` (its
+  `ref_images`), else `picture {n}`. `RunPictureInput.box_lines`
   (`reads_box_lines`) is true when a loader's model file name says `bbox`: a
   model trained on box lines, which the Studio writes its shot for.
 - **The path is cloned with its picture.** A node between the loader and a
@@ -14015,6 +14016,17 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   named (the workflow's picture inputs), so a workflow that takes fewer
   still gets every item in words. A person who brings `lora` adds their
   attached LoRAs. A clip from a still has that still as its one reference.
+  A clip through MiniMax H3's video model (`picture_tag` `<Picture {n}>`) is
+  written in that model's full-reference format instead (`_reference_clip`,
+  after MiniMax's VIDEO_PROMPT_WRITING_GUIDE_ref): `subject_definitions` (the
+  place, each person and each thing as a `<Subject N>` defined by its
+  `<Picture N>`), `summary` with its task type, `retention_analysis` (all
+  `fully_preserved`), `detailed_description` (one shot, people where their
+  boxes put them, quoted lines as `<d>[English] ...</d>` with speaker ids
+  `(S1)`), `overall_soundscape` and `non_diegetic_music`. From a still the
+  still is `<Picture 1>`, the shot's first frame (`keyframe completion`), and
+  the people's and things' pictures follow it, so faces and clothes hold as
+  they move. Prose with lower-case "picture 2" left the references unattached.
   With `composition: true` a laid-out still also gets its **collage**: the
   picture after the last reference is the collage, named in the prompt straight
   after the opening, so one reference fewer is named. `composition` lists each

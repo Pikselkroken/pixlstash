@@ -160,7 +160,10 @@ def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
         from_picture_id=900,
         picture_tag="<Picture {n}>",
     )
-    assert clip["prompt"].startswith("Bring <Picture 1> to life")
+    # A MiniMax clip is in the video model's reference format (see
+    # test_a_minimax_clip_from_a_still_begins_from_it_and_keeps_the_faces).
+    assert clip["prompt"].startswith("subject_definitions:")
+    assert "[Shot 1] The shot begins from <Picture 1>." in clip["prompt"]
 
 
 def test_a_lora_cast_member_brings_their_lora_and_not_their_reference():
@@ -240,6 +243,86 @@ def test_a_clip_from_the_scene_is_a_clip_with_every_reference():
     )
     assert shot["prompt"].startswith("A short video clip, a medium shot")
     assert shot["references"][0] == 10
+
+
+def test_a_minimax_clip_is_written_in_its_reference_format():
+    """MiniMax H3's video model was trained on its full-reference format: each
+    person, the place and each thing a <Subject N> defined by its <Picture N>,
+    a task-typed summary, everything fully preserved, one shot with quoted
+    lines as speaker-tagged dialogue, and the two sound sections."""
+    people, outfits, cast = _three_people()
+    cast[0]["doing"] = 'hailing the taxi, shouting "Over here"'
+    things = {31: Item("Umbrella", "a red umbrella", [81])}
+    shot = compose_shot(
+        _scene(cast=cast, props=[{"set_id": 31, "state": "", "held_by": 1}]),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=things,
+        kind="clip",
+        picture_tag="<Picture {n}>",
+    )
+    prompt = shot["prompt"]
+    sections = [part.split(":\n", 1)[0] for part in prompt.split("\n\n")]
+    assert sections == [
+        "subject_definitions",
+        "summary",
+        "retention_analysis",
+        "detailed_description",
+        "overall_soundscape",
+        "non_diegetic_music",
+    ]
+    assert "<Subject 1> is Neon rain street, the place in <Picture 1>:" in prompt
+    assert (
+        "<Subject 2> is Mira, a woman with short red hair, the person in "
+        "<Picture 2>, wearing a mustard-yellow raincoat from <Picture 3>." in prompt
+    )
+    assert "[reference generation] The target video shows <Subject 2>," in prompt
+    assert "<Subject 2> (appears in [Shot 1]): fully_preserved" in prompt
+    assert (
+        "<Subject 2> (S1), hailing the taxi, shouting <d>[English] Over here.</d>"
+        in prompt
+    )
+    assert "<Subject 2> holds <Subject 5>." in prompt
+    assert "picture 2" not in prompt and "(<Picture" not in prompt
+    assert shot["references"] == [10, 100, 42, 51, 61, 81]
+    # Mira brings her pictures, not her LoRA.
+    assert shot["loras"] == []
+
+
+def test_a_minimax_clip_from_a_still_begins_from_it_and_keeps_the_faces():
+    """From a still: the still is <Picture 1> and the shot's first frame, and the
+    people's pictures still follow it so their faces hold as they move."""
+    people, outfits, cast = _three_people()
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+        from_picture_id=999,
+        picture_tag="<Picture {n}>",
+    )
+    prompt = shot["prompt"]
+    assert shot["references"][:2] == [999, 100]
+    assert "the place seen in <Picture 1>" in prompt
+    assert "[keyframe completion + reference generation]" in prompt
+    assert "<Picture 1> ([Shot 1] first frame): fully_preserved" in prompt
+    assert "[Shot 1] The shot begins from <Picture 1>." in prompt
+
+
+def test_a_clip_through_another_video_model_keeps_the_short_form():
+    people, outfits, cast = _three_people()
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+    )
+    assert "subject_definitions" not in shot["prompt"]
 
 
 def test_a_laid_out_shot_reads_left_to_right_and_numbers_in_cast_order():

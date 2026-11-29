@@ -14,6 +14,7 @@ order, so a set's members by ascending id are its angles.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from sqlmodel import Session, select
@@ -296,6 +297,9 @@ def compose_shot(
 ) -> dict:
     """The prompt, references, LoRAs and collage of one shot of *scene*.
 
+    A clip through MiniMax H3's video model (``<Picture {n}>`` tags) is written
+    in that model's own reference format instead (``_reference_clip``).
+
     With *grounded*, for a model trained on box lines (Krea 2 BBOX), a still
     with anything boxed is written in that model's grounding form instead
     (``_grounded_shot``), and gets no collage.
@@ -335,6 +339,16 @@ def compose_shot(
             max_references=max_references,
             picture_tag=picture_tag,
         )
+    if kind == "clip" and picture_tag == PICTURE_TAGS[1]:
+        return _reference_clip(
+            scene,
+            location=location,
+            people=people,
+            outfits=outfits,
+            props=props,
+            from_picture_id=from_picture_id,
+            max_references=max_references,
+        )
     if composition and kind == "still" and from_picture_id is None:
         # The collage takes one picture number, so one reference fewer.
         collaged = _compose_shot(
@@ -343,6 +357,222 @@ def compose_shot(
         if collaged["composition"]:
             return collaged
     return _compose_shot(scene, max_references=max_references, **arguments)
+
+
+# How a MiniMax clip's one shot is framed, in its guide's camera words.
+_CLIP_SHOTS = {
+    "wide": "A static wide shot at eye level",
+    "medium": "A static medium shot at eye level",
+    "close": "A static close-up at eye level",
+}
+_QUOTED = re.compile(r"[\"\u201c]([^\"\u201d]+)[\"\u201d]")
+
+
+def _spoken(text: str) -> tuple[str, bool]:
+    """*text* with each quoted line as MiniMax H3 dialogue
+    (``<d>[English] ...</d>``), and whether it had any."""
+    found = False
+
+    def line(match: re.Match) -> str:
+        nonlocal found
+        found = True
+        said = match.group(1).strip()
+        if said[-1:] not in ".?!":
+            said += "."
+        return f"<d>[English] {said}</d>"
+
+    return _QUOTED.sub(line, text), found
+
+
+def _reference_clip(
+    scene: Scene,
+    *,
+    location: Item | None,
+    people: dict[int, Person],
+    outfits: dict[int, Item],
+    props: dict[int, Item],
+    from_picture_id: int | None,
+    max_references: int,
+) -> dict:
+    """A clip in MiniMax H3's full-reference format (its
+    VIDEO_PROMPT_WRITING_GUIDE_ref): ``subject_definitions`` (each person, the
+    place and each thing as a ``<Subject N>`` defined by its ``<Picture N>``),
+    ``summary`` with its task type, ``retention_analysis`` (everything
+    ``fully_preserved``), ``detailed_description`` (one shot, people where the
+    boxes put them, quoted lines as ``<d>`` dialogue with speaker ids), and the
+    two sound sections. The model was trained on prompts in this shape; prose
+    left its references unattached.
+
+    From a still, the still is ``<Picture 1>`` and the shot begins from it
+    (``keyframe completion``); the people's and things' pictures follow it, so
+    they keep their faces and clothes as they move.
+    """
+    tag = PICTURE_TAGS[1]
+    camera = scene.camera or {}
+    view = int(camera.get("view") or 0)
+    if view not in range(len(LOCATION_VIEWS)):
+        view = 0
+    setting = scene.setting or {}
+    references: list[int] = []
+    loras: list[str] = []
+
+    def cite(picture_id: int | None) -> str:
+        if picture_id is None:
+            return ""
+        if picture_id in references:
+            return tag.format(n=references.index(picture_id) + 1)
+        if len(references) >= max_references:
+            return ""
+        references.append(picture_id)
+        return tag.format(n=len(references))
+
+    still = cite(from_picture_id) if from_picture_id is not None else ""
+    definitions: list[str] = []
+    retention: list[str] = []
+    subjects = 0
+
+    def subject(definition: str, kept: str) -> str:
+        nonlocal subjects
+        subjects += 1
+        label = f"<Subject {subjects}>"
+        definitions.append(f"{label} {definition}")
+        retention.append(f"{label} (appears in [Shot 1]): fully_preserved - {kept}")
+        return label
+
+    place = ""
+    if location is not None:
+        where = (location.description or location.name).rstrip(".")
+        if still:
+            seen = f"the place seen in {still}"
+        else:
+            picture = cite(_pick(location.picture_ids, view))
+            seen = f"the place in {picture}" if picture else "the place"
+        place = subject(
+            f"is {location.name}, {seen}: {where}.",
+            "its layout, furniture, materials and light are retained.",
+        )
+
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    labels: dict[int, str] = {}
+    names: dict[int, str] = {}
+    beats: list[str] = []
+    speakers = 0
+    for member in cast:
+        who = people[member["character_id"]]
+        names[member["character_id"]] = who.name
+        brings = member.get("brings") or "refs"
+        definition = f"is {who.name}"
+        if who.description:
+            definition += f", {who.description.rstrip('.')}"
+        if brings == "refs":
+            face = cite(who.reference_ids[0]) if who.reference_ids else ""
+            if face:
+                definition += f", the person in {face}"
+        elif brings == "lora":
+            loras.extend(sha for sha in who.loras if sha not in loras)
+        outfit = outfits.get(member.get("outfit_set_id"))
+        kept = f"{who.name}'s face and hair"
+        clothed = False
+        if outfit is not None:
+            wear = (outfit.description or outfit.name).rstrip(".")
+            worn = cite(_pick(outfit.picture_ids, _angle(member.get("pose"), view)))
+            definition += f", wearing {wear}" + (f" from {worn}" if worn else "")
+            clothed = True
+        if clothed:
+            kept = f"{who.name}'s face, hair and clothes"
+        label = subject(f"{definition}.", f"{kept} are retained.")
+        labels[member["character_id"]] = label
+        doing = (member.get("doing") or "").strip().rstrip(".")
+        spoken, talks = _spoken(doing)
+        who_says = label
+        if talks:
+            speakers += 1
+            who_says = f"{label} (S{speakers})"
+        where_words = place_words(member.get("box"))
+        beat = f"{where_words[:1].upper()}{where_words[1:]}, " if where_words else ""
+        beat += f"{who_says}, {spoken}" if spoken else f"{who_says} is there"
+        pose = (member.get("pose") or "").strip().rstrip(".")
+        if pose:
+            beat += f"; {pose[:1].lower()}{pose[1:]}"
+        beats.append(f"{beat}.")
+
+    for entry in scene.props or []:
+        prop = props.get(entry.get("set_id"))
+        if prop is None:
+            continue
+        what = (prop.description or prop.name).rstrip(".")
+        picture = cite(_pick(prop.picture_ids, _angle(entry.get("state"), view)))
+        label = subject(
+            f"is {what}" + (f" in {picture}" if picture else "") + ".",
+            "its shape, colours and details are retained.",
+        )
+        holder = entry.get("held_by")
+        state = (entry.get("state") or "").strip().rstrip(".")
+        if holder in labels:
+            beats.append(f"{labels[holder]} holds {label}.")
+        else:
+            where_words = place_words(entry.get("box"))
+            beat = f"{label} is {where_words}" if where_words else f"{label} is there"
+            beats.append(f"{beat}{f', {state}' if state else ''}.")
+
+    conditions = ", ".join(
+        setting.get(key, "").strip()
+        for key in ("weather", "time")
+        if (setting.get(key) or "").strip()
+    )
+    task = (
+        "keyframe completion + reference generation"
+        if still
+        else "reference generation"
+    )
+    seen = [labels[m["character_id"]] for m in cast]
+    shows = (
+        ", ".join(seen[:-1]) + f" and {seen[-1]}"
+        if len(seen) > 1
+        else (seen[0] if seen else "the scene")
+    )
+    summary = f"[{task}] The target video shows {shows}" + (
+        f" in {place}" if place else ""
+    )
+    summary += f", {conditions.lower()}." if conditions else "."
+    if still:
+        retention.append(
+            f"{still} ([Shot 1] first frame): fully_preserved - the shot begins "
+            "exactly from this frame."
+        )
+
+    light = (setting.get("light") or "").strip().rstrip(".")
+    opening = "The target video is a realistic, naturally lit live-action video"
+    opening += f": {light[:1].lower()}{light[1:]}." if light else "."
+    shot = _CLIP_SHOTS.get(camera.get("shot") or "medium", _CLIP_SHOTS["medium"])
+    body = f"[Shot 1] {f'The shot begins from {still}. ' if still else ''}{shot}"
+    body += f" inside {place}." if place else "."
+    happening = (setting.get("happening") or "").strip().rstrip(".")
+    if happening:
+        beats.append(f"Around them: {happening}.")
+    beats.append("Everyone keeps their face, hair and clothes from start to end.")
+    sound = (
+        f"The natural ambience of {location.name}"
+        + (f", {conditions.lower()}" if conditions else "")
+        + "."
+        if location is not None
+        else "Quiet natural ambience."
+    )
+    sections = [
+        "subject_definitions:\n" + "\n".join(definitions),
+        f"summary:\n{summary}",
+        "retention_analysis:\n" + "\n".join(retention),
+        "detailed_description:\n" + opening + "\n" + body + " " + " ".join(beats),
+        f"overall_soundscape:\n{sound}",
+        "non_diegetic_music:\nN/A",
+    ]
+    return {
+        "prompt": "\n\n".join(sections),
+        "negative": NEGATIVE,
+        "references": references,
+        "loras": loras,
+        "composition": [],
+    }
 
 
 # The first sentence of a grounded still names the shot as PROMPTING.md

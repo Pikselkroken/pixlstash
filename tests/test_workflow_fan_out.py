@@ -338,8 +338,12 @@ def test_a_target_not_on_its_own_loader_input_is_refused():
 
 def test_the_tag_names_pictures_for_a_minimax_consumer_only():
     minimax = _graph("MiniMaxH3ImageConditioning", "images.image_1")
+    # MiniMax H3's video model reads its reference pictures the same way: a
+    # clip's prompt that says "picture 2" names nothing it was given.
+    video = _graph("MiniMaxH3ReferenceToVideo", "ref_images.ref_image_0")
     other = _graph("TextEncodeQwenImageEditPlus", "image1")
     assert picture_tag(minimax, ["1"]) == "<Picture {n}>"
+    assert picture_tag(video, ["1"]) == "<Picture {n}>"
     assert picture_tag(other, ["1"]) == "picture {n}"
 
 
