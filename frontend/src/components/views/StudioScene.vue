@@ -686,7 +686,8 @@
  * Its takes, stills and clips, are listed in the sidebar under the scene
  * (`store.sceneTakes`) and selected there as a picture grid's pictures are
  * (`store.selectedTakes`): the pill and the menu act on them all, a double
- * click opens the Lightbox, and selecting a person or prop puts them away. Shoot writes the shot
+ * click opens the Lightbox, and selecting a person or prop puts them away.
+ * Shoot writes the shot
  * (`POST /studio/scenes/{id}/shot`), runs the chosen workflow with it and
  * hands the runs to the scene, which files their pictures as takes.
  */

@@ -9070,7 +9070,8 @@ inside its lightboxes, so the rail is empty on `/studio`.
   `StudioSceneTakes` draws them as a thumbnail grid and selects them into
   `useStudioStore.selectedTakes`. A click selects only that take, as Media's
   grid does, and never changes the stage; picking a person or prop, or Esc,
-  clears the selection, and a double click opens the Lightbox. A right-click there sets `useStudioStore.takeMenuRequest`, and
+  clears the selection, and a double click opens the Lightbox. A right-click
+  there sets `useStudioStore.takeMenuRequest`, and
   the scene opens the takes' menu at it, since the verbs run there.
 - **More angles…** on a location's lightbox opens `io/LocationAnglesDialog`:
   a source picture from the location, a layout sentence, three views (a
