@@ -1292,8 +1292,12 @@ async function useNew() {
       }));
       nameTaken.value = false;
     } catch (e) {
-      nameTaken.value = true;
-      error.value = `Couldn't make the set ${placeName.value}. ${errorMessage(e, "Please try again.")} Change the name above, then Use again.`;
+      // Only a 409 is the name: anything else is tried again with it as it is.
+      nameTaken.value = e?.response?.status === 409;
+      console.warn("Couldn't make the new location's set", placeName.value, e);
+      error.value = `Couldn't make the set ${placeName.value}. ${errorMessage(e, "Please try again.")}${
+        nameTaken.value ? " Change the name above, then Use again." : ""
+      }`;
       return;
     }
   }

@@ -1066,7 +1066,10 @@ describe("More angles", () => {
 
   it("lets the owner change a name the set could not take, and Use again with it", async () => {
     api.createPictureSet
-      .mockRejectedValueOnce(new Error("A set has that name."))
+      .mockRejectedValueOnce(new Error("Network Error"))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("A set has that name."), { response: { status: 409 } }),
+      )
       .mockResolvedValue({ picture_set: { id: 80, name: "Yard 2" } });
     api.bulkAddPicturesToSet.mockResolvedValue({});
     api.listWorkflowCards.mockResolvedValue({
@@ -1089,6 +1092,11 @@ describe("More angles", () => {
     await flushPromises();
     await wrapper.find('[data-testid="la-draw"]').trigger("click");
     await flushPromises();
+    await wrapper.find('[data-testid="la-use"]').trigger("click");
+    await flushPromises();
+    // A failure that is not about the name asks for no new one.
+    expect(wrapper.find('[data-testid="la-name-again"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Change the name above");
     await wrapper.find('[data-testid="la-use"]').trigger("click");
     await flushPromises();
     // The field for the name is where the refusal is shown.
