@@ -2623,6 +2623,16 @@ describe("locked-set candidates", () => {
     expect(store.cursorIdFor(g)).toBe(idsOf(g)[1]);
   });
 
+  // A cursor set before the lock arrived must not survive it either.
+  it("drops a member cursor whose unit has since been locked", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    const relocked = withLocked("g1", 3, 1);
+    expect(store.cursorIdFor(relocked)).toBe(store.coverIdFor(relocked));
+    expect(store.cursorIdFor(relocked)).not.toBe(idsOf(g)[1]);
+  });
+
   it("refuses to re-include a locked candidate, and says which refusal it was", async () => {
     const g = withLocked("g1", 3, 2);
     const store = await openWith([g]);

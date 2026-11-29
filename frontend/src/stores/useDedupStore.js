@@ -744,7 +744,9 @@ export const useDedupStore = defineStore("dedup", () => {
     const chosen = cursorChoices.value[group.signature];
     const unit =
       chosen === undefined ? null : unitForPictureId(unitsFor(group), chosen);
-    return unit ? unit.coverPictureId : coverIdFor(group);
+    // A choice made before the unit was locked out does not survive the lock:
+    // X can never move a locked unit, so the cursor falls back to the cover.
+    return unit?.stackable ? unit.coverPictureId : coverIdFor(group);
   }
 
   /**
