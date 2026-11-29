@@ -14,6 +14,11 @@ import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorDetail } from "../utils/apiError";
 
+// The most new pictures one insert reads by id. Every id goes into one query
+// string, which the server refuses above about 64 KiB and the dev proxy above
+// 16 KB; 1000 ids of up to 8 digits come to about 12 KB.
+const MAX_INSERT_IDS = 1000;
+
 /**
  * Scoring, and everything the grid has to do about it.
  *
@@ -430,6 +435,18 @@ export function useGridScoring({
     return Number(getPictureId(img?.id)) || 0;
   }
 
+  // A full refetch places every picture the view should show; under an open
+  // lightbox it waits for the close (the lightbox-open deferral contract, §9.1)
+  // so the filmstrip is never restructured mid-view.
+  function refetchOrDeferToLightboxClose() {
+    if (lightboxOpen.value) {
+      pendingLightboxGridRefresh.value = true;
+      return;
+    }
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages();
+  }
+
   // Insert newly-added pictures into the grid at their sorted position without a
   // full reload. Always mutates lastFetchedGridImages then rebuilds, because the
   // v-for key embeds img.idx - splicing allGridImages directly would corrupt the
@@ -451,16 +468,9 @@ export function useGridScoring({
     // not stored on the picture, so it is NOT in the `fields=grid` projection
     // (the backend has no character context to compute it there). gridImageSortKey
     // therefore falls through to `score` and would splice the card at the wrong
-    // position. Fall back to a full refetch, which DOES recompute likeness - or,
-    // under an open lightbox, defer it (the lightbox-open deferral contract, §9.1)
-    // so we never restructure the filmstrip mid-view.
+    // position. Fall back to a full refetch, which DOES recompute likeness.
     if (isCharacterLikenessSortActive()) {
-      if (lightboxOpen.value) {
-        pendingLightboxGridRefresh.value = true;
-        return;
-      }
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchOrDeferToLightboxClose();
       return;
     }
 
@@ -483,6 +493,10 @@ export function useGridScoring({
     );
     const toFetch = wanted.filter((id) => !existing.has(id));
     if (!toFetch.length) return;
+    if (toFetch.length > MAX_INSERT_IDS) {
+      refetchOrDeferToLightboxClose();
+      return;
+    }
 
     let fetched;
     try {

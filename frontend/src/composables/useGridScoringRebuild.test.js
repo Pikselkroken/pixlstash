@@ -79,7 +79,7 @@ describe("inserting new pictures into the fetched rows", () => {
     sortStore.selectedDescending = descending;
     const lastFetchedGridImages = ref(rows);
     const triggerNewImageHighlight = vi.fn();
-    const scoring = useGridScoring({
+    const deps = {
       backendUrl: "",
       allGridImages: ref([]),
       lastFetchedGridImages,
@@ -105,8 +105,8 @@ describe("inserting new pictures into the fetched rows", () => {
       triggerNewImageHighlight,
       updateVisibleThumbnails: vi.fn(),
       removeImagesById: vi.fn(),
-    });
-    return { scoring, lastFetchedGridImages, triggerNewImageHighlight };
+    };
+    return { scoring: useGridScoring(deps), ...deps };
   }
   const day = (d) => new Date(Date.UTC(2026, 0, d)).toISOString();
 
@@ -183,5 +183,39 @@ describe("inserting new pictures into the fetched rows", () => {
 
     expect(lastFetchedGridImages.value).toHaveLength(264);
     expect(Math.max(...reads.values())).toBeLessThan(10);
+  });
+
+  it("reloads the view for more new pictures than one id request can carry", async () => {
+    listPicturesByIds.mockClear();
+    const { scoring, debouncedFetchAllGridImages, preserveScrollOnNextFetch } =
+      mountScoring([{ id: 1, created_at: day(1) }], "DATE", true);
+    const ids = Array.from({ length: 1001 }, (_, i) => 100000 + i);
+
+    await scoring.insertGridImagesById(ids);
+
+    expect(listPicturesByIds).not.toHaveBeenCalled();
+    expect(debouncedFetchAllGridImages).toHaveBeenCalledTimes(1);
+    expect(preserveScrollOnNextFetch.value).toBe(true);
+  });
+
+  it("counts only the pictures not on screen toward that limit", async () => {
+    listPicturesByIds.mockClear();
+    const rows = Array.from({ length: 5 }, (_, i) => ({
+      id: i + 1,
+      created_at: day(1),
+    }));
+    const { scoring, debouncedFetchAllGridImages } = mountScoring(
+      rows,
+      "DATE",
+      true,
+    );
+    const fresh = Array.from({ length: 1000 }, (_, i) => 100000 + i);
+    listPicturesByIds.mockResolvedValueOnce([]);
+
+    await scoring.insertGridImagesById([1, 2, 3, 4, 5, ...fresh]);
+
+    expect(listPicturesByIds).toHaveBeenCalledTimes(1);
+    expect(listPicturesByIds.mock.calls[0][0]).toHaveLength(1000);
+    expect(debouncedFetchAllGridImages).not.toHaveBeenCalled();
   });
 });
