@@ -707,9 +707,12 @@ describe("a picture from the Studio in the Lightbox", () => {
       await opensAndComesBack(() => person.find('[data-testid="studio-person-face"]').trigger("dblclick")),
     ).toBe("50");
     person.unmount();
+    // The take selected in the sidebar, shown on the stage.
     const scene = await mountAt("/studio?section=scenes&open=scene:1");
+    useStudioStore().selectedTakes = [900];
+    await flushPromises();
     expect(
-      await opensAndComesBack(() => scene.find('[data-testid="scene-take-900"]').trigger("dblclick")),
+      await opensAndComesBack(() => scene.find('[data-testid="scene-take-shown"]').trigger("dblclick")),
     ).toBe("900");
   });
 });
@@ -1038,7 +1041,7 @@ describe("a scene", () => {
       { key: "run-a", kind: "still", from_picture_id: null },
       { key: "run-b", kind: "still", from_picture_id: null },
     ]);
-    expect(wrapper.findAll(".scene-take--drawing")).toHaveLength(2);
+    expect(useStudioStore().sceneTakes.runs).toHaveLength(2);
   });
 
   it("offers a scene workflow first and fans every picture into its one input", async () => {
@@ -1193,7 +1196,7 @@ describe("a scene", () => {
     await vi.advanceTimersByTimeAsync(3100);
     expect(api.followSceneRuns).toHaveBeenCalledTimes(2);
     expect(api.followSceneRuns.mock.calls[1]).toEqual(api.followSceneRuns.mock.calls[0]);
-    expect(wrapper.findAll(".scene-take--drawing")).toHaveLength(2);
+    expect(useStudioStore().sceneTakes.runs).toHaveLength(2);
   });
 
   it("stops handing a shoot's runs over when the scene refuses them", async () => {
@@ -1212,42 +1215,71 @@ describe("a scene", () => {
     { picture_id: 901, kind: "still", from_picture_id: null, format: "png" },
     { picture_id: 902, kind: "clip", from_picture_id: 900, format: "mp4" },
   ];
-  const take = (wrapper, id) => wrapper.find(`[data-testid="scene-take-${id}"]`);
-  const pickedTakes = (wrapper) =>
-    wrapper.findAll(".scene-take--on").map((t) => t.attributes("data-testid"));
+  // The sidebar selects the takes (StudioSidebar.test.js); the scene acts on them.
+  const select = async (...ids) => {
+    useStudioStore().selectedTakes = ids;
+    await flushPromises();
+  };
 
-  it("selects takes as the picture grid does, and leaves the stage where it is", async () => {
+  it("shows one selected take on the stage, until a person is picked", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const store = useStudioStore();
+    expect(store.sceneTakes).toEqual({ sceneId: 1, takes: SCENE.takes, runs: [] });
+    // The lightbox draws no takes of its own: the sidebar lists them.
+    expect(wrapper.find("[data-testid^=scene-take-]").exists()).toBe(false);
+    await select(900);
+    expect(wrapper.find(".scene-stage--take img").attributes("src")).toBe("/thumb/900.webp");
+    await wrapper.findAll(".scene-chip")[0].trigger("click");
+    expect(store.selectedTakes).toEqual([]);
+    expect(wrapper.find('[data-testid="scene-stage"]').exists()).toBe(true);
+    // Esc goes back to the stage from a take before it closes the scene.
+    await select(900);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(store.selectedTakes).toEqual([]);
+    expect(router.currentRoute.value.query.open).toBe("scene:1");
+    wrapper.unmount();
+    expect(store.sceneTakes).toBe(null);
+  });
+
+  it("puts a selected take away when a later read no longer has it", async () => {
+    vi.useFakeTimers();
+    api.getScene.mockResolvedValue({ ...SCENE, runs: [{ key: "run-a", kind: "still" }] });
+    await mountAt("/studio?open=scene:1");
+    const store = useStudioStore();
+    store.selectedTakes = [900];
+    api.getScene.mockResolvedValue({ ...SCENE, takes: [] });
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(store.sceneTakes.takes).toEqual([]);
+    expect(store.selectedTakes).toEqual([]);
+  });
+
+  it("keeps the stage under several selected takes, and films only one still", async () => {
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
     const wrapper = await mountAt("/studio?open=scene:1");
-    await take(wrapper, 900).trigger("click");
-    await take(wrapper, 902).trigger("click", { shiftKey: true });
-    expect(pickedTakes(wrapper)).toEqual(["scene-take-900", "scene-take-901", "scene-take-902"]);
-    await take(wrapper, 901).trigger("click", { ctrlKey: true });
-    expect(pickedTakes(wrapper)).toEqual(["scene-take-900", "scene-take-902"]);
-    // The stage and its boxes stay: a take no longer replaces them.
+    await select(900, 902);
     expect(wrapper.find('[data-testid="scene-stage"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="scene-mark-person-0"]').exists()).toBe(true);
-    // A clip is made from one still only.
     const bar = wrapper.findComponent({ name: "StudioSelectionBar" });
     expect(bar.props("count")).toBe(2);
     expect(bar.props("verbs")[0].reason).toBe("Make a clip: select one still");
   });
 
-  it("takes the selected takes out of the scene, and deletes from the right-click menu", async () => {
+  it("takes the selected takes out of the scene, and deletes from the menu the sidebar asks for", async () => {
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
     api.removeTake.mockResolvedValue({ takes: [TAKES[2]] });
     api.deletePictures.mockResolvedValue({});
     const wrapper = await mountAt("/studio?open=scene:1");
-    await take(wrapper, 900).trigger("click");
-    await take(wrapper, 901).trigger("click", { ctrlKey: true });
+    const store = useStudioStore();
+    await select(900, 901);
     await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="drop"]').trigger("click");
     await flushPromises();
     expect(api.removeTake.mock.calls).toEqual([[1, 900], [1, 901]]);
     expect(api.deletePictures).not.toHaveBeenCalled();
 
-    await take(wrapper, 902).trigger("contextmenu");
+    store.takeMenuRequest = { sceneId: 1, pictureId: 902, clientX: 10, clientY: 10, currentTarget: null };
     await flushPromises();
-    expect(pickedTakes(wrapper)).toEqual(["scene-take-902"]);
+    expect(store.selectedTakes).toEqual([902]);
     document.body.querySelector('[data-testid="scene-takes-menu"] [data-verb="delete"]').click();
     await flushPromises();
     expect(api.deletePictures).toHaveBeenCalledWith([902]);
@@ -1257,22 +1289,22 @@ describe("a scene", () => {
   it("deletes the selected takes with Delete, and Esc clears them before the scene closes", async () => {
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
     api.deletePictures.mockResolvedValue({});
-    const wrapper = await mountAt("/studio?open=scene:1");
-    await take(wrapper, 901).trigger("click");
+    await mountAt("/studio?open=scene:1");
+    await select(901);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }));
     await flushPromises();
     expect(api.deletePictures).toHaveBeenCalledWith([901]);
 
-    await take(wrapper, 900).trigger("click");
+    await select(900);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     await flushPromises();
-    expect(pickedTakes(wrapper)).toEqual([]);
+    expect(useStudioStore().selectedTakes).toEqual([]);
     expect(router.currentRoute.value.query.open).toBe("scene:1");
   });
 
   it("makes a clip from a still take with the video workflow", async () => {
     const wrapper = await mountAt("/studio?open=scene:1");
-    await wrapper.find('[data-testid="scene-take-900"]').trigger("click");
+    useStudioStore().selectedTakes = [900];
     await flushPromises();
     await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="clip"]').trigger("click");
     await flushPromises();
@@ -1327,7 +1359,7 @@ describe("a scene", () => {
   it("offers no video workflow that takes no picture, and says why a clip cannot be made", async () => {
     api.preflightWorkflowRun.mockResolvedValue({ groups: [{ picture_inputs: [] }] });
     const wrapper = await mountAt("/studio?open=scene:1");
-    await wrapper.find('[data-testid="scene-take-900"]').trigger("click");
+    useStudioStore().selectedTakes = [900];
     await flushPromises();
     const button = wrapper.find('[data-testid="scene-takes-bar"] [data-verb="clip"]');
     expect(button.attributes("disabled")).toBeDefined();

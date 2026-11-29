@@ -854,7 +854,7 @@ describe("the Edit tab with the Paint tools", () => {
     );
   });
 
-  it("puts Inpaint first for a selection and goes back after", async () => {
+  it("lists only Inpaint cards for a selection and goes back after", async () => {
     listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT] });
     const paint = fakePaint();
     const wrapper = await mountPanel({ paint });
@@ -865,7 +865,7 @@ describe("the Edit tab with the Paint tools", () => {
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
-    expect(rows()[0]).toBe("Fill, Inpaint");
+    expect(rows()).toEqual(["Fill, Inpaint"]);
     // The prompt box asks for what goes in the selection, and says how.
     expect(wrapper.text()).toContain("What goes there?");
     expect(wrapper.find("textarea").attributes("placeholder")).toContain("scarf");
@@ -873,6 +873,17 @@ describe("the Edit tab with the Paint tools", () => {
     await flush();
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
+    expect(rows()).toHaveLength(3);
+  });
+
+  it("lists every edit card for a selection when none reads a mask", async () => {
+    const paint = fakePaint();
+    const wrapper = await mountPanel({ paint });
+    paint.hasSelection.value = true;
+    await flush();
+    expect(wrapper.findAll("[role=menuitemradio]")).toHaveLength(2);
+    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(wrapper.text()).toContain("do not use a mask");
   });
 
   it("keeps a card chosen by hand when a selection is drawn", async () => {
@@ -886,6 +897,11 @@ describe("the Edit tab with the Paint tools", () => {
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Widen, Outpaint");
+    // Listed beside the Inpaint cards; the other kinds are not.
+    expect(wrapper.findAll("[role=menuitemradio]").map((row) => row.text())).toEqual([
+      "Widen, Outpaint",
+      "Fill, Inpaint",
+    ]);
     // It stays, and says the selection would not narrow it.
     expect(wrapper.text()).toContain("do not use a mask");
     paint.hasSelection.value = false;
@@ -940,16 +956,17 @@ describe("the Edit tab with the Paint tools", () => {
   });
 
   it("keeps a card chosen with a selection up when the library list arrives late", async () => {
-    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT] });
+    const other = { id: "fill2", name: "Patch", type: "inpaint", type_label: "Inpaint" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT, other] });
     const wrapper = await mountPanel({ paint: fakePaint([RECT]) });
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
-    const relight = wrapper
+    const patch = wrapper
       .findAll("[role=menuitemradio]")
-      .find((row) => row.text().includes("Relight"));
-    await relight.trigger("click");
+      .find((row) => row.text().includes("Patch"));
+    await patch.trigger("click");
     useLibrariesStore().libraries = [{ uuid: "lib-1", is_active: true }];
     await flush();
-    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(checkedRow(wrapper)).toBe("Patch, Inpaint");
   });
 
   it("shows how to write the prompt on request", async () => {
@@ -1088,8 +1105,7 @@ describe("the Edit tab with Extend", () => {
     paint.extendedSize.value = { width: 2000 + right, height: 1000 };
   }
 
-  it("moves onto an outpaint card, lists those first, and goes back", async () => {
-    // The outpaint card last, so listing it first is the tab's doing.
+  it("moves onto an outpaint card, lists only those, and goes back", async () => {
     listWorkflowCards.mockResolvedValue({ cards: [CARDS[3], CARDS[2]] });
     const paint = fakePaint();
     const wrapper = await mountPanel({ paint });
@@ -1099,7 +1115,7 @@ describe("the Edit tab with Extend", () => {
     paint.extending.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Widen, Outpaint");
-    expect(rows(wrapper)[0]).toBe("Widen, Outpaint");
+    expect(rows(wrapper)).toEqual(["Widen, Outpaint"]);
     // The prompt asks for the new area, and says how for an edit model.
     expect(wrapper.text()).toContain("What goes in the new area?");
     expect(wrapper.find("textarea").attributes("placeholder")).toBe(
@@ -1110,6 +1126,7 @@ describe("the Edit tab with Extend", () => {
     paint.extending.value = false;
     await flush();
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(rows(wrapper)).toHaveLength(2);
     expect(wrapper.find(".edit-extend").exists()).toBe(false);
   });
 
@@ -1160,6 +1177,8 @@ describe("the Edit tab with Extend", () => {
   });
 
   it("warns on a card that does not extend, and sends no extension without one", async () => {
+    // No outpaint card: every edit card stays listed, and the note says why.
+    listWorkflowCards.mockResolvedValue({ cards: [CARDS[3]] });
     const paint = fakePaint();
     const wrapper = await mountPanel({ paint });
     await wrapper.find("button.run").trigger("click");
@@ -1168,11 +1187,10 @@ describe("the Edit tab with Extend", () => {
     paint.extending.value = true;
     extendBy(paint, 64);
     await flush();
-    const relight = wrapper
-      .findAll("[role=menuitemradio]")
-      .find((row) => row.text().includes("Relight"));
-    await relight.trigger("click");
+    expect(rows(wrapper)).toEqual(["Relight, Image to Image"]);
+    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(wrapper.text()).toContain("Image to Image workflows do not extend pictures");
+    expect(wrapper.text()).toContain("Convert to Outpainting");
   });
 
   it("holds Apply to on this picture while there is an extension", async () => {

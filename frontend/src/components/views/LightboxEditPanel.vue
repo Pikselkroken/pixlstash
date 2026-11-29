@@ -736,19 +736,22 @@ const promptHelp = computed(() => {
   return PROMPT_HELP.edit;
 });
 
-// With a selection the workflows that read it come first; extending, the
-// ones that extend.
+// With a selection only the workflows that read it are listed; extending,
+// only the ones that extend. The card in use stays listed, so a card chosen
+// by hand still shows as chosen. With none of that kind every card stays, so
+// the picker is never empty and the note under it says what to do.
 const menuCards = computed(() => {
-  const first = hasSelection.value
+  const only = hasSelection.value
     ? MASK_TYPES
     : extending.value
       ? EXTEND_TYPES
       : null;
-  if (!first) return cards.value;
-  return [
-    ...cards.value.filter((card) => first.has(card.type)),
-    ...cards.value.filter((card) => !first.has(card.type)),
-  ];
+  if (!only || !cards.value.some((card) => only.has(card.type))) {
+    return cards.value;
+  }
+  return cards.value.filter(
+    (card) => only.has(card.type) || card.id === workflowId.value,
+  );
 });
 
 /** The most a side can take: the picture's own size on its axis. */

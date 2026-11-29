@@ -53,7 +53,10 @@ let mounted = null;
 async function mountAt(path, { inProject = true } = {}) {
   router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: "/studio", component: { template: "<div />" } }],
+    routes: [
+      { path: "/studio", component: { template: "<div />" } },
+      { path: "/pictures", name: "all-pictures", component: { template: "<div />" } },
+    ],
   });
   await router.push(path);
   await router.isReady();
@@ -270,5 +273,75 @@ describe("the Studio sidebar's row menus", () => {
     await router.push("/studio?project=7&section=props");
     await flushPromises();
     expect(wrapper.find("[data-testid=studio-menu]").exists()).toBe(false);
+  });
+});
+
+describe("the open scene's takes in the Studio sidebar", () => {
+  const TAKES = {
+    sceneId: 1,
+    runs: [{ key: "run-a", kind: "still" }],
+    takes: [
+      { picture_id: 900, kind: "still" },
+      { picture_id: 901, kind: "clip" },
+    ],
+  };
+
+  it("lists them under the open scene and picks one for its stage", async () => {
+    useStudioStore().sceneTakes = TAKES;
+    const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
+    const store = useStudioStore();
+    const takes = wrapper.find("[data-testid=studio-takes]");
+    expect(takes.findAll(".studio-take--drawing")).toHaveLength(1);
+    expect(takes.find("[data-testid=scene-take-901]").text()).toContain("Clip");
+    // Newest first, numbered so a screen reader can tell them apart.
+    expect(takes.find("[data-testid=scene-take-900]").attributes("aria-label")).toBe("Take 2, a still");
+    expect(takes.find("[data-testid=scene-take-901]").attributes("aria-label")).toBe("Take 1, a clip");
+    await takes.find("[data-testid=scene-take-900]").trigger("click");
+    expect(store.selectedTakes).toEqual([900]);
+    expect(takes.find("[data-testid=scene-take-900]").attributes("aria-pressed")).toBe("true");
+    // Clicked again, it goes back to the stage.
+    await takes.find("[data-testid=scene-take-900]").trigger("click");
+    expect(store.selectedTakes).toEqual([]);
+  });
+
+  it("selects them as the picture grid does, and opens one in the Lightbox", async () => {
+    useStudioStore().sceneTakes = {
+      ...TAKES,
+      takes: [...TAKES.takes, { picture_id: 902, kind: "still" }],
+    };
+    const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
+    const store = useStudioStore();
+    const take = (id) => wrapper.find(`[data-testid=scene-take-${id}]`);
+    await take(900).trigger("click");
+    await take(902).trigger("click", { shiftKey: true });
+    expect(store.selectedTakes).toEqual([900, 901, 902]);
+    await take(901).trigger("click", { ctrlKey: true });
+    expect(store.selectedTakes).toEqual([900, 902]);
+    // A right-click inside the selection keeps it and asks the scene for the
+    // menu; outside it, selects that one.
+    await take(902).trigger("contextmenu", { clientX: 40, clientY: 50 });
+    expect(store.selectedTakes).toEqual([900, 902]);
+    expect(store.takeMenuRequest).toMatchObject({ sceneId: 1, pictureId: 902, clientX: 40, clientY: 50 });
+    await take(901).trigger("contextmenu");
+    expect(store.selectedTakes).toEqual([901]);
+    await take(900).trigger("dblclick");
+    await flushPromises();
+    expect(router.currentRoute.value.query.overlay).toBe("900");
+  });
+
+  it("lists them with Any project too, and only for the scene they were read for", async () => {
+    useStudioStore().sceneTakes = { ...TAKES, sceneId: 2 };
+    const wrapper = await mountAt("/studio?section=scenes&open=scene:1", { inProject: false });
+    expect(wrapper.find("[data-testid=studio-takes]").exists()).toBe(false);
+    useStudioStore().sceneTakes = TAKES;
+    await flushPromises();
+    expect(wrapper.text()).toContain("Rain at the taxi rank");
+    expect(wrapper.findAll("[data-testid=studio-takes] .studio-take")).toHaveLength(3);
+  });
+
+  it("says when the scene has no takes yet", async () => {
+    useStudioStore().sceneTakes = { sceneId: 1, runs: [], takes: [] };
+    const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
+    expect(wrapper.find("[data-testid=studio-takes]").text()).toContain("No takes yet");
   });
 });

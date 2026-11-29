@@ -16,6 +16,14 @@ export const useStudioStore = defineStore("studio", () => {
   const overview = ref(EMPTY);
   const loaded = ref(false);
   const error = ref("");
+  // The open scene's takes and shoots still drawing, as its lightbox last read
+  // them ({ sceneId, takes, runs }), and the takes selected among them. The
+  // lightbox reads them and acts on the selection; the sidebar lists and selects.
+  const sceneTakes = ref(null);
+  const selectedTakes = ref([]);
+  // A right-click on a take in the sidebar: { sceneId, pictureId, clientX,
+  // clientY, currentTarget }, which the scene's lightbox opens its menu at.
+  const takeMenuRequest = ref(null);
   let epoch = 0;
 
   /** `any`, `none` or a project id: the overview's `project`. */
@@ -71,10 +79,25 @@ export const useStudioStore = defineStore("studio", () => {
     overview.value = EMPTY;
     loaded.value = false;
     error.value = "";
+    sceneTakes.value = null;
+    selectedTakes.value = [];
+    takeMenuRequest.value = null;
   }
 
   const unsubscribe = onSessionReset(reset);
   onScopeDispose(() => unsubscribe());
 
-  return { overview, loaded, error, scope, setScope, refresh, byKey, reset };
+  return {
+    overview,
+    loaded,
+    error,
+    sceneTakes,
+    selectedTakes,
+    takeMenuRequest,
+    scope,
+    setScope,
+    refresh,
+    byKey,
+    reset,
+  };
 });

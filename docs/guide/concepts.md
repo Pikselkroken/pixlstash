@@ -34,8 +34,10 @@ file.
 
 - A **concept** is a group of similar tasks, named with the app's own words so
   the A–Z grid and the search field match what is on screen. A concept opens
-  to its **task list**. **Each task is one wizard.** The written documentation
-  is **one page per concept with one section per task**.
+  to its **task list**. **Each task is one wizard.** The written documentation,
+  the concept's **Documentation** view, is **one page per concept with one
+  section per task**: a contents strip, then each task's figure, sentence,
+  where it starts and its steps, the figures alternating sides on a wide page.
 - Every concept can be browsed two ways: by **goal** (the `##` sections below)
   and by **workspace** (Media, Studio, Workflows, Models, Settings).
 - **Needs** is the library content a concept or task needs before it can be
@@ -57,6 +59,17 @@ file.
   brief must only call for content that is fine to publish. Where capturing
   finds content genuinely missing, the capture flags it then. Nothing here
   audits demo data.
+- **Task figures** illustrate the Documentation view, one per task, made by
+  the same rig (`npm run screenshots:guide -- -g "guide task"`) by running the
+  task's own wizard over Demo Data: it does each ringed step but the last the
+  way its words say, then shoots the last ringed control with its ring, the
+  card hidden. Where that ring spans the screen (every picture, every row), its
+  open gesture (a double- or right-click) is done too and the shot is what it
+  opens. A task whose steps ring nothing but open a Settings pane is shot as
+  that pane. A task the walk cannot reach (a step that needs a selection, a
+  greyed task, a task that only names a workspace) gets no figure and reads as
+  text alone. Otherwise the last ringed control is never clicked, and nothing
+  the walk does creates or changes anything.
 - **Unstable** marks a concept or task whose controls may still move. Pass 2
   and the capture rig must not freeze screenshots of it until it ships.
 - **Startup** marks the six concepts in the welcome carousel, plus
@@ -527,11 +540,12 @@ Script PixlStash from your own tools with a token and the REST API.
 - **Startup:** no · **New:** no
 - **Search terms:** API, REST, REST API, HTTP, endpoint, endpoints, token, API token, API key, key, bearer, access token, personal access token, automation, automate, script, scripting, Python, curl, integration, developer, programmatic, OpenAPI, Swagger, Scalar, API docs, API reference, permissions, scopes, read-only token, revoke token
 - **Illustration:** the API reference page at `/scalar` beside a `curl` call with a Bearer token.
+- **Reference:** the concept page's third view, *Reference*, frames the server's own `/scalar` page (the catalogue's `reference`), so the reference shown is always this server's.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Create an API token | Settings › Account & tokens › *API Tokens* › *New token* | `frontend/src/components/settings/AccountSection.vue` | none | the New token dialog choosing read-only or full access |
-| Read the API reference | the server's `/scalar` (or `/docs`) page; **no in-app link yet** | `pixlstash/server.py` | none | the reference open on `GET /pictures` |
+| Read the API reference | Settings › Server › *API* › *API reference* › *Open* (the server's `/scalar` page) | `frontend/src/components/settings/ComputeSection.vue` | none | the reference open on `GET /pictures` |
 | Call the API | any HTTP client with `Authorization: Bearer <token>` | `pixlstash/openapi_custom.py` (the quick start) | none | a terminal fetching the first 50 pictures with `curl` |
 | Revoke a token | *API Tokens* › a token row › delete | `frontend/src/components/settings/AccountSection.vue` | none | the *Delete token?* confirm |
 
@@ -581,7 +595,7 @@ Undo a change, bring back deleted pictures and restore a snapshot.
 
 **A greyed concept is a hint, not a lock. Nothing in the Guide is disabled.**
 Opening a greyed concept shows exactly what a normal one shows: its
-illustrations, its written page, its task list and its wizards. A wizard whose
+illustrations, its Documentation, its task list and its wizards. A wizard whose
 task's content is missing shows its illustration and sentence, then
 "First: <the concept that provides it>" instead of the click steps.
 
