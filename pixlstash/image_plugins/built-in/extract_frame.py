@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 import cv2
@@ -63,9 +64,13 @@ class ExtractFramePlugin(ImagePlugin):
     ) -> Image.Image:
         raw = (parameters or {}).get("time", 0.0)
         try:
-            seconds = max(float(raw), 0.0)
+            seconds = float(raw)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Time must be a number of seconds, not {raw!r}.") from exc
+        # "nan" and "inf" parse, then fail in the frame arithmetic below.
+        if not math.isfinite(seconds):
+            raise ValueError(f"Time must be a number of seconds, not {raw!r}.")
+        seconds = max(seconds, 0.0)
         cap = cv2.VideoCapture(source_path)
         try:
             if not cap.isOpened():

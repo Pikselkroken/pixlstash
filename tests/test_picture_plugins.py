@@ -479,8 +479,9 @@ def test_extract_frame_takes_the_frame_on_screen_at_the_time():
             assert abs(_mean_grey(frame) - grey) < 8, (seconds, _mean_grey(frame))
 
         # Refused, not guessed: a bad time and a still picture both fail.
-        with pytest.raises(ValueError, match="number of seconds"):
-            plugin.run_video(source, {"time": "soon"})
+        for bad in ("soon", "nan", "inf", float("-inf")):
+            with pytest.raises(ValueError, match="number of seconds"):
+                plugin.run_video(source, {"time": bad})
         with pytest.raises(ValueError, match="videos only"):
             plugin.run([Image.new("RGB", (8, 8))])
 
