@@ -948,6 +948,34 @@ describe("useDedupStore - cover and exclusion", () => {
     store.toggleExcluded(g, first);
     expect(store.coverIdFor(g)).toBe(idsOf(g)[1]);
   });
+  // A digit or Compare can name a left-out unit; it must not become a cover
+  // the label hides and the server refuses.
+  it("never answers a left-out unit as the cover", async () => {
+    servePage([group("g1", 3)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    store.toggleExcluded(g, idsOf(g)[2]);
+    store.setCover(g.signature, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+  });
+
+  // X acts on the member cursor, which stays on a unit after it moves out, so
+  // a second X puts that unit back rather than leaving out the next cover.
+  it("keeps the member cursor on a unit after it is left out", async () => {
+    servePage([group("g1", 4)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    const first = idsOf(g)[0];
+    expect(store.cursorIdFor(g)).toBe(first);
+    store.setCursor(g.signature, first);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.cursorIdFor(g)).toBe(first);
+    expect(store.isUnitOut(g, store.unitsFor(g)[0])).toBe(true);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.excludedFor(g.signature)).toEqual([]);
+  });
 });
 
 describe("useDedupStore - verdicts and auto-advance", () => {

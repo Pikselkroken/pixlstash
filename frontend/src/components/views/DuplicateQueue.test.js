@@ -26,9 +26,11 @@ import {
  */
 const MIN_ROW_CONTENT_PX = 89;
 const ROW_CHROME_PX = 28;
+// The open queue's lanes: label, padding, border and the cursor rail's room.
+const LANE_CHROME_PX = 50;
 const PITCH =
   Math.max(
-    stripHeightForSizeLevel(DEFAULT_THUMBNAIL_SIZE_LEVEL),
+    stripHeightForSizeLevel(DEFAULT_THUMBNAIL_SIZE_LEVEL) + LANE_CHROME_PX,
     MIN_ROW_CONTENT_PX,
   ) + ROW_CHROME_PX;
 

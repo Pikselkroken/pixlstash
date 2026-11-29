@@ -550,6 +550,7 @@
           :decided-at="entry.group.decided_at || ''"
           :collapse-stacks="!store.showingDecided"
           :cover-id="store.coverIdFor(entry.group)"
+          :cursor-id="store.cursorIdFor(entry.group)"
           :excluded-ids="store.excludedFor(entry.group.signature)"
           :load-thumbnails="entry.loadThumbnails"
           :thumb-height="store.thumbHeight"
@@ -568,6 +569,7 @@
           @keep-separate="onKeepSeparate(entry.group)"
           @compare="onCompare(entry.index)"
           @set-cover="store.setCover(entry.group.signature, $event)"
+          @set-cursor="store.setCursor(entry.group.signature, $event)"
           @toggle-excluded="onToggleExcluded(entry.group, $event)"
           @clear-decision="onClearDecision(entry.group)"
           @toggle-expansion="onToggleExpansion(entry.group, $event)"
@@ -721,10 +723,13 @@
       @close="closeCompare"
       @set-cover="
         store.focusedGroup &&
-        store.setCover(store.focusedGroup.signature, $event)
+        (store.setCursor(store.focusedGroup.signature, $event),
+        store.setCover(store.focusedGroup.signature, $event))
       "
       @toggle-excluded="
-        store.focusedGroup && onToggleExcluded(store.focusedGroup, $event)
+        store.focusedGroup &&
+        (store.setCursor(store.focusedGroup.signature, $event),
+        onToggleExcluded(store.focusedGroup, $event))
       "
       @stack="onCompareStack"
       @keep-separate="onCompareKeepSeparate"
@@ -852,6 +857,13 @@ const ROW_CHROME_PX = 28;
  * and only buys back horizontal space.
  */
 const MIN_ROW_CONTENT_PX = 89;
+
+/**
+ * What the open queue's lanes add above and below the pictures: the lane
+ * label and its gap, the lane's padding and border, and the cursor rail's
+ * room. The Decided page draws no lanes.
+ */
+const LANE_CHROME_PX = 50;
 
 /**
  * What the queue says when `X` is refused at the stack floor.
@@ -1346,7 +1358,8 @@ const mixedToggleTitle = computed(() => {
 
 /** The row pitch a given picture height implies, before anything is measured. */
 function estimatedPitch() {
-  return Math.max(store.thumbHeight, MIN_ROW_CONTENT_PX) + ROW_CHROME_PX;
+  const strip = store.thumbHeight + (store.showingDecided ? 0 : LANE_CHROME_PX);
+  return Math.max(strip, MIN_ROW_CONTENT_PX) + ROW_CHROME_PX;
 }
 
 /** The real row pitch, measured once two rows exist; the estimate until then. */

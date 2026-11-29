@@ -487,6 +487,10 @@ export const useDedupStore = defineStore("dedup", () => {
   // --- Per-group user choices, keyed by signature --------------------------
   const coverChoices = ref({});
   const exclusions = ref({});
+  // The member cursor: the unit `X` acts on. Separate from the cover because a
+  // left-out picture cannot be the cover, yet it is exactly what `X` has to
+  // reach to put it back.
+  const cursorChoices = ref({});
 
   const isScoped = computed(() => scopeType.value !== GLOBAL_SCOPE);
   const isScanning = computed(() => RUNNING_STATUSES.has(scan.value.status));
@@ -707,20 +711,59 @@ export const useDedupStore = defineStore("dedup", () => {
   function coverIdFor(group) {
     if (!group) return null;
     const units = unitsFor(group);
+    const excluded = excludedFor(group.signature);
     const chosen = coverChoices.value[group.signature];
     if (chosen !== undefined) {
       const unit = unitForPictureId(units, chosen);
       // A locked-out unit cannot lead a stack it is not in. The server would
       // move the cover for us and report where it landed, but doing it here
       // keeps the row's "Cover" label truthful before Stack is ever pressed.
-      if (unit?.stackable) {
+      // Nor can a unit the user left out: it is not in the stack either.
+      if (unit?.stackable && !isUnitExcluded(unit, excluded)) {
         return unit.kind === "deck" && chosen !== unit.coverPictureId
           ? chosen
           : unit.coverPictureId;
       }
       if (!unit) return chosen;
     }
-    return pickCoverForUnits(group, units, []);
+    return pickCoverForUnits(group, units, excluded);
+  }
+
+  /**
+   * The picture id of the unit the member cursor is on: the one `X` toggles.
+   *
+   * It defaults to the cover and stays on a unit after `X` moves it to "Stays
+   * separate", so a second `X` puts that same picture back rather than leaving
+   * out whichever unit became the cover next.
+   *
+   * @param {Object} group
+   * @returns {number|null}
+   */
+  function cursorIdFor(group) {
+    if (!group) return null;
+    const chosen = cursorChoices.value[group.signature];
+    const unit =
+      chosen === undefined ? null : unitForPictureId(unitsFor(group), chosen);
+    return unit ? unit.coverPictureId : coverIdFor(group);
+  }
+
+  /**
+   * Whether the user left a unit out of a group's stack.
+   * @param {Object} group
+   * @param {Object} unit
+   * @returns {boolean}
+   */
+  function isUnitOut(group, unit) {
+    return Boolean(group) && isUnitExcluded(unit, excludedFor(group.signature));
+  }
+
+  /**
+   * Move a group's member cursor onto the unit one picture belongs to.
+   * @param {string} signature
+   * @param {number} pictureId
+   */
+  function setCursor(signature, pictureId) {
+    cursorChoices.value = { ...cursorChoices.value, [signature]: pictureId };
   }
 
   /**
@@ -1915,6 +1958,8 @@ export const useDedupStore = defineStore("dedup", () => {
     coverChoices.value = restCovers;
     const { [signature]: _out, ...restExclusions } = exclusions.value;
     exclusions.value = restExclusions;
+    const { [signature]: _cursor, ...restCursors } = cursorChoices.value;
+    cursorChoices.value = restCursors;
     // The row left the client's list and the server's unresolved set at once,
     // so the offset the next page starts from moves with it. A keyset cursor
     // needs no such correction: it names a position in the ordering rather than
@@ -3238,6 +3283,7 @@ export const useDedupStore = defineStore("dedup", () => {
 
     coverChoices.value = {};
     exclusions.value = {};
+    cursorChoices.value = {};
 
     selectedSignatures.value = new Set();
     selectionAnchor = null;
@@ -3346,6 +3392,9 @@ export const useDedupStore = defineStore("dedup", () => {
     coverChoices,
     exclusions,
     coverIdFor,
+    cursorIdFor,
+    setCursor,
+    isUnitOut,
     excludedFor,
     effectiveExcludedFor,
     stackSizeFor,

@@ -8285,6 +8285,31 @@ Three rules from the design are load-bearing and are easy to break by accident:
   live region rather than letting a one-key action read as a dead key, and a
   verdict that *is* refused by the server surfaces the server's own `detail`
   instead of a generic sentence.
+- **In or out is a place, not a mark: two lanes.** On the open queue
+  `DedupGroupRow` splits its units into a framed **Into one stack · N
+  pictures** lane (a `--radius-md` well on the page ground, outlined
+  `--active-bar` on the focused row and `border` elsewhere; N counts pictures,
+  a deck its whole depth) and a **Stays separate · K** lane beside it, which
+  exists only when it holds something, or as a dashed "Press X to move a
+  picture here" placeholder on the focused row above the stack floor. A
+  left-out unit keeps full brightness (no `.gthumb--out` fade, no centre
+  icon); a locked unit sits in Stays separate and keeps its dim and lock chip.
+  Each tile keeps its own number (`tile.number`) when it moves, so the digits
+  never re-map. The move is a labelled button in the strip's `bottom-right`
+  slot ("Leave out" / "Put back"), shown on hover, on the member cursor and on
+  focus; right-click stays a synonym, and at the floor no Leave out is offered.
+  The Decided page keeps one unframed strip. Every lane strip reserves the
+  cursor rail's room and both lanes share one padding, so rows stay one pitch
+  (`LANE_CHROME_PX` in the estimate).
+- **`X` acts on the member cursor, not the cover.** `useDedupStore` keeps a
+  per-group `cursorChoices` beside the cover: `cursorIdFor` answers it (the
+  cover until one is set), `setCursor` moves it. A digit, a tile click, a move
+  button and Compare's card all put the cursor on their unit; `X` pins it
+  before toggling, so a second `X` puts the same unit back instead of leaving
+  out whichever unit became the cover. A digit on a left-out unit moves only
+  the cursor (`isUnitOut`), and `coverIdFor` never answers a left-out unit as
+  the cover, which a digit or a click on one used to make it, hidden by the
+  tile and refused by the server.
 - **A locked-set unit is the server's exclusion, not the user's.** A candidate
   served `stackable: false` is frozen by a locked picture set and can join
   neither the stack nor the metadata union; a **deck** carries the server's
