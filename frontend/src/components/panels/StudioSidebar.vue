@@ -18,7 +18,6 @@ import { useRoute, useRouter } from "vue-router";
 import AppButton from "../widgets/AppButton.vue";
 import SidebarFooterBand from "./SidebarFooterBand.vue";
 import Tooltip from "../widgets/Tooltip.vue";
-import LocationAnglesDialog from "../io/LocationAnglesDialog.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import SidebarScopeSlot from "./SidebarScopeSlot.vue";
 import StudioSceneTakes from "./StudioSceneTakes.vue";
@@ -32,6 +31,8 @@ import {
 import { useConfirm } from "../../composables/useConfirm";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import DrawProgress from "../widgets/DrawProgress.vue";
+import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
@@ -48,6 +49,7 @@ const emit = defineEmits(["item-sheets", "new-person"]);
 const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
+const locationDraw = useLocationDrawStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
 const { width, narrow } = useSidebarWidth();
@@ -126,6 +128,7 @@ const TOP = [
   { id: "scenes", kind: "scene", label: "All scenes", list: "scenes" },
   { id: "favourites", kind: null, label: "Favourites", list: null },
   { id: "cast", kind: "cast", label: "Cast", list: "cast" },
+  { id: "wardrobe", kind: "outfit", label: "Wardrobe", list: "outfits" },
   { id: "locations", kind: "location", label: "Locations", list: "locations" },
   { id: "props", kind: "prop", label: "Props", list: "props" },
 ];
@@ -187,6 +190,16 @@ const sections = computed(() => [
     })),
   },
   {
+    id: "wardrobe",
+    kind: "outfit",
+    title: "Wardrobe",
+    // Every outfit, a person's too: they are under that person as well.
+    items: lists.value.outfits.map((o) => ({
+      ...o,
+      meta: peopleById.value.get(o.character_id)?.name ?? "",
+    })),
+  },
+  {
     id: "locations",
     kind: "location",
     title: "Locations",
@@ -237,7 +250,7 @@ function sectionEntries(id) {
   if (id === "scenes") {
     return [show, SEP, { key: "new-scene", label: "New scene…", icon: "mdi-plus", run: () => newScene() }];
   }
-  if (kind === "location" || kind === "prop") {
+  if (kind === "outfit" || kind === "location" || kind === "prop") {
     return [
       show,
       SEP,
@@ -249,7 +262,7 @@ function sectionEntries(id) {
       },
       {
         key: "draw-sheets",
-        label: kind === "location" ? "Draw location sheets…" : "Draw prop sheets…",
+        label: `Draw ${STUDIO_KINDS[kind].label.toLowerCase()} sheets…`,
         icon: "mdi-draw",
         run: () => emit("item-sheets", { kind }),
       },
@@ -263,6 +276,14 @@ function itemEntries(kind, id) {
   if (!item) return [];
   const entries = [
     { key: "open", label: "Open", icon: "mdi-open-in-app", run: () => openItem(kind, id) },
+    {
+      // Opens it with its title ready to rename (`?rename=1`, a one-shot).
+      key: "rename",
+      label: "Rename…",
+      icon: "mdi-rename-outline",
+      run: () =>
+        go({ section: KIND_SECTION[kind], open: `${kind}:${id}`, via: "sidebar", rename: "1" }),
+    },
     {
       key: "favourite",
       label: item.favourite ? "Remove from favourites" : "Add to favourites",
@@ -303,10 +324,7 @@ function itemEntries(kind, id) {
         label: "More angles…",
         icon: "mdi-rotate-orbit",
         reason: item.picture_ids.length ? "" : "No pictures yet to start from.",
-        run: (trigger) => {
-          anglesTrigger = trigger;
-          anglesOf.value = item;
-        },
+        run: () => locationDraw.openFor(item),
       },
     );
   }
@@ -403,7 +421,7 @@ function onMenuKey(event) {
 }
 
 function onOutside() {
-  closeMenu();
+  closeMenu({ refocus: true });
 }
 
 function onEscape(event) {
@@ -478,17 +496,6 @@ async function stopUsing(kind, item) {
   }
 }
 
-// More angles…, the location lightbox's dialog, opened from its row. Opened
-// from code, so focus goes back to the row by hand on close.
-const anglesOf = ref(null);
-let anglesTrigger = null;
-
-function closeAngles() {
-  anglesOf.value = null;
-  const trigger = anglesTrigger;
-  anglesTrigger = null;
-  nextTick(() => trigger?.focus?.());
-}
 </script>
 
 <template>
@@ -510,9 +517,8 @@ function closeAngles() {
       aria-label="Studio navigation"
     >
       <template v-if="!inProject">
+        <template v-for="row in topRows" :key="row.id">
         <button
-          v-for="row in topRows"
-          :key="row.id"
           type="button"
           class="sidebar-list-item"
           :class="{ active: row.lit }"
@@ -536,6 +542,16 @@ function closeAngles() {
             row.count
           }}</span>
         </button>
+        <!-- A location being drawn in the background, under Locations. -->
+        <DrawProgress
+          v-if="row.id === 'locations' && locationDraw.job"
+          class="studio-row-progress"
+          slim
+          :job="locationDraw.job"
+          data-testid="studio-row-draw-progress"
+          @open="locationDraw.reopen()"
+        />
+        </template>
         <template v-if="openScene">
           <div class="sidebar-section-header" role="presentation">
             <span class="sidebar-section-title">{{ openScene.name }}</span>
@@ -599,6 +615,13 @@ function closeAngles() {
             }}</span>
             <span class="sidebar-list-count">{{ sec.items.length }}</span>
           </button>
+          <DrawProgress
+            v-if="sec.kind === 'location' && locationDraw.job && locationDraw.job.locationId == null"
+            class="studio-row-progress"
+            slim
+            :job="locationDraw.job"
+            @open="locationDraw.reopen()"
+          />
           <template v-for="item in sec.items" :key="`${sec.kind}:${item.id}`">
             <button
               type="button"
@@ -625,6 +648,14 @@ function closeAngles() {
               }}</span>
               <span class="studio-meta">{{ item.meta }}</span>
             </button>
+            <DrawProgress
+              v-if="sec.kind === 'location' && locationDraw.jobFor(item.id)"
+              class="studio-row-progress"
+              slim
+              :job="locationDraw.jobFor(item.id)"
+              :data-testid="`studio-item-draw-progress-${item.id}`"
+              @open="locationDraw.reopen()"
+            />
             <!-- The open scene unfolds to its location, cast and takes. -->
             <template
               v-if="sec.kind === 'scene' && openScene && openScene.id === item.id"
@@ -706,13 +737,6 @@ function closeAngles() {
         >Scene</AppButton
       >
     </SidebarFooterBand>
-
-    <LocationAnglesDialog
-      :open="!!anglesOf"
-      :location="anglesOf"
-      @close="closeAngles"
-      @done="store.refresh()"
-    />
 
     <Teleport to="body">
       <div
@@ -824,6 +848,11 @@ function closeAngles() {
 
 .studio-sidebar__new {
   height: var(--control-h-bar);
+}
+
+/* A draw's bar under its row, inset to the row's text. */
+.studio-row-progress {
+  padding: 0 var(--space-3) var(--space-1) calc(var(--space-3) + var(--space-5) + var(--space-2));
 }
 
 .studio-ctx-menu {

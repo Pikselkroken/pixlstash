@@ -685,10 +685,12 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/favourites                                                            | favourites      | The owner's favourites                                        |
 | PUT    | /api/v1/favourites                                                            | favourites      | Mark or unmark favourites                                     |
 | GET    | /api/v1/insights                                                              | insights        | Findings about the library, read-only                         |
+| POST   | /api/v1/item-sheets/prompt/embellish                                          | workflows       | Rewrite a prompt richer with a workflow's own LLM             |
 | POST   | /api/v1/item-sheets/rank                                                      | characters      | Rank drawn outfit, location or prop sheets                    |
 | POST   | /api/v1/item-sheets/shots                                                     | characters      | Take a location's new views out of its shots video            |
 | POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                             |
 | POST   | /api/v1/item-sheets/shots/prompt                                              | characters      | Write a location's shots prompt                               |
+| POST   | /api/v1/item-sheets/shots/things                                              | characters      | The things in a location's picture, for its new views         |
 | POST   | /api/v1/item-sheets/use                                                       | characters      | Use outfit, location or prop sheets                           |
 | GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                     |
 | POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                 |
@@ -10484,7 +10486,15 @@ route since #1410. The pieces, all called from `_plan` / `_submit_every` in
   `pixlstash-{library}-{id}-{pixel_sha}{ext}` because ComfyUI's upload
   overwrites by name: the library prefix because one ComfyUI may serve two, and
   the content because ids are reused. A picture not hashed yet uses its file's
-  mtime and size in place of the `pixel_sha`. `picture_id: null` on a run with
+  mtime and size in place of the `pixel_sha`. **A reference goes up at most
+  1 MP** (`REFERENCE_MAX_PIXELS`, `write_reference_picture`: upright, alpha and
+  shape kept, never enlarged, an animated one untouched): every picture but a
+  graph's selection and its first input's picture (`_full_size`), which it
+  edits, crops and sizes its canvas by. MiniMax H3 shows its text encoder a
+  1024 short edge and a model's reference latents ride through every step, so
+  a larger one costs time and buys nothing; a collage's cut-outs are scaled to
+  their box in the graph anyway. One PIL cannot read goes up as it is, with a
+  warning. `picture_id: null` on a run with
   no selection is a 400, and an id past SQLite's INTEGER range a 422.
   The pre-flight shares `_plan` and never reaches `_submit_every`, so it uploads
   nothing by construction.
@@ -10507,6 +10517,115 @@ route since #1410. The pieces, all called from `_plan` / `_submit_every` in
   as `picture_id` and stores that picture's `pixel_sha`; a picture that is not
   kept is a 400. A graph that will not reduce has no addressable inputs: it runs
   as before, and is a 400 only when the body named an input.
+
+#### Fanning one picture input out over several pictures
+
+A Studio scene sends more reference pictures than a workflow has picture inputs.
+`RunInput.more_picture_ids` (each `ge=1`, `le=MAX_PICTURE_ID`, at most
+`MAX_MORE_PICTURES` = 100) puts further pictures on the same input as its
+`picture_id`. It is in `routes/workflows.py`; the graph logic is pure, in
+[`services/workflow_fan_out.py`](../pixlstash/services/workflow_fan_out.py), with no
+server or I/O.
+
+- **The slot rule.** For each edge from the input's loader (its IMAGE output)
+  to a consumer input `<prefix><n>` (a dotted API key `<autogrow>.<name>` names
+  the autogrow input and the name inside it), the k-th extra picture's clone
+  connects to `<prefix><n+k>` on that consumer **only if ComfyUI's `object_info`
+  accepts that name there**: a declared input, or a `COMFY_AUTOGROW_V3` input
+  whose template yields it (`prefix` + `str(i)` for `i` in `range(max)`, or a
+  `names` list). A name not accepted gets no edge for that clone, so a
+  fixed-slot consumer stops at its last slot while an autogrow one goes on.
+  The Krea shape (`TextEncodeQwenImageEditPlus` `image1..3` beside
+  `ReferenceMultiLatent` `images.image1`) reaches the autogrow alone from
+  picture 4 on, and that is intended.
+- **Never written over.** A slot already wired, or claimed by an earlier clone,
+  is skipped; the claimed set is shared across every loader of the input, so two
+  clones never write one key. A clone with no edge at all ends the input's
+  capacity.
+- **Capacity** is `fan_out_capacity`, the number of clones the rule yields, and
+  it is reported as `RunPictureInput.more_pictures` (0 when the input cannot fan
+  out, or when `object_info` is unavailable). It is read off the card as it
+  stands, before any input's clones are wired in. `RunPictureInput.picture_tag`
+  is a template with `{n}`: `<Picture {n}>` when a `MiniMaxH3ImageConditioning`
+  or a `MiniMaxH3ReferenceToVideo` (its `ref_images`) is fed by the loader,
+  directly or through a chain of single-input nodes such as a resize, else
+  `picture {n}`. `RunPictureInput.box_lines`
+  (`reads_box_lines`) is true when a loader's model file name says `bbox`: a
+  model trained on box lines, which the Studio writes its shot for.
+- **The path is cloned with its picture.** A node between the loader and a
+  numbered slot is cloned with it, one clone per extra picture, when it has
+  exactly one linked input (its upstream), outputs IMAGE, and a numbered slot lies
+  downstream of it: an `ImageScaleToTotalPixels` ahead of an encoder, whose VAE
+  reference latents use the picture at full size. A node with a second link is
+  shared and never cloned, and so is every path through it. A branch that reaches
+  no numbered slot (a save) stays on the original. The *… Scene (PixlStash)*
+  built-ins rely on that: their canvas is sized from picture 1, the location
+  (`ImageScaleToTotalPixels` → `GetImageSize` on MiniMax, Krea's
+  `ReferenceMultiLatent` `empty_latent`), so a shot has the location's shape.
+  A numbered consumer ends a path and is not walked through. One clone of a shared resize feeds every
+  numbered slot below it.
+- **Clone and feed.** `_fill_inputs` calls `fan_out_picture_input` right after
+  the input's own feed, on the graph that will be submitted. Each clone is a copy
+  of its loader (and of each path node) under the id `<loader>_pic<k>` (a `.<n>` suffix if that is taken,
+  since ids such as `30:62` are strings), and becomes an ordinary `Feed` for its
+  picture. So `unfed_picture_loaders` sees each clone as fed, `_upload_files` and
+  `_picture_files` check each extra picture as the first one (kept, file on disk,
+  404 otherwise), `by_id` follows the original, and the upload is once per
+  distinct picture. A `PixlStashPictureLoader` clone is fed by id like its
+  original.
+- **Refusals, before anything is uploaded.** More pictures than the capacity is
+  a 400 naming it (`"… takes at most N more pictures; M were sent"`), and nothing
+  is truncated. `more_picture_ids` without a `picture_id` is a 422, since a
+  selection has no one picture to clone; so is a picture named twice in it, or
+  `picture_id` among it (a repeat would take a slot the caller did not mean).
+  An input not filled by a picture request (a `fixed` pin, a stored file, a
+  selection) with extra pictures, a composition or a canvas aspect is a 400.
+- **Authorization.** `POST /workflows/run` and its pre-flight are owner-only in
+  the registry (`_OWNER`), with no per-picture body check, so there is no
+  token-scope gate to mirror for the extra ids; they take the same kept-library
+  check the first picture does, through `_upload_files`. No registry entry changed.
+- **Not shown in `picture_inputs`.** The group's `picture_inputs` describes the
+  input's own picture; its extra pictures appear only in the submitted graph.
+- **The collage** (`RunInput.composition`, `services/workflow_composition.py`).
+  A list of `{picture_id, box}` (at most 16; `box` is `[x, y, w, h]` as fractions
+  of the frame, `x` and `y` in 0..1, `w` and `h` above 0 and at most 1; a bad box
+  is a 422, as is `composition` without a `picture_id`). The Studio's `POST
+  .../shot` answers it with `composition: true`. After the input's fan-out, the
+  run pastes each picture, scaled (`ImageScale`, lanczos, centre crop) to its box's
+  pixel size, over picture 1 at the box's corner (`ImageCompositeMasked`), chained
+  in order. A box whose shorter side is under 8% of the frame's width
+  (`MIN_CUT_OUT`, `cut_out_box`) is pasted larger around its centre, keeping its
+  shape and staying in the frame (it grows only until one side reaches the
+  frame's edge): MiniMax lets a cut-out that small drift. The
+  prompt keeps the box as drawn. The last paste is the collage, wired as one more picture: into the slot
+  after the fanned pictures, through the same path clones a picture takes
+  (`fan_out_picture_input(collage=...)`; no loader is cloned for it). Each boxed
+  picture is a loader clone `<loader>_composition<k>`, fed and checked like a fan-out
+  clone, so it is uploaded once. The collage counts against the input's capacity
+  (`more_picture_ids` plus one must fit, else the same 400; the pre-flight's
+  `more_pictures` leaves that slot out), needs a picture request (a selection or a
+  graph's own file is a 400), and is never saved: no `SaveImage` is added. Each box
+  is `[x, y, w, h]` wholly inside the frame (`x + w` and `y + h` at most 1, a 422). Picture 1's size is read as it is shown (`read_picture_shapes`: EXIF
+  orientation 5-8 turns the stored size a quarter).
+- **The canvas** (`RunRequest.canvas`: `aspect`, `megapixels`, each null for the
+  workflow's own). `aspect` centre-crops each picture-request input's picture 1 to
+  the ratio (`aspect_crop`: the largest centred crop, trimming only). The crop is an
+  `ImageCrop` (`<loader>_canvas`) inserted after the fan-out, so clones are not cut,
+  and every IMAGE reader of the loader moves onto it: the canvas, the conditioning
+  and the collage's base all read the crop. The prompt tag is read before the crop,
+  since the crop hides the loader from a MiniMax conditioner. `megapixels` is set on
+  every `ImageScaleToTotalPixels` that a `GetImageSize` reads (`set_canvas_megapixels`).
+  `aspect` on an input no picture request fills is a 400: a selection or a graph's own
+  file has no one picture to crop.
+  The pre-flight's `RunGroup.canvas` is `{"megapixels": <the workflow's own>}`, or
+  null when the graph has no canvas node.
+- **The Krea scene's canvas** (`Krea 2 Scene (PixlStash).json`, on Krea 2 Turbo
+  BBOX, the fine-tune trained on box lines) is `canvas_scale` (2.36 MP, the
+  1536 x 1536 area the model's card gives; at 1 MP its shots came out waxy,
+  resolution steps 16) into `canvas_size` (`GetImageSize`) into an
+  `EmptySD3LatentImage` the sampler reads; `ReferenceMultiLatent` keeps its own 1 MP
+  reference resolution. Neither canvas node is cloned: nothing numbered lies below
+  them.
 
 #### Resolving a model reference at submit
 
@@ -10936,6 +11055,21 @@ is a no-op on them. The pre-flight and the run report `prompt.sampler_choice`
 (offered) and `prompt.sampler` (the sampler the copy runs: `"lcm"` as saved, or
 `"euler"`; null where not offered). A recipe of a picture made with Euler reads
 `euler` through `extract_recipe_extras`, which names the `KSamplerSelect`.
+
+#### A run with the Lightning switch
+
+ComfyUI's templates switch a speed LoRA in with a boolean ("Enable Lightning
+LoRA", "Enable 4steps LoRA", "Turbo LoRA"...): a `PrimitiveBoolean` feeding the
+`switch` of a `ComfySwitchNode` whose `on_true` is the model through a LoRA
+loader, and further switches (the step count) reading the same boolean.
+`comfyui_utilities.lightning_switches` finds those booleans by that structure,
+counting one only where its title or the LoRA's file names speed (lightning,
+lightx2v, turbo, distil, N steps), so a style LoRA's "Enable LoRA?" is not one.
+A body's `lightning` sets every one in the run's copy
+(`apply_prompts(..., lightning=)`); null runs each as saved. The pre-flight and
+the run report `prompt.lightning` (the graph has one) and `prompt.lightning_on`
+(the copy runs with it on). The Run popup and Studio's Shoot send `true` unless
+the owner unticks it, so a workflow saved with it off still runs fast by default.
 
 #### What a delete leaves behind: companions (#1314)
 
@@ -12341,11 +12475,12 @@ A run's parameters come from a versioned recipe and this machine's memory, never
 from the owner reading an ai-toolkit config. A recipe is a JSON file in
 `pixlstash/data/training-presets/`, loaded and schema-checked by
 `pixlstash/training/presets.py` (`validate_preset`; a broken file fails at load
-and in `tests/training/test_presets.py`). Seven ship (#2121, #2179, #2180):
+and in `tests/training/test_presets.py`). Eight ship (#2121, #2179, #2180):
 Z-Image Turbo (`DEFAULT_PRESET`), Krea 2 Raw, FLUX.2 Klein 9B Base, Chroma1
-Base, MOSS-Image Base and MiniMax H3 in two modes, image and motion.
+Base, MOSS-Image Base, MiniMax H3 in two modes, image and motion, and MiniMax H3
+Image (`minimax-h3-image-model`, below).
 `list_presets` puts the default first, because the Train dialog preselects the
-first recipe the checkout can run. All seven render over the same passthrough
+first recipe the checkout can run. All eight render over the same passthrough
 template. Every recipe locks `datasets[*].cache_latents_to_disk`: Krea
 2's VAE, encoding every step, measured 5 GB above training, and Z-Image Turbo's
 12 GB profiles are figures for cached text and latents (#2295). Krea 2's 8-bit
@@ -12453,6 +12588,20 @@ launcher's fake checkout runs as its `run.py`.
 Resolution happens once, at `POST /training/jobs`, against the pictures the
 dataset would hold then (`ExportUtils.count_training_pictures`, the same
 selection the dataset builder writes).
+
+**MiniMax H3 Image (`minimax-h3-image-model`).** This recipe trains the
+still-image checkpoint (`Comfy-Org/MiniMax-H3-Image`, arch `minimax_h3_image`,
+its own training adapter v1), not the video model's stills (`minimax-h3-image`).
+Its class ships inside ai-toolkit's `minimax_h3` folder, so `requires_arch` is
+that folder, and `min_ai_toolkit` 0.13.42 is the first version that holds the
+class: a checkout with the folder alone is refused, not offered. It trains at
+one 1024 bucket. The model card asks for 4 MP to 20 MP output and says lower
+resolutions show artifacts, but 2048 is four times the target tokens and no
+profile seats it on a 32 GB card, so a pinned 2048 is refused (`NoProfileFits`,
+`profile`) rather than shrunk. Its profiles are `derived` from the video recipe's
+measured stills at 1024, an upper bound and not a measurement of this checkpoint.
+The Train dialog lists every recipe and filters none by base model, so no dialog
+change was needed for the recipe to be offered.
 
 **Clip datasets (#2179).** The builder leaves a set's video clips out unless
 the run's recipe trains on them: `presets.trains_clips` is true when its locked
@@ -13904,7 +14053,10 @@ location, each person in an outfit and doing something, with props, taken as
 stills or video clips. Models in `db_models/studio.py`, routes in
 `routes/studio.py` (all `OWNER_ONLY`, and on the READ-token belt by the
 `/api/v1/studio/` prefix and `/api/v1/studio/overview`), the shot in
-`services/studio.py`, migration `0151_add_studio`.
+`services/studio.py`, migration `0151_add_studio`. The routes run their database
+work through `services/studio_db.py` (`run_read`, `run_write`), with `server.vault`
+resolved on each call so a library switch is seen. A scene PATCH's `camera` and
+`setting` change only the fields sent.
 
 - **What is stored.** `scene` keeps its cast, props, setting
   (`{weather, time, happening, light}`), camera (`{shot, view}`) and the
@@ -13923,11 +14075,59 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   and the reference pictures it names by number: the location's view the
   camera takes, each person's reference (when they bring `refs`) and their
   outfit's angle (the Back from the Reverse view, the ¾ when the pose says
-  so), then the props. A box becomes words ("on the left, in the
-  foreground"); a prop held by someone says so. Only `max_references` are
+  so), then the props. A person's references are the app's reference faces
+  (`select_reference_faces_for_character`: the picked cluster, else the
+  best-rated faces), else their thumbnail; the picked cluster alone left
+  anyone without one with no face. A still whose place is pictured and with anything in
+  a box is **laid out**: the prompt pins the place to picture 1 ("stays
+  exactly as in that picture, seen from the same camera viewpoint"), says how
+  many people in words and that there is no one else, writes one line per
+  boxed item from left to right with the box as placement words
+  (`layout_words`: small to large, then where the box's edges fall as shares
+  of the frame in words, "from half to three fifths of the way across, from
+  two fifths to four fifths of the way down"; thirds of the frame left people
+  a fifth of the frame off, shares about a tenth), and closes with one light
+  for everyone. It carries no number but the picture tags: MiniMax H3 Image
+  draws numbers it is given as axis labels (ComfyUI-H3Image-LayoutKit's
+  finding, whose wording this follows). The boxes are drawn over the place's
+  picture, so the camera's shot size is not said. Pictures are still numbered
+  in cast order, then props. A clip, or a still with no boxes, keeps the
+  short form, where a box is a few words ("on the left, in the foreground").
+  A prop held by someone says so instead of where it is. With `grounded: true`
+  (a model trained on box lines, the pre-flight's `box_lines`) a still with
+  anything boxed is written in Krea 2 BBOX's grounding form instead
+  (`_grounded_shot`): one sentence, `@eye-level, <light>; Photograph`, `~` the
+  place pinned to picture 1, then `pe:<n>[x0,y0,x1,y1] …` per boxed person in
+  cast order and `o[…] …` per boxed prop (`grid_box`: 0 to 1000, x first), a
+  held prop in its holder's line, the unboxed in the first sentence. It is
+  short because the model reads 512 tokens and cuts the end, where the boxes
+  are, and it gets no collage: Krea 2 BBOX places by the lines and pastes a
+  collage in. Only `max_references` are
   named (the workflow's picture inputs), so a workflow that takes fewer
   still gets every item in words. A person who brings `lora` adds their
   attached LoRAs. A clip from a still has that still as its one reference.
+  A clip through MiniMax H3's video model (`picture_tag` `<Picture {n}>`) is
+  written in that model's full-reference format instead (`_reference_clip`,
+  after MiniMax's VIDEO_PROMPT_WRITING_GUIDE_ref): `subject_definitions` (the
+  place, each person and each thing as a `<Subject N>` defined by its
+  `<Picture N>`), `summary` with its task type, `retention_analysis` (all
+  `fully_preserved`), `detailed_description` (one shot, people where their
+  boxes put them, quoted lines as `<d>[English] ...</d>` with speaker ids
+  `(S1)`), `overall_soundscape` and `non_diegetic_music`. From a still the
+  still is `<Picture 1>`, the shot's first frame (`keyframe completion`), and
+  the people's and things' pictures follow it, so faces and clothes hold as
+  they move. Prose with lower-case "picture 2" left the references unattached.
+  With `composition: true` a laid-out still also gets its **collage**: the
+  picture after the last reference is the collage, named in the prompt straight
+  after the opening, so one reference fewer is named. `composition` lists each
+  boxed, cited item's picture and box in prompt order: a person is drawn from
+  their own cited reference, else their outfit's cited angle, a prop from its
+  cited angle; held props are left out. Every boxed person needs a cut-out: the
+  collage only places what it shows. With no room for
+  the collage, or nothing boxed and cited, the shot is what it is without it and
+  `composition` is empty. The scene's `camera` also keeps `aspect` and
+  `megapixels` (null for the location's own shape and the workflow's own size),
+  which the client sends as the run's `canvas`; the shot does not read them.
 - **The run** is `POST /workflows/run`, started by the client with the
   workflow the owner picked. Its run keys go to `POST
   /studio/scenes/{id}/runs`, and `GET /studio/scenes/{id}` files each run that
@@ -13941,15 +14141,44 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   joined by hard cuts, shot 1 being the picture, from the prompt `POST
   /item-sheets/shots/prompt` writes (the place, a layout sentence said once,
   then a preset and words per shot). `POST /item-sheets/shots` finds the cuts
-  by frame difference (a run of high differences is one cut; another count
-  than asked is a 409, never a guess) and imports the sharpest frame of each
-  new shot (Laplacian variance over motion, past the first frames after the
-  cut). *MiniMax H3 Restore a Frame* restores each frame from the frame
-  itself (VAE-encoded, denoise 0.75, 2560x1440) with the picture as `<Picture
+  by frame difference (a run of high differences is one cut) and imports the
+  sharpest frame of each new shot the video holds. The video model is not
+  deterministic: it often runs two asked-for shots together, so every shot it
+  made is kept, fewer or more than asked, and only a video with no cut is a
+  409. Which shot went missing is unknown, so the dialog then numbers the
+  views instead of naming them by preset. The frame is picked clear of both
+  cuts (`pick_frame`): Laplacian variance over the mean motion of the frames
+  either side, leaning towards the shot's middle. *MiniMax H3 Restore a Frame* restores each frame from the frame
+  itself (VAE-encoded, denoise 0.75, 5440x3072: 16 MP, the size MiniMax H3 Image draws well at) with the picture as `<Picture
   2>`; restoring from noise flips back to the picture, so `POST
   /item-sheets/shots/check` refuses a view that matches the picture better
   than its frame or drifts below `RESTORE_KEEPS` (grey correlation at 128 px).
-  The kept views and the video join the location's set.
+  The kept views and the video join the location's set. With two
+  pictures the run is *MiniMax H3 Location Shots, First and Last*, the second
+  picture the video's `last_frame`: the prompt's last shot is exactly
+  `<Picture 2>` (`last_picture`), the video is a shot longer, and
+  `POST /item-sheets/shots` with `ends_on_picture` leaves that last shot out, before
+  the flash filter (`new_spans_before_the_last_picture`); a flash cut at the very end
+  of a video is the last kept shot's tail, so no frame is in no shot. A new location
+  starts here too: `POST /character-sheets/prompt` with `kind: location,
+  single: true` writes one wide establishing photograph
+  (`location_view_prompt`, `LOCATION_VIEW_SIZE` 2560x1440) to film the
+  views from; `single` on any other kind is a 422. `POST
+  /item-sheets/shots/things` offers what each view could show: Florence-2's
+  `<DENSE_REGION_CAPTION>` over the chosen picture (`thing_phrases`: biggest
+  box first, each label once, with its side, none filling most of the
+  picture), run in the request. `POST /item-sheets/prompt/embellish`
+  rewrites a prompt richer with the LLM a workflow already loads as its text
+  encoder (`services/prompt_llm.py`): the client sends that workflow's
+  CLIPLoader node, and the server submits it with ComfyUI's Generate Text
+  (`TextGenerateV2`, the rewrite instruction as its system prompt) and
+  *Preview as Text*, waits on the history and answers with the preview's
+  text. Only `CLIPLoader`/`CLIPLoaderGGUF` and their own string inputs
+  reach the graph, and a file the ComfyUI does not list is loaded off the
+  shelf by `_swap_in_shelf_loaders` as a run's is (the route lives in
+  `routes/workflows.py` for that helper). A loader whose `type` is in
+  `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
+  no final norm or output head, so Generate Text gets commas from it.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the
   design proposes): a shot is one run of one workflow.
 

@@ -34,6 +34,7 @@ vi.mock("../../api/pictures", () => ({
 
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import StudioSidebar from "./StudioSidebar.vue";
 
 const OVERVIEW = {
@@ -49,10 +50,13 @@ const OVERVIEW = {
 let router;
 let mounted = null;
 
-async function mountAt(path, { inProject = true } = {}) {
+async function mountAt(path, { inProject = true, attach = false } = {}) {
   router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: "/studio", component: { template: "<div />" } }],
+    routes: [
+      { path: "/studio", component: { template: "<div />" } },
+      { path: "/pictures", name: "all-pictures", component: { template: "<div />" } },
+    ],
   });
   await router.push(path);
   await router.isReady();
@@ -65,6 +69,7 @@ async function mountAt(path, { inProject = true } = {}) {
   store.overview = structuredClone(OVERVIEW);
   store.loaded = true;
   const wrapper = mount(StudioSidebar, {
+    attachTo: attach ? document.body : undefined,
     global: {
       plugins: [router],
       stubs: {
@@ -109,12 +114,13 @@ describe("the Studio sidebar's row menus", () => {
   it("offers each kind's verbs on its item rows", async () => {
     const wrapper = await mountAt("/studio?project=7");
     await rightClick(wrapper, "studio-item-scene-1");
-    expect(verbs(wrapper)).toEqual(["open", "favourite", "delete"]);
+    expect(verbs(wrapper)).toEqual(["open", "rename", "favourite", "delete"]);
     await rightClick(wrapper, "studio-item-cast-5");
-    expect(verbs(wrapper)).toEqual(["open", "favourite", "new-outfit"]);
+    expect(verbs(wrapper)).toEqual(["open", "rename", "favourite", "new-outfit"]);
     await rightClick(wrapper, "studio-item-location-30");
     expect(verbs(wrapper)).toEqual([
       "open",
+      "rename",
       "favourite",
       "new-scene-here",
       "more-angles",
@@ -124,7 +130,7 @@ describe("the Studio sidebar's row menus", () => {
     // A location with no pictures has nothing to draw more angles from.
     expect(verb(wrapper, "more-angles").attributes("disabled")).toBeDefined();
     await rightClick(wrapper, "studio-item-prop-40");
-    expect(verbs(wrapper)).toEqual(["open", "favourite", "new-sheets", "stop-using"]);
+    expect(verbs(wrapper)).toEqual(["open", "rename", "favourite", "new-sheets", "stop-using"]);
   });
 
   it("offers each section's toolbar on its row, with Any project too", async () => {
@@ -146,6 +152,53 @@ describe("the Studio sidebar's row menus", () => {
     await verb(wrapper, "add-set").trigger("click");
     await flushPromises();
     expect(router.currentRoute.value.query).toMatchObject({ section: "locations", add: "1" });
+  });
+
+  it("shows a location draw's progress under Locations and under the location's row", async () => {
+    const draws = useLocationDrawStore();
+    draws.report({ locationId: 30, name: "Neon rain street", status: "Filming the place…", fraction: 0.4, ready: false });
+    const top = await mountAt("/studio", { inProject: false });
+    expect(top.find("[data-testid=studio-row-draw-progress]").exists()).toBe(true);
+    await top.find("[data-testid=studio-row-draw-progress]").trigger("click");
+    expect(draws.dialogOpen).toBe(true);
+    top.unmount();
+
+    const wrapper = await mountAt("/studio");
+    expect(wrapper.find("[data-testid=studio-item-draw-progress-30]").exists()).toBe(true);
+  });
+
+  it("offers Rename on an item's row, opening it with its name ready", async () => {
+    const wrapper = await mountAt("/studio");
+    await rightClick(wrapper, "studio-item-location-30");
+    await verb(wrapper, "rename").trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.query).toMatchObject({ open: "location:30", rename: "1" });
+  });
+
+  it("opens More angles on the one draw of the whole app", async () => {
+    const draws = useLocationDrawStore();
+    const wrapper = await mountAt("/studio");
+    useStudioStore().overview.locations[0].picture_ids = [31];
+    await flushPromises();
+    await rightClick(wrapper, "studio-item-location-30");
+    await verb(wrapper, "more-angles").trigger("click");
+    expect(draws.dialogOpen).toBe(true);
+    expect(draws.dialogLocation?.id).toBe(30);
+  });
+
+  it("lists the Wardrobe as its own section, every outfit in it, a person's too", async () => {
+    const top = await mountAt("/studio", { inProject: false });
+    expect(top.find("[data-testid=studio-row-wardrobe]").text()).toContain("Wardrobe");
+    await rightClick(top, "studio-row-wardrobe");
+    expect(verbs(top)).toEqual(["show", "add-set", "draw-sheets"]);
+    await verb(top, "draw-sheets").trigger("click");
+    expect(top.emitted("item-sheets")).toEqual([[{ kind: "outfit" }]]);
+    top.unmount();
+
+    const wrapper = await mountAt("/studio");
+    // Under the Wardrobe, and still under its wearer once they are open.
+    expect(wrapper.find("[data-testid=studio-item-outfit-20]").exists()).toBe(true);
+    expect(wrapper.find("[data-testid=studio-all-wardrobe]").exists()).toBe(true);
   });
 
   it("asks for a new scene at the location it was opened on", async () => {
@@ -200,7 +253,7 @@ describe("the Studio sidebar's row menus", () => {
       shiftKey: true,
     });
     await flushPromises();
-    expect(verbs(wrapper)).toEqual(["open", "favourite", "new-sheets", "stop-using"]);
+    expect(verbs(wrapper)).toEqual(["open", "rename", "favourite", "new-sheets", "stop-using"]);
     // A lightbox listens for Esc on the window; the menu's Esc must not reach it.
     const lightboxEsc = vi.fn();
     window.addEventListener("keydown", lightboxEsc);
@@ -245,11 +298,60 @@ describe("the open scene's takes in the Studio sidebar", () => {
     expect(takes.find("[data-testid=scene-take-900]").attributes("aria-label")).toBe("Take 2, a still");
     expect(takes.find("[data-testid=scene-take-901]").attributes("aria-label")).toBe("Take 1, a clip");
     await takes.find("[data-testid=scene-take-900]").trigger("click");
-    expect(store.pickedTake).toBe(900);
+    expect(store.selectedTakes).toEqual([900]);
     expect(takes.find("[data-testid=scene-take-900]").attributes("aria-pressed")).toBe("true");
     // Clicked again, it goes back to the stage.
     await takes.find("[data-testid=scene-take-900]").trigger("click");
-    expect(store.pickedTake).toBe(null);
+    expect(store.selectedTakes).toEqual([]);
+  });
+
+  it("ranges from the take clicked last, as the picture grid does", async () => {
+    useStudioStore().sceneTakes = {
+      ...TAKES,
+      takes: [...TAKES.takes, { picture_id: 902, kind: "still" }],
+    };
+    const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
+    const store = useStudioStore();
+    const take = (id) => wrapper.find(`[data-testid=scene-take-${id}]`);
+    await take(900).trigger("click");
+    await take(902).trigger("click", { ctrlKey: true });
+    await take(901).trigger("click", { shiftKey: true });
+    expect(store.selectedTakes).toEqual([901, 902]);
+  });
+
+  it("returns focus to the row when an outside press closes its menu", async () => {
+    const wrapper = await mountAt("/studio?section=scenes", { inProject: false, attach: true });
+    await rightClick(wrapper, "studio-row-scenes");
+    expect(verbs(wrapper).length).toBeGreaterThan(0);
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find("[data-testid=studio-menu]").exists()).toBe(false);
+    expect(document.activeElement).toBe(wrapper.find('[data-testid="studio-row-scenes"]').element);
+  });
+
+  it("selects them as the picture grid does, and opens one in the Lightbox", async () => {
+    useStudioStore().sceneTakes = {
+      ...TAKES,
+      takes: [...TAKES.takes, { picture_id: 902, kind: "still" }],
+    };
+    const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
+    const store = useStudioStore();
+    const take = (id) => wrapper.find(`[data-testid=scene-take-${id}]`);
+    await take(900).trigger("click");
+    await take(902).trigger("click", { shiftKey: true });
+    expect(store.selectedTakes).toEqual([900, 901, 902]);
+    await take(901).trigger("click", { ctrlKey: true });
+    expect(store.selectedTakes).toEqual([900, 902]);
+    // A right-click inside the selection keeps it and asks the scene for the
+    // menu; outside it, selects that one.
+    await take(902).trigger("contextmenu", { clientX: 40, clientY: 50 });
+    expect(store.selectedTakes).toEqual([900, 902]);
+    expect(store.takeMenuRequest).toMatchObject({ sceneId: 1, pictureId: 902, clientX: 40, clientY: 50 });
+    await take(901).trigger("contextmenu");
+    expect(store.selectedTakes).toEqual([901]);
+    await take(900).trigger("dblclick");
+    await flushPromises();
+    expect(router.currentRoute.value.query.overlay).toBe("900");
   });
 
   it("lists them with Any project too, and only for the scene they were read for", async () => {

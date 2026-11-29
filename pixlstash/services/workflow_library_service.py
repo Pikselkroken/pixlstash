@@ -26,6 +26,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Picture, PictureSet, Project
 from pixlstash.services.saved_recipe_service import counts_by_workflow_id
+from pixlstash.services.workflow_composition import shown_size
 from pixlstash.stacking import get_or_create_stack_for_picture
 from pixlstash.utils.query.predicate_filter import filed_as as _filed_as
 
@@ -699,6 +700,35 @@ def read_picture_sizes(vault, picture_ids: list[int]) -> dict[int, tuple[int, in
     if not picture_ids:
         return {}
     return vault.db.run_immediate_read_task(picture_sizes, picture_ids)
+
+
+def picture_shapes(
+    session: Session, picture_ids: list[int]
+) -> dict[int, tuple[int, int]]:
+    """``{picture_id: (width, height)}`` as each picture is shown, EXIF applied.
+
+    A picture whose size is not known is absent. Orientation 5-8 turns the
+    stored bitmap a quarter (`workflow_composition.shown_size`).
+    """
+    if not picture_ids:
+        return {}
+    shapes: dict[int, tuple[int, int]] = {}
+    for picture_id, width, height, orientation in session.exec(
+        select(Picture.id, Picture.width, Picture.height, Picture.orientation).where(
+            Picture.id.in_(picture_ids)
+        )
+    ).all():
+        shown = shown_size(width, height, orientation)
+        if shown is not None:
+            shapes[picture_id] = shown
+    return shapes
+
+
+def read_picture_shapes(vault, picture_ids: list[int]) -> dict[int, tuple[int, int]]:
+    """:func:`picture_shapes` in its own read task; no read when empty."""
+    if not picture_ids:
+        return {}
+    return vault.db.run_immediate_read_task(picture_shapes, picture_ids)
 
 
 def read_picture_pixels(vault, picture_ids: list[int]) -> dict[int, int]:

@@ -3,6 +3,7 @@
 import gc
 import json
 import os
+import re
 import tempfile
 import uuid
 from types import SimpleNamespace
@@ -17,11 +18,14 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.studio import Scene
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service, location_angles
+from pixlstash.services import studio as studio_service
 from pixlstash.services.studio import (
     Item,
     Person,
     TilePicture,
     compose_shot,
+    grid_box,
+    layout_words,
     place_words,
     sheet_tile,
     sheet_tiles,
@@ -108,22 +112,58 @@ def test_a_three_person_shot_names_everyone_in_their_outfit_with_the_prop_held()
     # follow; Juno brings his LoRA (none attached), Theo his words.
     assert shot["references"][:3] == [10, 100, 42]
     assert shot["references"] == [10, 100, 42, 51, 61, 71]
-    assert "a neon-lit street, wet asphalt (picture 1)" in prompt
-    assert "3 people" in prompt
+    assert "a neon-lit street, wet asphalt, the place shown in picture 1" in prompt
+    assert "exactly three people" in prompt
     assert (
-        "On the left in the foreground, Mira, a woman with short red hair (the person in picture 2)"
-        in prompt
+        "Medium-sized, from one tenth to a quarter of the way across, from a fifth "
+        "to nine tenths of the way down: Mira, a woman "
+        "with short red hair (the person in picture 2), wearing a mustard-yellow "
+        "raincoat (picture 3), hailing the taxi. Pose: turned ¾ to the left." in prompt
     )
-    assert "wearing a mustard-yellow raincoat (picture 3), hailing the taxi" in prompt
-    assert "Pose: turned ¾ to the left." in prompt
     assert (
-        "In the centre in the foreground, Juno" in prompt
+        "Medium-sized, from two fifths to three fifths of the way across, from a "
+        "fifth to nine tenths of the way down: Juno"
+        in prompt
         and "wearing a cobalt-blue raincoat (picture 4)" in prompt
     )
-    assert "On the right in the background, Theo" in prompt
+    assert (
+        "Fairly small, from three quarters to four fifths of the way across, from "
+        "half to seven tenths of the way down: Theo" in prompt
+    )
     assert "A red stick umbrella (picture 6), open, held by Juno." in prompt
     assert "Heavy rain, night." in prompt
     assert shot["loras"] == []
+
+
+def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
+    people, outfits, cast = _three_people()
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        picture_tag="<Picture {n}>",
+    )
+    prompt = shot["prompt"]
+    assert "the place shown in <Picture 1>" in prompt
+    assert "short red hair (the person in <Picture 2>)" in prompt
+    assert "wearing a mustard-yellow raincoat (<Picture 3>)" in prompt
+    assert "(picture " not in prompt
+    clip = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+        from_picture_id=900,
+        picture_tag="<Picture {n}>",
+    )
+    # A MiniMax clip is in the video model's reference format (see
+    # test_a_minimax_clip_from_a_still_begins_from_it_and_keeps_the_faces).
+    assert clip["prompt"].startswith("subject_definitions:")
+    assert "[Shot 1] The shot begins from <Picture 1>." in clip["prompt"]
 
 
 def test_a_lora_cast_member_brings_their_lora_and_not_their_reference():
@@ -144,8 +184,18 @@ def test_the_reverse_view_takes_the_location_s_reverse_and_the_outfits_backs():
     )
     assert shot["references"][0] == 11
     assert {44, 54, 64} <= set(shot["references"])
-    assert "seen from its reverse view" in shot["prompt"]
-    assert shot["prompt"].startswith("A wide shot")
+    # The boxes are drawn over the Reverse picture's frame: it is the shot.
+    assert "the place shown in picture 1" in shot["prompt"]
+    unboxed = [{k: v for k, v in m.items() if k != "box"} for m in cast]
+    plain = compose_shot(
+        _scene(cast=unboxed, camera={"shot": "wide", "view": 1}),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+    )
+    assert "seen from its reverse view" in plain["prompt"]
+    assert plain["prompt"].startswith("A wide shot")
 
 
 def test_only_as_many_references_as_the_workflow_takes_are_named():
@@ -195,6 +245,377 @@ def test_a_clip_from_the_scene_is_a_clip_with_every_reference():
     assert shot["references"][0] == 10
 
 
+def test_a_minimax_clip_is_written_in_its_reference_format():
+    """MiniMax H3's video model was trained on its full-reference format: each
+    person, the place and each thing a <Subject N> defined by its <Picture N>,
+    a task-typed summary, everything fully preserved, one shot with quoted
+    lines as speaker-tagged dialogue, and the two sound sections."""
+    people, outfits, cast = _three_people()
+    cast[0]["doing"] = 'hailing the taxi, shouting "Over here"'
+    things = {31: Item("Umbrella", "a red umbrella", [81])}
+    shot = compose_shot(
+        _scene(cast=cast, props=[{"set_id": 31, "state": "", "held_by": 1}]),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=things,
+        kind="clip",
+        picture_tag="<Picture {n}>",
+    )
+    prompt = shot["prompt"]
+    sections = [part.split(":\n", 1)[0] for part in prompt.split("\n\n")]
+    assert sections == [
+        "subject_definitions",
+        "summary",
+        "retention_analysis",
+        "detailed_description",
+        "overall_soundscape",
+        "non_diegetic_music",
+    ]
+    assert "<Subject 1> is Neon rain street, the place in <Picture 1>:" in prompt
+    assert (
+        "<Subject 2> is Mira, a woman with short red hair, the person in "
+        "<Picture 2>, wearing a mustard-yellow raincoat from <Picture 3>." in prompt
+    )
+    assert "[reference generation] The target video shows <Subject 2>," in prompt
+    assert "<Subject 2> (appears in [Shot 1]): fully_preserved" in prompt
+    assert (
+        "<Subject 2> (S1), hailing the taxi, shouting <d>[English] Over here.</d>"
+        in prompt
+    )
+    assert "<Subject 2> holds <Subject 5>." in prompt
+    assert "picture 2" not in prompt and "(<Picture" not in prompt
+    assert shot["references"] == [10, 100, 42, 51, 61, 81]
+    # Mira brings her pictures, not her LoRA.
+    assert shot["loras"] == []
+
+
+def test_a_minimax_clip_from_a_still_begins_from_it_and_keeps_the_faces():
+    """From a still: the still is <Picture 1> and the shot's first frame, and the
+    people's pictures still follow it so their faces hold as they move."""
+    people, outfits, cast = _three_people()
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+        from_picture_id=999,
+        picture_tag="<Picture {n}>",
+    )
+    prompt = shot["prompt"]
+    assert shot["references"][:2] == [999, 100]
+    assert "the place seen in <Picture 1>" in prompt
+    assert "[keyframe completion + reference generation]" in prompt
+    assert "<Picture 1> ([Shot 1] first frame): fully_preserved" in prompt
+    assert "[Shot 1] The shot begins from <Picture 1>." in prompt
+
+
+def test_a_clip_through_another_video_model_keeps_the_short_form():
+    people, outfits, cast = _three_people()
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+    )
+    assert "subject_definitions" not in shot["prompt"]
+
+
+def test_a_laid_out_shot_reads_left_to_right_and_numbers_in_cast_order():
+    """The lines follow the frame; the pictures keep the cast's order."""
+    people, outfits, cast = _three_people()
+    cast = [cast[2], cast[0], cast[1]]  # Theo (right), Mira (left), Juno (centre)
+    shot = compose_shot(
+        _scene(cast=cast), location=STREET, people=people, outfits=outfits, props={}
+    )
+    prompt = shot["prompt"]
+    assert prompt.index("Mira") < prompt.index("Juno") < prompt.index("Theo")
+    # Theo is first in the cast: his suit is picture 2, then Mira's face.
+    assert shot["references"][:3] == [10, 61, 100]
+    assert "teal wool suit (picture 2)" in prompt
+
+
+def test_a_laid_out_shot_says_no_number_but_its_picture_tags():
+    """MiniMax draws numbers it is given; only the picture tags carry any."""
+    people, outfits, cast = _three_people()
+    duck = {31: Item("Duck", "a yellow rubber duck", [71])}
+    shot = compose_shot(
+        _scene(
+            cast=cast, props=[{"set_id": 31, "state": "", "box": [0.8, 0.3, 0.1, 0.1]}]
+        ),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=duck,
+        picture_tag="<Picture {n}>",
+    )
+    words = re.sub(r"<Picture \d+>", "", shot["prompt"])
+    assert not re.search(r"\d", words), words
+    assert "Small, from four fifths to nine tenths of the way across" in shot["prompt"]
+
+
+def _laid_out(**fields):
+    people, outfits, cast = _three_people()
+    return compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        **fields,
+    )
+
+
+def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes():
+    """A person who brings refs is drawn from their reference; one who does not,
+    from their outfit's angle. The collage is named as the picture after the last
+    reference, straight after the opening that pins the place."""
+    shot = _laid_out(composition=True)
+    # Mira's pose ("turned ¾") picks the outfit's second angle, 42.
+    assert shot["references"] == [10, 100, 42, 51, 61]
+    assert shot["composition"] == [
+        {"picture_id": 100, "box": [0.05, 0.2, 0.2, 0.7]},
+        {"picture_id": 51, "box": [0.4, 0.2, 0.2, 0.7]},
+        {"picture_id": 61, "box": [0.75, 0.5, 0.1, 0.2]},
+    ]
+    assert shot["prompt"].split("\n")[1].startswith("Picture 6 is only a rough")
+    assert "the place in picture 1, not the collage." in shot["prompt"]
+
+
+def test_a_collage_box_past_the_frame_is_cut_to_it():
+    """A box saved hanging past the edge goes to the collage cut to the frame,
+    which the run takes; one wholly outside goes to none."""
+    people, outfits, cast = _three_people()
+    cast[0]["box"] = [0.9, -0.1, 0.3, 0.5]
+    cast[1]["box"] = [1.2, 0.2, 0.2, 0.7]
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        composition=True,
+    )
+    boxes = {c["picture_id"]: c["box"] for c in shot["composition"]}
+    assert boxes[100] == [0.9, 0.0, 0.1, 0.4]
+    assert 51 not in boxes
+
+
+def test_a_box_is_written_on_the_grounding_grid_x_first():
+    assert grid_box([0.5, 0.38, 0.12, 0.42]) == "[500,380,620,800]"
+    # Clamped to the frame; no box, or an empty one, is no grid box.
+    assert grid_box([0.9, -0.1, 0.3, 0.5]) == "[900,0,1000,400]"
+    assert grid_box(None) == grid_box([0.2, 0.2, 0, 0.1]) == ""
+
+
+def test_a_grounded_still_is_one_box_line_per_thing_people_first():
+    """For a model trained on box lines: a sentence, the photo line, the place
+    pinned to picture 1, then pe:<n>[box] per person in cast order and o[box]
+    per unheld prop; a held prop goes in its holder's line, and nothing is a
+    collage."""
+    people, outfits, cast = _three_people()
+    things = {
+        31: Item("Duck", "a yellow rubber duck", [71]),
+        32: Item("Umbrella", "a red umbrella", [81]),
+    }
+    scene = _scene(
+        cast=cast,
+        props=[
+            {"set_id": 31, "state": "on the bench", "box": [0.8, 0.3, 0.1, 0.1]},
+            {"set_id": 32, "state": "", "held_by": 1},
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=things,
+        grounded=True,
+        composition=True,
+    )
+    lines = shot["prompt"].split("\n")
+    assert lines[0].startswith("A photograph in Neon rain street.")
+    assert lines[1] == "@eye-level, natural light; Photograph"
+    assert lines[2].startswith("~The place in picture 1, kept as it is: a neon-lit")
+    assert lines[3].startswith("pe:1[50,200,250,900] Mira (picture 2), a woman")
+    assert lines[3].endswith("holding a red umbrella (picture 6).")
+    assert lines[4].startswith("pe:2[400,200,600,900] Juno,")
+    assert (
+        lines[6] == "o[800,300,900,400] A yellow rubber duck (picture 7), on the bench."
+    )
+    assert shot["references"] == [10, 100, 42, 51, 61, 81, 71]
+    assert shot["composition"] == []
+
+
+def test_a_grounded_request_with_nothing_boxed_is_the_ordinary_shot():
+    people, outfits, cast = _three_people()
+    for member in cast:
+        member["box"] = None
+    scene = _scene(cast=cast)
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
+
+
+def test_a_collage_draws_a_person_without_a_reference_from_their_outfit():
+    """Mira brings refs but has none: her outfit's angle is her cut-out, so
+    every boxed person is in the collage."""
+    people, outfits, cast = _three_people()
+    people[1] = Person("Mira", "a woman with short red hair", [])
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        composition=True,
+    )
+    assert shot["composition"][0] == {"picture_id": 42, "box": [0.05, 0.2, 0.2, 0.7]}
+
+
+def test_a_person_s_references_are_the_faces_the_app_picks(monkeypatch):
+    """The references are the app's reference faces (the picked cluster, else
+    the best-rated faces), one per picture in their order: not the picked
+    cluster alone, which a person may never have had."""
+    faces = [SimpleNamespace(picture_id=pid) for pid in (41, 33, 41, None, 42)]
+    monkeypatch.setattr(
+        studio_service,
+        "select_reference_faces_for_character",
+        lambda _session, character_id: faces if character_id == 6 else [],
+    )
+    found = SimpleNamespace(name="William", description="", thumbnail_picture_id=9)
+    session = SimpleNamespace(
+        get=lambda _model, _id: found,
+        exec=lambda _query: SimpleNamespace(all=lambda: []),
+    )
+    assert studio_service.person(session, 6).reference_ids == [41, 33, 42]
+    # No reference face at all: the thumbnail stands in.
+    assert studio_service.person(session, 7).reference_ids == [9]
+
+
+def test_a_collage_leaves_one_reference_room_for_itself():
+    """Three references: the collage takes the third number, so one reference
+    fewer is named."""
+    shot = _laid_out(composition=True, max_references=3)
+    assert shot["references"] == [10, 100]
+    assert shot["composition"] == [{"picture_id": 100, "box": [0.05, 0.2, 0.2, 0.7]}]
+    assert "Picture 3 is only a rough" in shot["prompt"]
+
+
+def test_a_collage_with_no_room_for_it_is_the_shot_without_one():
+    """Nothing boxed is cited with two references: the shot is as it would be
+    without a collage, and lists none."""
+    shot = _laid_out(composition=True, max_references=2)
+    assert shot == _laid_out(max_references=2)
+    assert shot["composition"] == []
+
+
+def test_a_collage_leaves_out_a_held_prop_and_keeps_an_unheld_boxed_one():
+    people, outfits, cast = _three_people()
+    duck = {31: Item("Duck", "a yellow rubber duck", [71])}
+    held = _scene(
+        cast=cast,
+        props=[{"set_id": 31, "state": "", "held_by": 1, "box": [0.8, 0.3, 0.1, 0.1]}],
+    )
+    shot = compose_shot(
+        held,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=duck,
+        composition=True,
+    )
+    assert [c["picture_id"] for c in shot["composition"]] == [100, 51, 61]
+
+    loose = _scene(
+        cast=cast,
+        props=[{"set_id": 31, "state": "", "box": [0.8, 0.3, 0.1, 0.1]}],
+    )
+    shot = compose_shot(
+        loose,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=duck,
+        composition=True,
+    )
+    assert [c["picture_id"] for c in shot["composition"]] == [100, 51, 61, 71]
+
+
+def test_an_unboxed_shot_or_a_clip_is_unchanged_by_a_collage_request():
+    people, outfits, cast = _three_people()
+    unboxed = [{k: v for k, v in m.items() if k != "box"} for m in cast]
+    plain = compose_shot(
+        _scene(cast=unboxed), location=STREET, people=people, outfits=outfits, props={}
+    )
+    asked = compose_shot(
+        _scene(cast=unboxed),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        composition=True,
+    )
+    assert asked == plain and asked["composition"] == []
+    clip = _laid_out(kind="clip", composition=True)
+    assert clip["composition"] == [] and "collage" not in clip["prompt"]
+
+
+def test_an_unboxed_scene_or_a_clip_keeps_the_plain_wording():
+    people, outfits, cast = _three_people()
+    unboxed = [{k: v for k, v in m.items() if k != "box"} for m in cast]
+    plain = compose_shot(
+        _scene(cast=unboxed), location=STREET, people=people, outfits=outfits, props={}
+    )
+    assert plain["prompt"].startswith("A medium shot in a neon-lit street")
+    assert "3 people, each a different person" in plain["prompt"]
+    clip = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+    )
+    assert "the place shown in" not in clip["prompt"]
+    assert "On the left in the foreground, Mira" in clip["prompt"]
+
+
+@pytest.mark.parametrize(
+    "box, words",
+    [
+        (
+            [0.0, 0.6, 0.1, 0.15],
+            "fairly small, from the left edge of the frame to one tenth of the way "
+            "across, from three fifths to three quarters of the way down",
+        ),
+        (
+            [0.3, 0.3, 0.4, 0.7],
+            "large, from three tenths to seven tenths of the way across, from "
+            "three tenths of the way down to the bottom of the frame",
+        ),
+        (
+            [0.6, 0.0, 0.3, 0.1],
+            "fairly small, from three fifths to nine tenths of the way across, "
+            "from the top of the frame to one tenth of the way down",
+        ),
+        (
+            [0.62, 0.55, 0.04, 0.08],
+            "small, from three fifths to two thirds of the way across, at about "
+            "three fifths of the way down",
+        ),
+        (None, ""),
+        (["a", 0, 0, 0], ""),
+    ],
+)
+def test_a_box_is_laid_out_in_words(box, words):
+    assert layout_words(box) == words
+
+
 @pytest.mark.parametrize(
     "box, words",
     [
@@ -207,6 +628,68 @@ def test_a_clip_from_the_scene_is_a_clip_with_every_reference():
 )
 def test_a_box_is_placed_in_words(box, words):
     assert place_words(box) == words
+
+
+def test_a_laid_out_shot_of_many_people_says_their_count_in_words_only():
+    """A cast past twelve is still said in words: MiniMax draws any digit."""
+    people = {
+        i: Person(f"Sam {'abcdefghijklm'[i - 1]}", "a person in a grey coat", [100 + i])
+        for i in range(1, 14)
+    }
+    cast = [
+        {"character_id": i, "box": [(i - 1) / 13, 0.3, 0.05, 0.4]} for i in range(1, 14)
+    ]
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits={},
+        props={},
+        picture_tag="<Picture {n}>",
+    )
+    assert "There are exactly thirteen people in the picture" in shot["prompt"]
+    words = re.sub(r"<Picture \d+>", "", shot["prompt"])
+    assert not re.search(r"\d", words), words
+
+
+def test_a_box_past_the_frame_is_placed_at_its_edge_and_one_wholly_off_has_no_words():
+    assert layout_words([-0.2, 0.5, 0.4, 0.1]) == layout_words([0.0, 0.5, 0.2, 0.1])
+    assert layout_words([1.1, 0.5, 0.1, 0.1]) == ""
+
+
+def test_a_boxed_cast_member_the_frame_cannot_show_is_not_a_grounded_shot():
+    """The gate asks what _grounded_shot would box: a member not in *people*
+    is not shown, so a scene whose only box is theirs is the ordinary shot."""
+    people, outfits, cast = _three_people()
+    ghost = {"character_id": 99, "box": [0.1, 0.1, 0.2, 0.2]}
+    scene = _scene(cast=[ghost])
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
+
+
+def test_a_held_prop_keeps_its_state_in_its_holders_line():
+    people, outfits, cast = _three_people()
+    things = {32: Item("Umbrella", "a red umbrella", [81])}
+    scene = _scene(
+        cast=cast, props=[{"set_id": 32, "state": "half full", "held_by": 1}]
+    )
+    args = dict(
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=things,
+        picture_tag="<Picture {n}>",
+    )
+    clip = compose_shot(scene, kind="clip", **args)["prompt"]
+    assert "<Subject 2> holds <Subject 5>, half full." in clip
+    grounded = compose_shot(
+        scene, grounded=True, **{k: v for k, v in args.items() if k != "picture_tag"}
+    )
+    assert (
+        grounded["prompt"]
+        .split("\n")[3]
+        .endswith("holding a red umbrella (picture 6), half full.")
+    )
 
 
 # ── the routes ──────────────────────────────────────────────────────────────
@@ -263,7 +746,7 @@ def _item(client, kind, **set_body) -> int:
     return set_id
 
 
-def test_a_scene_is_made_cast_and_listed_in_its_project(env):
+def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
     client = env.client
     project = _project(client)
     other = _project(client)
@@ -312,9 +795,130 @@ def test_a_scene_is_made_cast_and_listed_in_its_project(env):
     cast = {c["id"]: c for c in everywhere["cast"]}
     assert outfit in cast[person]["outfit_ids"]
     assert cast[person]["scene_count"] >= 1
+    # Each card says every project it is in, for its Project menu.
+    assert {s["id"]: s["project_ids"] for s in everywhere["scenes"]}[scene["id"]] == [
+        project
+    ]
+    locations = {s["id"]: s for s in everywhere["locations"]}
+    assert locations[location]["project_ids"] == [project]
+    assert outfits[outfit]["project_ids"] == []
+    client.patch(
+        f"{API_PREFIX}/characters/{person}", json={"project_ids": [project, other]}
+    )
+    cast = {
+        c["id"]: c for c in client.get(f"{API_PREFIX}/studio/overview").json()["cast"]
+    }
+    assert cast[person]["project_ids"] == sorted([project, other])
 
     shot = client.post(f"{API_PREFIX}/studio/scenes/{scene['id']}/shot", json={}).json()
     assert "waving" in shot["prompt"] and "held by" in shot["prompt"]
+    # The pre-flight's tag reaches the prompt writer; only the two known ones
+    # are read.
+    asked = {}
+    real_shot_for = studio_service.shot_for
+
+    def shot_for(*args, **kwargs):
+        asked.update(kwargs)
+        return real_shot_for(*args, **kwargs)
+
+    monkeypatch.setattr(studio_service, "shot_for", shot_for)
+    client.post(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}/shot",
+        json={"picture_tag": "<Picture {n}>", "max_references": 40},
+    )
+    assert asked["picture_tag"] == "<Picture {n}>"
+    assert asked["max_references"] == 40
+    assert asked["grounded"] is False
+    client.post(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}/shot", json={"grounded": True}
+    )
+    assert asked["grounded"] is True
+    assert (
+        client.post(
+            f"{API_PREFIX}/studio/scenes/{scene['id']}/shot",
+            json={"picture_tag": "{n.__class__}"},
+        ).status_code
+        == 422
+    )
+
+
+def test_the_studio_reads_the_library_open_now_not_the_one_it_started_with(env):
+    # A library switch puts a new vault on the server and closes the old
+    # one's database; the Studio must follow it (VaultDatabase is closed).
+    vault = env.server.vault
+    real = vault.db
+    used = []
+
+    class OpenNow:
+        def __getattr__(self, name):
+            used.append(name)
+            return getattr(real, name)
+
+    # As the switch does: the vault's database and auth's, one object.
+    vault.db = env.server.auth.vault_db = OpenNow()
+    try:
+        assert env.client.get(f"{API_PREFIX}/studio/overview").status_code == 200
+    finally:
+        vault.db = env.server.auth.vault_db = real
+    assert "run_immediate_read_task" in used
+
+
+def test_a_take_sent_to_the_scrapheap_leaves_the_scene(env):
+    client = env.client
+    path = os.path.join(env.temp_dir, "gone-take.png")
+    Image.new("RGB", (80, 60), (10, 200, 40)).save(path)
+    with open(path, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", ("gone-take.png", f.read(), "image/png"))]
+        )
+    picture_id = status["results"][0]["picture_id"]
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Gone"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    key = f"run-{uuid.uuid4().hex}"
+    client.post(f"{url}/runs", json={"runs": [{"key": key}]})
+    comfyui_service.record_run_outcome(key, "completed", picture_ids=[picture_id])
+    assert [t["picture_id"] for t in client.get(url).json()["takes"]] == [picture_id]
+
+    resp = client.request(
+        "DELETE", f"{API_PREFIX}/pictures", json={"picture_ids": [picture_id]}
+    )
+    assert resp.status_code == 200, resp.text
+    assert client.get(url).json()["takes"] == []
+    card = {
+        c["id"]: c for c in client.get(f"{API_PREFIX}/studio/overview").json()["scenes"]
+    }[scene["id"]]
+    assert card["take_count"] == 0 and card["cover_picture_id"] is None
+
+
+def test_an_items_card_takes_the_shape_of_its_pictures(env):
+    client = env.client
+    path = os.path.join(env.temp_dir, "wide-view.png")
+    Image.new("RGB", (160, 90), (40, 120, 200)).save(path)
+    with open(path, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", ("wide-view.png", f.read(), "image/png"))]
+        )
+    picture_id = status["results"][0]["picture_id"]
+    location = _item(client, "location")
+    empty = _item(client, "prop")
+    resp = client.post(
+        f"{API_PREFIX}/picture_sets/{location}/members",
+        json={"picture_ids": [picture_id]},
+    )
+    assert resp.status_code == 200, resp.text
+    overview = client.get(f"{API_PREFIX}/studio/overview").json()
+    assert {i["id"]: i["aspect"] for i in overview["locations"]}[location] == 1.7778
+    # Nothing to measure: no shape, and the card keeps its own.
+    assert {i["id"]: i["aspect"] for i in overview["props"]}[empty] is None
+
+    # Deleted, to the Scrapheap: it leaves the location with it.
+    resp = client.request(
+        "DELETE", f"{API_PREFIX}/pictures", json={"picture_ids": [picture_id]}
+    )
+    assert resp.status_code == 200, resp.text
+    overview = client.get(f"{API_PREFIX}/studio/overview").json()
+    shown = {i["id"]: i["picture_ids"] for i in overview["locations"]}[location]
+    assert picture_id not in shown
 
 
 def test_a_prop_is_held_only_by_someone_in_the_cast(env):
@@ -384,6 +988,61 @@ def test_a_name_of_spaces_alone_is_no_name(env):
     assert client.get(url).json()["name"] == "Kept"
 
 
+def test_a_scene_camera_keeps_its_canvas_aspect_and_megapixels(env):
+    client = env.client
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Canvas"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    camera = {"shot": "wide", "view": 1, "aspect": "16:9", "megapixels": 8}
+    resp = client.patch(url, json={"camera": camera})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"] == camera
+    assert client.get(url).json()["camera"] == camera
+
+    resp = client.patch(url, json={"camera": {"aspect": None, "megapixels": None}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"]["aspect"] is None
+    assert resp.json()["camera"]["megapixels"] is None
+    for refused in ({"aspect": "5:4"}, {"megapixels": 3}):
+        resp = client.patch(url, json={"camera": refused})
+        assert resp.status_code == 422, refused
+
+
+def test_a_partial_camera_or_setting_patch_keeps_the_fields_it_leaves_out(env):
+    client = env.client
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Partial"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    resp = client.patch(
+        url,
+        json={
+            "camera": {"shot": "close", "view": 2},
+            "setting": {"weather": "rain", "time": "dusk"},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.patch(
+        url, json={"camera": {"aspect": "1:1"}, "setting": {"light": "lamps"}}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"] == {"shot": "close", "view": 2, "aspect": "1:1"}
+    assert resp.json()["setting"] == {
+        "weather": "rain",
+        "time": "dusk",
+        "light": "lamps",
+    }
+
+
+def test_a_shot_with_composition_answers_a_collage_list_even_when_empty(env):
+    """No location, so no layout and no collage: the key is there and empty."""
+    client = env.client
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Bare"}).json()
+    resp = client.post(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}/shot",
+        json={"composition": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["composition"] == []
+
+
 def test_a_scene_naming_a_missing_set_is_refused(env):
     resp = env.client.post(
         f"{API_PREFIX}/studio/scenes",
@@ -395,7 +1054,7 @@ def test_a_scene_naming_a_missing_set_is_refused(env):
 def test_a_finished_run_becomes_takes_and_a_lost_one_is_said(env):
     client = env.client
     path = os.path.join(env.temp_dir, "take.png")
-    Image.new("RGB", (64, 64), (200, 40, 40)).save(path)
+    Image.new("RGB", (96, 64), (200, 40, 40)).save(path)
     with open(path, "rb") as f:
         status = upload_pictures_and_wait(
             client, [("file", ("take.png", f.read(), "image/png"))]
@@ -420,6 +1079,9 @@ def test_a_finished_run_becomes_takes_and_a_lost_one_is_said(env):
     assert [t["picture_id"] for t in filed["takes"]] == [picture_id]
     assert filed["takes"][0]["format"].lower() == "png"
     assert filed["ended"][0]["picture_count"] == 1
+    # The scene's card takes its cover's shape.
+    cards = client.get(f"{API_PREFIX}/studio/overview").json()["scenes"]
+    assert {c["id"]: c["cover_aspect"] for c in cards}[scene["id"]] == 1.5
 
     # A picture already filed is not filed again, by another run or twice.
     again = f"run-{uuid.uuid4().hex}"
@@ -554,24 +1216,137 @@ def test_the_shots_prompt_has_the_picture_first_and_a_cut_per_shot():
     assert location_angles.shots_seconds(3) == 8
 
 
-def test_cuts_are_found_where_the_difference_jumps_and_a_wrong_count_refuses():
+def test_two_pictures_film_the_new_views_between_them():
+    prompt = location_angles.location_shots_prompt(
+        "", "", [{"preset": "closer", "words": "the bar"}], last_picture=True
+    )
+    assert prompt.startswith(
+        "Gimbal footage inside the place in <Picture 1> and <Picture 2>"
+    )
+    assert "A sequence of 3 static shots" in prompt
+    assert "SHOT 1: exactly <Picture 1>, held still." in prompt
+    assert prompt.endswith("SHOT 3: exactly <Picture 2>, held still.")
+    assert location_angles.shots_seconds(3, last_picture=True) == 10
+    # The last shot is the second picture, not a new view.
+    spans = [(10, 30), (30, 50), (50, 70)]
+    assert location_angles.new_spans_before_the_last_picture(spans) == spans[:2]
+    with pytest.raises(location_angles.ShotsNotFound):
+        location_angles.new_spans_before_the_last_picture([(10, 70)])
+
+
+def test_every_cut_the_video_made_is_found_and_none_refuses():
     diffs = [0.3] * 47
     for at in (11, 23, 35):
         diffs[at] = 30.0
     diffs[24] = 28.0  # one cut spread over two frames is still one cut
-    assert location_angles.find_cuts(diffs, 3) == [12, 24, 36]
-    with pytest.raises(location_angles.ShotsNotFound, match="3 hard cuts where 2"):
-        location_angles.find_cuts(diffs, 2)
+    assert location_angles.find_cuts(diffs) == [12, 24, 36]
+    # The model merged two shots: the cuts it did make are kept.
+    diffs[23] = diffs[24] = 0.3
+    assert location_angles.find_cuts(diffs) == [12, 36]
+    with pytest.raises(location_angles.ShotsNotFound, match="no cut"):
+        location_angles.find_cuts([0.3] * 47)
 
 
 def test_the_sharpest_frame_of_each_new_shot_is_past_the_settle(tmp_path):
     path = str(tmp_path / "shots.mp4")
     _shots_video(path)
-    picked = location_angles.sharpest_frames(path, 3)
+    picked = location_angles.sharpest_frames(path)
     assert len(picked) == 3
     for shot, index in enumerate(picked, start=1):
         # Each pick inside its own shot, after the blurred settle.
         assert shot * 24 + 8 <= index < (shot + 1) * 24
+
+
+def test_a_short_picture_shot_at_the_end_takes_no_real_shot_with_it():
+    # Cuts at 48 and 96 of 144 frames, the last shot (141-144) the second
+    # picture held for three frames: the shot before it is still a new view.
+    assert location_angles.shot_spans([48, 96, 141], 144, ends_on_picture=True) == [
+        (48, 96),
+        (96, 141),
+    ]
+
+
+def test_a_cut_too_near_the_end_gives_no_shot_of_its_own():
+    # Cuts at 48 and 96 of 144 frames: two shots. One more at 141 is a flash,
+    # and its three frames are the second shot's tail.
+    assert location_angles.shot_spans([48, 96, 141], 144) == [(48, 96), (96, 144)]
+    assert location_angles.shot_spans([48], 144) == [(48, 144)]
+    with pytest.raises(location_angles.ShotsNotFound):
+        location_angles.shot_spans([140], 144)
+
+
+def test_a_quote_of_nothing_but_spaces_is_no_dialogue():
+    assert studio_service._spoken('Hi " " there') == ("Hi  there", False)
+    assert studio_service._spoken('She says "Go".') == (
+        "She says <d>[English] Go.</d>.",
+        True,
+    )
+
+
+def test_the_picked_frame_is_steady_over_its_neighbours_and_near_the_middle():
+    # A still shot, every frame as sharp: the middle wins, not an edge.
+    still = location_angles.pick_frame(0, 48, [100.0] * 48, [0.05] * 48)
+    assert 22 <= still <= 25
+    # A pan with a one-frame dip at 12: the dip's neighbours still move, so
+    # the steady stretch at 30-36 wins although no frame there is sharper.
+    motion = [2.0] * 48
+    motion[12] = 0.0
+    for i in range(28, 39):
+        motion[i] = 0.1
+    assert 30 <= location_angles.pick_frame(0, 48, [100.0] * 48, motion) <= 36
+    # A shot shorter than two settles still never takes the blur after its
+    # cut, however sharp a frame there reads.
+    short = [100.0] * 8
+    short[1] = 1000.0
+    assert (
+        location_angles.pick_frame(0, 8, short, [0.05] * 8)
+        >= location_angles.SETTLE_FRAMES
+    )
+
+
+def test_the_things_in_a_picture_are_offered_biggest_first_with_their_side():
+    regions = [
+        ("wooden chair", [1700, 600, 1800, 800], None),
+        ("brick fireplace", [100, 300, 700, 1000], None),
+        ("a pub with tables", [0, 0, 2560, 1440], None),  # the place itself
+        ("Brick  Fireplace", [1000, 300, 1200, 600], None),  # said already
+        ("long oak bar", [1100, 400, 1500, 900], None),
+        # The room again after "in"; a description rather than a thing.
+        ("wooden bar stools in dimly lit room", [2000, 800, 2300, 1100], None),
+        ("restored wooden booth with leather seats and table", [0, 0, 900, 900], None),
+    ]
+    assert location_angles.thing_phrases(regions, 2560, 1440) == [
+        "the brick fireplace on the left",
+        "the long oak bar in the middle",
+        "the wooden bar stools on the right",
+        "the wooden chair on the right",
+    ]
+    many = [(f"thing {i}", [i, 0, i + 10, 10], None) for i in range(20)]
+    assert (
+        len(location_angles.thing_phrases(many, 2560, 1440))
+        == location_angles.THINGS_MAX
+    )
+
+
+def test_a_describer_that_fails_is_a_refusal_not_a_crash(tmp_path):
+    Image.new("RGB", (64, 36)).save(tmp_path / "wide.png")
+
+    def broken(_paths):
+        raise RuntimeError("model did not load")
+
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            image_root=str(tmp_path),
+            db=SimpleNamespace(
+                run_immediate_read_task=lambda _fn, ids: [
+                    SimpleNamespace(id=ids[0], file_path="wide.png")
+                ]
+            ),
+            _engine=SimpleNamespace(describe_regions=broken),
+        )
+    )
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.things_in_picture(server, 7)
 
 
 def test_a_restore_that_turns_back_into_the_original_is_refused():
@@ -601,18 +1376,21 @@ def test_the_shots_routes_take_frames_out_of_a_video_and_check_them(env):
     ).json()
     assert prompt["seconds"] == 8 and "SHOT 4" in prompt["prompt"]
 
-    wrong = client.post(
-        f"{API_PREFIX}/item-sheets/shots",
-        json={"video_picture_id": video_id, "shots": 2},
-    )
-    assert wrong.status_code == 409, wrong.text
+    # Four new shots asked for, three filmed: the three are kept.
     made = client.post(
         f"{API_PREFIX}/item-sheets/shots",
-        json={"video_picture_id": video_id, "shots": 3},
+        json={"video_picture_id": video_id, "shots": 4},
     )
     assert made.status_code == 200, made.text
     frames = made.json()["picture_ids"]
     assert len(frames) == 3 and video_id not in frames
+    # Ending on a second picture: its shot is no new view.
+    between = client.post(
+        f"{API_PREFIX}/item-sheets/shots",
+        json={"video_picture_id": video_id, "shots": 2, "ends_on_picture": True},
+    )
+    assert between.status_code == 200, between.text
+    assert len(between.json()["picture_ids"]) == 2
 
     checked = client.post(
         f"{API_PREFIX}/item-sheets/shots/check",
@@ -632,6 +1410,26 @@ def test_the_shots_routes_take_frames_out_of_a_video_and_check_them(env):
         ).status_code
         == 404
     )
+    assert (
+        client.post(
+            f"{API_PREFIX}/item-sheets/shots/things", json={"picture_id": 999999}
+        ).status_code
+        == 404
+    )
+
+    # One shot and no cut: no new view, so it is refused.
+    single = os.path.join(env.temp_dir, "single.mp4")
+    _shots_video(single, shots=1)
+    with open(single, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", ("single.mp4", f.read(), "video/mp4"))]
+        )
+    assert status["status"] == "completed", status
+    refused = client.post(
+        f"{API_PREFIX}/item-sheets/shots",
+        json={"video_picture_id": status["results"][0]["picture_id"], "shots": 3},
+    )
+    assert refused.status_code == 409 and "no cut" in refused.json()["detail"]
 
 
 def test_only_an_item_that_exists_is_starred(env):

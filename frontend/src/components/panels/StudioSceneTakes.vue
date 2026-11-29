@@ -2,11 +2,15 @@
 /**
  * The open scene's takes, in the Studio sidebar under the scene: the shoots
  * still drawing, then its stills and clips, newest first. The scene's
- * lightbox reads them (`store.sceneTakes`); a take clicked here shows on its
- * stage (`store.pickedTake`), and clicked again goes back to the stage.
+ * lightbox reads them (`store.sceneTakes`). They select as a picture grid's
+ * pictures do (`store.selectedTakes`): click selects, Ctrl adds, Shift
+ * ranges, a click on the one selected goes back to the stage, a double click
+ * opens the Lightbox. One selected shows on the scene's stage; its pill, its
+ * menu (a right-click here, `store.takeMenuRequest`) and Delete act on them.
  */
 import { computed } from "vue";
 import { pictureThumbnailUrl } from "../../api/pictures";
+import { useOpenInLightbox } from "../../composables/useOpenInLightbox";
 import { useStudioStore } from "../../stores/useStudioStore";
 
 const props = defineProps({
@@ -19,8 +23,44 @@ const read = computed(() =>
   store.sceneTakes?.sceneId === props.sceneId ? store.sceneTakes : null,
 );
 
-function pick(pictureId) {
-  store.pickedTake = store.pickedTake === pictureId ? null : pictureId;
+const openInLightbox = useOpenInLightbox();
+const isOn = (pictureId) => store.selectedTakes.includes(pictureId);
+
+// The Shift anchor is the take clicked last, as the photo grid's is.
+let lastPicked = null;
+
+function pick(pictureId, event) {
+  const selected = store.selectedTakes;
+  const ids = read.value?.takes.map((t) => t.picture_id) ?? [];
+  if (event?.shiftKey) {
+    const index = ids.indexOf(pictureId);
+    const anchor = ids.indexOf(lastPicked);
+    const from = anchor < 0 ? index : anchor;
+    const [start, end] = from <= index ? [from, index] : [index, from];
+    store.selectedTakes = ids.slice(start, end + 1);
+    return;
+  }
+  lastPicked = pictureId;
+  if (event?.ctrlKey || event?.metaKey) {
+    store.selectedTakes = selected.includes(pictureId)
+      ? selected.filter((id) => id !== pictureId)
+      : [...selected, pictureId];
+  } else {
+    store.selectedTakes = selected.length === 1 && selected[0] === pictureId ? [] : [pictureId];
+  }
+}
+
+/** A right-click: it selects the take unless it is already in the selection,
+ * and asks the scene's lightbox for the menu, where the verbs run. */
+function menu(pictureId, event) {
+  if (!isOn(pictureId)) store.selectedTakes = [pictureId];
+  store.takeMenuRequest = {
+    sceneId: props.sceneId,
+    pictureId,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    currentTarget: event.currentTarget,
+  };
 }
 </script>
 
@@ -32,6 +72,7 @@ function pick(pictureId) {
       class="studio-takes__grid"
       role="list"
       aria-label="Takes"
+      @click.self="store.selectedTakes = []"
     >
       <div
         v-for="run in read.runs"
@@ -45,11 +86,13 @@ function pick(pictureId) {
         <button
           type="button"
           class="studio-take"
-          :class="{ 'studio-take--on': store.pickedTake === take.picture_id }"
+          :class="{ 'studio-take--on': isOn(take.picture_id) }"
           :aria-label="`Take ${read.takes.length - i}, a ${take.kind === 'clip' ? 'clip' : 'still'}`"
-          :aria-pressed="store.pickedTake === take.picture_id"
+          :aria-pressed="isOn(take.picture_id)"
           :data-testid="`scene-take-${take.picture_id}`"
-          @click="pick(take.picture_id)"
+          @click="pick(take.picture_id, $event)"
+          @dblclick="openInLightbox(take.picture_id)"
+          @contextmenu.prevent="menu(take.picture_id, $event)"
         >
           <img :src="pictureThumbnailUrl(take.picture_id)" alt="" loading="lazy" />
           <span v-if="take.kind === 'clip'" class="studio-take__clip"

@@ -39,8 +39,8 @@
         0
       ],
       "prompt": "Keep the framing, the camera position and every object of <Picture 1> exactly. Give anything that also appears in <Picture 2> the details it has there.",
-      "width": 2560,
-      "height": 1440,
+      "width": 5440,
+      "height": 3072,
       "images.image_1": [
         "16",
         0
@@ -169,8 +169,8 @@
         0
       ],
       "upscale_method": "lanczos",
-      "width": 2560,
-      "height": 1440,
+      "width": 5440,
+      "height": 3072,
       "crop": "disabled"
     },
     "class_type": "ImageScale",

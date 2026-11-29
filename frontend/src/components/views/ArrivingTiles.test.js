@@ -256,7 +256,7 @@ describe("ArrivingTiles upload note", () => {
     store.begin("r1", [new File(["x"], "a.png")]);
     await mountTiles();
     expect(wrapper.find(".arr-note").text()).toBe(
-      "Keep this tab open until the upload finishes",
+      "Keep this tab open until the files are copied in",
     );
   });
 
@@ -266,7 +266,7 @@ describe("ArrivingTiles upload note", () => {
       const store = useImportArrivalsStore();
       store.begin("r1", [new File(["x"], "a.png")]);
       await mountTiles();
-      expect(wrapper.find(".arr-what").text()).toBe("Uploading");
+      expect(wrapper.find(".arr-what").text()).toBe("Importing");
       expect(wrapper.find(".arr-note").exists()).toBe(false);
     } finally {
       delete window.pixlstashDesktop;

@@ -88,6 +88,7 @@ from pixlstash.utils.comfyui_utilities import (
     collect_seed_inputs,
     iter_model_fields_api,
     lcm_sampler_nodes,
+    lightning_switches,
     prompt_assist_tail,
     rewritten_prompt_input,
     split_prompt_assist,
@@ -335,6 +336,7 @@ def apply_prompts(
     assist: Optional[dict] = None,
     blank_picture: Optional[bool] = None,
     sampler: Optional[str] = None,
+    lightning: Optional[bool] = None,
 ) -> dict:
     """Put this run's prompts into the detected prompt nodes, and report on it.
 
@@ -357,7 +359,9 @@ def apply_prompts(
     (:func:`blank_picture_inputs`); ``None`` and ``True`` leave it. With
     *sampler* ``"euler"`` a graph that samples with LCM and takes a picture
     input samples with Euler instead (:func:`_sample_with_euler`); ``"lcm"``,
-    ``None`` and a graph without that pair leave it.
+    ``None`` and a graph without that pair leave it. With *lightning* a
+    bool, every speed LoRA switch (:func:`lightning_switches`) is set to it;
+    ``None`` leaves each as saved.
 
     Returns:
         ``positive_settable`` / ``negative_settable``: whether the graph has
@@ -373,7 +377,8 @@ def apply_prompts(
         the graph feeds a blank picture to a conditioning encoder, cut or not.
         ``sampler_choice``: whether the sampler choice applies to this graph;
         ``sampler``: the sampler the run's copy samples with, ``None`` where
-        the choice does not apply.
+        the choice does not apply. ``lightning``: whether the graph has a
+        speed LoRA switch; ``lightning_on``: whether the run's copy has it on.
     """
     report = {
         "positive_settable": False,
@@ -387,6 +392,8 @@ def apply_prompts(
         "blank_picture": False,
         "sampler_choice": False,
         "sampler": None,
+        "lightning": False,
+        "lightning_on": False,
     }
     tail = prompt_assist_tail(assist) if prompt and prompt.strip() else None
     enhanced: list[tuple[str, str, str]] = []
@@ -509,6 +516,15 @@ def apply_prompts(
         if sampler == "euler":
             _sample_with_euler(graph, lcm)
             report["sampler"] = "euler"
+    switches = lightning_switches(graph)
+    report["lightning"] = bool(switches)
+    for node_id in switches:
+        if lightning is not None:
+            graph[node_id]["inputs"]["value"] = lightning
+    # ComfyUI reads a saved 1 as on, so the report does too.
+    report["lightning_on"] = bool(switches) and all(
+        graph[node_id]["inputs"].get("value") in (True, 1) for node_id in switches
+    )
     return report
 
 

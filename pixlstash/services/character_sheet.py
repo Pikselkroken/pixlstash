@@ -671,10 +671,11 @@ def item_sheet_prompt(*, kind: ItemKind, description: str) -> str:
     Prose only: the layouts MOSS-Image reads are probed for a character's six
     panels. Every view is named by its place on the sheet, and the whole item
     is said once for all four, so every panel draws the same one. An outfit is
-    on an invisible mannequin, so no body competes with it, and framed to the
-    garments described, so a jumper is drawn without legs or shoes; a location is always empty, in plain daylight (each scene sets its own
-    time and weather); a prop stands alone. :data:`ITEM_PHOTO_LOOK` is always
-    the look.
+    on an invisible mannequin, so no body competes with it, and shows only the
+    garments it names: a jumper gets no trousers and trousers get no top (a
+    collar, once asked for, drew a shirt over trousers). A location is always
+    empty, in plain daylight (each scene sets its own time and weather); a
+    prop stands alone. :data:`ITEM_PHOTO_LOOK` is always the look.
     """
     noun = _ITEM_NOUN[kind]
     described = _phrase(description) or f"an everyday {noun}"
@@ -686,10 +687,12 @@ def item_sheet_prompt(*, kind: ItemKind, description: str) -> str:
             "outfit on an invisible mannequin (ghost mannequin product "
             "photography), in four photos of equal size, two by two, "
             "separated by thin white borders. Nobody wears it: no head, neck, "
-            "skin, hands or legs show, the clothes hold the shape of a body "
-            "and the inside of the collar shows. Each photo is framed to the "
-            "garments described and shows nothing else: no trousers, shoes "
-            f"or other clothing the outfit does not name: {views}. The "
+            "skin, hands or feet show, and the garments keep the shape of the "
+            "body parts they cover. The photos show only the garments the "
+            "outfit names: every part of the body they do not cover is left "
+            "empty, with no top, shirt, jacket, trousers, skirt, shoes or "
+            "other clothing the outfit does not name. Each photo is framed to "
+            f"those garments alone: {views}. The "
             f"outfit is {described}. Identical garments, colours, fabric, "
             "fit and details in every photo."
         )
@@ -711,6 +714,27 @@ def item_sheet_prompt(*, kind: ItemKind, description: str) -> str:
             "colours, material and details in every photo."
         )
     return f"{' '.join(text.split())} {ITEM_PHOTO_LOOK}"
+
+
+# A location's single wide picture: 16:9, the size *MiniMax H3 Restore a
+# Frame* restores the views filmed from it at.
+LOCATION_VIEW_SIZE = (2560, 1440)
+
+
+def location_view_prompt(description: str) -> str:
+    """One wide establishing photograph of a place, empty and in plain
+    daylight as on its sheet: the picture More angles films the place's other
+    views from, so it shows as much of the place as one view can."""
+    described = _phrase(description) or "an everyday place"
+    text = (
+        f"A wide establishing photograph of one place, {described}, taken "
+        "from eye level at one end, so as much of the place as possible is "
+        "in view. Plain daylight at midday, clear weather. The place is "
+        "empty: no people and no animals. The photo looks like a plain "
+        "unedited camera photo: natural colour, true-to-life materials, "
+        "nothing retouched or sharpened."
+    )
+    return " ".join(text.split())
 
 
 class SheetConversionRefused(ValueError):

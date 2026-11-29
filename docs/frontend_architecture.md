@@ -1600,6 +1600,7 @@ Load-bearing behaviours:
 - **Enhance prompt** (`data-testid="rund-enhance"`), a checkbox under the Prompt box with a one-line hint, drawn only where the pre-flight's first group reports `prompt.enhancer` (a `TextGenerate` language model rewrites the prompt before its encoder; the popup runs one workflow, so the first group is the card's). Per run and never remembered, like the stack and the stages. Untouched it shows the server's `prompt.enhancer_on` (off while Photo look adds lines, which the hint then says) and sends nothing; touched, `enhance_prompt` is sent either way in `runBody`, so the pre-flight, the run and Open in ComfyUI all carry it, and the box re-asks the pre-flight, whose answer is about the graph without the enhancer (its model no longer counts as missing). The server keeps reporting `enhancer: true` with the enhancer cut, so the box does not vanish when turned off, and `false` on a graph with no enhancer is a no-op, so the field is not gated on the box being drawn.
 - **Sampler** (`data-testid="rund-sampler"`, a `Segmented` labelled Sampler, LCM and Euler, with the hint "LCM keeps the person closest; Euler keeps a little more skin detail."), drawn only where the pre-flight's first group reports `prompt.sampler_choice`. LCM is the default and sends nothing; Euler sends `sampler: "euler"` on the pre-flight it asks and the run. Per run and never remembered: `clearStages` resets it with the Blank picture switch. The character sheet step (`CharacterSheetStep.vue`, `data-testid="cs-sampler"`) reads the same cue from its own pre-flight and sends the same field, reset to LCM whenever the sheet's workflow or layout changes. The labels and hint are `utils/samplerChoice.js`.
 - **Blank picture** (`data-testid="rund-blank"`), a checkbox under the Prompt box beside Enhance prompt, drawn only where the pre-flight's first group reports `prompt.blank_picture` (the graph feeds an `EmptyImage` to a conditioning encoder's image input; the MiniMax H3 Image text workflows). On by default, per run and never remembered, like the enhancer. Off is `blank_picture: false` in `runBody`, and the box re-asks the pre-flight. The server keeps reporting `blank_picture: true` with it cut, so the box stays drawn. The character sheet step has no such switch and sends nothing for it.
+- **Lightning** (`data-testid="rund-lightning"`), a checkbox with `mdi-lightning-bolt` after Blank picture, drawn only where the pre-flight's first group reports `prompt.lightning` (a boolean switches a speed LoRA in). On by default even where the workflow saved it off, per run and never remembered; `runBody` sends `lightning` with the box's value only to a graph that has one, so no other run's body changes, and a change re-asks the pre-flight.
 - **`count` is per RECIPE, unless the recipe takes its pictures.** `_submit_every` runs each card `count` times; the pictures only choose which cards run — except where a card's picture input is fed from them (`fill: "selection"`, #1457), when the run repeats once per picture. `MakeMoreDialog` therefore counts each runnable group once, or once per picture where it feeds them, times `count`, reads that from the pre-flight rather than deciding it, and labels the field plain **"Count"** since it is per recipe for one card and per picture for another. A card it cannot run because it needs a picture chosen is named with `picture_input_unfilled`'s sentence; that dialog has no picture UI of its own.
 - **The ceiling is on the TOTAL, and it is 200.** `MAX_RUNS_PER_REQUEST` (`routes/comfyui.py`) is checked by `_plan` against the sum over every group, so two recipes at 150 each is a 400 although each count is legal. Both popups guard the product and name the number rather than letting the owner find it by pressing Run.
 - **A pre-flight 4xx is a refusal and is shown at once.** The route answers 400/404/422 on the dry run exactly as on the run, "so the two never disagree". Anything else - the network, a 5xx - is the question not being asked, which is not a refusal: the button stays live and the run itself answers. Over-blocking is its own regression.
@@ -1621,6 +1622,7 @@ Load-bearing behaviours:
   | Prompt, negative prompt, seed, count, stack | no | as before | no |
   | Enhance prompt, off | no | `enhance_prompt: false` | no |
   | Blank picture, off | no | `blank_picture: false` | no |
+  | Lightning (a graph with the switch) | no | `lightning`, always | no |
   | Sampler, Euler | no | `sampler: "euler"` | no |
   | Pictures put in, where results go | no | `inputs`, `destination` | no |
   | People picked, and a LoRA added by hand | no | `add_loras` | no |
@@ -2692,8 +2694,8 @@ filtered by.
 - **Keys on the grid**: arrows move the cursor, Space adds to the selection,
   Ctrl/Cmd+A selects all shown, `H` favourites, `R` runs (the rail footer's
   keycap; the focused card is selected alone first if it was not in the
-  selection, and a draft does nothing), F2 renames, Delete deletes behind its
-  confirmation, Shift+F10 / ContextMenu open the card menu.
+  selection, and a draft does nothing), F2 renames, Delete or Backspace
+  deletes behind its confirmation, Shift+F10 / ContextMenu open the card menu.
 - **Filters** (F7) is the picture grid's cascade on the toolbar's funnel,
   `WorkflowFilterMenu.vue`: the same `.tbm` root of `.fm-row` kinds under
   section labels, each opening a pick-one submenu beside it, so a reader who
@@ -8833,8 +8835,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
 - **`useStudioStore`** holds one `GET /studio/overview` for the scope:
   scenes, cast, outfits, locations, props. Every list, grid and lightbox reads
   it; a change calls `refresh()`.
-- **Any project** lists the kinds (All scenes, Favourites, Cast, Locations,
-  Props), each a grid with filters in its toolbar. **In a project** the
+- **Any project** lists the kinds (All scenes, Favourites, Cast, Wardrobe,
+  Locations, Props), each a grid with filters in its toolbar. The Wardrobe
+  holds every outfit, a person's and those that are no one's (filter *Worn
+  by*); a person's outfits are under that person too. **In a project** the
   sidebar lists the items under an All … row per section; the open scene
   unfolds to its location, cast and takes, the open person to their wardrobe.
   With Any project the open scene's takes follow the kinds, under its name.
@@ -8847,6 +8851,119 @@ inside its lightboxes, so the rail is empty on `/studio`.
   its workflow picks. New
   scene and Add a set reach the grid's own dialogs through one-shot route
   keys, `?new=1` or `?new=location:<id>` and `?add=1`.
+- **The scene's stage takes its location picture's shape** (`StudioScene.vue`,
+  `stageAspect`, read off the picture's natural size when it loads; 5:3
+  until then or with no picture). A box is stored as a share of the stage,
+  and the shot is drawn at the location's own shape with the boxes written
+  as placement words (`compose_shot`), so the stage must be that frame and
+  not a crop of it.
+- **The frame: shape and size** (`StudioScene.vue`, Shoot group). *Frame*
+  is the scene's `camera.aspect` (one of eight named shapes, or none for the
+  location picture's own) and *Size* its `camera.megapixels` (1 to 16, the most ComfyUI's resize takes, or
+  none for the workflow's own, which the picked still workflow's pre-flight
+  reports as `canvas.megapixels`). A chosen shape crops the stage from its
+  centre (`stageShape`), as the run crops picture 1, so a box stays a share
+  of the frame the shot is drawn in; the line under the selects says about
+  how many pixels that is. A still sends both as the run's `canvas` when
+  either is set.
+- **The collage** is asked for on a still whose workflow has one fanning
+  picture input that reads MiniMax's `<Picture N>` tags (`writeShot`
+  `composition: true`); Krea 2 and MOSS-Image pasted a collage in as content
+  on the same scene, so they get none; the shot's `composition`
+  (each boxed item's picture and box) goes on that input, and the run builds
+  a rough cut-and-paste of them over picture 1 as one more picture, which
+  MiniMax follows for placement where words alone left things a tenth of the
+  frame off.
+- **A scene's takes select as a picture grid's pictures do**
+  (`StudioSceneTakes.vue` in the sidebar, `useStudioStore.selectedTakes`, the
+  gestures of `StudioItem`'s pictures): click selects, Ctrl adds, Shift
+  ranges from the take clicked last, Esc clears before the scene closes
+  (taken in the capture phase, so an Esc that clears a selection never reaches
+  the app's window handler),
+  Delete or Backspace asks first and then sends them to the Scrapheap (one
+  ask at a time; the selection clears once they are sent), a right-click
+  opens the same verbs, and a double click opens the regular Lightbox. The verbs, in the `StudioSelectionBar` floating over the
+  foot of the stage and in the menu: *Make a clip from this still* (one still
+  selected, a video workflow that takes a picture), *Take out of the takes*
+  (they stay in the library) and *Delete*. One take selected shows on the
+  stage, with *Back to the stage*.
+- **Lightning under *Clips with*** (`data-testid="scene-lightning"`): drawn
+  where the clip workflow's pre-flight reports `prompt.lightning`, on by
+  default, and every clip run of it (a scene's or a still's) sends
+  `lightning` with its value. Stills send none: no scene still workflow has
+  the switch.
+- **Shoot offers only the workflows that can shoot a scene**
+  (`utils/studioWorkflows.js`): a still on an image workflow with at least
+  one reference input, a clip on a video workflow whose pre-flight names a
+  picture input (asked once per card; one whose check failed stays listed
+  as *not checked*, since it may take one). Hidden ones, drafts, sheet workflows
+  and the Studio's own pipeline built-ins (Location Shots, Restore a Frame,
+  the sheet and wide-picture ones) are never offered; with none left the
+  picker says so and the clip button says why it is off. The built-in
+  *… Scene (PixlStash)* workflows come first, *MiniMax H3 Image Scene* ahead
+  of them (`sceneWorkflowRank`), so it is the default: it keeps the location
+  and follows the boxes, where Krea 2 BBOX redraws the room or fills the boxes
+  with what does not fit: their one picture input fans
+  out, so Shoot asks the shot for as many references as the pre-flight's
+  `more_pictures` allow, numbered in its `picture_tag`, and sends the extras
+  as that input's `more_picture_ids`. A still through a workflow whose
+  pre-flight says `box_lines` asks the shot with `grounded: true`, so its
+  boxes go to the model as box lines.
+- **The grids select as the picture grid does**: click selects one,
+  Ctrl/Cmd+click adds or takes away, Shift+click takes the run from the first
+  selected, Ctrl+A takes all, Esc or a click on the empty grid clears;
+  double-click or Enter opens. A key is `kind:id`, since kinds share ids.
+  A selection wears the app's pill (`panels/StudioSelectionBar.vue` on
+  `.selbar`, floated by `.selbar-float`): the count with Select all and
+  Clear, the verbs as round buttons, Project in a popover, Delete last, then
+  Clear; an item's pictures wear the same pill.
+  Right-click (Menu key, Shift+F10) opens the sidebar's `.ctx-menu` for the
+  selection, selecting a card outside it alone first: Open, the favourite,
+  Duplicate, Project (`AddToEntityControl` fed `project_ids` from the
+  overview), Delete… (also the Delete key). `utils/studioCardActions.js` sends
+  each verb to the API that owns the kind: a scene's own routes; a person's
+  character routes; a set's picture-set routes. A scene is in one project,
+  so adding one moves it; a person or a set gains it. A copy of a scene keeps
+  its cast, props, setting and camera but not its takes; a copy of a set
+  keeps its pictures and kind; a person is not duplicated.
+- **A double-click on a picture in the Studio opens it in the Lightbox**: an
+  item's pictures, a person's picture, a scene's takes (the strip and the
+  one shown). `composables/useOpenInLightbox` pushes All Pictures with
+  `?overlay=<id>&from=<the Studio's full path>`, so Esc or Back lands on the
+  item again, query and all (`utils/lightboxRoute.js`).
+- **Every Studio item renames in place**: *Rename…* in the grid's and the
+  sidebar's menus, F2 on one selected card or in an item's lightbox, a
+  double-click on a card's name or the lightbox title (`renameCard`: a
+  scene's, a person's or the set's own route). The sidebar's opens the item
+  with `?rename=1`, a one-shot the lightbox (or a scene's name field) takes.
+  The grid ignores its keys while a field or its open card menu has them. *Name from description*
+  names the selected outfits, locations and props from their sets'
+  descriptions, every one whose name differs.
+- **A person's lightbox shows their reference pictures** (`GET
+  /characters/{id}/reference_pictures`) above the wardrobe, each opening in
+  the Lightbox on a double-click or Enter, or says where they are chosen; a
+  read that failed says so in a notice instead, never "none yet".
+- **An item is named from what its sheets draw** when no name is typed
+  (`utils/itemNames.nameFromDescription`: the description's first clause,
+  without its article, capitalised, at most 40 characters on a word), the
+  name field showing it as its placeholder; outfits, locations and props
+  alike. An outfit still called *New outfit* takes that name, from its set's
+  description, when it is added to a wardrobe.
+- **Add existing outfit…** in a person's lightbox opens
+  `widgets/OutfitPicker.vue`: every outfit not theirs, narrowed by whose it
+  is (*Not anyone's*, each person) and by name, several at once, a
+  double-click adding one. It wears the picture picker's frame
+  (`PicturePicker.css`, shared by both). `addOutfitToWardrobe`
+  (`utils/studioCardActions.js`) makes a no-one's outfit theirs
+  (`parent_character_id`) and copies another person's, the same pictures in
+  a set of their own, named for them when the name is taken: an outfit is
+  taken from nobody.
+- **An item's lightbox shows every picture** of an outfit, location or prop,
+  the first four named as the sheet cuts them, and selects them with the
+  grid's gestures (click, Ctrl, Shift, Esc clears before it closes). A bar
+  and a right-click menu offer *Remove from this …* (`DELETE
+  /picture_sets/{id}/members/{picture}`, the picture stays) and *Delete*
+  (`deletePictures`, to the Scrapheap; also the Delete key).
 - **`StudioScene`** is blocking on the picture: the location's view (the
   camera's `view`) is the stage, each person and prop a box dragged into
   place and sized from its corner. The inspector shows the selection in
@@ -8855,12 +8972,34 @@ inside its lightboxes, so the rail is empty on `/studio`.
   hands the run keys to the scene; while any is drawing the scene is read
   every 3 s, which files finished runs as takes. A clip runs the chosen video
   workflow, from the scene or from a still take.
+- **A location draw goes on in the background.** `LocationAnglesDialog` is
+  mounted once, in `App.vue`, and opened through `useLocationDrawStore`
+  (`openFor(location | null)`); closing it while a draw runs (*Keep going in
+  the background*) or while what it made waits leaves the draw going, and
+  opening it again shows where it got to. *Stop* ends the runs; *Discard*
+  throws away what was made. The dialog reports `{locationId, name, status,
+  fraction, ready}` to the store, a run's share from its `percent` in Tasks;
+  `widgets/DrawProgress.vue` draws it under the location's card and sidebar
+  row, and a new location not made yet gets a card of its own in Locations.
+  A draw that ends with the dialog shut says so in a notice. One draw at a
+  time: opening for another location opens the one under way.
+- **What draws in the background has a placeholder where it will land**
+  (`widgets/DrawPlaceholder.vue`: a dashed frame, what it is, and the draw's
+  `DrawProgress` inside). More angles reports how many views it makes
+  (`count`, `making`), and the location's lightbox shows a tile per view.
+  Sheet draws closed mid-way are kept in `useSheetDrawsStore` (it holds what
+  the sheet dialog's module map did): a placeholder card in Wardrobe,
+  Locations or Props and in the wearer's lightbox, a bar under the person
+  whose sheets they are, progress from each run's percent in Tasks, ready
+  once none is left. A click opens the dialog on the draw.
 - **The takes are in the sidebar**, not under the stage. `StudioScene`
   publishes what it last read to `useStudioStore.sceneTakes`
   (`{ sceneId, takes, runs }`) and clears it on close; the sidebar's
-  `StudioSceneTakes` draws them as a thumbnail grid and sets
-  `useStudioStore.pickedTake`, which the stage shows in place of the blocking.
-  Picking a person or prop, Esc, or clicking the lit take again clears it.
+  `StudioSceneTakes` draws them as a thumbnail grid and selects them into
+  `useStudioStore.selectedTakes`. One selected shows on the stage in place of
+  the blocking; picking a person or prop, Esc, or clicking that take again
+  clears it. A right-click there sets `useStudioStore.takeMenuRequest`, and
+  the scene opens the takes' menu at it, since the verbs run there.
 - **More angles…** on a location's lightbox opens `io/LocationAnglesDialog`:
   a source picture from the location, a layout sentence, three views (a
   preset and words each) and the light. It runs the shots video, asks the
@@ -8869,6 +9008,36 @@ inside its lightboxes, so the rail is empty on `/studio`.
   puts them and the video in the location's set and sends the frames to the
   Scrapheap. The built-ins are found by the names they ship under. Closing it
   stops its runs.
+- **A new location starts from a video, not a sheet.** *Draw location
+  sheets…* (`openSheets` in `App.vue`) opens `LocationAnglesDialog` with no
+  location: a name and a description, then four wide pictures (the
+  *MiniMax H3 Image T2I* built-in, `POST /character-sheets/prompt` with
+  `single: true`, 2560x1440, held), which become the pictures to start from;
+  the rest is More angles. *Use* makes the set (`createPictureSet`, listed in
+  the Studio as a location) with the chosen picture, the kept views and the
+  video; the other wide pictures stay in the Scrapheap. *Draw a 2×2 sheet
+  instead* opens the sheet dialog (`openSheets({kind: "location", sheet:
+  true})`). The video model may film fewer shots than asked; the server
+  returns the ones it made and the dialog numbers them rather than guess
+  which preset went missing.
+  The wide pictures' prompt is a field: *Write it from the place* fills it
+  from the server, the owner may change it, and *Draw 4 again* on the picture
+  step draws four new ones from it in place of those shown. *Embellish*
+  appears when *Krea 2 Scene* or, without it, *Qwen-Image 2.1 Sheet*
+  (`LLM_WORKFLOWS`) encodes with a chat LLM (its exported CLIPLoader's `type`
+  is in `LLM_TYPES`) and rewrites the field with it. Never with the wide
+  workflow's own: MiniMax H3's and FLUX.2 Klein 9B's encoder files stop
+  before the layers that write, and answer commas. At
+  the end the picture started from leads the row of views, and the zoom
+  steps from it through them, with Keep in the pop-out.
+  More angles films from one of the location's pictures, or from two:
+  Ctrl+click marks a second (*Start*, *End*) and the run is *MiniMax H3
+  Location Shots, First and Last*, the video ending on it (`last_frame`), the
+  new views filmed between; its loaders are told apart by title. New
+  location keeps one, its wide pictures being takes of a place, not views of
+  one. The number of new views is picked, one to four (`la-view-count`); the
+  video is two seconds a view longer, set through the shots workflow's
+  *duration* input (`GET /workflows/{id}/form-inputs`).
 - **Category colours** are `--kind-cast` (raspberry), `--kind-location`
   (teal) and `--kind-prop` (violet), aliases of the theme fills in
   `design-tokens.css`, drawn as a rounded tile with a white glyph and always

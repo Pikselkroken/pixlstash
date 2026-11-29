@@ -14,6 +14,7 @@ order, so a set's members by ascending id are its angles.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from sqlmodel import Session, select
@@ -29,9 +30,9 @@ from pixlstash.db_models.adapter_attachment import (
     ENTITY_CHARACTER,
     AdapterAttachment,
 )
-from pixlstash.db_models.character_reference import CharacterReferenceMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.pixl_logging import get_logger
+from pixlstash.scoring.character_likeness import select_reference_faces_for_character
 from pixlstash.services.character_sheet import PANEL_COUNT
 from pixlstash.training.dataset_picker import face_room, framing_label
 
@@ -93,16 +94,22 @@ def item(session: Session, set_id: int | None) -> Item | None:
 
 
 def person(session: Session, character_id: int) -> Person | None:
-    """Who the cast member is: words, reference pictures and LoRAs."""
+    """Who the cast member is: words, reference pictures and LoRAs.
+
+    The reference pictures are the ones every other part of the app uses
+    (``select_reference_faces_for_character``): the picked reference cluster
+    when there is one, else the person's best-rated faces. Reading the
+    cluster alone left a person who never had one picked with no reference.
+    """
     found = session.get(Character, character_id)
     if found is None:
         return None
     refs = list(
-        session.exec(
-            select(CharacterReferenceMember.picture_id)
-            .where(CharacterReferenceMember.character_id == character_id)
-            .order_by(CharacterReferenceMember.picture_id)
-        ).all()
+        dict.fromkeys(
+            face.picture_id
+            for face in select_reference_faces_for_character(session, character_id)
+            if face.picture_id is not None
+        )
     )
     if not refs and found.thumbnail_picture_id:
         refs = [found.thumbnail_picture_id]
@@ -140,6 +147,166 @@ def place_words(box) -> str:
     return side + depth
 
 
+# Where an edge of a box falls, as the nearest of these shares of the frame,
+# in words: MiniMax H3 Image draws numbers it is given as axis labels.
+_SHARES = (
+    (0.1, "one tenth"),
+    (0.2, "a fifth"),
+    (0.25, "a quarter"),
+    (0.3, "three tenths"),
+    (1 / 3, "a third"),
+    (0.4, "two fifths"),
+    (0.5, "half"),
+    (0.6, "three fifths"),
+    (2 / 3, "two thirds"),
+    (0.7, "seven tenths"),
+    (0.75, "three quarters"),
+    (0.8, "four fifths"),
+    (0.9, "nine tenths"),
+)
+
+
+def _share(v: float) -> str | None:
+    """The share of the frame *v* is nearest, or None at an edge (0 or 1)."""
+    if v < 0.05 or v > 0.95:
+        return None
+    return min(_SHARES, key=lambda share: abs(share[0] - v))[1]
+
+
+def _span(start: float, end: float, axis: str, low: str, high: str) -> str:
+    """From where to where along one axis, in shares of the frame."""
+    a, b = _share(start), _share(end)
+    if a is not None and a == b:
+        return f"at about {a} of the way {axis}"
+    if a is None and b is None:
+        return f"from the {low} to the {high} of the frame"
+    if a is None:
+        return f"from the {low} of the frame to {b} of the way {axis}"
+    if b is None:
+        return f"from {a} of the way {axis} to the {high} of the frame"
+    return f"from {a} to {b} of the way {axis}"
+
+
+def layout_words(box) -> str:
+    """Where a box stands as placement words: how big it is, where its left
+    and right edges fall across the frame and its top and bottom down it, as
+    shares of the frame ("from a fifth to two fifths of the way across").
+
+    No numbers: MiniMax H3 Image draws numbers it is given as axis labels on
+    the picture (found by ComfyUI-H3Image-LayoutKit). Edges in shares put a box
+    about a tenth of the frame closer than thirds did, on the same scene.
+    """
+    try:
+        x, y, w, h = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return ""
+    if w <= 0 or h <= 0:
+        return ""
+    # Clamped to the frame, as grid_box clamps: an edge past it reads as the
+    # frame's edge, and a box wholly off it has no place to say.
+    x0, y0, x1, y1 = (max(0.0, min(1.0, v)) for v in (x, y, x + w, y + h))
+    if x1 <= x0 or y1 <= y0:
+        return ""
+    w, h = x1 - x0, y1 - y0
+    area = w * h
+    size = (
+        "small"
+        if area < 0.015
+        else "fairly small"
+        if area < 0.05
+        else "medium-sized"
+        if area < 0.15
+        else "large"
+    )
+    across = _span(x0, x1, "across", "left edge", "right edge")
+    down = _span(y0, y1, "down", "top", "bottom")
+    return f"{size}, {across}, {down}"
+
+
+# A laid-out shot says how many people in words, as it says everything else:
+# MiniMax H3 Image draws a number it is given, so none may reach the prompt.
+_ONES = (
+    "no",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
+_TENS = (
+    "",
+    "",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+
+
+def _count_words(n: int) -> str:
+    """*n* (0 to 99) in words: ``twelve``, ``thirty-two``."""
+    tens, ones = divmod(n, 10)
+    if n < 20:
+        return _ONES[n]
+    return _TENS[tens] + (f"-{_ONES[ones]}" if ones else "")
+
+
+def _box_left(box) -> float | None:
+    try:
+        return float(box[0]) if layout_words(box) else None
+    except (TypeError, IndexError, ValueError):
+        return None
+
+
+def grid_box(box) -> str:
+    """A box as Krea 2 BBOX's grounding grid reads it: ``[x0,y0,x1,y1]`` on
+    0 to 1000, x first, origin top left; "" when it is not a box."""
+    try:
+        x, y, w, h = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return ""
+    if w <= 0 or h <= 0:
+        return ""
+    edges = [max(0.0, min(1.0, v)) for v in (x, y, x + w, y + h)]
+    x0, y0, x1, y1 = (round(v * 1000) for v in edges)
+    if x1 <= x0 or y1 <= y0:
+        return ""
+    return f"[{x0},{y0},{x1},{y1}]"
+
+
+def frame_box(box) -> list[float] | None:
+    """*box* (``[x, y, w, h]``, shares of the frame) cut to the frame, or
+    ``None`` when nothing of it is inside. A scene box saved through the API
+    can hang past the edge, and the run refuses a collage box that does."""
+    try:
+        x, y, w, h = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return None
+    x0, y0 = max(0.0, x), max(0.0, y)
+    x1, y1 = min(1.0, x + w), min(1.0, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return [round(v, 6) for v in (x0, y0, x1 - x0, y1 - y0)]
+
+
 def _angle(pose: str, view: int) -> int:
     """Which of an outfit's or prop's angles the camera sees."""
     if view == 1:
@@ -152,10 +319,32 @@ def _angle(pose: str, view: int) -> int:
     return 0
 
 
+# How a prompt names its n-th reference picture: plainly, or as MiniMax H3
+# Image's conditioning reads it.
+PICTURE_TAGS = ("picture {n}", "<Picture {n}>")
+
+
 def _pick(ids: list[int], index: int) -> int | None:
     if not ids:
         return None
     return ids[index] if index < len(ids) else ids[0]
+
+
+def _grounded_boxes(
+    scene: Scene, people: dict[int, Person], props: dict[int, Item]
+) -> bool:
+    """Whether *scene* has a line a grounded shot boxes: a cast member it can
+    show (in *people*) with a box, or a prop it can show that is not held by a
+    cast member it can show, with a box. The same lines _grounded_shot writes."""
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    names = {m["character_id"] for m in cast}
+    if any(grid_box(m.get("box")) for m in cast):
+        return True
+    return any(
+        grid_box(e.get("box"))
+        for e in (scene.props or [])
+        if props.get(e.get("set_id")) is not None and e.get("held_by") not in names
+    )
 
 
 def compose_shot(
@@ -168,14 +357,478 @@ def compose_shot(
     kind: str = "still",
     from_picture_id: int | None = None,
     max_references: int = 8,
+    picture_tag: str = PICTURE_TAGS[0],
+    composition: bool = False,
+    grounded: bool = False,
+) -> dict:
+    """The prompt, references, LoRAs and collage of one shot of *scene*.
+
+    A clip through MiniMax H3's video model (``<Picture {n}>`` tags) is written
+    in that model's own reference format instead (``_reference_clip``).
+
+    With *grounded*, for a model trained on box lines (Krea 2 BBOX), a still
+    with anything boxed is written in that model's grounding form instead
+    (``_grounded_shot``), and gets no collage.
+
+    With *composition*, a laid-out still (see ``_compose_shot``) also gets its
+    collage: the reference that takes the number after the last is the collage,
+    so one reference fewer is named, the prompt gains the collage sentence, and
+    ``composition`` lists the boxed items' pictures, left to right. When no item
+    is boxed and cited, the shot is what it would be without *composition*, and
+    ``composition`` is empty.
+    """
+    arguments = dict(
+        location=location,
+        people=people,
+        outfits=outfits,
+        props=props,
+        kind=kind,
+        from_picture_id=from_picture_id,
+        picture_tag=picture_tag,
+    )
+    if (
+        grounded
+        and kind == "still"
+        and from_picture_id is None
+        and _grounded_boxes(scene, people, props)
+    ):
+        return _grounded_shot(
+            scene,
+            location=location,
+            people=people,
+            outfits=outfits,
+            props=props,
+            max_references=max_references,
+            picture_tag=picture_tag,
+        )
+    if kind == "clip" and picture_tag == PICTURE_TAGS[1]:
+        return _reference_clip(
+            scene,
+            location=location,
+            people=people,
+            outfits=outfits,
+            props=props,
+            from_picture_id=from_picture_id,
+            max_references=max_references,
+        )
+    if composition and kind == "still" and from_picture_id is None:
+        # The collage takes one picture number, so one reference fewer.
+        collaged = _compose_shot(
+            scene, max_references=max_references - 1, collage=True, **arguments
+        )
+        if collaged["composition"]:
+            return collaged
+    return _compose_shot(scene, max_references=max_references, **arguments)
+
+
+# How a MiniMax clip's one shot is framed, in its guide's camera words.
+_CLIP_SHOTS = {
+    "wide": "A static wide shot at eye level",
+    "medium": "A static medium shot at eye level",
+    "close": "A static close-up at eye level",
+}
+_QUOTED = re.compile(r"[\"\u201c]([^\"\u201d]+)[\"\u201d]")
+
+
+def _spoken(text: str) -> tuple[str, bool]:
+    """*text* with each quoted line as MiniMax H3 dialogue
+    (``<d>[English] ...</d>``), and whether it had any."""
+    found = False
+
+    def line(match: re.Match) -> str:
+        nonlocal found
+        said = match.group(1).strip()
+        if not said:
+            # Quotes of nothing but spaces are no line; a bare full stop would
+            # be read aloud as dialogue.
+            return ""
+        found = True
+        if said[-1:] not in ".?!":
+            said += "."
+        return f"<d>[English] {said}</d>"
+
+    return _QUOTED.sub(line, text), found
+
+
+def _reference_clip(
+    scene: Scene,
+    *,
+    location: Item | None,
+    people: dict[int, Person],
+    outfits: dict[int, Item],
+    props: dict[int, Item],
+    from_picture_id: int | None,
+    max_references: int,
+) -> dict:
+    """A clip in MiniMax H3's full-reference format (its
+    VIDEO_PROMPT_WRITING_GUIDE_ref): ``subject_definitions`` (each person, the
+    place and each thing as a ``<Subject N>`` defined by its ``<Picture N>``),
+    ``summary`` with its task type, ``retention_analysis`` (everything
+    ``fully_preserved``), ``detailed_description`` (one shot, people where the
+    boxes put them, quoted lines as ``<d>`` dialogue with speaker ids), and the
+    two sound sections. The model was trained on prompts in this shape; prose
+    left its references unattached.
+
+    From a still, the still is ``<Picture 1>`` and the shot begins from it
+    (``keyframe completion``); the people's and things' pictures follow it, so
+    they keep their faces and clothes as they move.
+    """
+    tag = PICTURE_TAGS[1]
+    camera = scene.camera or {}
+    view = int(camera.get("view") or 0)
+    if view not in range(len(LOCATION_VIEWS)):
+        view = 0
+    setting = scene.setting or {}
+    references: list[int] = []
+    loras: list[str] = []
+
+    def cite(picture_id: int | None) -> str:
+        if picture_id is None:
+            return ""
+        if picture_id in references:
+            return tag.format(n=references.index(picture_id) + 1)
+        if len(references) >= max_references:
+            return ""
+        references.append(picture_id)
+        return tag.format(n=len(references))
+
+    still = cite(from_picture_id) if from_picture_id is not None else ""
+    definitions: list[str] = []
+    retention: list[str] = []
+    subjects = 0
+
+    def subject(definition: str, kept: str) -> str:
+        nonlocal subjects
+        subjects += 1
+        label = f"<Subject {subjects}>"
+        definitions.append(f"{label} {definition}")
+        retention.append(f"{label} (appears in [Shot 1]): fully_preserved - {kept}")
+        return label
+
+    place = ""
+    if location is not None:
+        where = (location.description or location.name).rstrip(".")
+        if still:
+            seen = f"the place seen in {still}"
+        else:
+            picture = cite(_pick(location.picture_ids, view))
+            seen = f"the place in {picture}" if picture else "the place"
+        place = subject(
+            f"is {location.name}, {seen}: {where}.",
+            "its layout, furniture, materials and light are retained.",
+        )
+
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    labels: dict[int, str] = {}
+    names: dict[int, str] = {}
+    beats: list[str] = []
+    speakers = 0
+    for member in cast:
+        who = people[member["character_id"]]
+        names[member["character_id"]] = who.name
+        brings = member.get("brings") or "refs"
+        definition = f"is {who.name}"
+        if who.description:
+            definition += f", {who.description.rstrip('.')}"
+        if brings == "refs":
+            face = cite(who.reference_ids[0]) if who.reference_ids else ""
+            if face:
+                definition += f", the person in {face}"
+        elif brings == "lora":
+            loras.extend(sha for sha in who.loras if sha not in loras)
+        outfit = outfits.get(member.get("outfit_set_id"))
+        kept = f"{who.name}'s face and hair"
+        clothed = False
+        if outfit is not None:
+            wear = (outfit.description or outfit.name).rstrip(".")
+            worn = cite(_pick(outfit.picture_ids, _angle(member.get("pose"), view)))
+            definition += f", wearing {wear}" + (f" from {worn}" if worn else "")
+            clothed = True
+        if clothed:
+            kept = f"{who.name}'s face, hair and clothes"
+        label = subject(f"{definition}.", f"{kept} are retained.")
+        labels[member["character_id"]] = label
+        doing = (member.get("doing") or "").strip().rstrip(".")
+        spoken, talks = _spoken(doing)
+        who_says = label
+        if talks:
+            speakers += 1
+            who_says = f"{label} (S{speakers})"
+        where_words = place_words(member.get("box"))
+        beat = f"{where_words[:1].upper()}{where_words[1:]}, " if where_words else ""
+        beat += f"{who_says}, {spoken}" if spoken else f"{who_says} is there"
+        pose = (member.get("pose") or "").strip().rstrip(".")
+        if pose:
+            beat += f"; {pose[:1].lower()}{pose[1:]}"
+        beats.append(f"{beat}.")
+
+    for entry in scene.props or []:
+        prop = props.get(entry.get("set_id"))
+        if prop is None:
+            continue
+        what = (prop.description or prop.name).rstrip(".")
+        picture = cite(_pick(prop.picture_ids, _angle(entry.get("state"), view)))
+        label = subject(
+            f"is {what}" + (f" in {picture}" if picture else "") + ".",
+            "its shape, colours and details are retained.",
+        )
+        holder = entry.get("held_by")
+        state = (entry.get("state") or "").strip().rstrip(".")
+        if holder in labels:
+            beats.append(
+                f"{labels[holder]} holds {label}{f', {state}' if state else ''}."
+            )
+        else:
+            where_words = place_words(entry.get("box"))
+            beat = f"{label} is {where_words}" if where_words else f"{label} is there"
+            beats.append(f"{beat}{f', {state}' if state else ''}.")
+
+    conditions = ", ".join(
+        setting.get(key, "").strip()
+        for key in ("weather", "time")
+        if (setting.get(key) or "").strip()
+    )
+    task = (
+        "keyframe completion + reference generation"
+        if still
+        else "reference generation"
+    )
+    seen = [labels[m["character_id"]] for m in cast]
+    shows = (
+        ", ".join(seen[:-1]) + f" and {seen[-1]}"
+        if len(seen) > 1
+        else (seen[0] if seen else "the scene")
+    )
+    summary = f"[{task}] The target video shows {shows}" + (
+        f" in {place}" if place else ""
+    )
+    summary += f", {conditions.lower()}." if conditions else "."
+    if still:
+        retention.append(
+            f"{still} ([Shot 1] first frame): fully_preserved - the shot begins "
+            "exactly from this frame."
+        )
+
+    light = (setting.get("light") or "").strip().rstrip(".")
+    opening = "The target video is a realistic, naturally lit live-action video"
+    opening += f": {light[:1].lower()}{light[1:]}." if light else "."
+    shot = _CLIP_SHOTS.get(camera.get("shot") or "medium", _CLIP_SHOTS["medium"])
+    body = f"[Shot 1] {f'The shot begins from {still}. ' if still else ''}{shot}"
+    body += f" inside {place}." if place else "."
+    happening = (setting.get("happening") or "").strip().rstrip(".")
+    if happening:
+        beats.append(f"Around them: {happening}.")
+    beats.append("Everyone keeps their face, hair and clothes from start to end.")
+    sound = (
+        f"The natural ambience of {location.name}"
+        + (f", {conditions.lower()}" if conditions else "")
+        + "."
+        if location is not None
+        else "Quiet natural ambience."
+    )
+    sections = [
+        "subject_definitions:\n" + "\n".join(definitions),
+        f"summary:\n{summary}",
+        "retention_analysis:\n" + "\n".join(retention),
+        "detailed_description:\n" + opening + "\n" + body + " " + " ".join(beats),
+        f"overall_soundscape:\n{sound}",
+        "non_diegetic_music:\nN/A",
+    ]
+    return {
+        "prompt": "\n\n".join(sections),
+        "negative": NEGATIVE,
+        "references": references,
+        "loras": loras,
+        "composition": [],
+    }
+
+
+# The first sentence of a grounded still names the shot as PROMPTING.md
+# advises: "A photograph of…", "A wide shot of…", "A close-up photograph of…".
+_GROUNDED_SHOTS = {
+    "wide": "A wide shot photograph",
+    "medium": "A photograph",
+    "close": "A close-up photograph",
+}
+
+
+def _grounded_shot(
+    scene: Scene,
+    *,
+    location: Item | None,
+    people: dict[int, Person],
+    outfits: dict[int, Item],
+    props: dict[int, Item],
+    max_references: int,
+    picture_tag: str,
+) -> dict:
+    """A still in Krea 2 BBOX's grounding form (its PROMPTING.md): one
+    sentence for the whole picture, ``@`` the photo treatment, ``~`` the place,
+    then one line per boxed person (``pe:<n>[x0,y0,x1,y1] ...``) and per boxed
+    thing (``o[...] ...``), people first. What has no box joins the first
+    sentence; a held prop is said in its holder's line. Pictures are cited as
+    in the laid-out form, the place's first.
+
+    Short on purpose: the model reads 512 tokens and cuts the end, where the
+    box lines are.
+    """
+    tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
+    camera = scene.camera or {}
+    view = int(camera.get("view") or 0)
+    if view not in range(len(LOCATION_VIEWS)):
+        view = 0
+    setting = scene.setting or {}
+    references: list[int] = []
+    loras: list[str] = []
+
+    def cite(picture_id: int | None) -> str:
+        if picture_id is None:
+            return ""
+        if picture_id in references:
+            return f" ({tag.format(n=references.index(picture_id) + 1)})"
+        if len(references) >= max_references:
+            return ""
+        references.append(picture_id)
+        return f" ({tag.format(n=len(references))})"
+
+    summary = [_GROUNDED_SHOTS.get(camera.get("shot"), _GROUNDED_SHOTS["medium"])]
+    place = ""
+    if location is not None:
+        where = location.description or location.name
+        cited = cite(_pick(location.picture_ids, view))
+        summary[0] += f" in {location.name}"
+        place = (
+            f"The place in {tag.format(n=1)}, kept as it is: {where}"
+            if cited
+            else where
+        )
+    summary[0] += "."
+    conditions = [
+        setting.get(key, "").strip()
+        for key in ("weather", "time")
+        if (setting.get(key) or "").strip()
+    ]
+    if conditions:
+        place = f"{place}{'. ' if place else ''}{', '.join(conditions).capitalize()}"
+    happening = (setting.get("happening") or "").strip().rstrip(".")
+    if happening:
+        summary.append(f"{happening[:1].upper()}{happening[1:]}.")
+    light = (setting.get("light") or "").strip() or "natural light"
+
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    names = {m["character_id"]: people[m["character_id"]].name for m in cast}
+    held: dict[int, list[str]] = {}
+    # People are numbered (and their pictures cited) in cast order, then props.
+    person_lines: list[tuple[int, dict, list[str]]] = []
+    for n, member in enumerate(cast, 1):
+        who = people[member["character_id"]]
+        brings = member.get("brings") or "refs"
+        parts = [who.name]
+        if brings == "refs":
+            for ref in who.reference_ids[:1]:
+                parts[0] += cite(ref)
+        elif brings == "lora":
+            loras.extend(sha for sha in who.loras if sha not in loras)
+        if who.description:
+            parts.append(who.description)
+        outfit = outfits.get(member.get("outfit_set_id"))
+        if outfit is not None:
+            wear = outfit.description or outfit.name
+            pick = _pick(outfit.picture_ids, _angle(member.get("pose"), view))
+            parts.append(f"wearing {wear}{cite(pick)}")
+        if (member.get("doing") or "").strip():
+            parts.append(member["doing"].strip())
+        if (member.get("pose") or "").strip():
+            parts.append(member["pose"].strip())
+        person_lines.append((n, member, parts))
+    for entry in scene.props or []:
+        prop = props.get(entry.get("set_id"))
+        holder = entry.get("held_by")
+        if prop is None or holder not in names:
+            continue
+        what = prop.description or prop.name
+        pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
+        state = (entry.get("state") or "").strip()
+        held.setdefault(holder, []).append(
+            f"holding {what}{cite(pick)}" + (f", {state}" if state else "")
+        )
+
+    lines_people: list[str] = []
+    for n, member, parts in person_lines:
+        parts += held.get(member["character_id"], [])
+        text = ", ".join(p.rstrip(".") for p in parts)
+        box = grid_box(member.get("box"))
+        if box:
+            lines_people.append(f"pe:{n}{box} {text}.")
+        else:
+            summary.append(f"{text[:1].upper()}{text[1:]}.")
+    lines_things: list[str] = []
+    for entry in scene.props or []:
+        prop = props.get(entry.get("set_id"))
+        if prop is None or entry.get("held_by") in names:
+            continue
+        what = prop.description or prop.name
+        pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
+        text = f"{what.rstrip('.')}{cite(pick)}"
+        if (entry.get("state") or "").strip():
+            text += f", {entry['state'].strip()}"
+        box = grid_box(entry.get("box"))
+        if box:
+            lines_things.append(f"o{box} {text[:1].upper()}{text[1:]}.")
+        else:
+            summary.append(f"{text[:1].upper()}{text[1:]}.")
+
+    lines = [" ".join(summary), f"@eye-level, {light}; Photograph"]
+    if place:
+        lines.append(f"~{place.rstrip('.')}.")
+    lines += lines_people + lines_things
+    return {
+        "prompt": "\n".join(lines),
+        "negative": NEGATIVE,
+        "references": references,
+        "loras": loras,
+        "composition": [],
+    }
+
+
+def _compose_shot(
+    scene: Scene,
+    *,
+    location: Item | None,
+    people: dict[int, Person],
+    outfits: dict[int, Item],
+    props: dict[int, Item],
+    kind: str = "still",
+    from_picture_id: int | None = None,
+    max_references: int = 8,
+    picture_tag: str = PICTURE_TAGS[0],
+    collage: bool = False,
 ) -> dict:
     """The prompt and the reference pictures for one shot of *scene*.
 
-    Each reference is named in the prompt by its number ("picture 2"), so only
-    as many as the workflow takes (*max_references*) are named; past that the
-    words alone carry the item. A clip from a still has the still as its one
-    reference: it already holds everyone where they stand.
+    Each reference is named in the prompt by its number, written as the
+    workflow's model reads it (*picture_tag*, "picture {n}" or MiniMax's
+    "<Picture {n}>"), so only as many as the workflow takes (*max_references*)
+    are named; past that the words alone carry the item. A clip from a still
+    has the still as its one reference: it already holds everyone where they
+    stand.
+
+    A still whose place is pictured and with anything in a box is laid out:
+    the place is pinned to its picture (picture 1, kept as it is, from the
+    same viewpoint), each box becomes placement words (``layout_words``),
+    one line per item from left to right, with no numbers anywhere, and the
+    prompt closes with one light for everyone. The boxes are drawn over that
+    picture's frame, so the camera's shot size is not said. Otherwise a box
+    is a few words of where (``place_words``).
+
+    *collage* (a laid-out still only) adds the collage's sentence after the
+    opening paragraph and names the collage's number, the one after the last
+    reference, and returns in ``composition`` each boxed item's picture and box,
+    in the order the prompt lists them. Left out: held props, and items whose
+    picture is not cited (a person's own cited reference, else their outfit's
+    cited angle; a prop's cited angle).
     """
+    tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
     view = int(camera.get("view") or 0)
     if view not in range(len(LOCATION_VIEWS)):
@@ -188,29 +841,53 @@ def compose_shot(
         if picture_id is None or from_picture_id is not None:
             return ""
         if picture_id in references:
-            return f" (picture {references.index(picture_id) + 1})"
+            return f" ({tag.format(n=references.index(picture_id) + 1)})"
         if len(references) >= max_references:
             return ""
         references.append(picture_id)
-        return f" (picture {len(references)})"
+        return f" ({tag.format(n=len(references))})"
 
     if from_picture_id is not None:
         references.append(from_picture_id)
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    placed = [
+        e
+        for e in (*cast, *(scene.props or []))
+        if not e.get("held_by") and _box_left(e.get("box")) is not None
+    ]
     lines: list[str] = []
     opening = SHOTS.get(camera.get("shot") or "medium", SHOTS["medium"])
     if kind == "clip":
         opening = (
-            "Bring picture 1 to life as a short video clip"
+            f"Bring {tag.format(n=1)} to life as a short video clip"
             if from_picture_id is not None
             else f"A short video clip, {opening[0].lower()}{opening[1:]}"
         )
+    # A still with its place pictured and things placed in boxes is laid out:
+    # the place pinned to its picture, each box as placement words, the boxes
+    # being drawn over that picture's frame.
+    layout = False
     if location is not None:
         where = location.description or location.name
         cited = cite(_pick(location.picture_ids, view))
-        side = (
-            "" if view == 0 else f", seen from its {LOCATION_VIEWS[view].lower()} view"
-        )
-        lines.append(f"{opening} in {where}{cited}{side}.")
+        layout = bool(kind == "still" and cited and placed)
+        if layout:
+            lines.append(
+                "A raw, untouched photograph with no graphics, text, labels, "
+                "lines, axes or numbers. The finished frame is one single "
+                f"continuous photograph of {where}, the place shown in "
+                f"{tag.format(n=1)}: everything there stays exactly as in that "
+                "picture, seen from the same camera viewpoint. Everyone and "
+                "everything below is inside that one place and that one frame, "
+                "never in separate panels."
+            )
+        else:
+            side = (
+                ""
+                if view == 0
+                else f", seen from its {LOCATION_VIEWS[view].lower()} view"
+            )
+            lines.append(f"{opening} in {where}{cited}{side}.")
     else:
         lines.append(f"{opening}.")
     conditions = [
@@ -225,39 +902,72 @@ def compose_shot(
     if (setting.get("light") or "").strip():
         lines.append(f"Light on the people: {setting['light'].strip()}.")
 
-    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
-    if cast:
+    if cast and layout:
+        n = len(cast)
+        count = _count_words(n)
+        lines.append(
+            "There is exactly one person in the picture, the one described "
+            "below, and no one else."
+            if n == 1
+            else f"There are exactly {count} people in the picture, the {count} "
+            "described below, and no one else."
+        )
+    elif cast:
         count = "One person" if len(cast) == 1 else f"{len(cast)} people"
         lines.append(
             f"{count}, each a different person, everyone fully in the picture."
         )
+
+    # (box or None, line, picture drawn from or None) in cast then prop order,
+    # which is the order the pictures are numbered in.
+    entries: list[tuple[object, str, int | None]] = []
     names: dict[int, str] = {}
     for member in cast:
         who = people[member["character_id"]]
         names[member["character_id"]] = who.name
         brings = member.get("brings") or "refs"
         parts = [who.name]
-        place = place_words(member.get("box"))
-        if place:
-            parts[0] = f"{place.capitalize()}, {who.name}"
         if who.description:
             parts.append(who.description)
+        # The picture this person is drawn from in a collage: their own
+        # reference when they bring refs and have one, else their outfit's
+        # angle.
+        drawn_from = None
         if brings == "refs":
             for ref in who.reference_ids[:1]:
-                parts[-1] += cite(ref).replace("(picture", "(the person in picture")
+                cited = cite(ref)
+                if cited:
+                    parts[-1] += cited.replace(" (", " (the person in ", 1)
+                    drawn_from = ref
         elif brings == "lora":
             loras.extend(sha for sha in who.loras if sha not in loras)
         outfit = outfits.get(member.get("outfit_set_id"))
         if outfit is not None:
             wear = outfit.description or outfit.name
             pick = _pick(outfit.picture_ids, _angle(member.get("pose"), view))
-            parts.append(f"wearing {wear}{cite(pick)}")
+            wear_cited = cite(pick)
+            parts.append(f"wearing {wear}{wear_cited}")
+            if drawn_from is None and wear_cited:
+                drawn_from = pick
         if (member.get("doing") or "").strip():
             parts.append(member["doing"].strip())
-        line = ", ".join(parts) + "."
-        if (member.get("pose") or "").strip():
-            line += f" Pose: {member['pose'].strip()}."
-        lines.append(line)
+        text = ", ".join(parts)
+        pose = (
+            f" Pose: {member['pose'].strip()}."
+            if (member.get("pose") or "").strip()
+            else ""
+        )
+        if layout:
+            where_words = layout_words(member.get("box"))
+            line = (
+                f"{where_words[:1].upper()}{where_words[1:]}: " if where_words else ""
+            )
+            entries.append((member.get("box"), f"{line}{text}.{pose}", drawn_from))
+        else:
+            place = place_words(member.get("box"))
+            if place:
+                text = f"{place.capitalize()}, {text}"
+            entries.append((None, f"{text}.{pose}", None))
 
     for entry in scene.props or []:
         prop = props.get(entry.get("set_id"))
@@ -265,28 +975,79 @@ def compose_shot(
             continue
         what = prop.description or prop.name
         pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
-        line = f"{what[0].upper()}{what[1:]}{cite(pick)}"
+        prop_cited = cite(pick)
+        text = f"{what}{prop_cited}"
         if (entry.get("state") or "").strip():
-            line += f", {entry['state'].strip()}"
+            text += f", {entry['state'].strip()}"
         holder = names.get(entry.get("held_by"))
+        where_words = "" if holder else layout_words(entry.get("box"))
         if holder:
-            line += f", held by {holder}"
+            line = f"{text[:1].upper()}{text[1:]}, held by {holder}."
+        elif layout and where_words:
+            line = f"{where_words[:1].upper()}{where_words[1:]}: {text}."
         else:
             place = place_words(entry.get("box"))
-            if place:
-                line += f", {place}"
-        lines.append(line + ".")
+            line = f"{text[:1].upper()}{text[1:]}{f', {place}' if place else ''}."
+        entries.append(
+            (
+                None if holder else entry.get("box"),
+                line,
+                pick if prop_cited and not holder else None,
+            )
+        )
 
+    if layout:
+        # Left to right, as the frame reads; what has no box comes after.
+        entries.sort(key=lambda e: (_box_left(e[0]) is None, _box_left(e[0]) or 0.0))
+    lines.extend(line for _box, line, _drawn in entries)
+
+    composition_out: list[dict] = []
+    if layout and collage:
+        composition_out = [
+            {"picture_id": drawn, "box": framed}
+            for box, _line, drawn in entries
+            if drawn is not None and (framed := frame_box(box)) is not None
+        ]
+    if composition_out:
+        # The collage is the picture after the last reference; the sentence
+        # goes straight after the opening that pins the place.
+        collage_tag = tag.format(n=len(references) + 1)
+        collage_tag = collage_tag[:1].upper() + collage_tag[1:]
+        lines.insert(
+            1,
+            f"{collage_tag} is only a rough cut-and-paste collage of the intended "
+            "composition. Take from it only where each person and thing is placed "
+            "in the frame, their relative size and their depth; ignore its cut-out "
+            "look, the rectangles, and the backgrounds inside them. The finished "
+            f"frame is a real photograph of the place in {tag.format(n=1)}, not "
+            "the collage.",
+        )
+
+    if layout:
+        lines.append(
+            (
+                "Each person keeps the exact face, hair, skin tone and "
+                "proportions of their reference picture. Everyone shares the "
+                "one light of the place, with matching shadows, at a natural "
+                "scale against what is around them. "
+                if cast
+                else ""
+            )
+            + "The frame shows only "
+            + ("these people, " if cast else "")
+            + "these things and the place."
+        )
     if kind == "clip":
         lines.append(
             "Everyone keeps their face, hair and clothes from start to end; "
             "the place stays the same place."
         )
     return {
-        "prompt": " ".join(lines),
+        "prompt": ("\n" if layout else " ").join(lines),
         "negative": NEGATIVE,
         "references": references,
         "loras": loras,
+        "composition": composition_out,
     }
 
 
@@ -297,6 +1058,9 @@ def shot_for(
     kind: str = "still",
     from_picture_id: int | None = None,
     max_references: int = 8,
+    picture_tag: str = PICTURE_TAGS[0],
+    composition: bool = False,
+    grounded: bool = False,
 ) -> dict:
     """``compose_shot`` with the scene's location, cast, outfits and props read."""
     people: dict[int, Person] = {}
@@ -327,6 +1091,9 @@ def shot_for(
         kind=kind,
         from_picture_id=from_picture_id,
         max_references=max_references,
+        picture_tag=picture_tag,
+        composition=composition,
+        grounded=grounded,
     )
 
 

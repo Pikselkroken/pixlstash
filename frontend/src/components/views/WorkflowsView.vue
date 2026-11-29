@@ -1280,12 +1280,19 @@ function openWatchedFolder() {
 
 // ── Selection ─────────────────────────────────────────────────────────────
 
+// The Shift anchor is the row clicked last, as the photo grid's is.
+let anchorKey = null;
+
 function onRowClick(index, event) {
   const entry = flatRows.value[index];
   if (!entry) return;
   cursorId.value = entry.id;
-  if (event?.shiftKey) selectToCursor(index);
-  else store.select(entry.key, { additive: event?.ctrlKey || event?.metaKey });
+  if (event?.shiftKey) {
+    selectToCursor(index);
+    return;
+  }
+  anchorKey = entry.key;
+  store.select(entry.key, { additive: event?.ctrlKey || event?.metaKey });
 }
 
 /**
@@ -1327,9 +1334,7 @@ function onBackgroundClick(event) {
  * after a Ctrl-click extends from the topmost of them.
  */
 function selectToCursor(index) {
-  const anchor = flatRows.value.findIndex((entry) =>
-    store.selectedKeys.includes(entry.key),
-  );
+  const anchor = flatRows.value.findIndex((entry) => entry.key === anchorKey);
   const from = anchor < 0 ? index : anchor;
   const [start, end] = from <= index ? [from, index] : [index, from];
   store.selectRange(

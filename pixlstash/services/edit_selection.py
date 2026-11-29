@@ -322,3 +322,31 @@ def write_masked_picture(selection: Selection, path: str, out_path: str) -> None
     image = load_upright(path)
     alpha = 255 - render_mask(selection, image)
     Image.fromarray(np.dstack([image, alpha]), "RGBA").save(out_path, format="PNG")
+
+
+# A reference picture's largest area: what MiniMax H3 shows its text encoder
+# (a 1024 short edge) and what its video node draws at 1 MP. A larger one only
+# adds reference tokens, which ride through every sampling step.
+REFERENCE_MAX_PIXELS = 1024 * 1024
+
+
+def write_reference_picture(path: str, out_path: str) -> bool:
+    """Write the picture at *path* shrunk to :data:`REFERENCE_MAX_PIXELS` to *out_path*.
+
+    Upright, its alpha kept (``LoadImage`` reads it as the mask), its shape
+    kept. Answers ``False``, writing nothing, when it is already that small or
+    is animated (a loader takes every frame, and a shrink would keep one).
+    """
+    with Image.open(path) as image:
+        width, height = image.size
+        if width * height <= REFERENCE_MAX_PIXELS or getattr(image, "n_frames", 1) > 1:
+            return False
+        scale = (REFERENCE_MAX_PIXELS / (width * height)) ** 0.5
+        has_alpha = "A" in image.getbands() or "transparency" in image.info
+        upright = ImageOps.exif_transpose(image).convert("RGBA" if has_alpha else "RGB")
+        size = (
+            max(1, round(upright.width * scale)),
+            max(1, round(upright.height * scale)),
+        )
+        upright.resize(size, Image.Resampling.LANCZOS).save(out_path, format="PNG")
+    return True

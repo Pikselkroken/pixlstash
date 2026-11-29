@@ -26,6 +26,7 @@
         </template>
         <input
           v-if="draft"
+          ref="nameEl"
           v-model="draft.name"
           class="scene-name"
           aria-label="Scene name"
@@ -63,8 +64,23 @@
         <!-- The stage: the location's view the camera takes, with a box per
              person and prop. A box is dragged to where it stands and sized by
              how close it is; its words are placed by it ("on the left, in the
-             foreground"). A take picked in the sidebar shows here instead. -->
+             foreground"). The stage takes the picture's own shape, so a box
+             is a share of the frame the shot is drawn in. One take selected
+             in the sidebar shows here instead, and the selection's pill
+             floats over its foot. -->
         <div class="scene-stage-wrap">
+          <div v-if="selectedTakes.length" class="selbar-float">
+            <StudioSelectionBar
+              :count="selectedTakes.length"
+              noun="take"
+              plural="takes"
+              :verbs="takeVerbs"
+              testid="scene-takes-bar"
+              @verb="takeVerb"
+              @clear="selectedTakes = []"
+              @select-all="selectedTakes = scene.takes.map((t) => t.picture_id)"
+            />
+          </div>
           <div v-if="shownTake" class="scene-stage scene-stage--take">
             <video
               v-if="shownTake.kind === 'clip' && shownTake.format"
@@ -79,8 +95,10 @@
               class="scene-take-media"
               :src="pictureThumbnailUrl(shownTake.picture_id)"
               alt="A take of this scene"
+              data-testid="scene-take-shown"
+              @dblclick="openInLightbox(shownTake.picture_id)"
             />
-            <AppButton class="scene-take-back" variant="secondary" size="sm" @click="store.pickedTake = null"
+            <AppButton class="scene-take-back" variant="secondary" size="sm" @click="selectedTakes = []"
               >Back to the stage</AppButton
             >
           </div>
@@ -89,10 +107,18 @@
             ref="stageEl"
             class="scene-stage"
             :class="{ 'scene-stage--empty': !stageUrl }"
+            :style="stageUrl && stageShape ? { aspectRatio: stageShape } : null"
             data-testid="scene-stage"
             @pointerdown.self="selectLocation"
           >
-            <img v-if="stageUrl" :src="stageUrl" alt="" class="scene-stage__bg" draggable="false" />
+            <img
+              v-if="stageUrl"
+              :src="stageUrl"
+              alt=""
+              class="scene-stage__bg"
+              draggable="false"
+              @load="onStageLoad"
+            />
             <span v-else class="scene-stage__hint">
               Pick a location in the inspector: its view is the stage.
             </span>
@@ -304,29 +330,6 @@
           >
         </template>
 
-        <!-- A take -->
-        <template v-else-if="shownTake">
-          <details class="studio-group" open>
-            <summary>{{ shownTake.kind === "clip" ? "Clip" : "Still" }}</summary>
-            <div class="studio-group__body">
-              <p v-if="shownTake.from_picture_id" class="studio-hint">Started from a still take.</p>
-              <AppButton
-                v-if="shownTake.kind === 'still'"
-                variant="secondary"
-                icon-left="movie-open-play-outline"
-                :disabled="!clipWorkflow || shooting"
-                data-testid="scene-clip-from-take"
-                @click="shoot('clip', shownTake.picture_id)"
-                >Make a clip from this take</AppButton
-              >
-              <AppButton variant="ghost" size="sm" icon-left="close" @click="dropTake(shownTake.picture_id)"
-                >Take out of the takes</AppButton
-              >
-              <p class="studio-hint">The picture stays in the library.</p>
-            </div>
-          </details>
-        </template>
-
         <!-- The location: what it is doing -->
         <template v-else>
           <details class="studio-group" open>
@@ -377,6 +380,31 @@
               data-testid="scene-still-workflow"
               @update:model-value="stillWorkflow = $event || null"
             />
+            <div class="scene-size">
+              <AppSelect
+                :model-value="draft.camera.aspect ?? ''"
+                label="Frame"
+                :options="aspectOptions"
+                data-testid="scene-aspect"
+                @update:model-value="
+                  draft.camera.aspect = $event || null;
+                  save(['camera']);
+                "
+              />
+              <AppSelect
+                :model-value="optionValue(draft.camera.megapixels)"
+                label="Size"
+                :options="sizeOptions"
+                data-testid="scene-megapixels"
+                @update:model-value="
+                  draft.camera.megapixels = fromOption($event);
+                  save(['camera']);
+                "
+              />
+            </div>
+            <p v-if="framePixels" class="studio-hint" data-testid="scene-frame-pixels">
+              About {{ framePixels.width }} × {{ framePixels.height }} pixels
+            </p>
             <Segmented v-model="count" full :options="COUNTS" aria-label="How many takes" />
             <AppButton
               variant="primary"
@@ -397,6 +425,18 @@
               data-testid="scene-clip-workflow"
               @update:model-value="clipWorkflow = $event || null"
             />
+            <!-- The clip workflow's speed LoRA switch (`prompt.lightning`):
+                 on by default whatever the workflow saved. -->
+            <label v-if="clipLightning" class="scene-check">
+              <input
+                v-model="lightning"
+                type="checkbox"
+                class="scene-check__box"
+                data-testid="scene-lightning"
+              />
+              <v-icon size="14" aria-hidden="true">mdi-lightning-bolt</v-icon>
+              Lightning: a few steps with the speed LoRA
+            </label>
             <AppButton
               variant="secondary"
               icon-left="movie-open-outline"
@@ -424,6 +464,46 @@
         >
       </div>
     </aside>
+    <Teleport to="body">
+      <div
+        v-if="takeMenu"
+        ref="takeMenuEl"
+        class="ctx-menu studio-ctx-menu"
+        role="menu"
+        tabindex="-1"
+        :style="{ left: `${takeMenu.x}px`, top: `${takeMenu.y}px` }"
+        data-testid="scene-takes-menu"
+        @contextmenu.prevent
+        @mousedown.stop
+        @keydown="onTakeMenuKey"
+      >
+        <button
+          v-for="verb in takeVerbs.filter((v) => !v.danger)"
+          :key="verb.key"
+          type="button"
+          role="menuitem"
+          class="ctx-item"
+          :data-verb="verb.key"
+          :disabled="!!verb.reason"
+          @click="runTakeMenu(verb.key)"
+        >
+          <v-icon class="ctx-icon" aria-hidden="true">mdi-{{ verb.icon }}</v-icon>
+          <span class="ctx-label-text">{{ verb.reason || verb.label }}</span>
+        </button>
+        <div class="ctx-sep" role="separator"></div>
+        <button
+          type="button"
+          role="menuitem"
+          class="ctx-item ctx-item--danger"
+          data-verb="delete"
+          @click="runTakeMenu('delete')"
+        >
+          <v-icon class="ctx-icon" aria-hidden="true">mdi-delete-outline</v-icon>
+          <span class="ctx-label-text">Delete</span>
+          <span class="ctx-shortcut" aria-hidden="true">Del</span>
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -433,12 +513,13 @@
  * the stage, each person and prop a box on it; the inspector shows only the
  * selection, in groups that fold, so it still works with four or more people.
  * Its takes, stills and clips, are listed in the sidebar under the scene
- * (`store.sceneTakes`); the one picked there (`store.pickedTake`) shows on the
- * stage, and selecting a person or prop puts it away. Shoot writes the shot
+ * (`store.sceneTakes`) and selected there as a picture grid's pictures are
+ * (`store.selectedTakes`): one selected shows on the stage, the pill and the
+ * menu act on them all, and selecting a person or prop puts them away. Shoot writes the shot
  * (`POST /studio/scenes/{id}/shot`), runs the chosen workflow with it and
  * hands the runs to the scene, which files their pictures as takes.
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
@@ -446,7 +527,9 @@ import AppSelect from "../widgets/AppSelect.vue";
 import AppTextarea from "../widgets/AppTextarea.vue";
 import FavouriteHeart from "../widgets/FavouriteHeart.vue";
 import Segmented from "../widgets/Segmented.vue";
-import { pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
+import { deletePictures, pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
+import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
+import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
   deleteScene,
   followSceneRuns,
@@ -462,6 +545,13 @@ import {
   runWorkflowCard,
 } from "../../api/workflows";
 import { useConfirm } from "../../composables/useConfirm";
+import {
+  isSceneClipCandidate,
+  isSceneStillWorkflow,
+  isSceneWorkflow,
+  sceneWorkflowRank,
+} from "../../utils/studioWorkflows";
+import { useOpenInLightbox } from "../../composables/useOpenInLightbox";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { errorMessage } from "../../utils/apiError";
@@ -478,12 +568,29 @@ const props = defineProps({
   sceneId: { type: Number, required: true },
   scenes: { type: Array, default: () => [] },
   backLabel: { type: String, default: "Back" },
+  /** Open with the name ready to rename (a sidebar row's Rename…). */
+  rename: { type: Boolean, default: false },
 });
-const emit = defineEmits(["close", "go", "changed", "item-sheets"]);
+const emit = defineEmits(["close", "go", "changed", "item-sheets", "renaming"]);
 
 const store = useStudioStore();
 const noticeStore = useNoticeStore();
+
+// The name is a field already: Rename… focuses it with the name selected.
+const nameEl = ref(null);
+watch(
+  () => props.rename && !!nameEl.value,
+  (ready) => {
+    if (!ready) return;
+    nameEl.value.focus();
+    nameEl.value.select();
+    emit("renaming");
+  },
+  { immediate: true },
+);
 const { confirm } = useConfirm();
+// A double-click on a take opens it in the Lightbox; Esc or Back comes here.
+const openInLightbox = useOpenInLightbox();
 
 const SHOTS = [
   { id: "wide", label: "Wide" },
@@ -626,6 +733,62 @@ const stageUrl = computed(() => {
   const id = ids[draft.value?.camera.view ?? 0] ?? ids[0];
   return id ? pictureThumbnailUrl(id) : "";
 });
+// The stage's shape is its picture's, "w / h", once the picture has loaded:
+// the shot is drawn at the location's own shape, so a box must be a share of
+// that frame and not of a crop of it. Until then (or with no picture) 5:3.
+const stageAspect = ref("");
+watch(stageUrl, () => {
+  stageAspect.value = "";
+});
+function onStageLoad(event) {
+  const { naturalWidth: w, naturalHeight: h } = event.target;
+  stageAspect.value = w > 0 && h > 0 ? `${w} / ${h}` : "";
+}
+
+// ── The frame: its shape and its size ─────────────────────────────────────
+// A chosen shape crops the location's picture from its centre, on the stage
+// as in the shot (the run crops picture 1 the same way), so a box stays a
+// share of the frame the shot is drawn in.
+const ASPECTS = ["1:1", "4:3", "3:2", "16:9", "21:9", "3:4", "2:3", "9:16"];
+const MEGAPIXELS = [1, 2, 4, 8, 16];
+const ratioOf = (aspect) => {
+  const [w, h] = String(aspect).split(/[:/]/).map((v) => Number(v.trim()));
+  return w > 0 && h > 0 ? w / h : null;
+};
+const stageShape = computed(() =>
+  draft.value?.camera.aspect ? draft.value.camera.aspect.replace(":", " / ") : stageAspect.value,
+);
+const locationRatio = computed(() => ratioOf(stageAspect.value));
+const aspectOptions = computed(() => [
+  {
+    label: locationRatio.value
+      ? `The location's (${nearestAspect(locationRatio.value)})`
+      : "The location's",
+    value: "",
+  },
+  ...ASPECTS.map((a) => ({ label: a, value: a })),
+]);
+/** The closest named shape to *ratio*, said as "≈ 16:9" when not exact. */
+function nearestAspect(ratio) {
+  const best = ASPECTS.reduce((a, b) => (Math.abs(ratioOf(b) - ratio) < Math.abs(ratioOf(a) - ratio) ? b : a));
+  return Math.abs(ratioOf(best) - ratio) < 0.01 ? best : `≈ ${best}`;
+}
+const sizeOptions = computed(() => [
+  {
+    label: ownMegapixels.value ? `The workflow's (${ownMegapixels.value} MP)` : "The workflow's",
+    value: "",
+  },
+  ...MEGAPIXELS.map((mp) => ({ label: `${mp} MP`, value: String(mp) })),
+]);
+/** About how many pixels the frame is, when its shape and size are known. */
+const framePixels = computed(() => {
+  const ratio = draft.value?.camera.aspect ? ratioOf(draft.value.camera.aspect) : locationRatio.value;
+  const mp = draft.value?.camera.megapixels ?? ownMegapixels.value;
+  if (!ratio || !mp) return null;
+  const area = mp * 1024 * 1024;
+  const width = Math.round(Math.sqrt(area * ratio) / 32) * 32;
+  return { width, height: Math.round(area / width / 32) * 32 };
+});
 const viewOptions = computed(() =>
   LOCATION_VIEWS.map((label, i) => ({
     label: `Seen from: ${label}`,
@@ -723,30 +886,25 @@ const selectedPerson = computed(() =>
 const selectedProp = computed(() =>
   selection.value?.type === "prop" ? draft.value?.props[selection.value.index] || null : null,
 );
+// One take selected in the sidebar shows on the stage.
 const shownTake = computed(() =>
-  store.pickedTake != null
-    ? scene.value?.takes.find((t) => t.picture_id === store.pickedTake) || null
+  selectedTakes.value.length === 1
+    ? scene.value?.takes.find((t) => t.picture_id === selectedTakes.value[0]) || null
     : null,
 );
 
 // The sidebar lists what this lightbox last read. A take picked there and a
 // person or prop picked here put each other away.
 watch(scene, (body) => {
-  if (!body) return;
-  store.sceneTakes = { sceneId: props.sceneId, takes: body.takes, runs: body.runs };
-  // A picked take no longer in the scene is put away, or Esc would spend
-  // itself on it with nothing on screen changing.
-  if (store.pickedTake != null && !body.takes.some((t) => t.picture_id === store.pickedTake)) {
-    store.pickedTake = null;
-  }
+  if (body) store.sceneTakes = { sceneId: props.sceneId, takes: body.takes, runs: body.runs };
 });
 watch(selection, (sel) => {
-  if (sel) store.pickedTake = null;
+  if (sel) selectedTakes.value = [];
 });
 watch(
-  () => store.pickedTake,
-  (id) => {
-    if (id != null) selection.value = null;
+  () => store.selectedTakes,
+  (ids) => {
+    if (ids.length) selection.value = null;
   },
 );
 
@@ -762,11 +920,10 @@ const bringsHint = computed(
 const inspectorTitle = computed(() => {
   if (selectedPerson.value) return `${personName(selectedPerson.value.character_id)} in ${scene.value?.name}`;
   if (selectedProp.value) return `${propName(selectedProp.value.set_id)} in ${scene.value?.name}`;
-  if (shownTake.value) return shownTake.value.kind === "clip" ? "A clip" : "A still";
   return location.value ? `${location.value.name} · ${scene.value?.name}` : scene.value?.name;
 });
 const inspectorKind = computed(() =>
-  selectedPerson.value ? "cast" : selectedProp.value ? "prop" : shownTake.value ? "scene" : location.value ? "location" : "scene",
+  selectedPerson.value ? "cast" : selectedProp.value ? "prop" : location.value ? "location" : "scene",
 );
 const inspectorStyle = computed(() => kindStyle(inspectorKind.value));
 const inspectorIcon = computed(() => STUDIO_KINDS[inspectorKind.value].icon);
@@ -906,35 +1063,113 @@ function keepChoice(kind, id) {
   }
 }
 watch(stillWorkflow, (id) => keepChoice("still", id));
-watch(clipWorkflow, (id) => keepChoice("clip", id));
-
-const isVideo = (card) => card.type === "video";
-const stillOptions = computed(() =>
-  cards.value
-    .filter((c) => !isVideo(c))
-    .sort((a, b) => (b.reference_inputs || 0) - (a.reference_inputs || 0))
-    .map((c) => ({
-      label: c.reference_inputs ? `${c.name} · ${c.reference_inputs} pictures in` : c.name,
-      value: c.id,
-    })),
+// The workflow's own size, as its pre-flight reports its canvas.
+const ownMegapixels = ref(null);
+watch(
+  () => stillWorkflow.value,
+  async (id) => {
+    ownMegapixels.value = null;
+    if (!id) return;
+    try {
+      const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
+      if (stillWorkflow.value !== id) return;
+      const canvas = (check?.groups || []).map((g) => g.canvas).find(Boolean);
+      ownMegapixels.value = canvas?.megapixels ?? null;
+    } catch (e) {
+      console.warn("Couldn't read the workflow's own frame size", id, e);
+    }
+  },
+  { immediate: true },
 );
-const clipOptions = computed(() => {
-  const videos = cards.value.filter(isVideo).map((c) => ({ label: c.name, value: c.id }));
-  return videos.length
-    ? videos
-    : [{ label: "No video workflow in Workflows", value: "", disabled: true }];
-});
+watch(clipWorkflow, (id) => keepChoice("clip", id));
+// Whether the clip workflow switches a speed LoRA in, as its pre-flight says;
+// the toggle for it starts on.
+const clipLightning = ref(false);
+const lightning = ref(true);
+watch(
+  () => clipWorkflow.value,
+  async (id) => {
+    clipLightning.value = false;
+    if (!id) return;
+    try {
+      const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
+      if (clipWorkflow.value !== id) return;
+      clipLightning.value = (check?.groups || []).some((g) => g.prompt?.lightning);
+    } catch (e) {
+      console.warn("Couldn't read whether the clip workflow has a Lightning switch", id, e);
+    }
+  },
+  { immediate: true },
+);
+
+// Only the workflows that can shoot a scene (utils/studioWorkflows.js).
+const stillCards = computed(() =>
+  cards.value
+    .filter(isSceneStillWorkflow)
+    .sort(
+      (a, b) =>
+        sceneWorkflowRank(b) - sceneWorkflowRank(a) ||
+        (b.reference_inputs || 0) - (a.reference_inputs || 0),
+    ),
+);
+const stillOptions = computed(() =>
+  stillCards.value.length
+    ? stillCards.value.map((c) => ({
+        label: isSceneWorkflow(c)
+          ? `${c.name} · takes every picture`
+          : `${c.name} · ${c.reference_inputs} ${c.reference_inputs === 1 ? "picture" : "pictures"} in`,
+        value: c.id,
+      }))
+    : [{ label: "No workflow here takes reference pictures in", value: "", disabled: true }],
+);
+// A clip starts from a still: a video workflow that takes a picture, as its
+// pre-flight says (a card cannot). Each is asked once.
+// true, false, or null where the pre-flight failed: such a workflow stays
+// listed, marked as not checked, since it may well take one.
+const takesPicture = ref({});
+const clipCards = computed(() =>
+  cards.value.filter(
+    (c) =>
+      isSceneClipCandidate(c) && (takesPicture.value[c.id] === true || takesPicture.value[c.id] === null),
+  ),
+);
+const clipOptions = computed(() =>
+  clipCards.value.length
+    ? clipCards.value.map((c) => ({
+        label: takesPicture.value[c.id] === null ? `${c.name} · not checked` : c.name,
+        value: c.id,
+      }))
+    : [{ label: "No video workflow here starts from a picture", value: "", disabled: true }],
+);
+
+async function weighClipWorkflows(list) {
+  await Promise.all(
+    list.filter(isSceneClipCandidate).map(async (card) => {
+      try {
+        const inputs = await pictureInputs(card.id);
+        if (alive) takesPicture.value = { ...takesPicture.value, [card.id]: inputs.length > 0 };
+      } catch (e) {
+        console.warn("Couldn't ask whether a video workflow takes a picture", card.id, e);
+        if (alive) takesPicture.value = { ...takesPicture.value, [card.id]: null };
+      }
+    }),
+  );
+}
 
 async function loadCards() {
   try {
     const { cards: list } = await listWorkflowCards();
     if (!alive) return;
     cards.value = list;
-    const ids = new Set(list.map((c) => c.id));
-    if (!ids.has(stillWorkflow.value)) stillWorkflow.value = stillOptions.value[0]?.value ?? null;
-    if (!ids.has(clipWorkflow.value)) {
-      const i2v = list.find((c) => isVideo(c) && /image to video/i.test(c.name));
-      clipWorkflow.value = i2v?.id ?? list.find(isVideo)?.id ?? null;
+    // A choice kept from before that is no longer offered gives way.
+    const stills = new Set(stillCards.value.map((c) => c.id));
+    if (!stills.has(stillWorkflow.value)) stillWorkflow.value = stillCards.value[0]?.id ?? null;
+    await weighClipWorkflows(list);
+    if (!alive) return;
+    const clips = clipCards.value;
+    if (!clips.some((c) => c.id === clipWorkflow.value)) {
+      const i2v = clips.find((c) => /image to video/i.test(c.name));
+      clipWorkflow.value = i2v?.id ?? clips[0]?.id ?? null;
     }
   } catch (e) {
     console.warn("Couldn't list the workflows for the Studio", e);
@@ -963,6 +1198,24 @@ async function pictureInputs(workflowId) {
     .filter((input) => input.mode !== "fixed");
 }
 
+/** The run's picture inputs for *references*, in order: one each, then the
+ * rest fanned out over the inputs that take more (picture N is the N-th).
+ * ponytail: numbering holds for one fanning input, which every scene workflow
+ * has; several would need the pre-flight to say how their slots interleave. */
+function fillInputs(inputs, references) {
+  const fills = inputs.slice(0, references.length).map((input, i) => ({
+    slot_label: input.slot_label,
+    input_name: input.input_name,
+    picture_id: references[i],
+  }));
+  const rest = references.slice(fills.length);
+  for (const [i, fill] of fills.entries()) {
+    const more = rest.splice(0, inputs[i].more_pictures || 0);
+    if (more.length) fill.more_picture_ids = more;
+  }
+  return fills;
+}
+
 async function shoot(kind, fromPictureId = null) {
   const workflowId = kind === "clip" ? clipWorkflow.value : stillWorkflow.value;
   if (!workflowId || shooting.value) return;
@@ -975,20 +1228,40 @@ async function shoot(kind, fromPictureId = null) {
     if (fromPictureId != null && !inputs.length) {
       throw new Error("That video workflow takes no picture, so it can't start from a still. Pick an image-to-video workflow.");
     }
+    // An input that fans out takes more pictures than its one slot. A still
+    // through one such input of a MiniMax workflow (its <Picture N> tags)
+    // also gets a rough collage of the boxes, built in the run's graph, which
+    // MiniMax follows for placement. Krea 2 and MOSS-Image paste a collage in
+    // as content instead (tried on the same scene), so they get none.
+    const fans =
+      kind === "still" &&
+      inputs.length === 1 &&
+      (inputs[0].more_pictures || 0) > 0 &&
+      inputs[0].picture_tag === "<Picture {n}>";
+    // A model trained on box lines (Krea 2 BBOX) is told each box as one.
+    const grounded = kind === "still" && inputs.some((input) => input.box_lines);
     const written = await writeShot(props.sceneId, {
       kind,
       ...(fromPictureId != null ? { from_picture_id: fromPictureId } : {}),
-      max_references: inputs.length,
+      max_references: inputs.reduce((n, input) => n + 1 + (input.more_pictures || 0), 0),
+      picture_tag: inputs[0]?.picture_tag || "picture {n}",
+      ...(fans ? { composition: true } : {}),
+      ...(grounded ? { grounded: true } : {}),
     });
+    const fills = fillInputs(inputs, written.references);
+    if (fans && fills[0] && written.composition?.length) fills[0].composition = written.composition;
+    const camera = draft.value.camera;
+    const canvas =
+      kind === "still" && (camera.aspect || camera.megapixels)
+        ? { aspect: camera.aspect ?? null, megapixels: camera.megapixels ?? null }
+        : null;
     const answer = await runWorkflowCard({
       workflow_id: workflowId,
       prompt: written.prompt,
       negative: written.negative,
-      inputs: written.references.slice(0, inputs.length).map((pictureId, i) => ({
-        slot_label: inputs[i].slot_label,
-        input_name: inputs[i].input_name,
-        picture_id: pictureId,
-      })),
+      inputs: fills,
+      ...(canvas ? { canvas } : {}),
+      ...(kind === "clip" && clipLightning.value ? { lightning: lightning.value } : {}),
       add_loras: written.loras.map((sha256) => ({ sha256, strength_model: 1, strength_clip: 1 })),
       count: kind === "clip" ? 1 : count.value,
       label: `${kind === "clip" ? "Clip" : "Take"} · ${scene.value.name}`,
@@ -1026,17 +1299,174 @@ async function follow(runs) {
   }
 }
 
-async function dropTake(pictureId) {
-  try {
-    const answer = await removeTake(props.sceneId, pictureId);
-    scene.value = { ...scene.value, ...answer };
-    store.pickedTake = null;
-    emit("changed");
-  } catch (e) {
-    noticeStore.error(`Couldn't take it out. ${errorMessage(e, "Please try again.")}`, {
-      key: "studio-take-remove",
-    });
+// ── The takes' selection ──────────────────────────────────────────────────
+// The takes selected in the sidebar's list (StudioSceneTakes), kept in the
+// store so the list, the stage, the pill and the menu read one selection.
+const selectedTakes = computed({
+  get: () => store.selectedTakes,
+  set: (ids) => {
+    store.selectedTakes = ids;
+  },
+});
+
+// A take no longer in the scene cannot stay selected; another scene, none.
+watch(
+  () => scene.value?.takes,
+  (takes) => {
+    const now = new Set((takes ?? []).map((t) => t.picture_id));
+    if (selectedTakes.value.some((id) => !now.has(id))) {
+      selectedTakes.value = selectedTakes.value.filter((id) => now.has(id));
+    }
+  },
+);
+watch(() => props.sceneId, () => {
+  selectedTakes.value = [];
+});
+
+// One still selected can be filmed; the pill and the menu say why not.
+const takeVerbs = computed(() => {
+  const picked = (scene.value?.takes ?? []).filter((t) => selectedTakes.value.includes(t.picture_id));
+  const clipReason =
+    picked.length !== 1 || picked[0].kind !== "still"
+      ? "Make a clip: select one still"
+      : !clipWorkflow.value
+        ? "No video workflow here starts from a picture"
+        : shooting.value
+          ? "Make a clip: a shoot is starting"
+          : "";
+  return [
+    { key: "clip", icon: "movie-open-play-outline", label: "Make a clip from this still", reason: clipReason },
+    { key: "drop", icon: "playlist-remove", label: "Take out of the takes: the picture stays in the library" },
+    {
+      key: "delete",
+      icon: "delete-outline",
+      label: "Delete: to the Scrapheap, where it can be restored (Del)",
+      danger: true,
+    },
+  ];
+});
+
+function takeVerb(key) {
+  if (key === "clip") {
+    if (!takeVerbs.value[0].reason) shoot("clip", selectedTakes.value[0]);
+  } else if (key === "drop") dropTakes();
+  else if (key === "delete") deleteTakes();
+}
+
+/** Take the selected takes out of the scene; the pictures stay in the library. */
+async function dropTakes() {
+  const ids = [...selectedTakes.value];
+  const failed = [];
+  for (const id of ids) {
+    try {
+      const answer = await removeTake(props.sceneId, id);
+      scene.value = { ...scene.value, ...answer };
+    } catch (e) {
+      console.warn("Couldn't take a take out of the scene", props.sceneId, id, e);
+      failed.push(id);
+    }
   }
+  selectedTakes.value = failed;
+  emit("changed");
+  if (failed.length) {
+    noticeStore.error(`Couldn't take ${failed.length} of the takes out.`, { key: "studio-take-remove" });
+  }
+}
+
+/** Delete the selected takes, after asking: to the Scrapheap, where they can be restored. */
+let takesDeleteAsked = false;
+async function deleteTakes() {
+  const ids = [...selectedTakes.value];
+  // One ask at a time: a held Delete repeats its keydown while the dialog is up.
+  if (!ids.length || takesDeleteAsked) return;
+  takesDeleteAsked = true;
+  try {
+    const ok = await confirm({
+      title: ids.length === 1 ? "Delete this take?" : `Delete ${ids.length} takes?`,
+      message: "They go to the Scrapheap, where they can be restored.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    // Cleared before the request, and put back if the delete fails.
+    selectedTakes.value = [];
+    try {
+      await deletePictures(ids);
+      await load();
+      emit("changed");
+    } catch (e) {
+      console.warn("Couldn't delete the takes", props.sceneId, ids, e);
+      selectedTakes.value = ids;
+      noticeStore.error(`Couldn't delete the takes. ${errorMessage(e, "Please try again.")}`, {
+        key: "studio-take-delete",
+      });
+    }
+  } finally {
+    takesDeleteAsked = false;
+  }
+}
+
+// ── Their menu ────────────────────────────────────────────────────────────
+const takeMenu = ref(null); // { x, y }
+const takeMenuEl = ref(null);
+let takeMenuTrigger = null;
+
+// A right-click on a take in the sidebar asks for the menu here, where its
+// verbs run.
+watch(
+  () => store.takeMenuRequest,
+  (asked) => {
+    if (!asked) return;
+    // Another scene's request is not this one's to show: it is dropped here.
+    store.takeMenuRequest = null;
+    if (asked.sceneId !== props.sceneId) return;
+    openTakeMenu(asked.pictureId, asked);
+  },
+);
+
+/** *at* is the right-click: its `clientX`, `clientY` and the take it hit. */
+async function openTakeMenu(pictureId, at) {
+  if (!selectedTakes.value.includes(pictureId)) selectedTakes.value = [pictureId];
+  takeMenuTrigger = at.currentTarget ?? null;
+  const opened = { x: at.clientX, y: at.clientY };
+  takeMenu.value = opened;
+  // Kept inside the window by its own drawn size, as the card menu is.
+  await nextTick();
+  // Closed during the wait (Esc, an outside press): it stays closed.
+  if (takeMenu.value !== opened) return;
+  const w = takeMenuEl.value?.offsetWidth ?? 0;
+  const h = takeMenuEl.value?.offsetHeight ?? 0;
+  takeMenu.value = {
+    x: Math.max(8, Math.min(at.clientX, window.innerWidth - w - 8)),
+    y: Math.max(8, Math.min(at.clientY, window.innerHeight - h - 8)),
+  };
+  takeMenuEl.value?.querySelector(".ctx-item:not([disabled])")?.focus();
+}
+
+function closeTakeMenu({ refocus = false } = {}) {
+  if (!takeMenu.value) return;
+  takeMenu.value = null;
+  if (refocus) takeMenuTrigger?.focus?.();
+  takeMenuTrigger = null;
+}
+
+function runTakeMenu(key) {
+  closeTakeMenu({ refocus: true });
+  takeVerb(key);
+}
+
+// Tab leaves the menu for the take it was opened on, as the card menu's.
+function onTakeMenuKey(event) {
+  if (event.key === "Tab") {
+    event.preventDefault();
+    closeTakeMenu({ refocus: true });
+    return;
+  }
+  onMenuKeydown(event);
+}
+
+function onOutside() {
+  closeTakeMenu({ refocus: true });
 }
 
 // The sidebar's row menu stars it too, and the Studio reads it again.
@@ -1084,6 +1514,28 @@ function drawOutfit(characterId) {
   emit("item-sheets", { kind: "outfit", character: { id: characterId, name: personName(characterId) } });
 }
 
+// Esc is taken in the capture phase, before the app's own Esc handler on
+// window: a press that closes the take menu or clears a selection goes no
+// further. An Esc that clears nothing falls through to onKey, which closes
+// the scene.
+function onEscape(event) {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
+  if (takeMenu.value) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeTakeMenu({ refocus: true });
+  } else if (selectedTakes.value.length) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    selectedTakes.value = [];
+  } else if (selection.value) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    selection.value = null;
+  }
+}
+
 function onKey(event) {
   if (event.defaultPrevented) return;
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -1092,16 +1544,19 @@ function onKey(event) {
     return;
   }
   if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
-  if (event.key === "Escape") {
-    if (selection.value || store.pickedTake != null) {
-      selection.value = null;
-      store.pickedTake = null;
-    } else emit("close");
+  // With the menu open its keys are its own.
+  if (takeMenu.value) return;
+  if ((event.key === "Delete" || event.key === "Backspace") && selectedTakes.value.length) {
+    deleteTakes();
+    return;
   }
+  if (event.key === "Escape") emit("close");
 }
 
 onMounted(async () => {
+  window.addEventListener("keydown", onEscape, true);
   window.addEventListener("keydown", onKey);
+  document.addEventListener("mousedown", onOutside);
   await load();
   refreshShot();
   loadCards();
@@ -1114,10 +1569,12 @@ onBeforeUnmount(() => {
     clearTimeout(saveTimer);
     save([]);
   }
+  window.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("keydown", onKey);
+  document.removeEventListener("mousedown", onOutside);
   if (store.sceneTakes?.sceneId === props.sceneId) {
     store.sceneTakes = null;
-    store.pickedTake = null;
+    store.selectedTakes = [];
   }
 });
 </script>
@@ -1162,6 +1619,7 @@ onBeforeUnmount(() => {
 }
 
 .scene-stage-wrap {
+  position: relative;
   flex: 1;
   min-height: 240px;
   display: flex;
@@ -1200,25 +1658,6 @@ onBeforeUnmount(() => {
 .scene-stage__hint {
   color: rgba(var(--v-theme-on-surface), 0.6);
   font-size: var(--text-sm);
-}
-
-.scene-stage--take {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgb(var(--v-theme-background));
-}
-
-.scene-take-media {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-
-.scene-take-back {
-  position: absolute;
-  top: var(--space-3);
-  left: var(--space-3);
 }
 
 /* A box is hue-free until it is selected: selection is olive, whatever the
@@ -1334,6 +1773,12 @@ onBeforeUnmount(() => {
   width: 160px;
 }
 
+.scene-size {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
 .scene-inspector-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1346,5 +1791,21 @@ onBeforeUnmount(() => {
 
 .scene-error {
   color: rgb(var(--v-theme-error));
+}
+
+.scene-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.scene-check__box {
+  width: 16px;
+  height: 16px;
+  margin-right: var(--space-2);
+  accent-color: rgb(var(--v-theme-primary));
+  cursor: pointer;
 }
 </style>

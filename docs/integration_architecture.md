@@ -834,6 +834,39 @@ kept, or whose file is gone, is a 404. At most one entry may take the selection
 refusal is decided**, once per distinct picture per request; the pre-flight
 uploads nothing.
 
+**`inputs[].more_picture_ids` fans one input out over more pictures** (a
+Studio scene's references, one per person or prop). Each is a further picture
+for the same input as its `picture_id`, which it needs: a selection (`picture_id:
+null`) is a 422. The server wires one clone of the input's loader (and of any
+IMAGE-to-IMAGE node on its path to the slot, such as a resize) per extra
+picture into the next image slot each node the input feeds accepts, by
+ComfyUI's `object_info` (`services/workflow_fan_out.py`; backend architecture, "Fanning one picture input out over several pictures"). More than
+the input can take is a 400 naming the capacity, before anything is uploaded;
+nothing is truncated. Each `RunGroup.picture_inputs` entry gains `more_pictures`
+(the capacity, 0 when it cannot fan out) and `picture_tag` (a template with
+`{n}`: `<Picture {n}>` for a MiniMax H3 image conditioner or video reference
+conditioner, else `picture {n}`), so
+a client can say how many it may send and how a prompt names them. `box_lines`
+is true when the graph's model was trained on box lines (Krea 2 BBOX, read off
+its model file's name); the Studio then asks its shot with `grounded: true`. The extra
+pictures are not listed in `picture_inputs`; they show in the submitted graph.
+
+**`inputs[].composition` is a collage of boxed pictures on the input**, and
+`canvas` sizes the run's scene. `composition` is a list of `{picture_id, box}`
+(at most 16; `box` is `[x, y, w, h]` as fractions of the frame, each in 0..1, with
+`w` and `h` above 0), needs the input's `picture_id` (422 otherwise), and counts
+against the input's capacity like one more `more_picture_ids` entry (the same 400).
+The Studio's `POST /studio/scenes/{id}/shot` with `composition: true` answers the
+list to send: `composition: [{picture_id, box}]`, empty unless the shot is laid out.
+Its pictures and the collage are never saved to the library. `canvas` is `{aspect,
+megapixels}` (each one of the scene camera's values, or null for the workflow's
+own): `aspect` centre-crops the input's picture 1 and `megapixels` sizes the canvas
+node. `RunGroup` gains `canvas` (`{megapixels}` the workflow's own, or null), which
+a client reads for "Workflow's own (16 MP)". The scene's `camera` gains `aspect`
+(`16:9`, `1:1`, `4:3`, `3:2`, `21:9`, `3:4`, `2:3`, `9:16`, or null) and
+`megapixels` (`1`, `2`, `4`, `8`, `16`, or null; 16 is the most ComfyUI's `ImageScaleToTotalPixels` takes), stored and returned by the
+scene routes like `shot` and `view`.
+
 **`replay: true` says the one picture named is the workflow's own output**
 ("Run recipe"), not a picture to run it over. A picture input then takes what
 that picture's run loaded, where the library still holds it (`fill:
@@ -1046,6 +1079,10 @@ Seven rules the client must not re-derive:
    samples with (`"lcm"` or `"euler"`; null where not offered). The body's
    `sampler: "euler"` samples the copy with Euler in place of LCM; `"lcm"` or
    null runs the graph as it is. Per run only, like `blank_picture`.
+   `prompt.lightning` says the graph switches a speed LoRA in with a boolean
+   (`lightning_switches`), and `prompt.lightning_on` whether the run's copy has
+   it on. The body's `lightning` sets it either way; null runs it as saved.
+   The Run popup and Studio's Shoot send `true` by default where it is found.
 3. **A missing model blocks the whole batch**, mixed or not, and so does an
    unreachable ComfyUI. Every group's `runs` goes to zero and nothing is
    submitted — including the groups whose own `reasons` are empty.
@@ -4326,12 +4363,14 @@ never composes a prompt: it asks the scene for one.
 
 | Step | Call | Notes |
 |---|---|---|
-| List | `GET /studio/overview?project_id=` | id, `none`, or absent for any project; a person carries `headshot_ids` (≤4), `body_ids` (≤2) and `picture_count` for their card (`studio.sheet_tile`: thumbnail first, a drawn sheet's panels next, then framing from the face box) |
+| List | `GET /studio/overview?project_id=` | id, `none`, or absent for any project; a person carries `headshot_ids` (≤4), `body_ids` (≤2) and `picture_count` for their card (`studio.sheet_tile`: thumbnail first, a drawn sheet's panels next, then framing from the face box); every item carries `project_ids`, every project it is in (a scene's one or none) |
 | Make, change | `POST /studio/scenes`, `PATCH /studio/scenes/{id}` | `cast` and `props` are replaced whole; a prop's `held_by` must be in the cast (422) |
-| Shot | `POST /studio/scenes/{id}/shot` | `{kind, from_picture_id?, max_references}` → `{prompt, negative, references, loras}` |
+| Shot | `POST /studio/scenes/{id}/shot` | `{kind, from_picture_id?, max_references, picture_tag?, composition?, grounded?}` → `{prompt, negative, references, loras, composition}` |
 | Run | `POST /workflows/run` | `inputs` filled in order from `references`, one per non-fixed picture input the pre-flight names |
 | Follow | `POST /studio/scenes/{id}/runs` | the run keys the run answered with |
 | Read | `GET /studio/scenes/{id}` | files ended runs as `takes`; `ended` says `completed`, `failed` or `lost` |
 | Items | `PUT`/`DELETE /studio/items/{set_id}` | a set as an outfit, location or prop; the sheet dialog calls `PUT` for each set it makes |
 | Favourites | `PUT /studio/favourites` | `{kind, item_id, favourite}` |
-| More angles | `POST /item-sheets/shots/prompt`, run *MiniMax H3 Location Shots*, `POST /item-sheets/shots`, run *MiniMax H3 Restore a Frame* per frame (`hold`), `POST /item-sheets/shots/check` | the client orders the runs; the server writes the prompt, finds the frames and checks the views |
+| New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt, which the owner sees and may change before a draw or a redraw of the four |
+| Embellish | `GET /workflows/{id}/export` of *Krea 2 Scene*, else *Qwen-Image 2.1 Sheet*, for its text encoder loader, then `POST /item-sheets/prompt/embellish` `{loader, prompt}` → `{prompt}` | offered only when the loader's `type` names a chat-LLM encoder; the server runs it through ComfyUI's Generate Text (`services/prompt_llm.py`), 409 when it cannot |
+| More angles | `POST /item-sheets/shots/prompt` (1-4 shots; `last_picture` for two pictures, run on *…First and Last* with `ends_on_picture` on the frames call), run *MiniMax H3 Location Shots* with its duration (the `value` of the node titled *duration*, from `GET /workflows/{id}/form-inputs`) set to the prompt's `seconds`, `POST /item-sheets/shots`, run *MiniMax H3 Restore a Frame* per frame (`hold`), `POST /item-sheets/shots/check` | the client orders the runs; the server writes the prompt, finds the frames and checks the views |
