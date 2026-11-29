@@ -1161,7 +1161,7 @@ describe("a scene", () => {
     api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
     const wrapper = await mountAt("/studio?open=scene:1");
     await wrapper.find('[data-testid="scene-mark-person-1"]').trigger("pointerdown");
-    await wrapper.findAll("button").find((b) => b.text().includes("Take out of the scene")).trigger("click");
+    await wrapper.find('[data-testid="scene-remove"]').trigger("click");
     await flushPromises();
     const body = api.patchScene.mock.calls.at(-1)[1];
     expect(body.cast.map((m) => m.character_id)).toEqual([5]);
@@ -1394,7 +1394,9 @@ describe("a scene", () => {
     expect(wrapper.find("[data-testid^=scene-take-]").exists()).toBe(false);
     await select(900);
     expect(wrapper.find(".scene-stage--take img").attributes("src")).toBe("/thumb/900.webp");
-    await wrapper.findAll(".scene-chip")[0].trigger("click");
+    // The take hides the stage, not the shelf: Enter on someone in the scene
+    // picks them.
+    await wrapper.find('[data-testid="scene-shelf-cast-5"]').trigger("keydown", { key: "Enter" });
     expect(store.selectedTakes).toEqual([]);
     expect(wrapper.find('[data-testid="scene-stage"]').exists()).toBe(true);
     // Esc goes back to the stage from a take before it closes the scene.
@@ -1785,5 +1787,212 @@ describe("the sheet tiles", () => {
     expect(panels(wrapper, "studio-card-prop-40")).toEqual([
       ["grid-area: 1 / 1;", "/thumb/41.webp"],
     ]);
+  });
+});
+
+describe("the shelf under a scene's stage", () => {
+  // Ivo is in no project and no favourite: Any project keeps him off the
+  // shelf until Find asks for him.
+  const IVO = { id: 7, name: "Ivo", outfit_ids: [25], favourite: false, thumbnail_picture_id: 70, project_ids: [] };
+  const withIvo = (ivo = IVO) => {
+    const overview = structuredClone(OVERVIEW);
+    overview.cast.push(ivo);
+    overview.outfits.push({ id: 25, name: "Yellow coat", character_id: 7, picture_ids: [26], aspect: 0.5 });
+    overview.props.push({ id: 45, name: "Teacup", picture_ids: [46], favourite: true, aspect: 1 });
+    api.getStudioOverview.mockResolvedValue(overview);
+  };
+  const saved = () => api.patchScene.mock.calls.at(-1)[1];
+  const sizeStage = (wrapper) => {
+    const stage = wrapper.find('[data-testid="scene-stage"]').element;
+    stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 500, height: 300, right: 500, bottom: 300 });
+  };
+  const dataTransfer = () => ({ setData: vi.fn(), effectAllowed: "" });
+  const drag = async (wrapper, tile, onto, at) => {
+    await wrapper.find(`[data-testid="${tile}"]`).trigger("dragstart", { dataTransfer: dataTransfer() });
+    await wrapper.find(`[data-testid="${onto}"]`).trigger("dragover", at);
+  };
+
+  beforeEach(() => {
+    api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
+  });
+
+  it("lists the cast and props, marking who is in the scene and how often a prop is placed", async () => {
+    withIvo();
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const shelf = wrapper.find('[data-testid="scene-shelf"]');
+    // Any project: favourites and whoever is in the scene, until Find.
+    expect(shelf.find('[data-testid="scene-shelf-cast-7"]').exists()).toBe(false);
+    expect(shelf.find('[data-testid="scene-shelf-cast-5"]').attributes("aria-label")).toContain("in the scene");
+    expect(shelf.find('[data-testid="scene-shelf-prop-40"]').attributes("aria-label")).toContain("placed 1×");
+    expect(shelf.find('[data-testid="scene-shelf-prop-45"]').attributes("aria-label")).not.toContain("placed");
+    await shelf.find('[data-testid="scene-shelf-find"] input').setValue("iv");
+    expect(shelf.find('[data-testid="scene-shelf-cast-7"]').exists()).toBe(true);
+    expect(shelf.find('[data-testid="scene-shelf-cast-5"]').exists()).toBe(false);
+    // The chip row and its two lists are gone.
+    expect(wrapper.find('[data-testid="scene-add-person"]').exists()).toBe(false);
+  });
+
+  it("puts each box's picture in it: an outfit's front angle, a prop's first", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    expect(wrapper.find('[data-testid="scene-pic-person-0"]').attributes("src")).toBe("/thumb/21.webp");
+    // Juno wears their own clothes: their headshot stands in.
+    expect(wrapper.find('[data-testid="scene-pic-person-1"]').attributes("src")).toBe("/thumb/60.webp");
+    expect(wrapper.find('[data-testid="scene-pic-prop-0"]').attributes("src")).toBe("/thumb/41.webp");
+    // Every picture before every outline, so overlaps show both.
+    const stage = wrapper.find('[data-testid="scene-stage"]').element;
+    const layers = [...stage.children].map((el) => el.className);
+    expect(layers.lastIndexOf("scene-pic")).toBeLessThan(layers.findIndex((c) => c.includes("scene-mark")));
+  });
+
+  it("adds a box where a thumbnail is dropped, bigger the lower it lands", async () => {
+    withIvo({ ...IVO, favourite: true });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    sizeStage(wrapper);
+    await drag(wrapper, "scene-shelf-cast-7", "scene-stage", { clientX: 400, clientY: 240 });
+    expect(wrapper.find('[data-testid="scene-drop"]').text()).toBe("Ivo · on the right in the foreground");
+    await wrapper.find('[data-testid="scene-stage"]').trigger("drop", { clientX: 400, clientY: 240 });
+    await flushPromises();
+    const ivo = saved().cast.at(-1);
+    expect(ivo).toMatchObject({ character_id: 7, outfit_set_id: 25, brings: "refs" });
+    // 0.35 + 0.5 × 0.8 of the stage high, the outfit's shape wide.
+    const [x, y, w, h] = ivo.box;
+    expect(h).toBeCloseTo(0.75);
+    expect(w).toBeCloseTo((0.75 * 0.5 * 300) / 500);
+    expect(x + w / 2).toBeCloseTo(0.8);
+    expect(y + h).toBeLessThanOrEqual(1);
+    expect(wrapper.find('[data-testid="scene-drop"]').exists()).toBe(false);
+    // The box is selected: its inspector is open on him.
+    expect(wrapper.find(".scene-inspector-title").text()).toBe("Ivo in Rain at the taxi rank");
+
+    // A prop can be placed twice.
+    await drag(wrapper, "scene-shelf-prop-40", "scene-stage", { clientX: 100, clientY: 60 });
+    await wrapper.find('[data-testid="scene-stage"]').trigger("drop", { clientX: 100, clientY: 60 });
+    await flushPromises();
+    expect(saved().props.map((p) => p.set_id)).toEqual([40, 40]);
+  });
+
+  it("recasts a box a thumbnail is dropped on, keeping its place, pose and what it holds", async () => {
+    withIvo({ ...IVO, favourite: true });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    sizeStage(wrapper);
+    await drag(wrapper, "scene-shelf-cast-7", "scene-mark-person-1", { clientX: 300, clientY: 150 });
+    const juno = wrapper.find('[data-testid="scene-mark-person-1"]');
+    expect(juno.classes()).toContain("scene-mark--target");
+    expect(juno.find(".scene-mark__tag").text()).toContain("Juno → Ivo");
+    expect(wrapper.find('[data-testid="scene-drop"]').exists()).toBe(false);
+    await juno.trigger("drop", { clientX: 300, clientY: 150 });
+    await flushPromises();
+    const body = saved();
+    expect(body.cast.map((m) => m.character_id)).toEqual([5, 7]);
+    expect(body.cast[1]).toMatchObject({ box: SCENE.cast[1].box, brings: "text", outfit_set_id: 25 });
+    // Juno's umbrella goes to whoever takes their place.
+    expect(body.props[0].held_by).toBe(7);
+  });
+
+  it("swaps places when someone already in the scene is picked from a box's label", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await wrapper.find('[data-testid="scene-label-person-0"]').trigger("click");
+    const menu = () => document.body.querySelector('[data-testid="scene-picker"]');
+    const rows = [...menu().querySelectorAll("[data-pick]")].map((r) =>
+      [r.querySelector(".ctx-label-text").textContent, r.querySelector(".ctx-meta")?.textContent]
+        .filter(Boolean)
+        .join(" · "),
+    );
+    expect(rows).toEqual(["Mira", "Juno · swap places", "New cast member…", "Remove from the scene"]);
+    expect(menu().querySelector('[data-pick="cast-5"]').getAttribute("aria-checked")).toBe("true");
+    menu().querySelector('[data-pick="swap-6"]').click();
+    await flushPromises();
+    expect(menu()).toBeNull();
+    const cast = saved().cast;
+    expect(cast.map((m) => m.character_id)).toEqual([5, 6]);
+    expect(cast[0].box).toEqual(SCENE.cast[1].box);
+    expect(cast[1].box).toEqual(SCENE.cast[0].box);
+  });
+
+  it("closes only the label's picker on an Esc from one of its rows", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    await wrapper.find('[data-testid="scene-label-person-0"]').trigger("click");
+    const row = document.body.querySelector('[data-testid="scene-picker"] [data-pick="cast-5"]');
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="scene-picker"]')).toBeNull();
+    expect(wrapper.find('[data-testid="scene-back"]').text()).toMatch(/Scene/);
+    expect(wrapper.emitted("close")).toBeUndefined();
+
+    // A press outside closes it too, and gives focus back to the label.
+    const label = wrapper.find('[data-testid="scene-label-person-0"]');
+    await label.trigger("click");
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="scene-picker"]')).toBeNull();
+    expect(document.activeElement).toBe(label.element);
+  });
+
+  it("takes a box out from its label, its inspector, Delete or the shelf", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await wrapper.find('[data-testid="scene-label-prop-0"]').trigger("click");
+    document.body.querySelector('[data-testid="scene-picker"] [data-pick="remove"]').click();
+    await flushPromises();
+    expect(saved().props).toEqual([]);
+
+    await wrapper.find('[data-testid="scene-mark-person-1"]').trigger("pointerdown");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }));
+    await flushPromises();
+    expect(saved().cast.map((m) => m.character_id)).toEqual([5]);
+
+    // Dragged off the stage and let go over the shelf.
+    sizeStage(wrapper);
+    const shelf = wrapper.find('[data-testid="scene-shelf"]').element;
+    shelf.getBoundingClientRect = () => ({ left: 0, top: 320, width: 500, height: 200, right: 500, bottom: 520 });
+    // jsdom's pointerdown starts at (0, 0).
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    window.dispatchEvent(Object.assign(new Event("pointermove"), { clientX: 100, clientY: 400 }));
+    await flushPromises();
+    expect(wrapper.find(".shelf-tile--slot").exists()).toBe(true);
+    window.dispatchEvent(Object.assign(new Event("pointerup"), { clientX: 100, clientY: 400 }));
+    await flushPromises();
+    expect(saved().cast).toEqual([]);
+    expect(wrapper.find(".shelf-tile--slot").exists()).toBe(false);
+  });
+
+  it("shows only the box in its inspector, and goes back one level at a time", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const back = () => wrapper.find('[data-testid="scene-back"]');
+    const label = () => back().text().replace(/^mdi-chevron-left|Esc$/g, "");
+    const backTo = label();
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    expect(label()).toBe("Scene");
+    expect(wrapper.find('[data-testid="scene-shoot"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="scene-remove"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("Likeness by");
+    await wrapper.find('[data-testid="scene-inspector-close"]').trigger("click");
+    expect(wrapper.find('[data-testid="scene-shoot"]').exists()).toBe(true);
+    expect(label()).toBe(backTo);
+
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    await back().trigger("click");
+    expect(wrapper.find('[data-testid="scene-shoot"]').exists()).toBe(true);
+    expect(router.currentRoute.value.query.open).toBe("scene:1");
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(router.currentRoute.value.query.open).toBe("scene:1");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(router.currentRoute.value.query.open).toBeUndefined();
+  });
+
+  it("recasts the selected box with Shift+Enter on a thumbnail, and adds with Enter", async () => {
+    withIvo({ ...IVO, favourite: true });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    await wrapper.find('[data-testid="scene-shelf-cast-7"]').trigger("keydown", { key: "Enter", shiftKey: true });
+    await flushPromises();
+    expect(saved().cast.map((m) => m.character_id)).toEqual([7, 6]);
+    expect(saved().cast[0].box).toEqual(SCENE.cast[0].box);
+    await wrapper.find('[data-testid="scene-shelf-prop-45"]').trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(saved().props.map((p) => p.set_id)).toEqual([40, 45]);
   });
 });

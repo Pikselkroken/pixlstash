@@ -8857,6 +8857,41 @@ inside its lightboxes, so the rail is empty on `/studio`.
   and the shot is drawn at the location's own shape with the boxes written
   as placement words (`compose_shot`), so the stage must be that frame and
   not a crop of it.
+- **The shelf under the stage** (`panels/StudioShelf.vue`) is how the cast
+  and props get into a scene: Cast beside Props, 78px thumbnails (a person's
+  headshot, a prop's first angle) that scroll on their own, a neutral check
+  on whoever is in the scene and a count on each placed prop, Find over both,
+  and New… (Media's new-person editor, through `new-person` on `StudioView`
+  to `App`, then the person joins the scene; a prop's sheet dialog). With
+  Any project it lists favourites, whoever is in the scene and the scene's
+  project until Find asks for everyone. The shelf only says what is dragged
+  (`drag`) and what Enter asks for (`add`, Shift+Enter `recast`); the stage
+  does the rest. A thumbnail dropped on the bare stage opens a box there,
+  its picture's shape (the first outfit's or the prop's `aspect`), taller
+  the lower it lands; while it is dragged a hue-free dashed preview shows
+  that box with its placement words (a copy of `services/studio.py`
+  `place_words`). Dropped on a box of its kind it recasts it: the place,
+  size, pose and held props stay, the outfit becomes the newcomer's first;
+  someone already in the scene swaps places instead. A box dragged off the
+  stage and let go over the shelf comes out. Native HTML5 drag from the shelf,
+  pointer events for the boxes, as before.
+- **A box holds its stand-in's picture** (an outfit's front angle, else a
+  full-figure picture, else the headshot; a prop's first angle) at
+  `--opacity-stand-in`. Every picture is drawn before every outline
+  (`.scene-pic`, then `.scene-mark`), so where boxes overlap both show and
+  both edges stay whole; selection changes the outline to olive, never the
+  picture. Outline and name tab wear the kind's colour (`--kind-cast`,
+  `--kind-prop`); the tab flips under a box touching the stage's top. The tab
+  is a picker (a teleported `.ctx-menu`): find, the cast with a check on the
+  current person, the rest of the scene as *swap places*, New cast member…,
+  Remove from the scene.
+- **A selected box is a level.** Its inspector shows only that box (Wearing,
+  Doing, Pose, *Likeness by* Words | LoRA | Picture, which is `brings`) with
+  *Remove from the scene* (also Delete) at its foot and no Shoot; the
+  toolbar's back button reads *Scene*. The button, Esc, the inspector's ×
+  and a click on the bare stage go back to the whole scene, where Shoot is;
+  only from there do they leave the scene (`goBack`, shared by the button
+  and Esc). Ctrl+Enter shoots from anywhere.
 - **The frame: shape and size** (`StudioScene.vue`, Shoot group). *Frame*
   is the scene's `camera.aspect` (one of eight named shapes, or none for the
   location picture's own) and *Size* its `camera.megapixels` (1 to 16, the most ComfyUI's resize takes, or

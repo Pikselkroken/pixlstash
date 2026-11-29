@@ -285,6 +285,11 @@
      --------------------------------------------------------------------------- */
   --opacity-text-secondary: 0.7;
 
+  /* A stand-in's picture inside its box on the Studio stage: see-through, so
+     where two boxes overlap both pictures show. A picture treatment, like
+     `--scrim-photo`; selecting the box never changes it. */
+  --opacity-stand-in: 0.6;
+
   /* ---------------------------------------------------------------------------
      COMPONENT DIMENSIONS - a small set of fixed component sizes that are neither
      spacing gaps nor radii, but recur across the UI and were drifting as raw

@@ -2,9 +2,16 @@
   <div class="studio-lightbox" data-testid="studio-scene">
     <div class="studio-lightbox__main">
       <div class="studio-toolbar">
-        <AppButton variant="ghost" icon-left="chevron-left" key-hint="esc" @click="emit('close')">{{
-          backLabel
-        }}</AppButton>
+        <!-- One level at a time, as Esc goes: a selection back to the scene,
+             the scene back to where it was opened from. -->
+        <AppButton
+          variant="ghost"
+          icon-left="chevron-left"
+          key-hint="esc"
+          data-testid="scene-back"
+          @click="goBack"
+          >{{ selection || selectedTakes.length ? "Scene" : backLabel }}</AppButton
+        >
         <template v-if="scenes.length > 1">
           <AppButton
             variant="ghost"
@@ -110,6 +117,9 @@
             :style="stageUrl && stageShape ? { aspectRatio: stageShape } : null"
             data-testid="scene-stage"
             @pointerdown.self="selectLocation"
+            @dragover="onStageDragOver"
+            @dragleave="onStageDragLeave"
+            @drop="onStageDrop"
           >
             <img
               v-if="stageUrl"
@@ -120,26 +130,59 @@
               @load="onStageLoad"
             />
             <span v-else class="scene-stage__hint">
-              Pick a location in the inspector: its view is the stage.
+              Pick a location in the inspector, then drag the cast and props onto its view.
             </span>
+            <!-- Every picture on one layer and every outline above it: each is
+                 see-through, so where two boxes overlap both show, and both
+                 outlines stay whole. Selecting a box never changes this. -->
+            <img
+              v-for="mark in marks.filter((m) => m.picture)"
+              :key="`pic-${mark.key}`"
+              class="scene-pic"
+              :src="pictureThumbnailUrl(mark.picture)"
+              :style="markStyle(mark)"
+              alt=""
+              draggable="false"
+              :data-testid="`scene-pic-${mark.key}`"
+            />
             <div
               v-for="mark in marks"
               :key="mark.key"
               class="scene-mark"
-              :class="[`scene-mark--${mark.type}`, { 'scene-mark--on': isSelected(mark) }]"
-              :style="markStyle(mark)"
+              :class="[
+                `scene-mark--${mark.type}`,
+                { 'scene-mark--on': isSelected(mark), 'scene-mark--target': dropTarget === mark.key },
+              ]"
+              :style="[markStyle(mark), kindStyle(mark.type === 'person' ? 'cast' : 'prop')]"
+              :data-mark="mark.key"
               :data-testid="`scene-mark-${mark.key}`"
               tabindex="0"
-              role="button"
-              :aria-label="`${mark.label}. Drag or use the arrow keys to place; drag the corner or Alt and the arrow keys to size.`"
+              role="group"
+              aria-roledescription="box"
+              :aria-label="`${mark.label}. Drag or use the arrow keys to place; drag the corner or Alt and the arrow keys to size; drag it onto the shelf to take it out.`"
               @pointerdown.stop="startDrag($event, mark, 'move')"
               @keydown="onMarkKey($event, mark)"
             >
-              <span class="scene-mark__tag">
-                <span class="studio-tile" :style="kindStyle(mark.type === 'person' ? 'cast' : 'prop')"
-                  ><v-icon size="10">{{ mark.type === "person" ? STUDIO_KINDS.cast.icon : STUDIO_KINDS.prop.icon }}</v-icon></span
-                >{{ mark.label }}
-              </span>
+              <!-- The label is a picker: recast, swap or take out. -->
+              <button
+                type="button"
+                class="scene-mark__tag"
+                :class="{
+                  'scene-mark__tag--below': mark.box[1] < 0.06,
+                  'scene-mark__tag--open': picker?.key === mark.key,
+                }"
+                aria-haspopup="menu"
+                :aria-expanded="picker?.key === mark.key ? 'true' : 'false'"
+                :aria-label="`${mark.label}: recast or take out`"
+                :data-testid="`scene-label-${mark.key}`"
+                @pointerdown.stop
+                @mousedown.stop
+                @click.stop="openPicker(mark, $event)"
+              >
+                <v-icon size="12">{{ mark.type === "person" ? STUDIO_KINDS.cast.icon : STUDIO_KINDS.prop.icon }}</v-icon
+                >{{ dropTarget === mark.key && shelfDrag ? `${mark.label} → ${shelfName(shelfDrag)}` : mark.label
+                }}<span class="scene-mark__chev"><v-icon size="12">mdi-chevron-down</v-icon></span>
+              </button>
               <span v-if="mark.words" class="scene-mark__words">{{ mark.words }}</span>
               <span
                 v-if="isSelected(mark)"
@@ -159,59 +202,35 @@
                 ><v-icon size="10">{{ STUDIO_KINDS.location.icon }}</v-icon></span
               >{{ location.name }}{{ settingWords ? ` · ${settingWords}` : "" }}
             </button>
+            <!-- Where a thumbnail dragged from the shelf would land, at the
+                 size it would take, in the words the shot will place it with. -->
+            <div
+              v-if="dropPreview"
+              class="scene-drop"
+              :style="markStyle(dropPreview)"
+              aria-hidden="true"
+              data-testid="scene-drop"
+            >
+              <span class="scene-drop__cap">{{ dropPreview.caption }}</span>
+            </div>
           </div>
         </div>
 
-        <!-- Who and what is in the scene, and adding to it. -->
-        <div class="scene-castbar">
-          <button
-            v-for="(member, i) in draft.cast"
-            :key="`p-${member.character_id}`"
-            type="button"
-            class="scene-chip"
-            :class="{ 'scene-chip--on': selection?.type === 'person' && selection.index === i }"
-            @click="selection = { type: 'person', index: i }"
-          >
-            <span class="studio-tile" :style="kindStyle('cast')"
-              ><v-icon size="10">{{ STUDIO_KINDS.cast.icon }}</v-icon></span
-            >{{ personName(member.character_id) }}
-            <span class="studio-card__meta">{{ outfitName(member.outfit_set_id) }}</span>
-          </button>
-          <button
-            v-for="(prop, i) in draft.props"
-            :key="`o-${prop.set_id}-${i}`"
-            type="button"
-            class="scene-chip"
-            :class="{ 'scene-chip--on': selection?.type === 'prop' && selection.index === i }"
-            @click="selection = { type: 'prop', index: i }"
-          >
-            <span class="studio-tile" :style="kindStyle('prop')"
-              ><v-icon size="10">{{ STUDIO_KINDS.prop.icon }}</v-icon></span
-            >{{ propName(prop.set_id) }}
-          </button>
-          <AppSelect
-            :model-value="''"
-            class="scene-add"
-            compact
-            hide-label
-            label="Add a person"
-            placeholder="Add a person…"
-            :options="addPersonOptions"
-            data-testid="scene-add-person"
-            @update:model-value="addPerson(fromOption($event))"
-          />
-          <AppSelect
-            :model-value="''"
-            class="scene-add"
-            compact
-            hide-label
-            label="Add a prop"
-            placeholder="Add a prop…"
-            :options="addPropOptions"
-            data-testid="scene-add-prop"
-            @update:model-value="addProp(fromOption($event))"
-          />
-        </div>
+        <!-- Who and what can be put in the scene: drag onto the stage. -->
+        <StudioShelf
+          ref="shelfRef"
+          v-model:find="shelfFind"
+          :cast="shelfCast"
+          :props="shelfProps"
+          :in-scene="castInScene"
+          :prop-counts="propCounts"
+          :landing="landing"
+          :narrowed="store.scope === 'any'"
+          @add="shelfAdd"
+          @recast="shelfRecast"
+          @new="shelfNew"
+          @drag="shelfDrag = $event"
+        />
       </div>
     </div>
 
@@ -223,11 +242,21 @@
         <span class="scene-inspector-title">{{ inspectorTitle }}</span>
         <span class="studio-spacer"></span>
         <FavouriteHeart
-          v-if="!selection"
+          v-if="!selectedPerson && !selectedProp"
           :on="!!scene.favourite"
           :label="scene.name"
           :tabindex="0"
           @toggle="toggleFavourite"
+        />
+        <AppButton
+          v-else
+          variant="ghost"
+          size="sm"
+          icon-only
+          icon-left="close"
+          tooltip="Back to the scene (Esc)"
+          data-testid="scene-inspector-close"
+          @click="selection = null"
         />
       </div>
       <div class="studio-inspector__body">
@@ -278,21 +307,18 @@
             </div>
           </details>
           <details class="studio-group" open>
-            <summary>Brings</summary>
+            <summary>Likeness by</summary>
             <div class="studio-group__body">
               <Segmented
                 v-model="selectedPerson.brings"
                 full
                 :options="BRINGS"
-                aria-label="What of this person goes to the engine"
+                aria-label="How this person's likeness reaches the engine"
                 @update:model-value="save(['cast'])"
               />
               <p class="studio-hint">{{ bringsHint }}</p>
             </div>
           </details>
-          <AppButton variant="ghost" size="sm" icon-left="account-remove-outline" @click="removeSelected"
-            >Take out of the scene</AppButton
-          >
         </template>
 
         <!-- A prop -->
@@ -325,9 +351,6 @@
               />
             </div>
           </details>
-          <AppButton variant="ghost" size="sm" icon-left="close" @click="removeSelected"
-            >Take out of the scene</AppButton
-          >
         </template>
 
         <!-- The location: what it is doing -->
@@ -367,8 +390,9 @@
               />
             </div>
           </details>
-        </template>
 
+        <!-- Shooting is the whole scene's act: a selected box's inspector has
+             none of it (Ctrl+Enter still shoots from anywhere in the scene). -->
         <details class="studio-group" open>
           <summary>Shoot</summary>
           <div class="studio-group__body">
@@ -462,6 +486,18 @@
         <AppButton variant="ghost" size="sm" icon-left="delete-outline" @click="removeScene"
           >Delete the scene</AppButton
         >
+        </template>
+      </div>
+      <div v-if="selectedPerson || selectedProp" class="scene-foot">
+        <AppButton
+          variant="secondary"
+          block
+          :icon-left="selectedPerson ? 'account-remove-outline' : 'close'"
+          key-hint="del"
+          data-testid="scene-remove"
+          @click="removeSelected"
+          >Remove from the scene</AppButton
+        >
       </div>
     </aside>
     <Teleport to="body">
@@ -503,6 +539,61 @@
           <span class="ctx-shortcut" aria-hidden="true">Del</span>
         </button>
       </div>
+      <!-- A box's label opens this, as a face box's label opens the person
+           picker in the image grid: find, the cast with a check on whoever
+           stands there, people already in the scene offered as a swap. -->
+      <div
+        v-if="picker"
+        ref="pickerEl"
+        class="ctx-menu studio-ctx-menu scene-picker"
+        role="menu"
+        tabindex="-1"
+        :aria-label="picker.type === 'person' ? 'Recast this person' : 'Change this prop'"
+        :style="{ left: `${picker.x}px`, top: `${picker.y}px` }"
+        data-testid="scene-picker"
+        @contextmenu.prevent
+        @mousedown.stop
+        @keydown="onPickerKey"
+      >
+        <label class="scene-picker__find">
+          <v-icon size="14" aria-hidden="true">mdi-magnify</v-icon>
+          <input
+            v-model="picker.find"
+            type="text"
+            :placeholder="picker.type === 'person' ? 'Find a person' : 'Find a prop'"
+            :aria-label="picker.type === 'person' ? 'Find a person' : 'Find a prop'"
+            data-testid="scene-picker-find"
+            @keydown.enter.prevent="pickerRows[0] && pick(pickerRows[0])"
+          />
+        </label>
+        <button
+          v-for="row in pickerRows"
+          :key="row.key"
+          type="button"
+          role="menuitemradio"
+          class="ctx-item"
+          :aria-checked="row.current ? 'true' : 'false'"
+          :data-pick="row.key"
+          @click="pick(row)"
+        >
+          <v-icon class="ctx-icon" aria-hidden="true">mdi-{{ row.icon }}</v-icon>
+          <span class="ctx-label-text">{{ row.name }}</span>
+          <span v-if="row.swap" class="ctx-meta">swap places</span>
+        </button>
+        <div class="ctx-sep" role="separator"></div>
+        <button type="button" role="menuitem" class="ctx-item" data-pick="new" @click="pickerNew">
+          <v-icon class="ctx-icon" aria-hidden="true">{{
+            picker.type === "person" ? "mdi-account-plus-outline" : "mdi-draw"
+          }}</v-icon>
+          <span class="ctx-label-text">{{ picker.type === "person" ? "New cast member…" : "Draw a new prop…" }}</span>
+        </button>
+        <button type="button" role="menuitem" class="ctx-item" data-pick="remove" @click="pickerRemove">
+          <v-icon class="ctx-icon" aria-hidden="true">{{
+            picker.type === "person" ? "mdi-account-remove-outline" : "mdi-close"
+          }}</v-icon>
+          <span class="ctx-label-text">Remove from the scene</span>
+        </button>
+      </div>
     </Teleport>
   </div>
 </template>
@@ -529,6 +620,7 @@ import FavouriteHeart from "../widgets/FavouriteHeart.vue";
 import Segmented from "../widgets/Segmented.vue";
 import { deletePictures, pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
 import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
+import StudioShelf from "../panels/StudioShelf.vue";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
   deleteScene,
@@ -571,7 +663,7 @@ const props = defineProps({
   /** Open with the name ready to rename (a sidebar row's Rename…). */
   rename: { type: Boolean, default: false },
 });
-const emit = defineEmits(["close", "go", "changed", "item-sheets", "renaming"]);
+const emit = defineEmits(["close", "go", "changed", "item-sheets", "new-person", "renaming"]);
 
 const store = useStudioStore();
 const noticeStore = useNoticeStore();
@@ -600,7 +692,7 @@ const SHOTS = [
 const BRINGS = [
   { id: "text", label: "Words" },
   { id: "lora", label: "LoRA" },
-  { id: "refs", label: "Pictures" },
+  { id: "refs", label: "Picture" },
 ];
 const COUNTS = [1, 2, 4].map((n) => ({ id: n, label: String(n) }));
 const POLL_MS = 3000;
@@ -807,7 +899,6 @@ const settingWords = computed(() =>
 );
 
 const personName = (id) => store.byKey.get(`cast:${id}`)?.name ?? "Someone not in this project";
-const outfitName = (id) => (id != null ? store.byKey.get(`outfit:${id}`)?.name ?? "" : "");
 const propName = (id) => store.byKey.get(`prop:${id}`)?.name ?? "A prop not in this project";
 
 function wardrobeOptions(characterId) {
@@ -819,20 +910,68 @@ function wardrobeOptions(characterId) {
   ];
 }
 
-// The first row is what the closed field reads; it cannot be picked.
-const addPersonOptions = computed(() => {
-  const inScene = new Set(draft.value?.cast.map((m) => m.character_id));
-  return [
-    { label: "Add a person…", value: "", disabled: true },
-    ...store.overview.cast
-      .filter((c) => !inScene.has(c.id))
-      .map((c) => ({ label: c.name, value: String(c.id) })),
-  ];
+// ── The shelf ─────────────────────────────────────────────────────────────
+const castInScene = computed(() => new Set((draft.value?.cast || []).map((m) => m.character_id)));
+const propCounts = computed(() => {
+  const counts = new Map();
+  for (const p of draft.value?.props || []) counts.set(p.set_id, (counts.get(p.set_id) || 0) + 1);
+  return counts;
 });
-const addPropOptions = computed(() => [
-  { label: store.overview.props.length ? "Add a prop…" : "No props yet", value: "", disabled: true },
-  ...store.overview.props.map((p) => ({ label: p.name, value: String(p.id) })),
-]);
+const shelfFind = ref("");
+// One project's cast and props fit the shelf; Any project's would not, so
+// there it lists favourites, whoever is in the scene and the scene's project,
+// until Find asks for everyone.
+const shelfKeeps = (item, inScene) => {
+  if (store.scope !== "any" || shelfFind.value.trim()) return true;
+  const project = scene.value?.project_id;
+  return item.favourite || inScene || (project != null && (item.project_ids || []).includes(project));
+};
+const shelfCast = computed(() =>
+  store.overview.cast
+    .filter((c) => shelfKeeps(c, castInScene.value.has(c.id)))
+    .map((c) => ({ id: c.id, name: c.name, picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null })),
+);
+const shelfProps = computed(() =>
+  store.overview.props
+    .filter((p) => shelfKeeps(p, propCounts.value.has(p.id)))
+    .map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
+);
+const shelfName = (drag) => (drag.kind === "cast" ? personName(drag.id) : propName(drag.id));
+
+/** A person's picture in their box: their outfit sheet's front angle, else
+ * a full-figure picture of them, else their headshot. */
+function personPicture(member) {
+  const outfit = member.outfit_set_id != null ? store.byKey.get(`outfit:${member.outfit_set_id}`) : null;
+  const person = store.byKey.get(`cast:${member.character_id}`);
+  return outfit?.picture_ids?.[0] ?? person?.body_ids?.[0] ?? person?.thumbnail_picture_id ?? null;
+}
+
+function shelfAdd(kind, id) {
+  if (kind === "cast") addPerson(id);
+  else addProp(id);
+}
+
+/** Shift+Enter on a thumbnail: recast the selected box of its kind, or add. */
+function shelfRecast(kind, id) {
+  const type = kind === "cast" ? "person" : "prop";
+  if (selection.value?.type === type) recast(selection.value, id);
+  else shelfAdd(kind, id);
+}
+
+/** New…: a cast member is made with Media's editor, as the sidebar's band
+ * makes one, and joins the scene once saved; a prop is drawn as sheets. */
+function shelfNew(kind, then = (person) => addPerson(person.id)) {
+  if (kind !== "cast") {
+    emit("item-sheets", { kind: "prop" });
+    return;
+  }
+  const project = scene.value?.project_id ?? (typeof store.scope === "number" ? store.scope : null);
+  emit("new-person", project, async (person) => {
+    await store.refresh();
+    if (alive && person?.id != null) then(person);
+  });
+}
+
 const heldByOptions = computed(() => [
   { label: "Nobody", value: "" },
   ...(draft.value?.cast || []).map((m) => ({
@@ -841,8 +980,19 @@ const heldByOptions = computed(() => [
   })),
 ]);
 
-function addPerson(id) {
+/** Put *id* in the scene, in *box* or at the next free spot from the left.
+ * Someone already in it is moved there instead: a person stands once. */
+function addPerson(id, box = null) {
   if (id == null) return;
+  const at = draft.value.cast.findIndex((m) => m.character_id === id);
+  if (at >= 0) {
+    selection.value = { type: "person", index: at };
+    if (box) {
+      draft.value.cast[at].box = box;
+      save(["cast"]);
+    }
+    return;
+  }
   const n = draft.value.cast.length;
   const x = Math.min(0.78, 0.08 + n * 0.2);
   draft.value.cast.push({
@@ -851,33 +1001,71 @@ function addPerson(id) {
     doing: "",
     pose: "",
     brings: "refs",
-    box: [x, 0.2, 0.18, 0.7],
+    box: box ?? [x, 0.2, 0.18, 0.7],
   });
   selection.value = { type: "person", index: n };
   save(["cast"]);
 }
 
-function addProp(id) {
+/** A prop can be placed more than once: each is its own box. */
+function addProp(id, box = null) {
   if (id == null) return;
-  draft.value.props.push({ set_id: id, state: "", held_by: null, box: [0.45, 0.6, 0.12, 0.2] });
+  draft.value.props.push({ set_id: id, state: "", held_by: null, box: box ?? [0.45, 0.6, 0.12, 0.2] });
   selection.value = { type: "prop", index: draft.value.props.length - 1 };
   save(["props"]);
 }
 
-function removeSelected() {
-  const sel = selection.value;
-  if (sel?.type === "person") {
-    const [gone] = draft.value.cast.splice(sel.index, 1);
+/** Put *id* in the place of the box *sel* names: its place, size, pose and
+ * what it holds stay. Someone already in the scene swaps places instead. */
+function recast(sel, id) {
+  if (!sel || id == null) return;
+  if (sel.type === "person") {
+    const member = draft.value.cast[sel.index];
+    if (!member || member.character_id === id) return;
+    const other = draft.value.cast.findIndex((m) => m.character_id === id);
+    if (other >= 0) {
+      const them = draft.value.cast[other];
+      [member.box, them.box] = [them.box, member.box];
+      selection.value = { type: "person", index: other };
+      save(["cast"]);
+      return;
+    }
+    const was = member.character_id;
+    member.character_id = id;
+    member.outfit_set_id = fromOption(wardrobeOptions(id)[1]?.value ?? "");
+    for (const prop of draft.value.props) {
+      if (prop.held_by === was) prop.held_by = id;
+    }
+    selection.value = { type: "person", index: sel.index };
+    save(["cast", "props"]);
+  } else {
+    const entry = draft.value.props[sel.index];
+    if (!entry || entry.set_id === id) return;
+    entry.set_id = id;
+    selection.value = { type: "prop", index: sel.index };
+    save(["props"]);
+  }
+}
+
+/** Take a box out of the scene; the person or prop stays on the shelf. */
+function removeEntry(type, index) {
+  if (type === "person") {
+    const [gone] = draft.value.cast.splice(index, 1);
+    if (!gone) return;
     // What they held is put down: a holder outside the cast is refused.
     for (const prop of draft.value.props) {
       if (prop.held_by === gone.character_id) prop.held_by = null;
     }
     save(["cast", "props"]);
-  } else if (sel?.type === "prop") {
-    draft.value.props.splice(sel.index, 1);
+  } else if (type === "prop") {
+    draft.value.props.splice(index, 1);
     save(["props"]);
   }
   selection.value = null;
+}
+
+function removeSelected() {
+  if (selection.value) removeEntry(selection.value.type, selection.value.index);
 }
 
 const selectedPerson = computed(() =>
@@ -942,6 +1130,7 @@ const marks = computed(() => {
     box: m.box || [0.1 + i * 0.2, 0.2, 0.18, 0.7],
     label: personName(m.character_id),
     words: m.pose || m.doing,
+    picture: personPicture(m),
   }));
   const things = draft.value.props.map((p, i) => {
     const holder = p.held_by != null ? draft.value.cast.find((m) => m.character_id === p.held_by) : null;
@@ -963,6 +1152,7 @@ const marks = computed(() => {
         : own,
       label: holder ? `${propName(p.set_id)} · held by ${personName(holder.character_id)}` : propName(p.set_id),
       words: p.state,
+      picture: store.byKey.get(`prop:${p.set_id}`)?.picture_ids?.[0] ?? null,
     };
   });
   return [...people, ...things];
@@ -984,6 +1174,8 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /** Arrows move a box (Shift for a bigger step); Alt and the arrows size it. */
 function onMarkKey(event, mark) {
+  // The label inside is a button of its own.
+  if (event.target !== event.currentTarget) return;
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
     select(mark);
@@ -1018,7 +1210,10 @@ function startDrag(event, mark, mode) {
   const x0 = event.clientX;
   const y0 = event.clientY;
   let moved = false;
+  const kind = mark.type === "person" ? "cast" : "prop";
   const onMove = (e) => {
+    // Over the shelf, the box is on its way out: the shelf opens a slot.
+    if (mode === "move") landing.value = overShelf(e) ? kind : "";
     const dx = (e.clientX - x0) / rect.width;
     const dy = (e.clientY - y0) / rect.height;
     if (Math.abs(dx) + Math.abs(dy) > 0.002) moved = true;
@@ -1031,15 +1226,214 @@ function startDrag(event, mark, mode) {
   const stop = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    landing.value = "";
     stopDrag = null;
   };
-  const onUp = () => {
+  const onUp = (e) => {
     stop();
-    if (moved) save([mark.type === "person" ? "cast" : "props"]);
+    if (mode === "move" && overShelf(e)) {
+      entry.box = start;
+      removeEntry(mark.type, mark.index);
+    } else if (moved) save([mark.type === "person" ? "cast" : "props"]);
   };
   stopDrag = stop;
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+}
+
+// ── Dragging between the shelf and the stage ──────────────────────────────
+const shelfRef = ref(null);
+const shelfDrag = ref(null); // { kind, id } on its way from the shelf
+const dropPreview = ref(null); // { box, caption } where it would land
+const dropTarget = ref(""); // the key of the box a drop would recast
+const landing = ref(""); // the kind of a box dragged off the stage over the shelf
+
+watch(shelfDrag, (drag) => {
+  if (!drag) clearDrop();
+});
+
+function clearDrop() {
+  dropPreview.value = null;
+  dropTarget.value = "";
+}
+
+function overShelf(event) {
+  const r = shelfRef.value?.$el?.getBoundingClientRect?.();
+  return !!r?.width && event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+}
+
+/** Where a box stands, in the words the shot places it with
+ * (pixlstash/services/studio.py `place_words`). */
+function placeWords([x, , w, h]) {
+  const centre = x + w / 2;
+  const side = centre < 0.36 ? "on the left" : centre > 0.64 ? "on the right" : "in the centre";
+  return side + (h > 0.6 ? " in the foreground" : h < 0.3 ? " in the background" : "");
+}
+
+/** The box a thumbnail dropped at the pointer opens: its picture's shape,
+ * bigger the lower it lands (lower is nearer), centred on the pointer. */
+function dropBox(drag, event) {
+  const rect = stageEl.value?.getBoundingClientRect();
+  const sized = rect?.width > 0 && rect?.height > 0;
+  const fx = sized ? clamp((event.clientX - rect.left) / rect.width, 0, 1) : 0.5;
+  const fy = sized ? clamp((event.clientY - rect.top) / rect.height, 0, 1) : 0.5;
+  const ratio = sized ? rect.width / rect.height : 5 / 3;
+  const person = drag.kind === "cast";
+  const outfitId = person ? fromOption(wardrobeOptions(drag.id)[1]?.value ?? "") : null;
+  const aspect =
+    (person
+      ? outfitId != null && store.byKey.get(`outfit:${outfitId}`)?.aspect
+      : store.byKey.get(`prop:${drag.id}`)?.aspect) || (person ? 0.45 : 1);
+  const h = person ? 0.35 + 0.5 * fy : 0.1 + 0.2 * fy;
+  const w = Math.min(1, (h * aspect) / ratio);
+  return [clamp(fx - w / 2, 0, 1 - w), clamp(fy - h / 2, 0, 1 - h), w, h];
+}
+
+/** The box of the dragged thing's own kind under the pointer, if any. */
+function boxUnder(event, drag) {
+  const key = event.target?.closest?.("[data-mark]")?.dataset.mark;
+  const mark = key ? marks.value.find((m) => m.key === key) : null;
+  return mark?.type === (drag.kind === "cast" ? "person" : "prop") ? mark : null;
+}
+
+function onStageDragOver(event) {
+  const drag = shelfDrag.value;
+  if (!drag) return;
+  event.preventDefault();
+  const target = boxUnder(event, drag);
+  dropTarget.value = target?.key ?? "";
+  if (target) {
+    dropPreview.value = null;
+    return;
+  }
+  const box = dropBox(drag, event);
+  dropPreview.value = { box, caption: `${shelfName(drag)} · ${placeWords(box)}` };
+}
+
+// Left for good, not onto a box inside: by the pointer, since drag events do
+// not reliably carry `relatedTarget`.
+function onStageDragLeave(event) {
+  const r = stageEl.value?.getBoundingClientRect();
+  const inside =
+    r?.width > 0 && event.clientX > r.left && event.clientX < r.right && event.clientY > r.top && event.clientY < r.bottom;
+  if (!inside) clearDrop();
+}
+
+/** A drop on a box of its kind recasts it; anywhere else adds a box there. */
+function onStageDrop(event) {
+  const drag = shelfDrag.value;
+  shelfDrag.value = null;
+  clearDrop();
+  if (!drag) return;
+  event.preventDefault();
+  const target = boxUnder(event, drag);
+  if (target) recast({ type: target.type, index: target.index }, drag.id);
+  else if (drag.kind === "cast") addPerson(drag.id, dropBox(drag, event));
+  else addProp(drag.id, dropBox(drag, event));
+}
+
+// ── A box's label: the picker ─────────────────────────────────────────────
+const picker = ref(null); // { key, type, index, x, y, find }
+const pickerEl = ref(null);
+let pickerTrigger = null;
+
+async function openPicker(mark, event) {
+  if (picker.value?.key === mark.key) {
+    closePicker({ refocus: true });
+    return;
+  }
+  select(mark);
+  pickerTrigger = event.currentTarget;
+  const r = pickerTrigger.getBoundingClientRect();
+  picker.value = { key: mark.key, type: mark.type, index: mark.index, x: r.left, y: r.bottom + 4, find: "" };
+  // Kept inside the window by its own drawn size, as the takes' menu is.
+  await nextTick();
+  if (!picker.value) return;
+  const w = pickerEl.value?.offsetWidth ?? 0;
+  const h = pickerEl.value?.offsetHeight ?? 0;
+  picker.value.x = Math.max(8, Math.min(picker.value.x, window.innerWidth - w - 8));
+  picker.value.y = Math.max(8, Math.min(picker.value.y, window.innerHeight - h - 8));
+  pickerEl.value?.querySelector("input")?.focus();
+}
+
+function closePicker({ refocus = false } = {}) {
+  if (!picker.value) return;
+  picker.value = null;
+  if (refocus) pickerTrigger?.focus?.();
+  pickerTrigger = null;
+}
+
+/** Whoever stands there (checked), the rest of the cast, then the people
+ * already in the scene as swaps. A prop lists every prop. */
+const pickerRows = computed(() => {
+  const p = picker.value;
+  if (!p || !draft.value) return [];
+  const q = p.find.trim().toLowerCase();
+  const hit = (name) => name.toLowerCase().includes(q);
+  if (p.type === "prop") {
+    const current = draft.value.props[p.index]?.set_id;
+    return store.overview.props
+      .filter((o) => hit(o.name))
+      .sort((a, b) => (b.id === current) - (a.id === current))
+      .map((o) => ({ key: `prop-${o.id}`, id: o.id, name: o.name, current: o.id === current, icon: o.id === current ? "check" : "umbrella-outline" }));
+  }
+  const current = draft.value.cast[p.index]?.character_id;
+  const rows = [];
+  if (current != null && hit(personName(current))) {
+    rows.push({ key: `cast-${current}`, id: current, name: personName(current), current: true, icon: "check" });
+  }
+  for (const c of store.overview.cast) {
+    if (!castInScene.value.has(c.id) && hit(c.name)) rows.push({ key: `cast-${c.id}`, id: c.id, name: c.name, icon: "account-outline" });
+  }
+  for (const m of draft.value.cast) {
+    const name = personName(m.character_id);
+    if (m.character_id !== current && hit(name)) {
+      rows.push({ key: `swap-${m.character_id}`, id: m.character_id, name, swap: true, icon: "swap-horizontal" });
+    }
+  }
+  return rows;
+});
+
+function pick(row) {
+  const p = picker.value;
+  closePicker({ refocus: true });
+  if (p && !row.current) recast({ type: p.type, index: p.index }, row.id);
+}
+
+function pickerNew() {
+  const p = picker.value;
+  closePicker();
+  if (!p) return;
+  if (p.type !== "person") {
+    shelfNew("prop");
+    return;
+  }
+  // Found again by who stands there: the cast may change while the editor is open.
+  const was = draft.value.cast[p.index]?.character_id;
+  shelfNew("cast", (person) => {
+    const index = draft.value?.cast.findIndex((m) => m.character_id === was) ?? -1;
+    if (index >= 0) recast({ type: "person", index }, person.id);
+    else addPerson(person.id);
+  });
+}
+
+function pickerRemove() {
+  const p = picker.value;
+  closePicker();
+  if (p) removeEntry(p.type, p.index);
+}
+
+// Its keys are its own: Esc closes it alone, Tab leaves it for the label.
+function onPickerKey(event) {
+  if (event.key === "Escape" || event.key === "Tab") {
+    event.preventDefault();
+    event.stopPropagation();
+    closePicker({ refocus: true });
+    return;
+  }
+  // Home and End stay the search field's.
+  if (event.target.tagName === "INPUT" && (event.key === "Home" || event.key === "End")) return;
+  onMenuKeydown(event);
 }
 
 // ── the prompt and the shoot ──────────────────────────────────────────────
@@ -1467,6 +1861,7 @@ function onTakeMenuKey(event) {
 
 function onOutside() {
   closeTakeMenu({ refocus: true });
+  closePicker({ refocus: true });
 }
 
 // The sidebar's row menu stars it too, and the Studio reads it again.
@@ -1521,7 +1916,11 @@ function drawOutfit(characterId) {
 function onEscape(event) {
   if (event.key !== "Escape" || event.defaultPrevented) return;
   if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
-  if (takeMenu.value) {
+  if (picker.value) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closePicker({ refocus: true });
+  } else if (takeMenu.value) {
     event.preventDefault();
     event.stopImmediatePropagation();
     closeTakeMenu({ refocus: true });
@@ -1550,7 +1949,20 @@ function onKey(event) {
     deleteTakes();
     return;
   }
-  if (event.key === "Escape") emit("close");
+  if (event.key === "Delete" && selection.value) {
+    removeSelected();
+    return;
+  }
+  if (event.key === "Escape") goBack();
+}
+
+/** One level up, as the toolbar's back button says: takes or a box back to
+ * the whole scene, the scene back to where it was opened from. */
+function goBack() {
+  closePicker();
+  if (selectedTakes.value.length) selectedTakes.value = [];
+  else if (selection.value) selection.value = null;
+  else emit("close");
 }
 
 onMounted(async () => {
@@ -1618,9 +2030,11 @@ onBeforeUnmount(() => {
   overflow-y: auto;
 }
 
+/* The stage is limited by its width; the shelf under it takes the rest of
+   the height, and the stage gives way only when the shelf is down to a row. */
 .scene-stage-wrap {
   position: relative;
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 240px;
   display: flex;
   align-items: center;
@@ -1660,18 +2074,22 @@ onBeforeUnmount(() => {
   font-size: var(--text-sm);
 }
 
-/* A box is hue-free until it is selected: selection is olive, whatever the
-   category; the category shows on its tag. */
+/* A stand-in's picture, under every outline. Selecting its box never changes
+   it, so an overlap stays readable while it is worked on. */
+.scene-pic {
+  position: absolute;
+  object-fit: contain;
+  opacity: var(--opacity-stand-in);
+  pointer-events: none;
+}
+
+/* A box wears its kind's colour (raspberry for cast, violet for props), on its
+   outline and its name tab: the tab says who, the colour what kind. Selected
+   is olive, with the resize handle. */
 .scene-mark {
   position: absolute;
+  border: 2px solid var(--kind-tile);
   border-radius: var(--radius-sm);
-  box-shadow: 0 0 0 2px rgba(var(--v-theme-on-surface), 0.6);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-1);
-  padding: var(--space-2);
   cursor: grab;
 }
 
@@ -1680,11 +2098,98 @@ onBeforeUnmount(() => {
 }
 
 .scene-mark--on {
-  box-shadow: 0 0 0 2px var(--active-bar);
-  background: var(--active-wash);
+  border-color: var(--active-bar);
 }
 
-.scene-mark__tag,
+/* The drop target, a box a shelf thumbnail would recast: hue-free and
+   dashed, neither selected (olive) nor an action (amber). */
+.scene-mark--target,
+.scene-drop {
+  border: 2px dashed rgb(var(--v-theme-on-surface));
+  background: var(--hover-wash);
+}
+
+/* The name tab sits on the box's top edge, and flips under it when the box
+   touches the stage's top: a tab is all that tells two people apart, so it
+   is never clipped. */
+.scene-mark__tag {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: var(--kind-tile);
+  color: rgb(var(--v-theme-on-secondary));
+  font: inherit;
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.scene-mark--prop .scene-mark__tag {
+  color: rgb(var(--v-theme-on-quaternary));
+}
+
+.scene-mark--target .scene-mark__tag {
+  background: rgb(var(--v-theme-on-surface));
+  color: rgb(var(--v-theme-surface));
+}
+
+.scene-mark__tag--below {
+  top: 100%;
+  bottom: auto;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.scene-mark__tag:hover {
+  background-image: var(--hover-shade);
+}
+
+.scene-mark__tag:focus-visible,
+.scene-mark__tag--open {
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: 1px;
+}
+
+/* The chevron says the tab is a picker; a hairline splits it off the name. */
+.scene-mark__chev {
+  display: inline-flex;
+  margin-left: var(--space-1);
+  padding-left: var(--space-1);
+  border-left: 1px solid currentColor;
+}
+
+.scene-mark__tag--open .scene-mark__chev {
+  transform: rotate(180deg);
+  border-left: 0;
+}
+
+.scene-drop {
+  position: absolute;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+/* Inside the box, at its foot: a box low on the stage has no room under it. */
+.scene-drop__cap {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-2);
+  transform: translateX(-50%);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--scrim-photo-strong);
+  color: rgb(var(--v-theme-on-secondary));
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+
 .scene-envchip {
   display: inline-flex;
   align-items: center;
@@ -1702,6 +2207,10 @@ onBeforeUnmount(() => {
 }
 
 .scene-mark__words {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-2);
+  transform: translateX(-50%);
   max-width: 100%;
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
@@ -1741,42 +2250,50 @@ onBeforeUnmount(() => {
   border: 1px solid var(--active-bar);
 }
 
-.scene-castbar {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.scene-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--control-h);
-  padding: 0 var(--space-3) 0 var(--space-2);
-  border: 1px solid rgb(var(--v-theme-divider));
-  border-radius: var(--radius-md);
-  background: rgb(var(--v-theme-surface));
-  color: inherit;
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-
-.scene-chip--on {
-  background: var(--active-wash);
-  border-color: var(--active-bar);
-}
-
-.scene-add {
-  width: 160px;
-}
-
 .scene-size {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--space-3);
+}
+
+/* A selected box's main action: neutral, raised, neither amber nor danger,
+   since nothing is deleted. */
+.scene-foot {
+  flex: none;
+  padding: var(--space-4);
+  border-top: 1px solid rgb(var(--v-theme-divider));
+}
+
+.scene-foot :deep(.app-btn) {
+  box-shadow: var(--elevation-2);
+}
+
+.scene-picker {
+  width: 240px;
+}
+
+/* The search on top of the picker, as the face boxes' person picker has. */
+.scene-picker__find {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-h);
+  margin: 0 var(--space-3) var(--space-2);
+  padding: 0 var(--space-3);
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.14);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--v-theme-input-background));
+}
+
+.scene-picker__find input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
 }
 
 .scene-inspector-title {

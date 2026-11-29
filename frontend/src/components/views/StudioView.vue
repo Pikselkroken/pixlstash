@@ -12,6 +12,7 @@
       @go="openItem"
       @changed="store.refresh()"
       @item-sheets="emit('item-sheets', $event)"
+      @new-person="(project, done) => emit('new-person', project, done)"
     />
     <StudioItem
       v-else-if="openKind"
@@ -466,7 +467,7 @@ import {
   studioQuery,
 } from "../../utils/studioKinds";
 
-const emit = defineEmits(["item-sheets"]);
+const emit = defineEmits(["item-sheets", "new-person"]);
 
 const route = useRoute();
 const router = useRouter();
