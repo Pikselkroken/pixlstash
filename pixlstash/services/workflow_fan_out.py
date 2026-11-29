@@ -276,6 +276,13 @@ def fan_out_picture_input(
     plan = _wiring(graph, loader_ids, object_info)
     sent = len(picture_ids) + (collage is not None)
     if sent > len(plan):
+        if object_info is None:
+            # Without ComfyUI's node map no slot can be counted: say so,
+            # rather than that the input takes no pictures at all.
+            raise FanOutError(
+                "ComfyUI's node list could not be read, so how many pictures "
+                "this input takes is not known. Try again once ComfyUI answers."
+            )
         raise FanOutError(
             f"This picture input takes at most {len(plan)} more "
             f"picture{'' if len(plan) == 1 else 's'}; {sent} were sent."
@@ -354,6 +361,11 @@ def unused_id(candidate: str, taken: set[str]) -> str:
     return unused
 
 
+# "bbox" as a word of the file's name, bounded by letters (not by \b: model
+# files join words with "_"), so "unbboxed_refine" is no box-trained model.
+_BBOX_WORD = re.compile(r"(?<![a-z])bbox(?![a-z])", re.I)
+
+
 def reads_box_lines(graph: dict) -> bool:
     """Whether the graph's model was trained on box lines (Krea 2 BBOX's
     grounding form, ``pe:1[x0,y0,x1,y1] ...``).
@@ -366,7 +378,7 @@ def reads_box_lines(graph: dict) -> bool:
         inputs = node.get("inputs") if isinstance(node, dict) else None
         for key in ("unet_name", "ckpt_name"):
             name = (inputs or {}).get(key)
-            if isinstance(name, str) and "bbox" in name.lower():
+            if isinstance(name, str) and _BBOX_WORD.search(name):
                 return True
     return False
 

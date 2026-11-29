@@ -345,7 +345,7 @@
           :variant="source === zoomedId ? 'secondary' : 'primary'"
           :disabled="source === zoomedId"
           data-testid="la-zoom-choose"
-          @click="pickSource(zoomedId)"
+          @click="startFrom(zoomedId)"
           >{{ source === zoomedId ? "Chosen" : "Start from this one" }}</AppButton
         >
       </template>
@@ -713,8 +713,11 @@ watch(source, askThings, { immediate: true });
 const formats = ref({});
 async function readFormats(ids, onlyDeleted) {
   if (!ids.length) return;
+  // An answer that comes back after a session change is the last library's.
+  const gen = cacheGen;
   try {
     const rows = await listPicturesByIds(ids, { fields: "grid", onlyDeleted });
+    if (gen !== cacheGen) return;
     formats.value = {
       ...formats.value,
       ...Object.fromEntries((rows || []).map((r) => [r.id, r.format])),
@@ -976,13 +979,19 @@ async function embellish() {
   if (!llm.value || embellishing.value) return;
   embellishing.value = true;
   error.value = "";
+  // A session change while it is asked lets the answer go: it is the last
+  // library's prompt, and the form it would land in has been cleared.
+  const gen = cacheGen;
   try {
     if (!widePrompt.value.trim()) await writePrompt();
+    if (gen !== cacheGen) return;
     const { prompt } = await embellishPrompt(llm.value.loader, widePrompt.value);
-    if (alive) widePrompt.value = prompt;
+    if (alive && gen === cacheGen) widePrompt.value = prompt;
   } catch (e) {
     console.warn("Embellishing the wide pictures' prompt failed", llm.value?.name, e);
-    error.value = `Couldn't embellish the prompt. ${errorMessage(e, "Please try again.")}`;
+    if (gen === cacheGen) {
+      error.value = `Couldn't embellish the prompt. ${errorMessage(e, "Please try again.")}`;
+    }
   } finally {
     embellishing.value = false;
   }
@@ -1260,6 +1269,13 @@ function pickSource(pid, event) {
   } else {
     lastSource.value = pid;
   }
+}
+
+/** The zoom's "Start from this one": it becomes the start, and the end the
+ * owner picked stays, unless it is this very picture. */
+function startFrom(pid) {
+  if (pid === lastSource.value) lastSource.value = null;
+  source.value = pid;
 }
 
 /** The first-and-last shots workflow's two inputs, by their nodes' titles:

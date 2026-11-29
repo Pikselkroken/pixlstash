@@ -1068,6 +1068,42 @@ describe("More angles", () => {
     expect(tile(0).text()).toContain("Start");
   });
 
+  it("keeps the end picture when the zoom starts from another one", async () => {
+    const wrapper = mountDialog();
+    await flushPromises();
+    const tile = (i) => wrapper.find(`[data-testid="la-source-${i}"]`);
+    tile(3).element.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, detail: 1 }));
+    await flushPromises();
+    await wrapper.findAll('[data-testid="la-zoom-open"]')[2].trigger("click");
+    await flushPromises();
+    // The pop-out is a layer in <body>; an earlier test's may still be there.
+    [...document.body.querySelectorAll('[data-testid="la-zoom-choose"]')].at(-1).click();
+    await flushPromises();
+    expect(tile(2).text()).toContain("Start");
+    expect(tile(3).text()).toContain("End");
+  });
+
+  it("drops a picture format read for the library the session left", async () => {
+    let first;
+    api.listPicturesByIds
+      .mockImplementationOnce(() => new Promise((resolve) => (first = resolve)))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const draws = useLocationDrawStore();
+    const wrapper = mountDialog();
+    await flushPromises();
+    draws.reset();
+    await flushPromises();
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    // The last library's answer comes back now: it must not be this one's.
+    first([31, 32, 33, 34].map((id) => ({ id, format: "gif" })));
+    await flushPromises();
+    await wrapper.findAll('[data-testid="la-zoom-open"]')[0].trigger("click");
+    await flushPromises();
+    expect(wrapper.findComponent(ZoomPopout).props("src")).not.toContain(".gif");
+  });
+
   it("reads again what a picture holds once a session change is followed by a reopen", async () => {
     const draws = useLocationDrawStore();
     const wrapper = mountDialog();
@@ -1087,6 +1123,24 @@ describe("More angles", () => {
       fields: "grid",
       onlyDeleted: false,
     });
+  });
+
+  it("drops an Embellish answer that comes back after the session changed", async () => {
+    let answer;
+    api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = newLocation();
+    await flushPromises();
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    expect(api.embellishPrompt).toHaveBeenCalled();
+    useLocationDrawStore().reset();
+    await flushPromises();
+    answer({ prompt: "The last library's pub." });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("The last library's pub.");
+    const field = wrapper.find('[data-testid="la-prompt"] textarea');
+    if (field.exists()) expect(field.element.value).not.toBe("The last library's pub.");
   });
 
   it("clears a new location's form when the session changes", async () => {
