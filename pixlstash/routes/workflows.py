@@ -37,6 +37,7 @@ import functools
 import hashlib
 import json
 import math
+import mimetypes
 import sqlite3
 import os
 import re
@@ -224,6 +225,7 @@ from pixlstash.services.edit_selection import (
     Selection,
     upright_size,
     write_masked_picture,
+    write_reference_picture,
 )
 from pixlstash.services import prompt_assist, prompt_llm
 from pixlstash.services import workflow_run_service as run_service
@@ -9226,6 +9228,41 @@ def create_router(server) -> APIRouter:
             )
         return RunStopped(stopped=cancel_runs([run_id]))
 
+    def _full_size(plan: Plan) -> set[int]:
+        """The pictures a run takes as they are: each graph's selection and the
+        picture of its first input, which is what it edits, crops and sizes its
+        canvas by. Every other picture is a reference."""
+        return {
+            picture_id
+            for _graph, group, feeds in plan.submittable
+            for picture_id in [*group.picture_ids, *(f.picture_id for f in feeds[:1])]
+            if picture_id is not None
+        }
+
+    def _upload_reference(plan: Plan, path: str, upload_name: str) -> str:
+        """Upload a reference picture no larger than ``REFERENCE_MAX_PIXELS``.
+
+        One PIL cannot read goes up as it is, as every picture did before the
+        cap: ComfyUI may read what PIL here cannot, and a refusal now would
+        come after other pictures are already up.
+        """
+        if (mimetypes.guess_type(path)[0] or "").startswith("image/"):
+            with tempfile.TemporaryDirectory() as scratch:
+                shrunk = os.path.join(scratch, upload_name)
+                try:
+                    if write_reference_picture(path, shrunk):
+                        return _upload_image_to_comfyui(
+                            plan.comfyui_url, shrunk, upload_name
+                        )
+                except UNREADABLE_PICTURE as exc:
+                    logger.warning(
+                        "Reference %s cannot be read to shrink it, so it goes "
+                        "to ComfyUI at full size: %s",
+                        path,
+                        exc,
+                    )
+        return _upload_image_to_comfyui(plan.comfyui_url, path, upload_name)
+
     def _upload_planned(plan: Plan, picture_id: int) -> str:
         """Upload one of ``plan.files`` to ComfyUI, answering the name it loads by.
 
@@ -9235,7 +9272,9 @@ def create_router(server) -> APIRouter:
         path, upload_name = plan.files[picture_id]
         masked = _masked(plan.body)
         if not masked or picture_id != masked[0]:
-            return _upload_image_to_comfyui(plan.comfyui_url, path, upload_name)
+            if picture_id in _full_size(plan):
+                return _upload_image_to_comfyui(plan.comfyui_url, path, upload_name)
+            return _upload_reference(plan, path, upload_name)
         with tempfile.TemporaryDirectory() as scratch:
             with_mask = os.path.join(scratch, upload_name)
             try:

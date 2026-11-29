@@ -10444,7 +10444,15 @@ route since #1410. The pieces, all called from `_plan` / `_submit_every` in
   `pixlstash-{library}-{id}-{pixel_sha}{ext}` because ComfyUI's upload
   overwrites by name: the library prefix because one ComfyUI may serve two, and
   the content because ids are reused. A picture not hashed yet uses its file's
-  mtime and size in place of the `pixel_sha`. `picture_id: null` on a run with
+  mtime and size in place of the `pixel_sha`. **A reference goes up at most
+  1 MP** (`REFERENCE_MAX_PIXELS`, `write_reference_picture`: upright, alpha and
+  shape kept, never enlarged, an animated one untouched): every picture but a
+  graph's selection and its first input's picture (`_full_size`), which it
+  edits, crops and sizes its canvas by. MiniMax H3 shows its text encoder a
+  1024 short edge and a model's reference latents ride through every step, so
+  a larger one costs time and buys nothing; a collage's cut-outs are scaled to
+  their box in the graph anyway. One PIL cannot read goes up as it is, with a
+  warning. `picture_id: null` on a run with
   no selection is a 400, and an id past SQLite's INTEGER range a 422.
   The pre-flight shares `_plan` and never reaches `_submit_every`, so it uploads
   nothing by construction.

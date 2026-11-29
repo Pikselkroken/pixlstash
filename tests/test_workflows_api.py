@@ -13367,6 +13367,52 @@ def test_more_pictures_fan_out_into_the_submitted_graph(i2i, monkeypatch):
     }, graph["7"]
 
 
+def test_references_go_up_shrunk_and_the_first_picture_as_it_is(i2i, monkeypatch):
+    """A reference past 1 MP is uploaded at 1 MP, its shape kept; the input's
+    own picture, which the run edits and sizes its canvas by, is not touched.
+
+    Wrong if the subject is shrunk, if a reference keeps its full size, or if
+    a reference already under the cap is rewritten.
+    """
+    sizes = {}
+
+    def upload(base_url, path, upload_name=None):
+        with Image.open(path) as image:
+            sizes[_uploaded_id(upload_name)] = (image.size, path)
+        return upload_name
+
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    ids = []
+    for name, size in (
+        ("r-subject.png", (2400, 1600)),
+        ("r-big.png", (2400, 1600)),
+        ("r-small.png", (800, 600)),
+    ):
+        ids.append(_add_picture(i2i.server, i2i.tmp_path, name))
+        Image.new("RGB", size, "grey").save(i2i.tmp_path / name)
+    subject, big, small = ids
+    monkeypatch.setattr(workflows_routes, "_upload_image_to_comfyui", upload)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [big, small],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert sizes[str(subject)] == ((2400, 1600), str(i2i.tmp_path / "r-subject.png"))
+    assert sizes[str(big)][0] == (1254, 836), sizes
+    assert sizes[str(small)] == ((800, 600), str(i2i.tmp_path / "r-small.png"))
+
+
 def test_a_run_without_more_pictures_submits_no_clone(i2i, monkeypatch):
     """The ordinary run is unchanged: no extra node, no extra input name."""
     _fan_out_object_info(monkeypatch)
