@@ -521,8 +521,9 @@ def apply_prompts(
     for node_id in switches:
         if lightning is not None:
             graph[node_id]["inputs"]["value"] = lightning
+    # ComfyUI reads a saved 1 as on, so the report does too.
     report["lightning_on"] = bool(switches) and all(
-        graph[node_id]["inputs"].get("value") is True for node_id in switches
+        graph[node_id]["inputs"].get("value") in (True, 1) for node_id in switches
     )
     return report
 

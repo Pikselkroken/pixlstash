@@ -106,10 +106,6 @@ _DIRECT_DB_CALL_ALLOWLIST = {
     "pixlstash/routes/projects.py",
     "pixlstash/routes/reference_folders.py",
     "pixlstash/routes/stacks.py",
-    # Called vault.db from #2819 on through a `db` captured at start-up,
-    # which this pattern could not see and a library switch closed under it.
-    # Read per call now, so it shows; to move into a studio service.
-    "pixlstash/routes/studio.py",
     "pixlstash/routes/tags.py",
     "pixlstash/routes/training.py",
 }
@@ -145,6 +141,7 @@ def test_services_no_direct_db_calls():
     # Add a new such file here WITH a justification; remove each file from this
     # set once it is migrated to accept a Session.
     _direct_db_call_service_allowlist = {
+        "pixlstash/services/studio_db.py",  # thin wrapper: runs the Studio routes' units of work (each takes a session) on the vault's db
         "pixlstash/services/config_service.py",  # vault-injection pattern
         # vault-injection pattern; a watcher-thread orchestrator with one read
         # (the edit's original) beside an import that is import_derived_outputs'

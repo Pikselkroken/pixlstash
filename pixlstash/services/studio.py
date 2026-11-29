@@ -202,6 +202,12 @@ def layout_words(box) -> str:
         return ""
     if w <= 0 or h <= 0:
         return ""
+    # Clamped to the frame, as grid_box clamps: an edge past it reads as the
+    # frame's edge, and a box wholly off it has no place to say.
+    x0, y0, x1, y1 = (max(0.0, min(1.0, v)) for v in (x, y, x + w, y + h))
+    if x1 <= x0 or y1 <= y0:
+        return ""
+    w, h = x1 - x0, y1 - y0
     area = w * h
     size = (
         "small"
@@ -212,13 +218,14 @@ def layout_words(box) -> str:
         if area < 0.15
         else "large"
     )
-    across = _span(x, x + w, "across", "left edge", "right edge")
-    down = _span(y, y + h, "down", "top", "bottom")
+    across = _span(x0, x1, "across", "left edge", "right edge")
+    down = _span(y0, y1, "down", "top", "bottom")
     return f"{size}, {across}, {down}"
 
 
-# A laid-out shot says how many people in words, as it says everything else.
-_COUNT_WORDS = (
+# A laid-out shot says how many people in words, as it says everything else:
+# MiniMax H3 Image draws a number it is given, so none may reach the prompt.
+_ONES = (
     "no",
     "one",
     "two",
@@ -232,7 +239,34 @@ _COUNT_WORDS = (
     "ten",
     "eleven",
     "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
 )
+_TENS = (
+    "",
+    "",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+
+
+def _count_words(n: int) -> str:
+    """*n* (0 to 99) in words: ``twelve``, ``thirty-two``."""
+    tens, ones = divmod(n, 10)
+    if n < 20:
+        return _ONES[n]
+    return _TENS[tens] + (f"-{_ONES[ones]}" if ones else "")
 
 
 def _box_left(box) -> float | None:
@@ -258,6 +292,21 @@ def grid_box(box) -> str:
     return f"[{x0},{y0},{x1},{y1}]"
 
 
+def frame_box(box) -> list[float] | None:
+    """*box* (``[x, y, w, h]``, shares of the frame) cut to the frame, or
+    ``None`` when nothing of it is inside. A scene box saved through the API
+    can hang past the edge, and the run refuses a collage box that does."""
+    try:
+        x, y, w, h = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return None
+    x0, y0 = max(0.0, x), max(0.0, y)
+    x1, y1 = min(1.0, x + w), min(1.0, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return [round(v, 6) for v in (x0, y0, x1 - x0, y1 - y0)]
+
+
 def _angle(pose: str, view: int) -> int:
     """Which of an outfit's or prop's angles the camera sees."""
     if view == 1:
@@ -279,6 +328,23 @@ def _pick(ids: list[int], index: int) -> int | None:
     if not ids:
         return None
     return ids[index] if index < len(ids) else ids[0]
+
+
+def _grounded_boxes(
+    scene: Scene, people: dict[int, Person], props: dict[int, Item]
+) -> bool:
+    """Whether *scene* has a line a grounded shot boxes: a cast member it can
+    show (in *people*) with a box, or a prop it can show that is not held by a
+    cast member it can show, with a box. The same lines _grounded_shot writes."""
+    cast = [m for m in (scene.cast or []) if m.get("character_id") in people]
+    names = {m["character_id"] for m in cast}
+    if any(grid_box(m.get("box")) for m in cast):
+        return True
+    return any(
+        grid_box(e.get("box"))
+        for e in (scene.props or [])
+        if props.get(e.get("set_id")) is not None and e.get("held_by") not in names
+    )
 
 
 def compose_shot(
@@ -324,11 +390,7 @@ def compose_shot(
         grounded
         and kind == "still"
         and from_picture_id is None
-        and any(
-            grid_box(e.get("box"))
-            for e in (*(scene.cast or []), *(scene.props or []))
-            if not e.get("held_by")
-        )
+        and _grounded_boxes(scene, people, props)
     ):
         return _grounded_shot(
             scene,
@@ -513,7 +575,9 @@ def _reference_clip(
         holder = entry.get("held_by")
         state = (entry.get("state") or "").strip().rstrip(".")
         if holder in labels:
-            beats.append(f"{labels[holder]} holds {label}.")
+            beats.append(
+                f"{labels[holder]} holds {label}{f', {state}' if state else ''}."
+            )
         else:
             where_words = place_words(entry.get("box"))
             beat = f"{label} is {where_words}" if where_words else f"{label} is there"
@@ -684,7 +748,10 @@ def _grounded_shot(
             continue
         what = prop.description or prop.name
         pick = _pick(prop.picture_ids, _angle(entry.get("state"), view))
-        held.setdefault(holder, []).append(f"holding {what}{cite(pick)}")
+        state = (entry.get("state") or "").strip()
+        held.setdefault(holder, []).append(
+            f"holding {what}{cite(pick)}" + (f", {state}" if state else "")
+        )
 
     lines_people: list[str] = []
     for n, member, parts in person_lines:
@@ -837,7 +904,7 @@ def _compose_shot(
 
     if cast and layout:
         n = len(cast)
-        count = _COUNT_WORDS[n] if n < len(_COUNT_WORDS) else str(n)
+        count = _count_words(n)
         lines.append(
             "There is exactly one person in the picture, the one described "
             "below, and no one else."
@@ -937,9 +1004,9 @@ def _compose_shot(
     composition_out: list[dict] = []
     if layout and collage:
         composition_out = [
-            {"picture_id": drawn, "box": [float(v) for v in box]}
+            {"picture_id": drawn, "box": framed}
             for box, _line, drawn in entries
-            if drawn is not None and _box_left(box) is not None
+            if drawn is not None and (framed := frame_box(box)) is not None
         ]
     if composition_out:
         # The collage is the picture after the last reference; the sentence

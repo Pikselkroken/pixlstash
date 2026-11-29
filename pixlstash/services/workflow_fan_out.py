@@ -118,6 +118,9 @@ def _accepts(info: dict, base: str | None, name: str) -> bool:
     ):
         return False
     template = spec[1].get("template") or {}
+    if not isinstance(template, dict):
+        # A template is a dict in every ComfyUI build; anything else takes no name.
+        return False
     names = template.get("names")
     if isinstance(names, list):
         return name in names

@@ -13827,6 +13827,8 @@ def test_a_collage_past_the_capacity_is_refused_before_anything_uploads(
     i2i.graph = _fan_out_graph()
     subject = _add_picture(i2i.server, i2i.tmp_path, "c-over-subject.png")
     boxed = _add_picture(i2i.server, i2i.tmp_path, "c-over-boxed.png")
+    # Sized, so the capacity is what refuses (an unknown size is refused first).
+    _set_shape(i2i.server, subject, 1000, 1000)
     r = i2i.owner.post(
         f"{API}/workflows/run",
         json={
@@ -13882,6 +13884,131 @@ def test_a_composition_needs_a_picture_and_boxes_inside_the_frame(i2i):
         ), bad
     assert post({"picture_id": picture, "composition": [one] * 17}).status_code == 422
     assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_a_composition_box_past_the_frame_and_a_repeated_extra_picture_are_refused(i2i):
+    """A box must lie wholly in the frame; an extra picture is named once, and
+    not as the request's own picture."""
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-past.png")
+    other = _add_picture(i2i.server, i2i.tmp_path, "c-other.png")
+    label = _label_of(i2i.graph, "5")
+
+    def post(entry):
+        return i2i.owner.post(
+            f"{API}/workflows/run",
+            json={
+                "workflow_id": RUN_WF,
+                "inputs": [{"slot_label": label, "input_name": "image", **entry}],
+            },
+        )
+
+    past = {"picture_id": other, "box": [0.8, 0.8, 0.5, 0.5]}
+    assert post({"picture_id": picture, "composition": [past]}).status_code == 422
+    assert (
+        post({"picture_id": picture, "more_picture_ids": [other, other]}).status_code
+        == 422
+    )
+    assert (
+        post({"picture_id": picture, "more_picture_ids": [picture]}).status_code == 422
+    )
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_a_canvas_aspect_is_refused_on_an_input_a_selection_fills(i2i):
+    """The crop reads one picture; a selection has none, so the run says so."""
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-aspect-selection.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "canvas": {"aspect": "1:1"},
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert "canvas aspect" in r.text, r.text
+    assert i2i.submitted == []
+
+
+def test_the_pre_flight_leaves_the_collage_its_slot(i2i, monkeypatch):
+    """A composition takes one of the input's slots, so the pre-flight counts one less."""
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-pre-slot.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "c-pre-boxed.png")
+    _set_shape(i2i.server, picture, 1000, 500)
+    _set_shape(i2i.server, boxed, 400, 400)
+    pre = _preflight(
+        i2i.owner,
+        workflow_id=RUN_WF,
+        inputs=[
+            {
+                "slot_label": _label_of(i2i.graph, "5"),
+                "input_name": "image",
+                "picture_id": picture,
+                "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+            }
+        ],
+    )
+    described = _inputs_of(pre)[_label_of(i2i.graph, "5")]
+    assert described["more_pictures"] == 97, described
+
+
+def test_a_picture_of_unknown_size_is_refused_for_its_size_before_any_clone_is_wired(
+    i2i, monkeypatch
+):
+    """With no room for a collage's slot and a picture of unknown size, the refusal
+    is the size: it is read before the clones are wired, so nothing is wired first."""
+    _fan_out_object_info(monkeypatch, limit=2)
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "size-unknown.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "size-unknown-boxed.png")
+    _set_shape(i2i.server, boxed, 400, 400)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": picture,
+                    "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert "size is not known" in r.text, r.text
+    assert i2i.submitted == []
+
+
+def test_a_lightning_switch_saved_as_one_is_reported_on():
+    """A saved graph may hold the boolean as 1; ComfyUI runs it on, so must the report."""
+    graph = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+        "2": {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": ["1", 0],
+                "lora_name": "ref2v_turbo_4step.safetensors",
+                "strength_model": 1,
+            },
+        },
+        "3": {
+            "class_type": "PrimitiveBoolean",
+            "inputs": {"value": 1},
+            "_meta": {"title": "Boolean (Enable Lightning LoRA)"},
+        },
+        "4": {
+            "class_type": "ComfySwitchNode",
+            "inputs": {"switch": ["3", 0], "on_false": ["1", 0], "on_true": ["2", 0]},
+        },
+    }
+    report = run_service.apply_prompts(graph, None, None)
+    assert (report["lightning"], report["lightning_on"]) == (True, True), report
 
 
 def test_a_canvas_aspect_crops_picture_one_and_leaves_its_clones_whole(

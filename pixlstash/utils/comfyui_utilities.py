@@ -597,7 +597,12 @@ def blank_picture_inputs(workflow: dict) -> list[tuple[str, str]]:
 # A speed LoRA's switch names speed in its title or its LoRA's file: ComfyUI's
 # templates have "Enable Lightning LoRA", "Enable 4steps LoRA", "Turbo LoRA",
 # "Enable Distill LoRA?" and "Enable lightx2v lora".
-_SPEED_LORA_RE = re.compile(r"lightning|lightx2v|turbo|distil|\d\s*-?\s*steps?\b", re.I)
+# Bounded by letters, not by \b: LoRA files join words with "_", a word
+# character, and "distillation" is no distil LoRA.
+_SPEED_LORA_RE = re.compile(
+    r"(?<![a-z])(?:lightning|lightx2v|turbo|distill?)(?![a-z])|\d\s*-?\s*steps?(?![a-z])",
+    re.I,
+)
 
 
 def lightning_switches(workflow: dict) -> list[str]:

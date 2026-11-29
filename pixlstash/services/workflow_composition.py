@@ -159,6 +159,8 @@ def build_collage(
     Raises:
         FanOutError: the target does not end in an input field of *loader_id*.
     """
+    if collage_id in graph:
+        raise ValueError(f"The collage id {collage_id} is already a node of the graph.")
     path = target.get("path") or []
     if len(path) < 3 or path[-3] != loader_id or path[-2] != "inputs":
         raise FanOutError(

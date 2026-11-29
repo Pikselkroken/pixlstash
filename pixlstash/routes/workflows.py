@@ -1714,10 +1714,13 @@ class RunComposition(BaseModel):
     @classmethod
     def _inside_the_frame(cls, box: list[float]) -> list[float]:
         x, y, w, h = box
-        if not (0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1 and 0 < h <= 1):
+        if not (0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1 and 0 < h <= 1) or (
+            x + w > 1 + 1e-9 or y + h > 1 + 1e-9
+        ):
             raise ValueError(
-                "A composition box is [x, y, w, h] as fractions of the frame: "
-                "x and y from 0 to 1, w and h above 0 and at most 1."
+                "A composition box is [x, y, w, h] as fractions of the frame, "
+                "wholly inside it: x and y from 0 to 1, w and h above 0, and "
+                "x + w and y + h at most 1."
             )
         return box
 
@@ -1757,6 +1760,13 @@ class RunInput(ParameterAddress):
             raise ValueError(
                 "composition needs a picture_id: the collage is built on one "
                 "picture, not on a selection."
+            )
+        if len(set(self.more_picture_ids)) != len(self.more_picture_ids) or (
+            self.picture_id in self.more_picture_ids
+        ):
+            raise ValueError(
+                "more_picture_ids names each picture once, and not picture_id: a "
+                "repeat would be cloned into a second slot and use up capacity."
             )
         return self
 
@@ -7109,6 +7119,19 @@ def create_router(server) -> APIRouter:
         """
         by_id = item.class_type == PIXLSTASH_PICTURE_LOADER
         collage_id = unused_id("composition", set(graph)) if composed else None
+        # Read before the clones are wired, so a refusal for the size leaves the
+        # graph as it was.
+        size = None
+        if aspect is not None or composed:
+            size = read_picture_shapes(server.vault, [picture_id]).get(picture_id)
+            if size is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{item.title}: the picture's size is not known yet, so it "
+                        "cannot be cropped to the canvas or laid out as a collage."
+                    ),
+                )
         try:
             fanned = fan_out_picture_input(
                 graph,
@@ -7122,17 +7145,6 @@ def create_router(server) -> APIRouter:
         feeds = [
             Feed(picture.targets, picture.picture_id, by_id=by_id) for picture in fanned
         ]
-        size = None
-        if aspect is not None or composed:
-            size = read_picture_shapes(server.vault, [picture_id]).get(picture_id)
-            if size is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"{item.title}: the picture's size is not known yet, so it "
-                        "cannot be cropped to the canvas or laid out as a collage."
-                    ),
-                )
         base = item.node_ids[0]
         if aspect is not None:
             box = aspect_crop(size, aspect)
@@ -7259,13 +7271,13 @@ def create_router(server) -> APIRouter:
                                 object_info,
                             )
                         )
-                    elif more or composed:
+                    elif more or composed or aspect:
                         raise HTTPException(
                             status_code=400,
                             detail=(
                                 f"{item.title} is not filled by a picture "
-                                "request, so more pictures and a composition "
-                                "cannot be built from it."
+                                "request, so more pictures, a composition and a "
+                                "canvas aspect cannot be built from it."
                             ),
                         )
                 else:
@@ -7318,7 +7330,18 @@ def create_router(server) -> APIRouter:
                     ),
                     picture_missing=pin_gone,
                     fill=how,
-                    more_pictures=capacity[(item.slot_label, item.input_name)],
+                    # A composition takes one of the slots the capacity counts.
+                    more_pictures=max(
+                        0,
+                        capacity[(item.slot_label, item.input_name)]
+                        - (
+                            1
+                            if composition_requested.get(
+                                (item.slot_label, item.input_name)
+                            )
+                            else 0
+                        ),
+                    ),
                     picture_tag=tags[(item.slot_label, item.input_name)],
                     box_lines=box_lines,
                 )

@@ -10576,8 +10576,10 @@ server or I/O.
 - **Refusals, before anything is uploaded.** More pictures than the capacity is
   a 400 naming it (`"… takes at most N more pictures; M were sent"`), and nothing
   is truncated. `more_picture_ids` without a `picture_id` is a 422, since a
-  selection has no one picture to clone. An input not filled by a picture request
-  (a `fixed` pin, a stored file) with extra pictures is a 400.
+  selection has no one picture to clone; so is a picture named twice in it, or
+  `picture_id` among it (a repeat would take a slot the caller did not mean).
+  An input not filled by a picture request (a `fixed` pin, a stored file, a
+  selection) with extra pictures, a composition or a canvas aspect is a 400.
 - **Authorization.** `POST /workflows/run` and its pre-flight are owner-only in
   the registry (`_OWNER`), with no per-picture body check, so there is no
   token-scope gate to mirror for the extra ids; they take the same kept-library
@@ -10600,9 +10602,10 @@ server or I/O.
   (`fan_out_picture_input(collage=...)`; no loader is cloned for it). Each boxed
   picture is a loader clone `<loader>_composition<k>`, fed and checked like a fan-out
   clone, so it is uploaded once. The collage counts against the input's capacity
-  (`more_picture_ids` plus one must fit, else the same 400), needs a picture request
-  (a selection or a graph's own file is a 400), and is never saved: no `SaveImage`
-  is added. Picture 1's size is read as it is shown (`read_picture_shapes`: EXIF
+  (`more_picture_ids` plus one must fit, else the same 400; the pre-flight's
+  `more_pictures` leaves that slot out), needs a picture request (a selection or a
+  graph's own file is a 400), and is never saved: no `SaveImage` is added. Each box
+  is `[x, y, w, h]` wholly inside the frame (`x + w` and `y + h` at most 1, a 422). Picture 1's size is read as it is shown (`read_picture_shapes`: EXIF
   orientation 5-8 turns the stored size a quarter).
 - **The canvas** (`RunRequest.canvas`: `aspect`, `megapixels`, each null for the
   workflow's own). `aspect` centre-crops each picture-request input's picture 1 to
@@ -10612,6 +10615,8 @@ server or I/O.
   and the collage's base all read the crop. The prompt tag is read before the crop,
   since the crop hides the loader from a MiniMax conditioner. `megapixels` is set on
   every `ImageScaleToTotalPixels` that a `GetImageSize` reads (`set_canvas_megapixels`).
+  `aspect` on an input no picture request fills is a 400: a selection or a graph's own
+  file has no one picture to crop.
   The pre-flight's `RunGroup.canvas` is `{"megapixels": <the workflow's own>}`, or
   null when the graph has no canvas node.
 - **The Krea scene's canvas** (`Krea 2 Scene (PixlStash).json`, on Krea 2 Turbo
@@ -14048,7 +14053,10 @@ location, each person in an outfit and doing something, with props, taken as
 stills or video clips. Models in `db_models/studio.py`, routes in
 `routes/studio.py` (all `OWNER_ONLY`, and on the READ-token belt by the
 `/api/v1/studio/` prefix and `/api/v1/studio/overview`), the shot in
-`services/studio.py`, migration `0151_add_studio`.
+`services/studio.py`, migration `0151_add_studio`. The routes run their database
+work through `services/studio_db.py` (`run_read`, `run_write`), with `server.vault`
+resolved on each call so a library switch is seen. A scene PATCH's `camera` and
+`setting` change only the fields sent.
 
 - **What is stored.** `scene` keeps its cast, props, setting
   (`{weather, time, happening, light}`), camera (`{shot, view}`) and the
@@ -14149,8 +14157,9 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   pictures the run is *MiniMax H3 Location Shots, First and Last*, the second
   picture the video's `last_frame`: the prompt's last shot is exactly
   `<Picture 2>` (`last_picture`), the video is a shot longer, and
-  `POST /item-sheets/shots` with `ends_on_picture` leaves that last shot out
-  (`new_spans_before_the_last_picture`). A new location
+  `POST /item-sheets/shots` with `ends_on_picture` leaves that last shot out, before
+  the flash filter (`new_spans_before_the_last_picture`); a flash cut at the very end
+  of a video is the last kept shot's tail, so no frame is in no shot. A new location
   starts here too: `POST /character-sheets/prompt` with `kind: location,
   single: true` writes one wide establishing photograph
   (`location_view_prompt`, `LOCATION_VIEW_SIZE` 2560x1440) to film the

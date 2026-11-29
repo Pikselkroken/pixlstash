@@ -386,6 +386,25 @@ def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes()
     assert "the place in picture 1, not the collage." in shot["prompt"]
 
 
+def test_a_collage_box_past_the_frame_is_cut_to_it():
+    """A box saved hanging past the edge goes to the collage cut to the frame,
+    which the run takes; one wholly outside goes to none."""
+    people, outfits, cast = _three_people()
+    cast[0]["box"] = [0.9, -0.1, 0.3, 0.5]
+    cast[1]["box"] = [1.2, 0.2, 0.2, 0.7]
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        composition=True,
+    )
+    boxes = {c["picture_id"]: c["box"] for c in shot["composition"]}
+    assert boxes[100] == [0.9, 0.0, 0.1, 0.4]
+    assert 51 not in boxes
+
+
 def test_a_box_is_written_on_the_grounding_grid_x_first():
     assert grid_box([0.5, 0.38, 0.12, 0.42]) == "[500,380,620,800]"
     # Clamped to the frame; no box, or an empty one, is no grid box.
@@ -609,6 +628,68 @@ def test_a_box_is_laid_out_in_words(box, words):
 )
 def test_a_box_is_placed_in_words(box, words):
     assert place_words(box) == words
+
+
+def test_a_laid_out_shot_of_many_people_says_their_count_in_words_only():
+    """A cast past twelve is still said in words: MiniMax draws any digit."""
+    people = {
+        i: Person(f"Sam {'abcdefghijklm'[i - 1]}", "a person in a grey coat", [100 + i])
+        for i in range(1, 14)
+    }
+    cast = [
+        {"character_id": i, "box": [(i - 1) / 13, 0.3, 0.05, 0.4]} for i in range(1, 14)
+    ]
+    shot = compose_shot(
+        _scene(cast=cast),
+        location=STREET,
+        people=people,
+        outfits={},
+        props={},
+        picture_tag="<Picture {n}>",
+    )
+    assert "There are exactly thirteen people in the picture" in shot["prompt"]
+    words = re.sub(r"<Picture \d+>", "", shot["prompt"])
+    assert not re.search(r"\d", words), words
+
+
+def test_a_box_past_the_frame_is_placed_at_its_edge_and_one_wholly_off_has_no_words():
+    assert layout_words([-0.2, 0.5, 0.4, 0.1]) == layout_words([0.0, 0.5, 0.2, 0.1])
+    assert layout_words([1.1, 0.5, 0.1, 0.1]) == ""
+
+
+def test_a_boxed_cast_member_the_frame_cannot_show_is_not_a_grounded_shot():
+    """The gate asks what _grounded_shot would box: a member not in *people*
+    is not shown, so a scene whose only box is theirs is the ordinary shot."""
+    people, outfits, cast = _three_people()
+    ghost = {"character_id": 99, "box": [0.1, 0.1, 0.2, 0.2]}
+    scene = _scene(cast=[ghost])
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
+
+
+def test_a_held_prop_keeps_its_state_in_its_holders_line():
+    people, outfits, cast = _three_people()
+    things = {32: Item("Umbrella", "a red umbrella", [81])}
+    scene = _scene(
+        cast=cast, props=[{"set_id": 32, "state": "half full", "held_by": 1}]
+    )
+    args = dict(
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=things,
+        picture_tag="<Picture {n}>",
+    )
+    clip = compose_shot(scene, kind="clip", **args)["prompt"]
+    assert "<Subject 2> holds <Subject 5>, half full." in clip
+    grounded = compose_shot(
+        scene, grounded=True, **{k: v for k, v in args.items() if k != "picture_tag"}
+    )
+    assert (
+        grounded["prompt"]
+        .split("\n")[3]
+        .endswith("holding a red umbrella (picture 6), half full.")
+    )
 
 
 # ── the routes ──────────────────────────────────────────────────────────────
@@ -1186,8 +1267,9 @@ def test_a_short_picture_shot_at_the_end_takes_no_real_shot_with_it():
 
 
 def test_a_cut_too_near_the_end_gives_no_shot_of_its_own():
-    # Cuts at 48 and 96 of 144 frames: two shots. One more at 141 is a flash.
-    assert location_angles.shot_spans([48, 96, 141], 144) == [(48, 96), (96, 141)]
+    # Cuts at 48 and 96 of 144 frames: two shots. One more at 141 is a flash,
+    # and its three frames are the second shot's tail.
+    assert location_angles.shot_spans([48, 96, 141], 144) == [(48, 96), (96, 144)]
     assert location_angles.shot_spans([48], 144) == [(48, 144)]
     with pytest.raises(location_angles.ShotsNotFound):
         location_angles.shot_spans([140], 144)

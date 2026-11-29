@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -37,7 +36,7 @@ from pixlstash.db_models.studio import (
     StudioItem,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services import studio
+from pixlstash.services import studio, studio_db
 from pixlstash.services.comfyui_service import run_outcome
 from pixlstash.services.workflow_composition import CanvasAspect, CanvasMegapixels
 
@@ -606,7 +605,7 @@ def create_router(server) -> APIRouter:
                 "props": lists["prop"],
             }
 
-        return server.vault.db.run_immediate_read_task(fetch)
+        return studio_db.run_read(server.vault, fetch)
 
     @router.post(
         "/studio/scenes",
@@ -629,7 +628,7 @@ def create_router(server) -> APIRouter:
             session.refresh(scene)
             return _scene_body(session, scene)
 
-        return server.vault.db.run_task(insert, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, insert)
 
     @router.get(
         "/studio/scenes/{scene_id}",
@@ -651,7 +650,7 @@ def create_router(server) -> APIRouter:
             ended = _file_ended_runs(session, scene, library_uuid)
             return _scene_body(session, scene, ended)
 
-        return server.vault.db.run_task(read, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, read)
 
     @router.patch(
         "/studio/scenes/{scene_id}",
@@ -716,7 +715,7 @@ def create_router(server) -> APIRouter:
             session.refresh(scene)
             return _scene_body(session, scene)
 
-        return server.vault.db.run_task(update, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, update)
 
     @router.delete(
         "/studio/scenes/{scene_id}",
@@ -740,7 +739,7 @@ def create_router(server) -> APIRouter:
             session.commit()
             return {"status": "deleted", "id": scene_id}
 
-        return server.vault.db.run_task(remove, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, remove)
 
     @router.post(
         "/studio/scenes/{scene_id}/shot",
@@ -790,7 +789,7 @@ def create_router(server) -> APIRouter:
                 grounded=payload.grounded,
             )
 
-        return server.vault.db.run_immediate_read_task(read)
+        return studio_db.run_read(server.vault, read)
 
     @router.post(
         "/studio/scenes/{scene_id}/runs",
@@ -819,7 +818,7 @@ def create_router(server) -> APIRouter:
             session.refresh(scene)
             return _scene_body(session, scene)
 
-        return server.vault.db.run_task(update, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, update)
 
     @router.delete(
         "/studio/scenes/{scene_id}/takes/{picture_id}",
@@ -842,7 +841,7 @@ def create_router(server) -> APIRouter:
             session.commit()
             return _scene_body(session, scene)
 
-        return server.vault.db.run_task(update, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, update)
 
     @router.put(
         "/studio/items/{set_id}",
@@ -868,7 +867,7 @@ def create_router(server) -> APIRouter:
             session.commit()
             return {"set_id": set_id, "kind": payload.kind}
 
-        return server.vault.db.run_task(update, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, update)
 
     @router.delete(
         "/studio/items/{set_id}",
@@ -884,7 +883,7 @@ def create_router(server) -> APIRouter:
                 session.commit()
             return {"set_id": set_id, "removed": row is not None}
 
-        return server.vault.db.run_task(update, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, update)
 
     @router.put(
         "/studio/favourites",
@@ -915,6 +914,6 @@ def create_router(server) -> APIRouter:
                 "favourite": payload.favourite,
             }
 
-        return server.vault.db.run_task(update, priority=DBPriority.IMMEDIATE)
+        return studio_db.run_write(server.vault, update)
 
     return router

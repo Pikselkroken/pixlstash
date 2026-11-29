@@ -303,6 +303,21 @@ def test_a_consumer_class_object_info_does_not_name_takes_nothing():
     assert fan_out_capacity(graph, ["1"], None) == 0
 
 
+def test_an_autogrow_template_that_is_not_a_dict_takes_nothing_and_does_not_crash():
+    info = {
+        "Grow": {
+            "input": {
+                "required": {
+                    "images": ["COMFY_AUTOGROW_V3", {"template": "not a dict"}]
+                }
+            },
+            "output": [],
+        }
+    }
+    graph = _graph("Grow", "images.image_1")
+    assert fan_out_capacity(graph, ["1"], info) == 0
+
+
 def test_no_pictures_leaves_the_graph_exactly_as_it_was():
     graph = _graph("MiniMaxH3ImageConditioning", "images.image_1")
     before = copy.deepcopy(graph)
@@ -614,6 +629,22 @@ def test_an_inserted_crop_takes_the_image_links_and_not_the_mask():
     }
     assert graph["2"]["inputs"]["image"] == ["1_canvas", 0]
     assert graph["3"]["inputs"]["mask"] == ["1", 1]
+
+
+def test_a_collage_id_already_in_the_graph_is_refused_before_anything_is_wired():
+    graph = {"1": _loader(), "composition": {"class_type": "Other", "inputs": {}}}
+    before = copy.deepcopy(graph)
+    with pytest.raises(ValueError, match="already a node"):
+        build_collage(
+            graph,
+            base=("1", 0),
+            loader_id="1",
+            target=_target(),
+            pictures=[(50, [0.1, 0.2, 0.3, 0.4])],
+            size=(1000, 800),
+            collage_id="composition",
+        )
+    assert graph == before
 
 
 def test_a_collage_pastes_each_picture_scaled_into_its_box_in_order():

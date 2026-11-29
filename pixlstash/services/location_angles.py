@@ -194,6 +194,10 @@ def shot_spans(
     if ends_on_picture:
         spans = new_spans_before_the_last_picture(spans)
     spans = [(start, end) for start, end in spans if end - start > SETTLE_FRAMES]
+    if spans and not ends_on_picture and spans[-1][1] < total:
+        # A flash cut at the end is the last shot's own tail: its frames go to
+        # the shot it follows, so no frame of the video is in no shot.
+        spans[-1] = (spans[-1][0], total)
     if not spans:
         raise ShotsNotFound(
             "The video's cuts leave no shot long enough to hold still. Draw it again."

@@ -2508,3 +2508,12 @@ def test_a_switch_for_a_lora_that_is_not_a_speed_lora_is_no_lightning_toggle():
     # Named by the LoRA's file alone, it is one.
     graph = _lightning_graph(title="Boolean", lora="qwen_lightning_8steps.safetensors")
     assert run_service.apply_prompts(graph, None, None, lightning=True)["lightning_on"]
+    # A word merely containing one is not: "distillation" is no distil LoRA.
+    graph = _lightning_graph(
+        title="Boolean", lora="textual_distillation_mix.safetensors"
+    )
+    assert not run_service.apply_prompts(graph, None, None, lightning=True)["lightning"]
+    graph = _lightning_graph(
+        title="Boolean", lora="minimax_h3_ref2v_4step_v0.1.safetensors"
+    )
+    assert run_service.apply_prompts(graph, None, None, lightning=True)["lightning"]
