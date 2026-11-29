@@ -619,7 +619,7 @@ def test_auto_stack_leaves_out_skipped_signatures(server):
         None,
         None,
         False,
-        None,
+        1,
         None,
         "external",
         None,

@@ -1598,13 +1598,18 @@ def bulk_auto_stack_in_session(
                 .where(Picture.deleted.is_(False), predicate)
             )
         )
-    skip = set(skip_signatures or ())
-    if skip:
-        query = query.where(DedupGroup.signature.not_in(skip))
     query = query.order_by(DedupGroup.confidence.desc(), DedupGroup.id.asc())
+    # Skipped in Python, not as NOT IN: the list grows with a paged run's
+    # failures and would run into SQLite's bind-variable cap (999 on older
+    # builds). Over-fetching by its length keeps a limited page full.
+    skip = set(skip_signatures or ())
     if limit is not None:
-        query = query.limit(max(1, int(limit)))
-    groups = session.exec(query).all()
+        query = query.limit(max(1, int(limit)) + len(skip))
+    groups = [
+        group for group in session.exec(query).all() if group.signature not in skip
+    ]
+    if limit is not None:
+        groups = groups[: max(1, int(limit))]
 
     if dry_run:
         summary = _dry_run_summary_in_session(session, groups)
