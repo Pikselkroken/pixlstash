@@ -155,6 +155,29 @@ describe("ImageImporter staging", () => {
     expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(false);
   });
 
+  it("does not cut off a batch of big files still moving at 2.5 MB/s", async () => {
+    const total = 3000 * 1024 * 1024;
+    // 2.6 MB a second, so the last byte is out after about 1,154 s.
+    api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {
+      let loaded = 0;
+      const timer = setInterval(() => {
+        loaded = Math.min(total, loaded + 2.6 * 1024 * 1024);
+        onUploadProgress({ loaded, total });
+        if (loaded >= total) clearInterval(timer);
+      }, 1000);
+      signal.addEventListener("abort", () => clearInterval(timer));
+      return hanging(signal);
+    });
+    wrapper = mount(ImageImporter);
+    const file = new File([new Uint8Array(1)], "big.zip");
+    Object.defineProperty(file, "size", { value: total });
+    wrapper.vm.startImport([file]);
+
+    await vi.advanceTimersByTimeAsync(1_160_000);
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+    expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(false);
+  });
+
   it("still retries an upload that stalls before its last byte", async () => {
     hangAfter(50);
     await startImport();

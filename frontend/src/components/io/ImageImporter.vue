@@ -337,7 +337,9 @@ async function startImport(files, options = {}) {
   const MAX_RETRIES = 3;
   const MIN_TIMEOUT_MS = 60000;
   const TIMEOUT_PER_FILE_MS = 4000;
-  const TIMEOUT_PER_MB_MS = 100;
+  // 2.5 MB/s: a slow link still moving finishes inside it, and a link that has
+  // stopped is the no-progress watchdog's to catch.
+  const TIMEOUT_PER_MB_MS = 400;
   const NO_PROGRESS_ABORT_MS = 15000;
   const overrideTimeout =
     typeof options.timeoutMs === "number" && options.timeoutMs > 0
