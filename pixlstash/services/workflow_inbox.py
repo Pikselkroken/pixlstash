@@ -219,7 +219,15 @@ class _Handler(FileSystemEventHandler):
         if not event.is_directory and any(
             str(path).lower().endswith(".json") for path in paths
         ):
-            self._schedule()
+            # An exception here would end watchdog's dispatch thread, and with
+            # it the inbox watch for the session.
+            try:
+                self._schedule()
+            except Exception:
+                logger.exception(
+                    "Could not schedule an inbox reconcile for %s; still watching.",
+                    paths,
+                )
 
 
 class WorkflowInboxWatcher:

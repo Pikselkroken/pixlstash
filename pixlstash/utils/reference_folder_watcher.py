@@ -247,6 +247,16 @@ class _ChangeHandler(FileSystemEventHandler):
         # For move events watchdog exposes `dest_path`; use that so a file
         # moved *into* the watched directory also triggers a rescan.
         path: str = getattr(event, "dest_path", None) or event.src_path
-        ext = os.path.splitext(path)[1].lower()
-        if ext in self._extensions and not self._is_internal(path):
-            self._callback(self._folder_id)
+        # watchdog ends the observer's dispatch thread on an exception, and
+        # with it every folder this observer watches.
+        try:
+            ext = os.path.splitext(path)[1].lower()
+            if ext in self._extensions and not self._is_internal(path):
+                self._callback(self._folder_id)
+        except Exception:
+            logger.exception(
+                "ReferenceFolderWatcher: could not handle a change to %s in folder "
+                "%s; still watching.",
+                path,
+                self._folder_id,
+            )

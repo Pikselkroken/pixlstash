@@ -396,7 +396,15 @@ class _Handler(FileSystemEventHandler):
                 continue
             session = rel.split(os.sep, 1)[0]
             if _is_batch_name(session):
-                self._schedule(session)
+                try:
+                    self._schedule(session)
+                except Exception:
+                    logger.exception(
+                        "Could not schedule a settle check for edit session %s "
+                        "after a change to %s; still watching.",
+                        session,
+                        path,
+                    )
 
 
 class EditCopyWatcher:
