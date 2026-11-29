@@ -38,7 +38,13 @@ from pixlstash.training.dataset_picker import face_room, framing_label
 
 logger = get_logger(__name__)
 
-LOCATION_VIEWS = ("Wide", "Reverse", "Left", "Right")
+# How far the camera may move from the location picture it is seen from
+# (``camera.hold``), said after the place and its picture.
+HOLDS = {
+    "exact": "seen from the same camera viewpoint: everything stays exactly as in that picture",
+    "near": "seen from about where that picture was taken; the camera may step and turn a little",
+    "loose": "the camera may stand anywhere in it",
+}
 SHOTS = {
     "wide": "A wide shot",
     "medium": "A medium shot",
@@ -475,9 +481,7 @@ def _reference_clip(
     """
     tag = PICTURE_TAGS[1]
     camera = scene.camera or {}
-    view = int(camera.get("view") or 0)
-    if view not in range(len(LOCATION_VIEWS)):
-        view = 0
+    view = max(0, int(camera.get("view") or 0))
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -674,9 +678,7 @@ def _grounded_shot(
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = int(camera.get("view") or 0)
-    if view not in range(len(LOCATION_VIEWS)):
-        view = 0
+    view = max(0, int(camera.get("view") or 0))
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -697,11 +699,11 @@ def _grounded_shot(
         where = location.description or location.name
         cited = cite(_pick(location.picture_ids, view))
         summary[0] += f" in {location.name}"
-        place = (
-            f"The place in {tag.format(n=1)}, kept as it is: {where}"
-            if cited
-            else where
-        )
+        kept = {
+            "near": "from about where it was taken",
+            "loose": "from anywhere in it",
+        }.get(camera.get("hold"), "kept as it is")
+        place = f"The place in {tag.format(n=1)}, {kept}: {where}" if cited else where
     summary[0] += "."
     conditions = [
         setting.get(key, "").strip()
@@ -830,9 +832,7 @@ def _compose_shot(
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = int(camera.get("view") or 0)
-    if view not in range(len(LOCATION_VIEWS)):
-        view = 0
+    view = max(0, int(camera.get("view") or 0))
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -871,23 +871,30 @@ def _compose_shot(
         where = location.description or location.name
         cited = cite(_pick(location.picture_ids, view))
         layout = bool(kind == "still" and cited and placed)
+        hold = camera.get("hold") if camera.get("hold") in HOLDS else "exact"
         if layout:
+            held = {
+                "exact": f", the place shown in {tag.format(n=1)}: everything "
+                "there stays exactly as in that picture, seen from the same "
+                "camera viewpoint",
+                "near": f", the place shown in {tag.format(n=1)}, {HOLDS['near']}",
+                "loose": f"; {tag.format(n=1)} shows the place, and {HOLDS['loose']}",
+            }[hold]
             lines.append(
                 "A raw, untouched photograph with no graphics, text, labels, "
                 "lines, axes or numbers. The finished frame is one single "
-                f"continuous photograph of {where}, the place shown in "
-                f"{tag.format(n=1)}: everything there stays exactly as in that "
-                "picture, seen from the same camera viewpoint. Everyone and "
+                f"continuous photograph of {where}{held}. Everyone and "
                 "everything below is inside that one place and that one frame, "
                 "never in separate panels."
             )
-        else:
-            side = (
-                ""
-                if view == 0
-                else f", seen from its {LOCATION_VIEWS[view].lower()} view"
+        elif not cited:
+            lines.append(f"{opening} in {where}.")
+        elif hold == "loose":
+            lines.append(
+                f"{opening} in {where}{cited[:-1]} shows the place); {HOLDS['loose']}."
             )
-            lines.append(f"{opening} in {where}{cited}{side}.")
+        else:
+            lines.append(f"{opening} in {where}{cited}, {HOLDS[hold]}.")
     else:
         lines.append(f"{opening}.")
     conditions = [

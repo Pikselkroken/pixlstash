@@ -941,7 +941,7 @@ describe("a location's pictures", () => {
     api.removePictureFromSet.mockResolvedValue({});
     const wrapper = await mountAt("/studio?section=locations&open=location:30");
     expect(wrapper.findAll("figcaption").map((f) => f.text())).toEqual([
-      "Wide", "Reverse", "Left", "Right", "Picture 5",
+      "Front", "Reverse", "Left", "Right", "Picture 5",
     ]);
     await pic(wrapper, 31).trigger("click");
     await pic(wrapper, 33).trigger("click", { ctrlKey: true });
@@ -1354,6 +1354,40 @@ describe("a scene", () => {
     expect(api.runWorkflowCard.mock.calls.at(-1)[0].canvas).toEqual({ aspect: "1:1", megapixels: 4 });
   });
 
+  it("picks the framing in the camera band: shot, any of the location's pictures, and the hold", async () => {
+    vi.useFakeTimers();
+    const overview = structuredClone(OVERVIEW);
+    overview.locations[0].picture_ids = [31, 32, 33, 34, 35, 36, 37, 38];
+    api.getStudioOverview.mockResolvedValue(overview);
+    api.getScene.mockResolvedValue({ ...SCENE, camera: { shot: "medium", view: 6 } });
+    api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    const radios = (id) => wrapper.findAll(`[data-testid="${id}"] [role="radio"]`);
+    const names = (id) => radios(id).map((r) => r.attributes("aria-label"));
+    expect(names("scene-shot")).toEqual(["Shot: Wide", "Shot: Medium", "Shot: Close"]);
+    // Past six pictures the track shows five, the chosen one fifth.
+    expect(names("scene-view")).toEqual([
+      "Seen from: Front", "Seen from: Reverse", "Seen from: Left", "Seen from: Right", "Seen from: Picture 7",
+    ]);
+    expect(radios("scene-view")[4].attributes("aria-checked")).toBe("true");
+    expect(radios("scene-view")[4].find("img").attributes("src")).toContain("37");
+    // The rest are in the "+n" menu.
+    const rows = wrapper.findAll('[data-testid="scene-view-menu"] [role="menuitemradio"]');
+    expect(rows.map((r) => r.text())).toEqual(["Picture 5", "Picture 6", "Picture 8"]);
+    await rows[2].trigger("click");
+    await flushPromises();
+    expect(api.patchScene.mock.calls.at(-1)[1].camera).toMatchObject({ view: 7 });
+    expect(names("scene-view")[4]).toBe("Seen from: Picture 8");
+
+    // Exact until it is changed; the shot is unchanged by it.
+    expect(names("scene-hold")).toEqual(["Camera may move: Exact", "Camera may move: Near", "Camera may move: Loose"]);
+    expect(radios("scene-hold")[0].attributes("aria-checked")).toBe("true");
+    await radios("scene-hold")[1].trigger("click");
+    await flushPromises();
+    expect(api.patchScene.mock.calls.at(-1)[1].camera).toMatchObject({ shot: "medium", view: 7, hold: "near" });
+  });
+
   it("keeps handing a shoot's runs to the scene when the first hand-over fails", async () => {
     vi.useFakeTimers();
     api.followSceneRuns.mockRejectedValueOnce(new Error("network"));
@@ -1764,7 +1798,7 @@ describe("the sheet tiles", () => {
       .find('[data-testid="studio-card-location-30"]')
       .findAll(".studio-tile-label")
       .map((l) => l.text());
-    expect(labels).toEqual(["Wide", "Reverse", "Left", "Right"]);
+    expect(labels).toEqual(["Front", "Reverse", "Left", "Right"]);
 
     const scenes = await mountAt("/studio");
     const take = scenes.find('[data-testid="studio-card-scene-1"]');

@@ -33,7 +33,7 @@ export const ITEM_KINDS = {
       "a narrow trail through a snowy pine forest, a fallen log across the path",
     descriptionHint:
       "The place, what is in it and around it. Every view's caption carries it, so every view draws the same place.",
-    angles: ["Wide", "Reverse", "Left", "Right"],
+    angles: ["Front", "Reverse", "Left", "Right"],
     views: "views",
   },
   prop: {

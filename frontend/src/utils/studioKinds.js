@@ -71,7 +71,7 @@ export const KIND_SECTION = {
 };
 
 /** A location's views and an outfit's or prop's angles, as the sheets cut them. */
-export const LOCATION_VIEWS = ["Wide", "Reverse", "Left", "Right"];
+export const LOCATION_VIEWS = ["Front", "Reverse", "Left", "Right"];
 export const ITEM_ANGLES = ["Front", "¾", "Side", "Back"];
 
 /** `{"--kind-tile": ...}`, the colour a kind's icon is drawn in, or nothing. */

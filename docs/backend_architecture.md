@@ -14059,7 +14059,7 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
 `setting` change only the fields sent.
 
 - **What is stored.** `scene` keeps its cast, props, setting
-  (`{weather, time, happening, light}`), camera (`{shot, view}`) and the
+  (`{weather, time, happening, light}`), camera (`{shot, view, hold}`) and the
   shoots still drawing (`runs`) as JSON columns the editor replaces whole;
   `project_id` is one project or none. `scene_take` is a picture a shoot
   made, a `still` or a `clip`, with the still a clip `from_picture_id`
@@ -14069,7 +14069,7 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   it makes, and any older set can be added from the Studio. An outfit's
   wearer is its set's `parent_character_id`; it is in scope with them. A
   set's members in ascending id are its angles, as a sheet cuts them: a
-  location's Wide, Reverse, Left, Right, an outfit's or prop's Front, ¾,
+  location's Front, Reverse, Left, Right, an outfit's or prop's Front, ¾,
   Side, Back. `studio_favourite` stars any kind by `(kind, item_id)`.
 - **A shot** (`POST /studio/scenes/{id}/shot`, `compose_shot`) is a prompt
   and the reference pictures it names by number: the location's view the
@@ -14080,7 +14080,8 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   best-rated faces), else their thumbnail; the picked cluster alone left
   anyone without one with no face. A still whose place is pictured and with anything in
   a box is **laid out**: the prompt pins the place to picture 1 ("stays
-  exactly as in that picture, seen from the same camera viewpoint"), says how
+  exactly as in that picture, seen from the same camera viewpoint", or looser
+  as the camera's `hold` says), says how
   many people in words and that there is no one else, writes one line per
   boxed item from left to right with the box as placement words
   (`layout_words`: small to large, then where the box's edges fall as shares
@@ -14092,7 +14093,10 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   finding, whose wording this follows). The boxes are drawn over the place's
   picture, so the camera's shot size is not said. Pictures are still numbered
   in cast order, then props. A clip, or a still with no boxes, keeps the
-  short form, where a box is a few words ("on the left, in the foreground").
+  short form, where a box is a few words ("on the left, in the foreground")
+  and the place's picture is followed by the `hold`'s words: `exact` "seen
+  from the same camera viewpoint", `near` "from about where that picture was
+  taken", `loose` "the camera may stand anywhere in it" (`HOLDS`).
   A prop held by someone says so instead of where it is. With `grounded: true`
   (a model trained on box lines, the pre-flight's `box_lines`) a still with
   anything boxed is written in Krea 2 BBOX's grounding form instead
