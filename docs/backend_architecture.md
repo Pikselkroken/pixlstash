@@ -7172,6 +7172,15 @@ the scan to reacquire the writer for another capped bucket between them. A dense
 50,000-pair bucket could make a tiny grid look unavailable even though dedup
 counts, already on the read side, continued to answer.
 
+Every other branch of `select_pictures_for_listing` reads the same way: the
+Unassigned grid, `CHARACTER_LIKENESS` (candidates, reference faces, the scored
+page and its count in `scoring/character_likeness.py`), the scrapheap with its
+retention enrichment, and the not-in-a-project filter. Before, those queued on
+the writer, so an import batch delayed them, and one multi-second likeness page
+delayed every other grid read behind it.
+`tests/test_pictures_stream.py::test_every_grid_listing_branch_answers_while_the_writer_is_held`
+holds the writer and requires each branch's stream and count to answer.
+
 Task Manager progress is phase-based for this task (exact setup, bucket setup,
 each near bucket, embedding, finalisation), not `scanned_pictures / total_pictures`.
 Picture enumeration can reach the library total before the bucket and embedding
