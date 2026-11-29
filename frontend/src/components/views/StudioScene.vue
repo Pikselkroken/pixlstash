@@ -551,6 +551,7 @@ import {
   isSceneClipCandidate,
   isSceneStillWorkflow,
   isSceneWorkflow,
+  sceneWorkflowRank,
 } from "../../utils/studioWorkflows";
 import { useOpenInLightbox } from "../../composables/useOpenInLightbox";
 import { useNoticeStore } from "../../stores/useNoticeStore";
@@ -1069,7 +1070,7 @@ const stillCards = computed(() =>
     .filter(isSceneStillWorkflow)
     .sort(
       (a, b) =>
-        isSceneWorkflow(b) - isSceneWorkflow(a) ||
+        sceneWorkflowRank(b) - sceneWorkflowRank(a) ||
         (b.reference_inputs || 0) - (a.reference_inputs || 0),
     ),
 );

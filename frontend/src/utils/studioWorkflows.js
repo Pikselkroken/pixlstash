@@ -28,6 +28,18 @@ export function isSceneWorkflow(card) {
   return !!card?.built_in && /\bScene \(PixlStash\)$/.test(card.name || "");
 }
 
+/** The scene workflow Shoot offers first: MiniMax H3 Image, which keeps the
+ * location and follows the boxes through its collage. Krea 2 BBOX places by
+ * box lines but redraws the room, or fills the boxes with what does not fit. */
+export const DEFAULT_SCENE_WORKFLOW = "MiniMax H3 Image Scene (PixlStash)";
+
+/** How early Shoot lists *card*: the default scene workflow, then the other
+ * scene workflows, then the rest. */
+export function sceneWorkflowRank(card) {
+  if (!isSceneWorkflow(card)) return 0;
+  return card.name === DEFAULT_SCENE_WORKFLOW ? 2 : 1;
+}
+
 /** Whether *card* may be offered at all, whatever it makes. */
 function offerable(card) {
   return (

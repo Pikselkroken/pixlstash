@@ -8883,7 +8883,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   and the Studio's own pipeline built-ins (Location Shots, Restore a Frame,
   the sheet and wide-picture ones) are never offered; with none left the
   picker says so and the clip button says why it is off. The built-in
-  *… Scene (PixlStash)* workflows come first: their one picture input fans
+  *… Scene (PixlStash)* workflows come first, *MiniMax H3 Image Scene* ahead
+  of them (`sceneWorkflowRank`), so it is the default: it keeps the location
+  and follows the boxes, where Krea 2 BBOX redraws the room or fills the boxes
+  with what does not fit: their one picture input fans
   out, so Shoot asks the shot for as many references as the pre-flight's
   `more_pictures` allow, numbered in its `picture_tag`, and sends the extras
   as that input's `more_picture_ids`. A still through a workflow whose

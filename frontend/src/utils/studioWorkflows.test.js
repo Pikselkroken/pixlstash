@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isSceneClipCandidate, isSceneStillWorkflow, isSceneWorkflow } from "./studioWorkflows";
+import {
+  isSceneClipCandidate,
+  isSceneStillWorkflow,
+  isSceneWorkflow,
+  sceneWorkflowRank,
+} from "./studioWorkflows";
 
 const card = (over) => ({ name: "Some workflow", type: "img2img", reference_inputs: 1, ...over });
 
@@ -33,5 +38,16 @@ describe("the workflows a scene offers", () => {
     expect(isSceneWorkflow(card({ name: "Krea 2 Scene (PixlStash)", built_in: true }))).toBe(true);
     expect(isSceneWorkflow(card({ name: "Krea 2 Scene (PixlStash)" }))).toBe(false);
     expect(isSceneWorkflow(card({ name: "MiniMax H3 Image Sheet (PixlStash)", built_in: true }))).toBe(false);
+  });
+
+  it("ranks MiniMax's scene workflow first, then the other scene workflows", () => {
+    const minimax = card({ name: "MiniMax H3 Image Scene (PixlStash)", built_in: true });
+    const krea = card({ name: "Krea 2 Scene (PixlStash)", built_in: true });
+    const other = card({ name: "Image Edit" });
+    expect([other, krea, minimax].sort((a, b) => sceneWorkflowRank(b) - sceneWorkflowRank(a))).toEqual([
+      minimax,
+      krea,
+      other,
+    ]);
   });
 });
