@@ -739,6 +739,7 @@
       :loading="autoStackLoading"
       :preview-failed="autoStackPreviewFailed"
       :busy="store.busy"
+      :progress="store.autoStackProgress"
       :queue-remaining="store.queueOnlyCount"
       @close="autoStackOpen = false"
       @confirm="confirmAutoStack"
@@ -2587,10 +2588,16 @@ async function openAutoStack() {
   autoStackLoading.value = false;
 }
 
-async function confirmAutoStack() {
-  const result = await store.runAutoStack();
+async function confirmAutoStack(total) {
+  const result = await store.runAutoStack({ total: Number(total) || 0 });
   autoStackOpen.value = false;
-  if (result?.batch_id) {
+  if (result?.interrupted) {
+    const made = Number(result.groups ?? 0).toLocaleString();
+    announcement.value = `Created ${made} stacks before an error stopped the run. Undo reverses them in one step.`;
+    noticeStore.warning(
+      `Created ${made} stacks before an error stopped the run. The rest stayed in the queue.`,
+    );
+  } else if (result?.batch_id) {
     const made = Number(result.groups ?? 0).toLocaleString();
     announcement.value = `Created ${made} stacks. Undo reverses the whole run in one step.`;
     // One unstackable group never aborts the run, so a partial result has to be
