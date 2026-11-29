@@ -840,6 +840,12 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number} pictureId
    */
   function setCover(signature, pictureId) {
+    // A left-out unit cannot lead the stack. Refused here, where every gesture
+    // (row, digits, Compare's card and zoom, the expansion band) arrives, so a
+    // stored choice never springs back as the cover on Put back.
+    const group = groups.value.find((g) => g.signature === signature);
+    const unit = group ? unitForPictureId(unitsFor(group), pictureId) : null;
+    if (unit && isUnitOut(group, unit)) return;
     coverChoices.value = { ...coverChoices.value, [signature]: pictureId };
   }
 

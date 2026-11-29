@@ -279,6 +279,16 @@ describe("dedup keyboard - cover and exclusion", () => {
     expect(store.setCursor).toHaveBeenCalledWith("g1", 3);
     expect(store.setCover).not.toHaveBeenCalled();
   });
+
+  // X can never move a locked unit, so a digit must not park the cursor on
+  // one and turn the next X into a dead key.
+  it("a digit on a locked unit moves neither the cursor nor the cover", () => {
+    store.setCursor = vi.fn();
+    store.groups[0].candidates[2].stackable = false;
+    handle(keyEvent("3"));
+    expect(store.setCursor).not.toHaveBeenCalled();
+    expect(store.setCover).not.toHaveBeenCalled();
+  });
 });
 
 describe("dedup keyboard - Compare", () => {

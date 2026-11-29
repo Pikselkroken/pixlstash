@@ -958,6 +958,9 @@ describe("useDedupStore - cover and exclusion", () => {
     store.toggleExcluded(g, idsOf(g)[2]);
     store.setCover(g.signature, idsOf(g)[2]);
     expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+    // Nor does the refused choice come back once the unit is put back.
+    store.toggleExcluded(g, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
   });
 
   // X acts on the member cursor, which stays on a unit after it moves out, so

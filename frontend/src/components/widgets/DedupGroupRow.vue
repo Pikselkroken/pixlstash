@@ -1050,10 +1050,12 @@ function smartTextOf(unit) {
 function onPick(unit) {
   emit("focus");
   if (props.verdict) return;
+  // A locked unit cannot lead the stack, and X cannot move it, so it takes
+  // neither the cover nor the cursor. Focusing the row still happens.
+  if (isLockedOut(unit)) return;
   emit("set-cursor", unit.coverPictureId);
-  // A unit that is not in the stack cannot lead it. Focusing the row and
-  // moving the cursor still happen, so the click is not a dead press.
-  if (isLockedOut(unit) || isOut(unit)) return;
+  // A left-out unit takes the cursor (so X can put it back), not the cover.
+  if (isOut(unit)) return;
   emit("set-cover", unit.coverPictureId);
 }
 
@@ -1070,8 +1072,9 @@ function onToggle(unit) {
   emit("focus");
   if (props.verdict) return;
   // The cursor follows the moved unit, so a following X undoes this move
-  // rather than acting on some other picture.
-  emit("set-cursor", unit.coverPictureId);
+  // rather than acting on some other picture. Not onto a locked unit, which
+  // the queue refuses out loud and X could never move.
+  if (!isLockedOut(unit)) emit("set-cursor", unit.coverPictureId);
   emit("toggle-excluded", unit.coverPictureId);
 }
 

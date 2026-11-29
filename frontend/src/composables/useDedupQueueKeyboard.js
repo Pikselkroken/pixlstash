@@ -270,13 +270,12 @@ export function createDedupKeyHandler({
       // `unitsOf` points them at the stack's members instead, which is the same
       // rule applied to a different row.
       const unit = unitsOf(group)[Number(key) - 1];
-      if (!unit) return true;
-      // The cursor goes anywhere, a left-out unit included: that is how `X`
-      // reaches it to put it back.
+      // A locked unit cannot lead a stack it is not in, exactly as a click on
+      // it does not set the cover; nor can X move it, so the cursor stays put.
+      if (!unit || !unit.stackable) return true;
+      // The cursor goes to a left-out unit too: that is how `X` reaches it to
+      // put it back.
       store.setCursor?.(signatureOf(group), unit.coverPictureId);
-      // A locked or left-out unit cannot lead a stack it is not in, exactly as
-      // a click on it does not set the cover.
-      if (!unit.stackable) return true;
       if (store.isUnitOut?.(group, unit)) return true;
       store.setCover(signatureOf(group), unit.coverPictureId);
       return true;
