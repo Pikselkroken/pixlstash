@@ -69,9 +69,11 @@ test('F1 opens the Guide; a concept opens in place and a wizard rings its contro
   const concept = page.getByTestId('guide-concept')
   await expect(concept.getByTestId('guide-task-create-person')).toBeVisible()
 
-  // The written page is one segment away.
-  await page.getByTestId('guide-view-read').click()
-  await expect(page.getByTestId('guide-read')).toContainText('Create a person')
+  // The Documentation is one segment away.
+  await page.getByTestId('guide-view-docs').click()
+  await expect(page.getByTestId('guide-docs')).toContainText('Create a person')
+  // Each task's section carries its figure from the Demo Data library.
+  await expect(page.locator('#guide-docs-create-person img')).toHaveAttribute('src', /create-person/)
   await page.getByTestId('guide-view-tasks').click()
 
   await concept.getByTestId('guide-show-create-person').click()

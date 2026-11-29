@@ -1,6 +1,6 @@
 <template>
   <!-- One concept, opened in place (#2825). Doing comes before reading: it
-       opens on its tasks, and the written page is the second segment. A task
+       opens on its tasks, and its Documentation is the second segment. A task
        whose content is missing still lists where it starts, and names what
        comes first instead of offering Show me. Nothing here is disabled. -->
   <div class="gc-scroll" data-testid="guide-concept">
@@ -82,34 +82,11 @@
       </li>
     </ol>
 
-    <article v-else-if="view === 'read'" class="gc-read" data-testid="guide-read">
-      <section
-        v-for="task in concept.tasks"
-        :id="`guide-read-${task.id}`"
-        :key="task.id"
-        class="gc-read-task"
-      >
-        <h2 class="gc-read-name">{{ task.name }}</h2>
-        <p class="gc-read-sentence">{{ task.sentence }}</p>
-        <p class="gc-read-line">
-          <span class="gc-read-label">Where</span> {{ task.entry }}
-        </p>
-        <p v-if="missing(task)" class="gc-read-line">
-          <span class="gc-read-label">First</span>
-          {{ needLabel(missing(task)) }}:
-          <button
-            type="button"
-            class="gc-first gc-first--inline"
-            @click="openFirst(missing(task))"
-          >
-            {{ firstName(missing(task)) }}
-          </button>
-        </p>
-        <ol class="gc-read-steps">
-          <li v-for="(step, n) in task.steps" :key="n">{{ step.say }}</li>
-        </ol>
-      </section>
-    </article>
+    <GuideArticle
+      v-else-if="view === 'docs'"
+      :concept="concept"
+      @first="openFirst"
+    />
 
     <!-- The server's own reference, live, not a copy that can drift. -->
     <iframe
@@ -127,6 +104,7 @@ import { computed, nextTick, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppButton from "../widgets/AppButton.vue";
 import Segmented from "../widgets/Segmented.vue";
+import GuideArticle from "./GuideArticle.vue";
 import GuideIllustration from "./GuideIllustration.vue";
 import { GOALS, NEEDS, WORKSPACES } from "../../guide/catalogue";
 import { firstConceptFor, useGuideStore } from "../../stores/useGuideStore";
@@ -158,7 +136,7 @@ const focusTask = computed(() =>
 /** A concept with a server page (API › /scalar) gets a third view of it. */
 const viewOptions = computed(() => [
   { id: "tasks", label: "Tasks", testid: "guide-view-tasks" },
-  { id: "read", label: "Read", testid: "guide-view-read" },
+  { id: "docs", label: "Documentation", testid: "guide-view-docs" },
   ...(props.concept.reference
     ? [{ id: "reference", label: "Reference", testid: "guide-view-reference" }]
     : []),
@@ -194,7 +172,7 @@ async function openFirst(key) {
   // What comes first is on this page (People › Create a person): ring it.
   if (target.id === props.concept.id) {
     const task = firstReady.value;
-    // From Read the task list renders only after the route has changed.
+    // From Documentation the task list renders only after the route has changed.
     await router.replace({ query: { ...route.query, view: undefined, task: task ?? undefined } });
     await nextTick();
     if (task)
@@ -386,49 +364,6 @@ onMounted(async () => {
 .gc-first:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring-inset);
-}
-
-.gc-first--inline {
-  height: auto;
-  padding: 0;
-}
-
-.gc-read {
-  max-width: 68ch;
-}
-
-.gc-read-task {
-  margin-bottom: var(--space-6);
-}
-
-.gc-read-name {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-}
-
-.gc-read-sentence,
-.gc-read-line {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-base);
-  line-height: var(--leading-body);
-}
-
-.gc-read-label {
-  display: inline-block;
-  min-width: 48px;
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
-}
-
-.gc-read-steps {
-  margin: var(--space-2) 0 0;
-  padding-left: var(--space-6);
-  font-size: var(--text-sm);
-  line-height: var(--leading-body);
 }
 
 .gc-ref {
