@@ -50,8 +50,9 @@ class ExtractFramePlugin(ImagePlugin):
         error_callback=None,
         captions: list[str] | None = None,
     ) -> list[Image.Image]:
-        # Only reached for a still picture, which is already its one frame.
-        return [image.copy() for image in images]
+        # A still has no frames to take; copying it would only import a
+        # duplicate into its stack.
+        raise ValueError("Extract frame works on videos only.")
 
     def run_video(
         self,
@@ -60,10 +61,11 @@ class ExtractFramePlugin(ImagePlugin):
         progress_callback=None,
         error_callback=None,
     ) -> Image.Image:
+        raw = (parameters or {}).get("time", 0.0)
         try:
-            seconds = max(float((parameters or {}).get("time", 0.0)), 0.0)
-        except (TypeError, ValueError):
-            seconds = 0.0
+            seconds = max(float(raw), 0.0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Time must be a number of seconds, not {raw!r}.") from exc
         cap = cv2.VideoCapture(source_path)
         try:
             if not cap.isOpened():
@@ -76,11 +78,12 @@ class ExtractFramePlugin(ImagePlugin):
                 # it; the small nudge keeps t = n / fps, read back as a float a
                 # hair under, on frame n rather than n - 1.
                 index = min(int(seconds * fps + 1e-3), total - 1)
-                cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+                sought = cap.set(cv2.CAP_PROP_POS_FRAMES, index)
             else:
                 # WebM and MKV may report no frame count; seek by time instead.
-                cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000.0)
-            ok, frame = cap.read()
+                sought = cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000.0)
+            # A refused seek would read frame 0: the wrong still, said nowhere.
+            ok, frame = cap.read() if sought else (False, None)
         finally:
             cap.release()
         if not ok or frame is None:

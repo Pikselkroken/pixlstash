@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import numpy as np
+import pytest
 
 from datetime import datetime, timezone
 from io import BytesIO
@@ -476,6 +477,12 @@ def test_extract_frame_takes_the_frame_on_screen_at_the_time():
             frame = plugin.run_video(source, {"time": seconds})
             assert frame.size == (32, 24)
             assert abs(_mean_grey(frame) - grey) < 8, (seconds, _mean_grey(frame))
+
+        # Refused, not guessed: a bad time and a still picture both fail.
+        with pytest.raises(ValueError, match="number of seconds"):
+            plugin.run_video(source, {"time": "soon"})
+        with pytest.raises(ValueError, match="videos only"):
+            plugin.run([Image.new("RGB", (8, 8))])
 
 
 def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
