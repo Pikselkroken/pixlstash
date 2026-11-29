@@ -8,6 +8,7 @@ import {
   arraysEqualByString,
   isRangeOverlap,
   rangeCovers,
+  everySlotHasPicture,
   extractComfyuiExecutionErrorMessage,
   formatComfyuiExecutionErrorMessage,
   isComfyuiOutOfMemoryMessage,
@@ -185,6 +186,17 @@ describe('rangeCovers', () => {
 
   it('requires both start and end to be within a single range', () => {
     expect(rangeCovers([[0, 5], [8, 15]], 4, 10)).toBe(false)
+  })
+})
+
+describe('everySlotHasPicture', () => {
+  it('is true when every slot holds a picture', () => {
+    expect(everySlotHasPicture([{ id: 1 }, { id: 2 }])).toBe(true)
+  })
+
+  it('is false while any slot is still a placeholder', () => {
+    expect(everySlotHasPicture([{ id: 1 }, { id: null, idx: 1 }])).toBe(false)
+    expect(everySlotHasPicture([{ id: null }, { id: null }])).toBe(false)
   })
 })
 

@@ -1495,6 +1495,7 @@ import {
   getInfoFont,
   isRangeOverlap,
   normalizePluginProgressMessage,
+  everySlotHasPicture,
   rangeCovers,
   sleep,
 } from "../../utils/utils.js";
@@ -8297,7 +8298,9 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
         scheduleThumbnailRetry(img.id, targetIndex, requestEpoch);
       }
     }
-    loadedRanges.value.push([start, end]);
+    // Placeholders in the snapshot are filled by a later stream batch, which
+    // then asks for this range again; marking it loaded now would refuse that.
+    if (everySlotHasPicture(gridImages)) loadedRanges.value.push([start, end]);
     if (overlayNeedsRedraw) {
       triggerFaceOverlayRedraw();
     }
