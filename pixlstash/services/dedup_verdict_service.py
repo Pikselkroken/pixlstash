@@ -1532,6 +1532,7 @@ def bulk_auto_stack_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    skip_signatures: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """Stack every unresolved **exact** group under one batch id.
 
@@ -1559,6 +1560,9 @@ def bulk_auto_stack_in_session(
         actor: Who performed the change, from ``request_context`` in the handler.
         source: WS-envelope source, likewise read from the request.
         origin_client_id: WS-envelope per-tab origin, likewise.
+        skip_signatures: Groups to leave out. A paged run passes the ones an
+            earlier page failed on: a refused group stays unresolved, so it
+            would otherwise head every later page.
 
     Returns:
         The batch id, the counts, and a per-group outcome for **every** group the
@@ -1594,6 +1598,9 @@ def bulk_auto_stack_in_session(
                 .where(Picture.deleted.is_(False), predicate)
             )
         )
+    skip = set(skip_signatures or ())
+    if skip:
+        query = query.where(DedupGroup.signature.not_in(skip))
     query = query.order_by(DedupGroup.confidence.desc(), DedupGroup.id.asc())
     if limit is not None:
         query = query.limit(max(1, int(limit)))
@@ -1906,6 +1913,7 @@ def bulk_auto_stack(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    skip_signatures: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """Write-path vault wrapper around :func:`bulk_auto_stack_in_session`.
 
@@ -1927,6 +1935,7 @@ def bulk_auto_stack(
         actor,
         source,
         origin_client_id,
+        list(skip_signatures or []),
     )
     if not report.get("dry_run"):
         event_picture_ids = report.pop("event_picture_ids", [])

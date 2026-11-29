@@ -3348,9 +3348,11 @@ the highest score; nothing is overwritten and nothing is deleted.
 
 ### `POST /dedup/auto-stack`
 
-Body: `{ "scope": {…}, "dry_run": true, "batch_id": null, "limit": null }`.
+Body: `{ "scope": {…}, "dry_run": true, "batch_id": null, "limit": null, "skip_signatures": [] }`.
 **Defaults to `dry_run: true`**, which returns the counts the consent dialog shows
-and writes nothing. Send `dry_run: false` to apply.
+and writes nothing. Send `dry_run: false` to apply. The dialog applies in pages of
+`limit` groups under one `cli-` `batch_id` (one undo), passing earlier pages'
+failed signatures in `skip_signatures` so a refused group is not picked again.
 
 Dry run:
 

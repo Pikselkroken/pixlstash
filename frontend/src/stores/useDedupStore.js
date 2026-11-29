@@ -129,6 +129,13 @@ export const MIN_STACK_MEMBERS = 2;
 const MIXED_STACK_PAGE_SIZE = 100;
 
 /**
+ * Groups per auto-stack request. Small enough that the bar moves every few
+ * seconds on a slow library, large enough that a thousand groups is forty
+ * requests rather than a thousand.
+ */
+const AUTO_STACK_PAGE_SIZE = 25;
+
+/**
  * The tier ids the server publishes, mapped to the copy the menu renders.
  *
  * Labels are the client's business: the server names its tiers and the client
@@ -431,6 +438,8 @@ export const useDedupStore = defineStore("dedup", () => {
   const loadingMore = ref(false);
   const error = ref(null);
   const busy = ref(false);
+  /** `{ done, total }` while the bulk auto-stack runs, else null. */
+  const autoStackProgress = ref(null);
   const stackedCount = ref(0);
   const separatedCount = ref(0);
 
@@ -2720,36 +2729,90 @@ export const useDedupStore = defineStore("dedup", () => {
   }
 
   /**
-   * Run the bulk auto-stack for real.
+   * Run the bulk auto-stack for real, a page of groups per request.
    *
-   * The whole run coalesces into one operation batch, so the receipt it raises
-   * reverses every stack it created with a single undo.
+   * One request for the whole tier held the dialog on a dead button for as
+   * long as the server took, minutes on a large library. Paging lets
+   * `autoStackProgress` move after every page. Every page carries the same
+   * client batch id, so the whole run is still one operation batch and one
+   * undo, exactly as the single request was.
    *
-   * @returns {Promise<Object|null>} the run report, carrying `batch_id` and any
-   *   `failures`.
+   * A refused group stays unresolved, so each page skips the earlier pages'
+   * failures; otherwise they would head every page and the run would never
+   * reach the rest.
+   *
+   * @param {Object} [options]
+   * @param {number} [options.total=0] - the dry run's group count, for the bar.
+   * @returns {Promise<Object|null>} the run report, carrying `batch_id`, the
+   *   summed `groups` / `pictures`, every page's `results` and `failures`, and
+   *   `interrupted: true` when a page failed after earlier pages had applied.
+   *   Null when nothing was applied and the run failed.
    */
-  async function runAutoStack() {
+  async function runAutoStack({ total = 0 } = {}) {
     busy.value = true;
+    const batchId = newOperationBatchId();
+    const report = {
+      batch_id: batchId,
+      groups: 0,
+      pictures: 0,
+      results: [],
+      failures: [],
+    };
+    const seen = new Set();
+    autoStackProgress.value = { done: 0, total };
     try {
-      const result = await autoStackExact({
-        dryRun: false,
-        scopeType: scopeType.value,
-        scopeId: scopeId.value,
-      });
-      invalidateScopeCounts();
-      // The whole run is one operation batch; the same response-driven
-      // narration as a single verdict raises its one receipt.
-      if (result?.batch_id) narrateVerdictOperation();
-      await loadFirstPage();
-      await refreshCounts();
-      return result;
+      for (;;) {
+        const page = await autoStackExact({
+          dryRun: false,
+          scopeType: scopeType.value,
+          scopeId: scopeId.value,
+          batchId,
+          limit: AUTO_STACK_PAGE_SIZE,
+          skipSignatures: report.failures.map((f) => f.signature),
+        });
+        const results = page?.results ?? [];
+        const failures = page?.failures ?? [];
+        report.groups += Number(page?.groups) || 0;
+        report.pictures += Number(page?.pictures) || 0;
+        report.results.push(...results);
+        report.failures.push(...failures);
+        const done = report.results.length + report.failures.length;
+        autoStackProgress.value = { done, total: Math.max(total, done) };
+        // A short page is the last one. The seen-set stops a page that only
+        // repeats groups already handled, which would otherwise loop forever.
+        const fresh = [...results, ...failures].filter(
+          (item) => !seen.has(item.signature),
+        );
+        fresh.forEach((item) => seen.add(item.signature));
+        if (results.length + failures.length < AUTO_STACK_PAGE_SIZE) break;
+        if (!fresh.length) break;
+      }
     } catch (err) {
       error.value = err;
       console.warn("[dedup] failed to run the auto-stack", err);
-      return null;
+      if (!report.groups) {
+        busy.value = false;
+        autoStackProgress.value = null;
+        return null;
+      }
+      // Earlier pages committed; the caller still needs their undo handle.
+      report.interrupted = true;
+    }
+    try {
+      invalidateScopeCounts();
+      // The whole run is one operation batch; the same response-driven
+      // narration as a single verdict raises its one receipt.
+      if (report.groups) narrateVerdictOperation();
+      await loadFirstPage();
+      await refreshCounts();
+    } catch (err) {
+      // The run itself landed; only the reload after it failed.
+      console.warn("[dedup] failed to reload after the auto-stack", err);
     } finally {
       busy.value = false;
+      autoStackProgress.value = null;
     }
+    return report;
   }
 
   // ── Mixed stacks (design D5) ─────────────────────────────────────────────
@@ -3362,6 +3425,7 @@ export const useDedupStore = defineStore("dedup", () => {
     stopScanPoll,
     previewAutoStack,
     runAutoStack,
+    autoStackProgress,
     // mixed stacks (the third page)
     showingMixed,
     mixedStacks,
