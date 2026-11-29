@@ -1031,6 +1031,22 @@ def reannounce_until_told(server, interval: float = REANNOUNCE_RETRY_SECONDS) ->
     """:func:`reannounce`, again every *interval* seconds until every linked
     ComfyUI here has been told: ComfyUI is often started after PixlStash."""
     quiet = False
-    while not reannounce(server, quiet=quiet):
+    traced = False
+    while True:
+        try:
+            if reannounce(server, quiet=quiet):
+                return
+        except Exception as exc:
+            # The session's only teller: if it ended, a linked ComfyUI would
+            # call an old address until the next start. A failure that
+            # persists gives its traceback once, then a line per pass.
+            logger.error(
+                "Could not tell the linked ComfyUIs on this computer where "
+                "PixlStash is; trying again in %s s: %s",
+                interval,
+                exc,
+                exc_info=not traced,
+            )
+            traced = True
         quiet = True
         time.sleep(interval)
