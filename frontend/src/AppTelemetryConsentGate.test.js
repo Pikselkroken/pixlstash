@@ -88,6 +88,8 @@ import App from "./App.vue";
 import TelemetryConsentDialog from "./components/dialogs/TelemetryConsentDialog.vue";
 import ImageGrid from "./components/views/ImageGrid.vue";
 import { useFolderMappingStore } from "./stores/useFolderMappingStore";
+import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
+import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 
 const STORAGE_KEY = "pixlstash.pendingFolderMapping";
 
@@ -192,5 +194,39 @@ describe("the privacy question", () => {
     await flushPromises();
     expect(consentOpen(wrapper)).toBe(true);
     wrapper.unmount();
+  });
+});
+
+describe("the location draw's focus", () => {
+  const LOCATION = { id: 30, name: "The pub", description: "a pub", picture_ids: [31] };
+
+  it("goes back to what opened the dialog when it closes", async () => {
+    const wrapper = await mountApp();
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    useLocationDrawStore().openFor(null);
+    await flushPromises();
+    wrapper.findComponent(LocationAnglesDialog).vm.$emit("close");
+    await flushPromises();
+    expect(document.activeElement).toBe(opener);
+    wrapper.unmount();
+    opener.remove();
+  });
+
+  it("falls to the Studio's row for the location when nothing had focus", async () => {
+    const wrapper = await mountApp();
+    const row = document.createElement("button");
+    row.setAttribute("data-testid", "studio-item-location-30");
+    document.body.appendChild(row);
+    // The menu item that opened it is gone: focus is on body.
+    document.activeElement?.blur?.();
+    useLocationDrawStore().openFor(LOCATION);
+    await flushPromises();
+    wrapper.findComponent(LocationAnglesDialog).vm.$emit("close");
+    await flushPromises();
+    expect(document.activeElement).toBe(row);
+    wrapper.unmount();
+    row.remove();
   });
 });

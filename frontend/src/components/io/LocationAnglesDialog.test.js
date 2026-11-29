@@ -295,7 +295,7 @@ describe("More angles", () => {
     expect(wrapper.emitted("done")).toHaveLength(1);
   });
 
-  it("never sends the picture a failed Use was building on back to the Scrapheap", async () => {
+  it("sends the picture a failed Use was building on back to the Scrapheap on Discard, not before", async () => {
     api.createPictureSet.mockResolvedValue({ picture_set: { id: 79, name: "Yard" } });
     api.bulkAddPicturesToSet.mockRejectedValueOnce(new Error("offline"));
     api.deletePictures.mockResolvedValue({});
@@ -323,10 +323,13 @@ describe("More angles", () => {
     await flushPromises();
     expect(wrapper.emitted("done")).toBeUndefined();
 
+    // Held through the failed Use: it is not sent back until the owner discards.
+    expect(api.deletePictures).not.toHaveBeenCalledWith(expect.arrayContaining([41]));
     api.deletePictures.mockClear();
     await wrapper.findAll("button").find((b) => b.text() === "Discard").trigger("click");
     await flushPromises();
-    expect(api.deletePictures).not.toHaveBeenCalledWith(expect.arrayContaining([41]));
+    // Brought back for this draw and never in a set: to the Scrapheap, not left unset in the library.
+    expect(api.deletePictures).toHaveBeenCalledWith(expect.arrayContaining([41]));
   });
 
   it("offers what is in the chosen picture as each view's words, read again when the picture changes", async () => {
@@ -1009,6 +1012,116 @@ describe("More angles", () => {
     await wrapper.find('[data-testid="la-draw"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-testid="la-discard"]').exists()).toBe(true);
+    expect(draws.job).toMatchObject({ ready: true, making: null, count: null });
+  });
+
+  it("keeps the start and the end when a double-click zooms a source tile", async () => {
+    const wrapper = mountDialog();
+    const tile = (i) => wrapper.find(`[data-testid="la-source-${i}"]`);
+    // A click with its detail (1 a click, 2 the second of a double-click).
+    const click = async (i, init) => {
+      tile(i).element.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init }));
+      await flushPromises();
+    };
+    await click(3, { ctrlKey: true, detail: 1 });
+    expect(tile(3).text()).toContain("End");
+    // A double-click: its first click picks, its second puts the selection back.
+    await click(3, { detail: 1 });
+    await click(3, { detail: 2 });
+    expect(tile(3).text()).toContain("End");
+    expect(tile(0).text()).toContain("Start");
+  });
+
+  it("reads again what a picture holds once a session change is followed by a reopen", async () => {
+    const draws = useLocationDrawStore();
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(api.locationPictureThings).toHaveBeenCalledTimes(1);
+    draws.reset();
+    await flushPromises();
+    api.listPicturesByIds.mockClear();
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    // The words read in the library left are not this library's: read again.
+    expect(api.locationPictureThings).toHaveBeenCalledTimes(2);
+    expect(api.locationPictureThings).toHaveBeenLastCalledWith(31);
+    // And each picture's full-size format is read again for the library shown.
+    expect(api.listPicturesByIds).toHaveBeenLastCalledWith([31, 32, 33, 34], {
+      fields: "grid",
+      onlyDeleted: false,
+    });
+  });
+
+  it("clears a new location's form when the session changes", async () => {
+    const draws = useLocationDrawStore();
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    await wrapper.find('[data-testid="la-name"] input').setValue("Old place");
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a yard");
+    draws.reset();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-name"] input').element.value).toBe("");
+    expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe("");
+  });
+
+  it("lets the owner change a name the set could not take, and Use again with it", async () => {
+    api.createPictureSet
+      .mockRejectedValueOnce(new Error("A set has that name."))
+      .mockResolvedValue({ picture_set: { id: 80, name: "Yard 2" } });
+    api.bulkAddPicturesToSet.mockResolvedValue({});
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [
+        { id: "manual:wide", name: "MiniMax H3 Image T2I (PixlStash)" },
+        { id: "manual:shots", name: "MiniMax H3 Location Shots (PixlStash)" },
+        { id: "manual:restore", name: "MiniMax H3 Restore a Frame (PixlStash)" },
+      ],
+    });
+    api.getWorkflowCard.mockResolvedValue({ card: { defaults: [{ slot_label: "core:w", input_name: "width" }] } });
+    api.buildSheetPrompt.mockResolvedValue({ prompt: "WIDE", width: 2560, height: 1440 });
+    const shotRuns = api.runWorkflowCard.getMockImplementation();
+    api.runWorkflowCard.mockImplementation(async (body) =>
+      body.workflow_id === "manual:wide" ? { prompts: [{ run_id: "run-w1" }] } : shotRuns(body),
+    );
+    Object.assign(OUTPUTS, { "run-w1": [41] });
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a yard");
+    await wrapper.find('[data-testid="la-wide"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="la-use"]').trigger("click");
+    await flushPromises();
+    // The field for the name is where the refusal is shown.
+    await wrapper.find('[data-testid="la-name-again"] input').setValue("Yard 2");
+    await wrapper.find('[data-testid="la-use"]').trigger("click");
+    await flushPromises();
+    expect(api.createPictureSet).toHaveBeenLastCalledWith({ name: "Yard 2", description: "a yard" });
+    expect(wrapper.emitted("done")).toHaveLength(1);
+  });
+
+  it("keeps a new location's draft across a reopen", async () => {
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a yard");
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe("a yard");
+  });
+
+  it("clears the Studio's making once a new location's wide pictures are ready to choose", async () => {
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [{ id: "manual:wide", name: "MiniMax H3 Image T2I (PixlStash)" }],
+    });
+    api.getWorkflowCard.mockResolvedValue({ card: { defaults: [{ slot_label: "core:w", input_name: "width" }] } });
+    api.buildSheetPrompt.mockResolvedValue({ prompt: "WIDE", width: 2560, height: 1440 });
+    api.runWorkflowCard.mockResolvedValue({ prompts: [{ run_id: "run-w1" }] });
+    Object.assign(OUTPUTS, { "run-w1": [41] });
+    const draws = useLocationDrawStore();
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a yard");
+    await wrapper.find('[data-testid="la-wide"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-draw"]').exists()).toBe(true);
     expect(draws.job).toMatchObject({ ready: true, making: null, count: null });
   });
 });

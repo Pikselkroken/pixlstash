@@ -310,6 +310,13 @@
         </p>
       </template>
 
+      <AppInput
+        v-if="isNew && nameTaken"
+        v-model="name"
+        label="Name"
+        placeholder="New location"
+        data-testid="la-name-again"
+      />
       <p v-if="error" class="la-error" role="alert">{{ error }}</p>
     </div>
 
@@ -538,6 +545,8 @@ const light = ref("plain daylight");
 const shots = ref([]);
 const status = ref("");
 const error = ref("");
+// The set's name was refused: the name field shows where the error is.
+const nameTaken = ref(false);
 const working = ref(false);
 const views = ref([]);
 const kept = ref([]);
@@ -563,6 +572,14 @@ let alive = true;
 // Bumped by a close: a draw started before it stops following its runs.
 let drawing = 0;
 
+/** The three views a draw starts with, before any is chosen. */
+function defaultShots() {
+  return [
+    { preset: "closer", words: "" },
+    { preset: "opposite", words: "" },
+    { preset: "reverse", words: "" },
+  ];
+}
 const ready = computed(() => shots.value.length > 0);
 const drawStore = useLocationDrawStore();
 const noticeStore = useNoticeStore();
@@ -659,10 +676,14 @@ watch(phase, () => {
 // A picture that could not be read holds nothing, so it is not asked again.
 const thingsOf = ref({});
 const asking = new Set();
+// Bumped by a session change: a read still out then answers another library.
+let cacheGen = 0;
 const things = computed(() => thingsOf.value[source.value] ?? []);
 const thingsLoading = computed(() => source.value != null && !(source.value in thingsOf.value));
-watch(source, async (id) => {
+/** Read what the picture holds, once per library: its words are offered for the views. */
+async function askThings(id) {
   if (id == null || id in thingsOf.value || asking.has(id)) return;
+  const gen = cacheGen;
   asking.add(id);
   let found = [];
   try {
@@ -670,10 +691,13 @@ watch(source, async (id) => {
   } catch (e) {
     console.warn("Couldn't read what is in the picture; the views are typed by hand", id, e);
   } finally {
-    asking.delete(id);
-    thingsOf.value = { ...thingsOf.value, [id]: found || [] };
+    if (gen === cacheGen) {
+      asking.delete(id);
+      thingsOf.value = { ...thingsOf.value, [id]: found || [] };
+    }
   }
-}, { immediate: true });
+}
+watch(source, askThings, { immediate: true });
 
 // Each picture's format, for its full-size file; the thumbnail until known.
 const formats = ref({});
@@ -707,19 +731,16 @@ watch(
     phase.value = isNew.value ? "place" : "describe";
     source.value = props.location?.picture_ids?.[0] ?? null;
     lastSource.value = null;
-    name.value = "";
-    description.value = "";
+    // The name, description and prompt are the draft: kept across a reopen,
+    // until Discard or a made location clears them.
     candidates.value = [];
-    widePrompt.value = "";
+    readFormats(sources.value, isNew.value);
     if (isNew.value && !llm.value) findLlm();
     layout.value = "";
     light.value = "plain daylight";
-    shots.value = [
-      { preset: "closer", words: "" },
-      { preset: "opposite", words: "" },
-      { preset: "reverse", words: "" },
-    ];
+    shots.value = defaultShots();
     error.value = "";
+    nameTaken.value = false;
     views.value = [];
     kept.value = [];
     videoId = null;
@@ -773,7 +794,7 @@ function backFromStop() {
   phase.value = isNew.value && !candidates.value.length ? "place" : "describe";
   drawStore.report(
     isNew.value && candidates.value.length
-      ? { status: "Wide pictures to choose from", fraction: 1, ready: true }
+      ? { status: "Wide pictures to choose from", fraction: 1, ready: true, making: null, count: null }
       : null,
   );
 }
@@ -795,6 +816,19 @@ watch(
     llm.value = null;
     broughtBack = new Set();
     madeSet = null;
+    // The form and the pictures it names are another library's too.
+    name.value = "";
+    description.value = "";
+    widePrompt.value = "";
+    layout.value = "";
+    light.value = "plain daylight";
+    shots.value = defaultShots();
+    source.value = null;
+    lastSource.value = null;
+    cacheGen += 1;
+    thingsOf.value = {};
+    formats.value = {};
+    asking.clear();
     stop();
     phase.value = isNew.value ? "place" : "describe";
     drawStore.report(null);
@@ -806,6 +840,9 @@ function discard() {
   stop();
   candidates.value = [];
   views.value = [];
+  name.value = "";
+  description.value = "";
+  widePrompt.value = "";
   sendBack([...broughtBack]);
   drawStore.report(null);
   emit("close");
@@ -991,7 +1028,7 @@ async function drawWide() {
     candidates.value = drawn;
     source.value = candidates.value[0];
     phase.value = "describe";
-    report("Wide pictures to choose from", 1, { ready: true });
+    report("Wide pictures to choose from", 1, { ready: true, making: null, count: null });
     settle(`The wide pictures of ${placeName.value} are ready to choose from.`);
   } catch (e) {
     for (const key of liveKeys) {
@@ -1002,7 +1039,7 @@ async function drawWide() {
     console.warn("Drawing a new location's wide pictures failed", e);
     error.value = `Couldn't draw the wide pictures. ${errorMessage(e, "Please try again.")}`;
     phase.value = again ? "describe" : "place";
-    drawStore.report(again ? { status: "Wide pictures to choose from", fraction: 1, ready: true } : null);
+    drawStore.report(again ? { status: "Wide pictures to choose from", fraction: 1, ready: true, making: null, count: null } : null);
     settle(`${error.value}`, { level: "error" });
   } finally {
     if (mine === drawing) working.value = false;
@@ -1172,7 +1209,7 @@ async function draw() {
     phase.value = "describe";
     drawStore.report(
       isNew.value && candidates.value.length
-        ? { status: "Wide pictures to choose from", fraction: 1, ready: true }
+        ? { status: "Wide pictures to choose from", fraction: 1, ready: true, making: null, count: null }
         : null,
     );
     settle(error.value, { level: "error" });
@@ -1183,10 +1220,24 @@ async function draw() {
 
 const pick = (input) => ({ slot_label: input.slot_label, input_name: input.input_name });
 
+// The selection before the latest click, for a double-click to put back.
+let beforeClick = null;
+
 /** A click picks the picture to film from; Ctrl+click (More angles) a second
  * the video ends on, and again takes it away. A new location's wide pictures
  * are takes of a place, not views of one, so there it is one. */
 function pickSource(pid, event) {
+  // The second click of a double-click puts back the selection the first one
+  // changed, so the double-click zoom leaves the start and the end as they were.
+  if (event?.detail > 1) {
+    if (beforeClick) {
+      source.value = beforeClick.source;
+      lastSource.value = beforeClick.lastSource;
+    }
+    beforeClick = null;
+    return;
+  }
+  beforeClick = { source: source.value, lastSource: lastSource.value };
   const adding = !isNew.value && (event?.ctrlKey || event?.metaKey);
   if (!adding) {
     source.value = pid;
@@ -1239,21 +1290,22 @@ async function useNew() {
         name: placeName.value,
         description: placeDescription.value,
       }));
+      nameTaken.value = false;
     } catch (e) {
-      error.value = `Couldn't make the set ${placeName.value}. ${errorMessage(e, "Please try again.")} Discard and start again with another name.`;
+      nameTaken.value = true;
+      error.value = `Couldn't make the set ${placeName.value}. ${errorMessage(e, "Please try again.")} Change the name above, then Use again.`;
       return;
     }
   }
   const set = madeSet;
   const ids = [source.value, videoId, ...kept.value];
   await restoreScrapheap([source.value, ...kept.value]);
-  // The location's from here: a Use that fails later and is then discarded
-  // must not send the picture it is built on back to the Scrapheap. The kept
-  // views go back with a Discard until they are in the set.
-  broughtBack.delete(source.value);
+  // The kept views and the start picture go back with a Discard until they
+  // are in the set: a Use that fails and is then discarded sends them back.
   for (const id of kept.value) broughtBack.add(id);
   await bulkAddPicturesToSet(set.id, ids);
   videoInSet = true;
+  broughtBack.delete(source.value);
   for (const id of kept.value) broughtBack.delete(id);
   // The set is the location: the Studio lists it as one (#2819), once it
   // holds the pictures, so a Use that fails leaves no empty location there.
@@ -1270,6 +1322,10 @@ async function useNew() {
   sendBack([...broughtBack]);
   candidates.value = [];
   views.value = [];
+  // A location is made: the next one starts from a blank draft.
+  name.value = "";
+  description.value = "";
+  widePrompt.value = "";
   phase.value = "place";
   drawStore.report(null);
   emit("done", kept.value.length, set, ids);

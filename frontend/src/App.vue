@@ -632,15 +632,29 @@ let newLocationTrigger = null;
 watch(
   () => locationDraw.dialogOpen,
   (open) => {
-    if (open && !newLocationTrigger) newLocationTrigger = document.activeElement;
+    // Opened from a menu, the item that had focus is gone by now: body is no trigger.
+    const active = document.activeElement;
+    if (open && !newLocationTrigger && active && active !== document.body) {
+      newLocationTrigger = active;
+    }
+    // However it closed, the trigger is spent: none is left stale for the next open.
+    if (!open) newLocationTrigger = null;
   },
 );
 
 function closeNewLocation() {
+  const location = locationDraw.dialogLocation;
   locationDraw.closeDialog();
   const trigger = newLocationTrigger;
   newLocationTrigger = null;
-  nextTick(() => trigger?.focus?.());
+  nextTick(() => {
+    // Focus never falls to body: back to what opened the dialog, else to the
+    // Studio's row for the location it drew for.
+    const row = location
+      ? document.querySelector(`[data-testid="studio-item-location-${location.id}"]`)
+      : null;
+    (trigger?.isConnected ? trigger : row)?.focus?.();
+  });
 }
 
 function newLocationToSheet() {
