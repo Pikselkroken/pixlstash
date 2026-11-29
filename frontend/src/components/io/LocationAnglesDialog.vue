@@ -376,6 +376,16 @@
         @click="emit('sheet')"
         >Draw a 2×2 sheet instead</AppButton
       >
+      <!-- A new location needs no more views than the picture it starts from. -->
+      <AppButton
+        v-if="phase === 'describe' && isNew"
+        :disabled="!source"
+        :loading="working"
+        tooltip="Make the location from the chosen picture, with no new views"
+        data-testid="la-use-alone"
+        @click="useAlone"
+        >Use this picture alone</AppButton
+      >
       <AppButton
         v-if="phase === 'place'"
         variant="primary"
@@ -1302,7 +1312,8 @@ async function useNew() {
     }
   }
   const set = madeSet;
-  const ids = [source.value, videoId, ...kept.value];
+  // No video when the location is the chosen picture alone.
+  const ids = [source.value, videoId, ...kept.value].filter((id) => id != null);
   await restoreScrapheap([source.value, ...kept.value]);
   // The kept views and the start picture go back with a Discard until they
   // are in the set: a Use that fails and is then discarded sends them back.
@@ -1334,6 +1345,13 @@ async function useNew() {
   drawStore.report(null);
   emit("done", kept.value.length, set, ids);
   emit("close");
+}
+
+/** A new location of the chosen wide picture alone: no video, no views. */
+function useAlone() {
+  if (!isNew.value || phase.value !== "describe" || !source.value) return;
+  kept.value = [];
+  return use();
 }
 
 async function use() {
