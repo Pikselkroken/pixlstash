@@ -12403,11 +12403,12 @@ A run's parameters come from a versioned recipe and this machine's memory, never
 from the owner reading an ai-toolkit config. A recipe is a JSON file in
 `pixlstash/data/training-presets/`, loaded and schema-checked by
 `pixlstash/training/presets.py` (`validate_preset`; a broken file fails at load
-and in `tests/training/test_presets.py`). Seven ship (#2121, #2179, #2180):
+and in `tests/training/test_presets.py`). Eight ship (#2121, #2179, #2180):
 Z-Image Turbo (`DEFAULT_PRESET`), Krea 2 Raw, FLUX.2 Klein 9B Base, Chroma1
-Base, MOSS-Image Base and MiniMax H3 in two modes, image and motion.
+Base, MOSS-Image Base, MiniMax H3 in two modes, image and motion, and MiniMax H3
+Image (`minimax-h3-image-model`, below).
 `list_presets` puts the default first, because the Train dialog preselects the
-first recipe the checkout can run. All seven render over the same passthrough
+first recipe the checkout can run. All eight render over the same passthrough
 template. Every recipe locks `datasets[*].cache_latents_to_disk`: Krea
 2's VAE, encoding every step, measured 5 GB above training, and Z-Image Turbo's
 12 GB profiles are figures for cached text and latents (#2295). Krea 2's 8-bit
@@ -12515,6 +12516,20 @@ launcher's fake checkout runs as its `run.py`.
 Resolution happens once, at `POST /training/jobs`, against the pictures the
 dataset would hold then (`ExportUtils.count_training_pictures`, the same
 selection the dataset builder writes).
+
+**MiniMax H3 Image (`minimax-h3-image-model`).** This recipe trains the
+still-image checkpoint (`Comfy-Org/MiniMax-H3-Image`, arch `minimax_h3_image`,
+its own training adapter v1), not the video model's stills (`minimax-h3-image`).
+Its class ships inside ai-toolkit's `minimax_h3` folder, so `requires_arch` is
+that folder, and `min_ai_toolkit` 0.13.42 is the first version that holds the
+class: a checkout with the folder alone is refused, not offered. It trains at
+one 1024 bucket. The model card asks for 4 MP to 20 MP output and says lower
+resolutions show artifacts, but 2048 is four times the target tokens and no
+profile seats it on a 32 GB card, so a pinned 2048 is refused (`NoProfileFits`,
+`profile`) rather than shrunk. Its profiles are `derived` from the video recipe's
+measured stills at 1024, an upper bound and not a measurement of this checkpoint.
+The Train dialog lists every recipe and filters none by base model, so no dialog
+change was needed for the recipe to be offered.
 
 **Clip datasets (#2179).** The builder leaves a set's video clips out unless
 the run's recipe trains on them: `presets.trains_clips` is true when its locked

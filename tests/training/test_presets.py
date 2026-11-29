@@ -42,6 +42,7 @@ def test_every_shipped_preset_passes_its_schema():
         "flux2-klein-9b-base",
         "krea2-raw",
         "minimax-h3-image",
+        "minimax-h3-image-model",
         "minimax-h3-motion",
         "moss-image-base",
     ]
@@ -66,6 +67,7 @@ def test_only_h3_recipes_caption_in_prose_and_the_rest_in_tags():
     modes = {p["id"]: presets.caption_mode(p) for p in presets.list_presets()}
     assert {pid for pid, mode in modes.items() if mode == "description"} == {
         "minimax-h3-image",
+        "minimax-h3-image-model",
         "minimax-h3-motion",
     }
     assert set(modes.values()) == {"description", "tags"}
@@ -73,10 +75,18 @@ def test_only_h3_recipes_caption_in_prose_and_the_rest_in_tags():
 
 def test_h3_keeps_its_pre_quantised_formats_and_its_distillation_handling():
     """H3 ships int8 ConvRot and nvfp4 weights; any other qtype re-quantises
-    them on load. It is guidance-distilled, so both recipes train with
-    ai-toolkit's v3 adapter, which needs no contrastive guidance (#2295), and
-    sound is a choice only for clips."""
-    for pid in ("minimax-h3-image", "minimax-h3-motion"):
+    them on load. It is guidance-distilled, so each recipe trains with its
+    model's own training adapter, which needs no contrastive guidance (#2295),
+    and sound is a choice only for clips."""
+    adapters = {
+        "minimax-h3-image": "ostris/minimax_h3_training_adapter/"
+        "minimax_h3_training_adapter_v3.safetensors",
+        "minimax-h3-motion": "ostris/minimax_h3_training_adapter/"
+        "minimax_h3_training_adapter_v3.safetensors",
+        "minimax-h3-image-model": "ostris/minimax_h3_training_adapter/"
+        "minimax_h3_image_training_adapter_v1.safetensors",
+    }
+    for pid, adapter in adapters.items():
         preset = presets.get_preset(pid)
         values = presets.resolved_values(_resolve(preset, vram_mb=100_000, ram_mb=None))
         assert (values["model.qtype"], values["model.qtype_te"]) == (
@@ -86,10 +96,7 @@ def test_h3_keeps_its_pre_quantised_formats_and_its_distillation_handling():
         locked = preset["locked"]
         assert "train.do_guidance_loss" not in locked
         assert "train.guidance_loss_target" not in locked
-        assert locked["model.assistant_lora_path"] == (
-            "ostris/minimax_h3_training_adapter/"
-            "minimax_h3_training_adapter_v3.safetensors"
-        )
+        assert locked["model.assistant_lora_path"] == adapter
         assert ("datasets[*].do_audio" in values) == (pid == "minimax-h3-motion")
     motion = presets.get_preset("minimax-h3-motion")
     for sound in (True, False):
@@ -173,6 +180,32 @@ def test_moss_needs_the_ai_toolkit_that_trains_its_base_model():
     # A recipe with no minimum still asks only for its model folder.
     zimage = presets.get_preset("zimage-turbo")
     assert install.offered(zimage, ["z_image"], None)
+
+
+def test_the_h3_image_recipe_needs_the_ai_toolkit_that_ships_its_class():
+    """Its model class sits inside the minimax_h3 folder, so the folder alone
+    would offer the recipe to a checkout from before the class (0.13.41 has
+    the folder, not the class). A 2048 bucket, which no profile seats, is
+    refused on a 32 GB card rather than shrunk."""
+    recipe = presets.get_preset("minimax-h3-image-model")
+    assert recipe["requires_arch"] == "minimax_h3"
+    assert recipe["locked"]["model.arch"] == "minimax_h3_image"
+    assert recipe["locked"]["model.name_or_path"] == "Comfy-Org/MiniMax-H3-Image"
+    assert install.offered(recipe, ["minimax_h3"], "0.13.42")
+    assert install.offered(recipe, ["minimax_h3"], "0.14.0")
+    assert not install.offered(recipe, ["minimax_h3"], "0.13.41")
+    assert not install.offered(recipe, ["z_image"], "0.13.42")
+    # Six sampling steps, one output head each, at guidance 1 (ai-toolkit's UI).
+    preview = recipe["preview"][recipe["inference_target"]]
+    assert preview["sample.sample_steps"] == 6
+    assert preview["sample.guidance_scale"] == 1
+    # The default bucket is the one the derived profiles are seeded for.
+    run = _resolve(recipe, vram_mb=28_979)
+    assert run["profile"] == "q8_offload_60"
+    assert presets.resolved_values(run)["datasets[*].resolution"] == [1024]
+    with pytest.raises(presets.NoProfileFits) as raised:
+        _resolve(recipe, vram_mb=28_979, pins={"datasets[*].resolution": [2048]})
+    assert raised.value.budget == "profile"
 
 
 def test_a_recipe_minimum_must_be_a_version():

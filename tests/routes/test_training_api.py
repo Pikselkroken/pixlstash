@@ -1455,6 +1455,7 @@ def test_list_presets_offers_only_what_the_saved_checkout_can_run(tmp_path):
             "flux2-klein-9b-base": False,
             "krea2-raw": False,
             "minimax-h3-image": False,
+            "minimax-h3-image-model": False,
             "minimax-h3-motion": False,
             "moss-image-base": False,
         }
@@ -1820,6 +1821,7 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
                     ("flux2-klein-9b-base", "FLUX.2 Klein 9B Base"),
                     ("krea2-raw", "Krea 2 Raw"),
                     ("minimax-h3-image", "MiniMax H3 · from stills"),
+                    ("minimax-h3-image-model", "MiniMax H3 Image"),
                     ("minimax-h3-motion", "MiniMax H3 · motion"),
                     ("moss-image-base", "MOSS-Image Base"),
                 )
