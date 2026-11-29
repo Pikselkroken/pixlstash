@@ -335,6 +335,29 @@ def test_an_unreadable_picture_is_left_unchecked_and_suppressed(server, pictures
     assert server.vault.db.unprocessable_images.is_suppressed(pictures["broken"])
 
 
+def test_one_picture_that_fails_detection_does_not_hold_back_the_rest(
+    server, pictures, monkeypatch
+):
+    calls = {"n": 0}
+
+    def detect(session, img):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("one bad picture")
+        return [[240, 300, 320, 380, 0.7]]  # a new face on the photo
+
+    monkeypatch.setattr(
+        AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
+    )
+    monkeypatch.setattr(AnimeFaceDetector, "detect", staticmethod(detect))
+    _run(server, pictures, "cartoon", "photo")  # the cartoon runs first, and fails
+    assert _state(server, pictures["cartoon"])["checked"] is None
+    assert server.vault.db.unprocessable_images.is_suppressed(pictures["cartoon"])
+    photo = _state(server, pictures["photo"])
+    assert photo["checked"] == DRAWN_FACE_DETECTOR_VERSION
+    assert photo["faces"][-1]["pack"] == ANIME_FACE_MODEL_PACK
+
+
 def test_a_picture_already_checked_is_never_written_again(server, pictures, stub):
     stub.append([10, 10, 100, 100, 0.9])
     before = _state(server, pictures["done"])

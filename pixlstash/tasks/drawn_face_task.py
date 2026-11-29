@@ -17,7 +17,6 @@ Videos and animated GIFs are marked checked and skipped.
 import os
 import time
 
-from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -34,6 +33,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
@@ -90,11 +90,24 @@ class DrawnFaceTask(BaseTask):
                 continue
             img, inv_scale = ImageUtils.load_image_bgr_reduced(path, MAX_SIDE)
             if img is None:
-                self._mark_unreadable(pic, path)
+                self._mark_unreadable(pic, path, "could not be decoded")
                 continue
             h, w = img.shape[:2]
+            try:
+                boxes = AnimeFaceDetector.detect(session, img)
+            except Exception as exc:
+                # A full card is worth the batch's retry; anything else is this
+                # picture's alone, and must not hold the rest of the pass back.
+                if is_vram_oom(exc):
+                    raise
+                self._mark_unreadable(
+                    pic,
+                    path,
+                    f"failed detection at {w}x{h} ({type(exc).__name__}: {exc})",
+                )
+                continue
             candidates = []
-            for x1, y1, x2, y2, score in AnimeFaceDetector.detect(session, img):
+            for x1, y1, x2, y2, score in boxes:
                 # Widened and quantised in loaded pixels, exactly as
                 # FaceExtractionTask stores its own boxes, then to source pixels.
                 expanded = Face.expand_face_bbox(
@@ -125,9 +138,10 @@ class DrawnFaceTask(BaseTask):
         )
         return {"changed_count": len(gained), "picture_ids": gained}
 
-    def _mark_unreadable(self, pic, path: str) -> None:
+    def _mark_unreadable(self, pic, path: str, why: str) -> None:
+        """Skip the picture until its file changes, and say why."""
         registry = getattr(self._db, "unprocessable_images", None)
-        reason = "could not be decoded for the drawn-face pass"
+        reason = f"{why} in the drawn-face pass"
         if registry is not None:
             registry.mark_unprocessable(pic.id, path, reason=reason)
             return
@@ -151,12 +165,14 @@ class DrawnFaceTask(BaseTask):
                 if DrawnFaceTask._persist_one(session, picture_id, entry):
                     gained.append(picture_id)
                 session.commit()
-            except IntegrityError as exc:
+            except Exception as exc:
                 session.rollback()
                 logger.warning(
-                    "DrawnFaceTask: could not add drawn faces to picture %s (%s); "
-                    "marking it checked without them so it is not retried forever.",
+                    "DrawnFaceTask: could not add drawn faces to picture %s "
+                    "(%s: %s); marking it checked without them so it is not "
+                    "retried forever.",
                     picture_id,
+                    type(exc).__name__,
                     exc,
                 )
                 picture = session.get(Picture, picture_id)
