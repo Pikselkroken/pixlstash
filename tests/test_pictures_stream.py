@@ -18,6 +18,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -237,6 +238,106 @@ def test_small_character_grid_reads_bypass_a_long_writer_slice():
             response = request.result(timeout=2)
             assert response.status_code == 200, response.text
             assert [row["id"] for row in response.json()["pictures"]] == ids
+            assert writer_future.done() is False
+        finally:
+            release_writer.set()
+            executor.shutdown(wait=True)
+    finally:
+        release_writer.set()
+        if writer_future is not None:
+            writer_future.result(timeout=2)
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
+def test_every_grid_listing_branch_answers_while_the_writer_is_held():
+    """Unassigned, likeness, scrapheap and no-project grids read off the writer.
+
+    Each branch of ``select_pictures_for_listing`` used to queue on the single
+    writer thread, so one long write (an import batch, a tag pass) or one slow
+    likeness page stalled every other grid read behind it.
+    """
+    tmp, client, server = _setup_server()
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+    writer_future = None
+    try:
+        vector = np.ones(8, dtype=np.float32).tobytes()
+
+        def _insert(session):
+            character = Character(name="Reference")
+            session.add(character)
+            session.flush()
+            named, unnamed, heaped = (
+                Picture(file_path=f"{name}.jpg", score=0, imported_at=now)
+                for name, now in (
+                    ("named", datetime.now(timezone.utc)),
+                    ("unnamed", datetime.now(timezone.utc)),
+                    ("heaped", datetime.now(timezone.utc)),
+                )
+            )
+            heaped.deleted = True
+            heaped.deleted_at = datetime.now(timezone.utc)
+            session.add_all([named, unnamed, heaped])
+            session.flush()
+            for picture, character_id in ((named, character.id), (unnamed, None)):
+                session.add(
+                    Face(
+                        picture_id=int(picture.id),
+                        face_index=0,
+                        character_id=character_id,
+                        bbox=[0, 0, 16, 16],
+                        features=vector,
+                    )
+                )
+            session.commit()
+            return int(character.id), int(named.id), int(unnamed.id), int(heaped.id)
+
+        character_id, named, unnamed, heaped = server.vault.db.run_task(_insert)
+        unassigned = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": character_id,
+        }
+        branches = [
+            (unassigned, {unnamed}),
+            (likeness, {named, unnamed}),
+            ({"only_deleted": "true"}, {heaped}),
+            ({"project_id": "UNASSIGNED"}, {named, unnamed}),
+        ]
+
+        def long_low_slice(_session):
+            writer_started.set()
+            assert release_writer.wait(timeout=20)
+
+        writer_future = server.vault.db.submit_task(
+            long_low_slice, priority=DBPriority.LOW
+        )
+        assert writer_started.wait(timeout=2)
+        executor = ThreadPoolExecutor(max_workers=2 * len(branches))
+        try:
+            pending = []
+            for params, expected in branches:
+                stream = executor.submit(
+                    client.get,
+                    "/pictures/stream",
+                    params={**params, "fields": "grid", "batch_limit": 200},
+                )
+                count = executor.submit(
+                    client.get,
+                    "/pictures/count",
+                    params={**params, "stack_leaders_only": "true"},
+                )
+                pending.append((params, expected, stream, count))
+            for params, expected, stream, count in pending:
+                streamed = stream.result(timeout=5)
+                assert streamed.status_code == 200, (params, streamed.text)
+                ids = {row["id"] for row in streamed.json()["pictures"]}
+                assert ids == expected, params
+                counted = count.result(timeout=5)
+                assert counted.status_code == 200, (params, counted.text)
+                assert counted.json()["count"] == len(expected), params
             assert writer_future.done() is False
         finally:
             release_writer.set()
