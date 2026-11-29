@@ -135,13 +135,75 @@ def cut_out_box(
     return round(left), round(top), max(1, round(cw)), max(1, round(ch))
 
 
+# A person in a collage: a plain grey figure filling their box, head at the top
+# and feet at the bottom, as (x0, y0, x1, y1) shares of the box. A reference
+# photo cut to the box put a portrait's head where the whole person should
+# be, and the model drew them that much larger (#2833 follow-up). The head is
+# about an eighth of a standing person's height.
+FIGURE_GREY = 0x808080
+_FIGURE = (
+    (0.4, 0.0, 0.6, 0.13),  # head
+    (0.12, 0.14, 0.88, 0.52),  # shoulders, arms and body
+    (0.27, 0.5, 0.48, 1.0),  # legs
+    (0.52, 0.5, 0.73, 1.0),
+)
+
+
+def figure_pieces(w: int, h: int) -> list[tuple[int, int, int, int]]:
+    """The figure's pieces in a ``w`` x ``h`` box as ``(x, y, width, height)``
+    pixels: standing in a box taller than wide, else lying, head to the left."""
+    lying = w > h
+    tall, wide = (w, h) if lying else (h, w)
+    pieces = []
+    for x0, y0, x1, y1 in _FIGURE:
+        px, py = round(x0 * wide), round(y0 * tall)
+        pw = max(1, round(x1 * wide) - px)
+        ph = max(1, round(y1 * tall) - py)
+        # Lying: the standing figure turned a quarter, its head to the left.
+        pieces.append((py, px, ph, pw) if lying else (px, py, pw, ph))
+    return pieces
+
+
+def _paste_figure(graph: dict, taken: set, k: int, w: int, h: int) -> tuple[str, str]:
+    """Wire a grey figure of ``w`` x ``h``: ``(image node, mask node)``."""
+
+    def node(stem: str, class_type: str, inputs: dict) -> str:
+        node_id = unused_id(f"{stem}_figure{k}", taken)
+        taken.add(node_id)
+        graph[node_id] = {"inputs": inputs, "class_type": class_type}
+        return node_id
+
+    mask = node("mask", "SolidMask", {"value": 0.0, "width": w, "height": h})
+    for i, (px, py, pw, ph) in enumerate(figure_pieces(w, h)):
+        piece = node(
+            f"piece{i}", "SolidMask", {"value": 1.0, "width": pw, "height": ph}
+        )
+        mask = node(
+            f"shape{i}",
+            "MaskComposite",
+            {
+                "destination": [mask, 0],
+                "source": [piece, 0],
+                "x": px,
+                "y": py,
+                "operation": "add",
+            },
+        )
+    grey = node(
+        "grey",
+        "EmptyImage",
+        {"width": w, "height": h, "batch_size": 1, "color": FIGURE_GREY},
+    )
+    return grey, mask
+
+
 def build_collage(
     graph: dict,
     *,
     base: tuple[str, int],
     loader_id: str,
     target: dict,
-    pictures: list[tuple[int, list[float]]],
+    pictures: list[tuple[int | None, list[float]]],
     size: tuple[int, int],
     collage_id: str,
 ) -> list[tuple[int, dict]]:
@@ -151,7 +213,10 @@ def build_collage(
     fractions of *size* (the frame the collage is made at). Each picture is a
     clone of *loader_id* (its feed *target* retargeted to the clone), scaled to
     the box's pixel size with a centre crop, and pasted at the box's corner;
-    a box too small to read is pasted larger (:func:`cut_out_box`).
+    a box too small to read is pasted larger (:func:`cut_out_box`). A
+    ``picture_id`` of ``None`` is a person: a grey figure filling exactly
+    their box (:func:`figure_pieces`), never grown, since its size is the
+    person's.
 
     Returns ``(picture_id, feed target)`` for each clone: the caller feeds them
     as it feeds fan-out clones. *collage_id* must not be in *graph* yet.
@@ -172,6 +237,30 @@ def build_collage(
     previous = base
     fed: list[tuple[int, dict]] = []
     for k, (picture_id, box) in enumerate(pictures, start=1):
+        if k == len(pictures):
+            paste = collage_id
+        else:
+            paste = unused_id(f"paste_composition{k}", taken)
+            taken.add(paste)
+        if picture_id is None:
+            bx, by, bw, bh = (float(v) for v in box)
+            x, y = round(bx * width), round(by * height)
+            w = max(1, min(width - x, round(bw * width)))
+            h = max(1, min(height - y, round(bh * height)))
+            grey, mask = _paste_figure(graph, taken, k, w, h)
+            graph[paste] = {
+                "inputs": {
+                    "destination": [previous[0], previous[1]],
+                    "source": [grey, IMAGE_OUTPUT],
+                    "x": x,
+                    "y": y,
+                    "resize_source": False,
+                    "mask": [mask, 0],
+                },
+                "class_type": "ImageCompositeMasked",
+            }
+            previous = (paste, IMAGE_OUTPUT)
+            continue
         x, y, w, h = cut_out_box(box, size)
         clone = unused_id(f"{loader_id}_composition{k}", taken)
         taken.add(clone)
@@ -194,11 +283,6 @@ def build_collage(
             },
             "class_type": "ImageScale",
         }
-        if k == len(pictures):
-            paste = collage_id
-        else:
-            paste = unused_id(f"paste_composition{k}", taken)
-            taken.add(paste)
         graph[paste] = {
             "inputs": {
                 "destination": [previous[0], previous[1]],

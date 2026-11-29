@@ -13886,6 +13886,49 @@ def test_a_composition_needs_a_picture_and_boxes_inside_the_frame(i2i):
     assert i2i.uploads == [] and i2i.submitted == []
 
 
+def test_a_person_s_figure_in_a_collage_uploads_nothing_and_is_one_or_the_other(
+    i2i, monkeypatch
+):
+    """A figure entry draws a grey figure in its box and names no picture; an
+    entry naming both a picture and a figure, or neither, is refused."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "figure-subject.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    label = _label_of(graph, "1")
+
+    def post(composition):
+        return i2i.owner.post(
+            f"{API}/workflows/run",
+            json={
+                "workflow_id": RUN_WF,
+                "inputs": [
+                    {
+                        "slot_label": label,
+                        "input_name": "image",
+                        "picture_id": subject,
+                        "composition": composition,
+                    }
+                ],
+            },
+        )
+
+    box = [0.1, 0.2, 0.3, 0.4]
+    assert (
+        post([{"figure": "person", "picture_id": subject, "box": box}]).status_code
+        == 422
+    )
+    assert post([{"box": box}]).status_code == 422
+    assert i2i.submitted == []
+    r = post([{"figure": "person", "box": box}])
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+    assert _uploaded_ids(i2i) == [str(subject)]
+    paste = submitted["composition"]["inputs"]
+    assert (paste["x"], paste["y"]) == (100, 100)
+    assert submitted[paste["source"][0]]["class_type"] == "EmptyImage"
+    assert submitted[paste["mask"][0]]["class_type"] == "MaskComposite"
+
+
 def test_a_composition_box_past_the_frame_and_a_repeated_extra_picture_are_refused(i2i):
     """A box must lie wholly in the frame; an extra picture is named once, and
     not as the request's own picture."""

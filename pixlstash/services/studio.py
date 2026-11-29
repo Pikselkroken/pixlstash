@@ -67,16 +67,44 @@ class Person:
 
 
 def angles(session: Session, set_id: int | None) -> list[int]:
-    """The set's members in angle order (ascending id), or none."""
+    """The set's still pictures in angle order (ascending id), or none.
+
+    A video in the set (More angles files its shots video with the views) is
+    no angle: a model takes pictures as references, and ComfyUI's picture
+    loader reads a video as one frame of it. The overview lists the same
+    stills first and the videos after, so a view number names the same
+    picture on the stage and in the shot.
+    """
     if set_id is None:
         return []
     return list(
         session.exec(
             select(PictureSetMember.picture_id)
-            .where(PictureSetMember.set_id == set_id)
+            .join(Picture, Picture.id == PictureSetMember.picture_id)
+            .where(
+                PictureSetMember.set_id == set_id,
+                Picture.deleted.is_(False),
+                Picture.is_video.is_(False),
+            )
             .order_by(PictureSetMember.picture_id)
         ).all()
     )
+
+
+def _stills(session: Session, picture_ids: list[int]) -> list[int]:
+    """*picture_ids* in their order, less the deleted pictures and the videos."""
+    if not picture_ids:
+        return []
+    kept = set(
+        session.exec(
+            select(Picture.id).where(
+                Picture.id.in_(picture_ids),
+                Picture.deleted.is_(False),
+                Picture.is_video.is_(False),
+            )
+        ).all()
+    )
+    return [pid for pid in picture_ids if pid in kept]
 
 
 def item(session: Session, set_id: int | None) -> Item | None:
@@ -100,19 +128,23 @@ def person(session: Session, character_id: int) -> Person | None:
     (``select_reference_faces_for_character``): the picked reference cluster
     when there is one, else the person's best-rated faces. Reading the
     cluster alone left a person who never had one picked with no reference.
+    Only stills: a face found in a video is no reference picture.
     """
     found = session.get(Character, character_id)
     if found is None:
         return None
-    refs = list(
-        dict.fromkeys(
-            face.picture_id
-            for face in select_reference_faces_for_character(session, character_id)
-            if face.picture_id is not None
-        )
+    refs = _stills(
+        session,
+        list(
+            dict.fromkeys(
+                face.picture_id
+                for face in select_reference_faces_for_character(session, character_id)
+                if face.picture_id is not None
+            )
+        ),
     )
     if not refs and found.thumbnail_picture_id:
-        refs = [found.thumbnail_picture_id]
+        refs = _stills(session, [found.thumbnail_picture_id])
     loras = list(
         session.exec(
             select(AdapterAttachment.adapter_sha256).where(
@@ -322,6 +354,8 @@ def _angle(pose: str, view: int) -> int:
 # How a prompt names its n-th reference picture: plainly, or as MiniMax H3
 # Image's conditioning reads it.
 PICTURE_TAGS = ("picture {n}", "<Picture {n}>")
+# A collage entry that is a person: a grey figure of their size, not a picture.
+FIGURE = "figure"
 
 
 def _pick(ids: list[int], index: int) -> int | None:
@@ -920,7 +954,9 @@ def _compose_shot(
 
     # (box or None, line, picture drawn from or None) in cast then prop order,
     # which is the order the pictures are numbered in.
-    entries: list[tuple[object, str, int | None]] = []
+    # The third part is what the collage pastes in the entry's box: a thing's
+    # picture, or FIGURE for a person (a grey figure of their size).
+    entries: list[tuple[object, str, int | str | None]] = []
     names: dict[int, str] = {}
     for member in cast:
         who = people[member["character_id"]]
@@ -929,16 +965,11 @@ def _compose_shot(
         parts = [who.name]
         if who.description:
             parts.append(who.description)
-        # The picture this person is drawn from in a collage: their own
-        # reference when they bring refs and have one, else their outfit's
-        # angle.
-        drawn_from = None
         if brings == "refs":
             for ref in who.reference_ids[:1]:
                 cited = cite(ref)
                 if cited:
                     parts[-1] += cited.replace(" (", " (the person in ", 1)
-                    drawn_from = ref
         elif brings == "lora":
             loras.extend(sha for sha in who.loras if sha not in loras)
         outfit = outfits.get(member.get("outfit_set_id"))
@@ -947,8 +978,6 @@ def _compose_shot(
             pick = _pick(outfit.picture_ids, _angle(member.get("pose"), view))
             wear_cited = cite(pick)
             parts.append(f"wearing {wear}{wear_cited}")
-            if drawn_from is None and wear_cited:
-                drawn_from = pick
         if (member.get("doing") or "").strip():
             parts.append(member["doing"].strip())
         text = ", ".join(parts)
@@ -962,7 +991,7 @@ def _compose_shot(
             line = (
                 f"{where_words[:1].upper()}{where_words[1:]}: " if where_words else ""
             )
-            entries.append((member.get("box"), f"{line}{text}.{pose}", drawn_from))
+            entries.append((member.get("box"), f"{line}{text}.{pose}", FIGURE))
         else:
             place = place_words(member.get("box"))
             if place:
@@ -1004,10 +1033,15 @@ def _compose_shot(
     composition_out: list[dict] = []
     if layout and collage:
         composition_out = [
-            {"picture_id": drawn, "box": framed}
+            (
+                {"figure": "person", "box": framed}
+                if drawn == FIGURE
+                else {"picture_id": drawn, "box": framed}
+            )
             for box, _line, drawn in entries
             if drawn is not None and (framed := frame_box(box)) is not None
         ]
+    figures = any("figure" in c for c in composition_out)
     if composition_out:
         # The collage is the picture after the last reference; the sentence
         # goes straight after the opening that pins the place.
@@ -1018,18 +1052,35 @@ def _compose_shot(
             f"{collage_tag} is only a rough cut-and-paste collage of the intended "
             "composition. Take from it only where each person and thing is placed "
             "in the frame, their relative size and their depth; ignore its cut-out "
-            "look, the rectangles, and the backgrounds inside them. The finished "
-            f"frame is a real photograph of the place in {tag.format(n=1)}, not "
-            "the collage.",
+            "look, the rectangles, and the backgrounds inside them."
+            + (
+                " Each grey figure is one of the people: they are exactly as tall "
+                "as their figure, the top of their head at its top and their feet "
+                "at its bottom."
+                if figures
+                else ""
+            )
+            + " The finished frame is a real photograph of the place in "
+            f"{tag.format(n=1)}, not the collage.",
         )
 
     if layout:
         lines.append(
             (
-                "Each person keeps the exact face, hair, skin tone and "
-                "proportions of their reference picture. Everyone shares the "
-                "one light of the place, with matching shadows, at a natural "
-                "scale against what is around them. "
+                (
+                    # Not their reference's size: a portrait's head would be
+                    # drawn as big as it is there.
+                    "Each person keeps the exact face, hair and skin tone of "
+                    "their reference picture; how big they are comes from their "
+                    "figure in the collage, not from the reference picture. "
+                    "Everyone shares the one light of the place, with matching "
+                    "shadows. "
+                    if figures
+                    else "Each person keeps the exact face, hair, skin tone and "
+                    "proportions of their reference picture. Everyone shares the "
+                    "one light of the place, with matching shadows, at a natural "
+                    "scale against what is around them. "
+                )
                 if cast
                 else ""
             )

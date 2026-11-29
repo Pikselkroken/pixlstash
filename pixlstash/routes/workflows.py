@@ -1701,14 +1701,26 @@ class RunValue(ParameterAddress):
 
 
 class RunComposition(BaseModel):
-    """One boxed item of a collage: a picture pasted into its box over the input.
+    """One boxed item of a collage: a picture pasted into its box over the input,
+    or with ``figure: "person"`` a grey figure filling it (a person's size and
+    place, whose looks come from their reference pictures).
 
     ``box`` is ``[x, y, w, h]`` as fractions of the input's frame (the picture 1
     the run draws on, after any canvas crop). ``w`` and ``h`` are above zero.
     """
 
-    picture_id: int = Field(ge=1, le=MAX_PICTURE_ID)
+    picture_id: int | None = Field(None, ge=1, le=MAX_PICTURE_ID)
+    figure: Literal["person"] | None = None
     box: list[float] = Field(min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def _a_picture_or_a_figure(self) -> "RunComposition":
+        if (self.picture_id is None) == (self.figure is None):
+            raise ValueError(
+                "A composition item is a picture (picture_id) or a person's "
+                'figure (figure: "person"), one of the two.'
+            )
+        return self
 
     @field_validator("box")
     @classmethod

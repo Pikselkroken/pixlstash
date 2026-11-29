@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 
 from pixlstash.services.workflow_composition import (
+    FIGURE_GREY,
+    figure_pieces,
     aspect_crop,
     build_collage,
     canvas_megapixels,
@@ -737,6 +739,49 @@ def test_a_collage_pastes_a_small_box_at_the_minimum():
         graph["composition"]["inputs"]["x"],
         graph["composition"]["inputs"]["y"],
     ) == (460, 368)
+
+
+def test_a_person_is_a_grey_figure_of_exactly_their_box_and_no_picture():
+    """A person's entry (no picture) is a grey figure filling their box, never
+    grown like a small cut-out, since its size is the person's; nothing is
+    cloned or fed for it."""
+    graph = {"1": _loader()}
+    fed = build_collage(
+        graph,
+        base=("1", 0),
+        loader_id="1",
+        target=_target(),
+        pictures=[(None, [0.5, 0.25, 0.02, 0.5]), (70, [0.1, 0.1, 0.2, 0.2])],
+        size=(1000, 800),
+        collage_id="composition",
+    )
+    assert [picture_id for picture_id, _target_ in fed] == [70]
+    paste = graph["paste_composition1"]["inputs"]
+    assert (paste["x"], paste["y"]) == (500, 200)
+    grey = graph[paste["source"][0]]
+    assert grey["class_type"] == "EmptyImage"
+    # 20 x 400 px exactly: a 0.02-wide box is not grown to the minimum.
+    assert (grey["inputs"]["width"], grey["inputs"]["height"]) == (20, 400)
+    assert grey["inputs"]["color"] == FIGURE_GREY
+    assert graph[paste["mask"][0]]["class_type"] == "MaskComposite"
+    assert not [
+        k for k in graph if k.startswith("1_composition") and k != "1_composition2"
+    ]
+
+
+def test_a_figure_stands_in_a_tall_box_and_lies_in_a_wide_one():
+    standing = figure_pieces(100, 400)
+    head = standing[0]
+    # The head at the top, the legs reaching the bottom, all inside the box.
+    assert head[1] == 0 and head[0] > 0
+    assert max(y + h for _x, y, _w, h in standing) == 400
+    assert all(x >= 0 and x + w <= 100 for x, _y, w, _h in standing)
+    lying = figure_pieces(400, 100)
+    head = lying[0]
+    # Turned a quarter: the head at the left, the feet at the right edge.
+    assert head[0] == 0 and head[1] > 0
+    assert max(x + w for x, _y, w, _h in lying) == 400
+    assert all(y >= 0 and y + h <= 100 for _x, y, _w, h in lying)
 
 
 def test_the_built_in_krea_canvas_is_its_model_s_area_and_takes_a_new_size():

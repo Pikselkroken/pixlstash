@@ -14,7 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from pixlstash.db_models import Picture
+from pixlstash.database import DBPriority
+from pixlstash.db_models import Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service, location_angles
@@ -370,20 +371,31 @@ def _laid_out(**fields):
     )
 
 
+def _figure(box):
+    return {"figure": "person", "box": box}
+
+
 def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes():
-    """A person who brings refs is drawn from their reference; one who does not,
-    from their outfit's angle. The collage is named as the picture after the last
-    reference, straight after the opening that pins the place."""
+    """Each boxed person is a grey figure of their box in the collage, never their
+    reference photo: a portrait cut to the box put a head where the whole person
+    should be, and the model drew them that much larger. The collage is named as
+    the picture after the last reference, straight after the opening that pins
+    the place, and says the figures are the people's heights."""
     shot = _laid_out(composition=True)
     # Mira's pose ("turned ¾") picks the outfit's second angle, 42.
     assert shot["references"] == [10, 100, 42, 51, 61]
     assert shot["composition"] == [
-        {"picture_id": 100, "box": [0.05, 0.2, 0.2, 0.7]},
-        {"picture_id": 51, "box": [0.4, 0.2, 0.2, 0.7]},
-        {"picture_id": 61, "box": [0.75, 0.5, 0.1, 0.2]},
+        _figure([0.05, 0.2, 0.2, 0.7]),
+        _figure([0.4, 0.2, 0.2, 0.7]),
+        _figure([0.75, 0.5, 0.1, 0.2]),
     ]
-    assert shot["prompt"].split("\n")[1].startswith("Picture 6 is only a rough")
+    collage = shot["prompt"].split("\n")[1]
+    assert collage.startswith("Picture 6 is only a rough")
+    assert "they are exactly as tall as their figure" in collage
     assert "the place in picture 1, not the collage." in shot["prompt"]
+    # Their size is not their reference picture's.
+    assert "how big they are comes from their figure in the collage" in shot["prompt"]
+    assert "proportions of their reference picture" not in shot["prompt"]
 
 
 def test_a_collage_box_past_the_frame_is_cut_to_it():
@@ -400,9 +412,10 @@ def test_a_collage_box_past_the_frame_is_cut_to_it():
         props={},
         composition=True,
     )
-    boxes = {c["picture_id"]: c["box"] for c in shot["composition"]}
-    assert boxes[100] == [0.9, 0.0, 0.1, 0.4]
-    assert 51 not in boxes
+    boxes = [c["box"] for c in shot["composition"]]
+    assert [0.9, 0.0, 0.1, 0.4] in boxes
+    # The one wholly outside is in no collage.
+    assert len(boxes) == 2
 
 
 def test_a_box_is_written_on_the_grounding_grid_x_first():
@@ -461,9 +474,9 @@ def test_a_grounded_request_with_nothing_boxed_is_the_ordinary_shot():
     assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
 
 
-def test_a_collage_draws_a_person_without_a_reference_from_their_outfit():
-    """Mira brings refs but has none: her outfit's angle is her cut-out, so
-    every boxed person is in the collage."""
+def test_a_collage_has_a_figure_for_a_person_without_a_reference():
+    """Mira brings refs but has none: she is a figure all the same, so every
+    boxed person is in the collage."""
     people, outfits, cast = _three_people()
     people[1] = Person("Mira", "a woman with short red hair", [])
     shot = compose_shot(
@@ -474,7 +487,7 @@ def test_a_collage_draws_a_person_without_a_reference_from_their_outfit():
         props={},
         composition=True,
     )
-    assert shot["composition"][0] == {"picture_id": 42, "box": [0.05, 0.2, 0.2, 0.7]}
+    assert shot["composition"][0] == _figure([0.05, 0.2, 0.2, 0.7])
 
 
 def test_a_person_s_references_are_the_faces_the_app_picks(monkeypatch):
@@ -492,6 +505,8 @@ def test_a_person_s_references_are_the_faces_the_app_picks(monkeypatch):
         get=lambda _model, _id: found,
         exec=lambda _query: SimpleNamespace(all=lambda: []),
     )
+    # Every picture a still here; which are is test_only_stills_are_references.
+    monkeypatch.setattr(studio_service, "_stills", lambda _session, ids: ids)
     assert studio_service.person(session, 6).reference_ids == [41, 33, 42]
     # No reference face at all: the thumbnail stands in.
     assert studio_service.person(session, 7).reference_ids == [9]
@@ -502,16 +517,21 @@ def test_a_collage_leaves_one_reference_room_for_itself():
     fewer is named."""
     shot = _laid_out(composition=True, max_references=3)
     assert shot["references"] == [10, 100]
-    assert shot["composition"] == [{"picture_id": 100, "box": [0.05, 0.2, 0.2, 0.7]}]
+    assert shot["composition"] == [
+        _figure([0.05, 0.2, 0.2, 0.7]),
+        _figure([0.4, 0.2, 0.2, 0.7]),
+        _figure([0.75, 0.5, 0.1, 0.2]),
+    ]
     assert "Picture 3 is only a rough" in shot["prompt"]
 
 
-def test_a_collage_with_no_room_for_it_is_the_shot_without_one():
-    """Nothing boxed is cited with two references: the shot is as it would be
-    without a collage, and lists none."""
+def test_a_collage_with_room_for_one_picture_is_the_figures_alone():
+    """Two pictures: the place and the collage. A figure needs no picture of
+    its own, so the people are still placed and sized."""
     shot = _laid_out(composition=True, max_references=2)
-    assert shot == _laid_out(max_references=2)
-    assert shot["composition"] == []
+    assert shot["references"] == [10]
+    assert [c.get("figure") for c in shot["composition"]] == ["person"] * 3
+    assert "Picture 2 is only a rough" in shot["prompt"]
 
 
 def test_a_collage_leaves_out_a_held_prop_and_keeps_an_unheld_boxed_one():
@@ -529,7 +549,7 @@ def test_a_collage_leaves_out_a_held_prop_and_keeps_an_unheld_boxed_one():
         props=duck,
         composition=True,
     )
-    assert [c["picture_id"] for c in shot["composition"]] == [100, 51, 61]
+    assert [c.get("picture_id") for c in shot["composition"]] == [None] * 3
 
     loose = _scene(
         cast=cast,
@@ -543,7 +563,7 @@ def test_a_collage_leaves_out_a_held_prop_and_keeps_an_unheld_boxed_one():
         props=duck,
         composition=True,
     )
-    assert [c["picture_id"] for c in shot["composition"]] == [100, 51, 61, 71]
+    assert [c.get("picture_id") for c in shot["composition"]] == [None] * 3 + [71]
 
 
 def test_an_unboxed_shot_or_a_clip_is_unchanged_by_a_collage_request():
@@ -744,6 +764,59 @@ def _item(client, kind, **set_body) -> int:
     resp = client.put(f"{API_PREFIX}/studio/items/{set_id}", json={"kind": kind})
     assert resp.status_code == 200, resp.text
     return set_id
+
+
+def test_only_stills_are_references_and_views_count_them_first(env, monkeypatch):
+    """A video in a set (More angles files its shots video there) and a
+    deleted picture are no angle and no person's reference: a model takes
+    pictures, and a video goes to it as one frame of itself. The overview
+    lists the stills first, so a view number names the same picture."""
+
+    def add(session, **fields):
+        picture = Picture(file_path=f"{uuid.uuid4().hex}.png", **fields)
+        session.add(picture)
+        session.flush()
+        return picture.id
+
+    set_id = _set(env.client)
+
+    def write(session):
+        ids = {
+            "still": add(session),
+            "video": add(session, is_video=True),
+            "deleted": add(session, deleted=True),
+            "later": add(session),
+        }
+        for pid in ids.values():
+            session.add(PictureSetMember(set_id=set_id, picture_id=pid))
+        session.commit()
+        return ids
+
+    ids = env.server.vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+    stills = [ids["still"], ids["later"]]
+    assert (
+        env.server.vault.db.run_task(lambda s: studio_service.angles(s, set_id))
+        == stills
+    )
+
+    faces = [
+        SimpleNamespace(picture_id=ids["video"]),
+        SimpleNamespace(picture_id=ids["later"]),
+    ]
+    monkeypatch.setattr(
+        studio_service, "select_reference_faces_for_character", lambda _s, _c: faces
+    )
+    person = _person(env.client)
+    refs = env.server.vault.db.run_task(lambda s: studio_service.person(s, person))
+    assert refs.reference_ids == [ids["later"]]
+
+    resp = env.client.put(
+        f"{API_PREFIX}/studio/items/{set_id}", json={"kind": "location"}
+    )
+    assert resp.status_code == 200, resp.text
+    listed = env.client.get(f"{API_PREFIX}/studio/overview").json()
+    [location] = [loc for loc in listed["locations"] if loc["id"] == set_id]
+    assert location["picture_ids"] == [*stills, ids["video"]]
 
 
 def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
