@@ -8945,8 +8945,8 @@ inside its lightboxes, so the rail is empty on `/studio`.
   opens the same verbs, and a double click opens the regular Lightbox. The verbs, in the `StudioSelectionBar` floating over the
   foot of the stage and in the menu: *Make a clip from this still* (one still
   selected, a video workflow that takes a picture), *Take out of the takes*
-  (they stay in the library) and *Delete*. One take selected shows on the
-  stage, with *Back to the stage*.
+  (they stay in the library) and *Delete*. Selecting takes leaves the stage
+  as it is: a take is looked at in the Lightbox, not on the stage.
 - **Scene clips are off for now** (`SCENE_CLIPS = false` in
   `utils/studioWorkflows.js`): no *Clips with*, Lightning or *Make a clip*
   control, no *Make a clip from this still* verb, and no clip pre-flights.
@@ -9068,9 +9068,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   publishes what it last read to `useStudioStore.sceneTakes`
   (`{ sceneId, takes, runs }`) and clears it on close; the sidebar's
   `StudioSceneTakes` draws them as a thumbnail grid and selects them into
-  `useStudioStore.selectedTakes`. One selected shows on the stage in place of
-  the blocking; picking a person or prop, Esc, or clicking that take again
-  clears it. A right-click there sets `useStudioStore.takeMenuRequest`, and
+  `useStudioStore.selectedTakes`. A click selects only that take, as Media's
+  grid does, and never changes the stage; picking a person or prop, or Esc,
+  clears the selection, and a double click opens the Lightbox. A right-click
+  there sets `useStudioStore.takeMenuRequest`, and
   the scene opens the takes' menu at it, since the verbs run there.
 - **More angles…** on a location's lightbox opens `io/LocationAnglesDialog`:
   a source picture from the location, a layout sentence, three views (a

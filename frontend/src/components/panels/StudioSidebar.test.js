@@ -287,7 +287,7 @@ describe("the open scene's takes in the Studio sidebar", () => {
     ],
   };
 
-  it("lists them under the open scene and picks one for its stage", async () => {
+  it("lists them under the open scene and a click selects only that one", async () => {
     useStudioStore().sceneTakes = TAKES;
     const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
     const store = useStudioStore();
@@ -300,9 +300,12 @@ describe("the open scene's takes in the Studio sidebar", () => {
     await takes.find("[data-testid=scene-take-900]").trigger("click");
     expect(store.selectedTakes).toEqual([900]);
     expect(takes.find("[data-testid=scene-take-900]").attributes("aria-pressed")).toBe("true");
-    // Clicked again, it goes back to the stage.
+    // Clicked again it stays selected, as a picture in Media's grid does, so
+    // a double click never selects and drops it on the way to the Lightbox.
     await takes.find("[data-testid=scene-take-900]").trigger("click");
-    expect(store.selectedTakes).toEqual([]);
+    expect(store.selectedTakes).toEqual([900]);
+    await takes.find("[data-testid=scene-take-901]").trigger("click");
+    expect(store.selectedTakes).toEqual([901]);
   });
 
   it("ranges from the take clicked last, as the picture grid does", async () => {
@@ -349,8 +352,12 @@ describe("the open scene's takes in the Studio sidebar", () => {
     expect(store.takeMenuRequest).toMatchObject({ sceneId: 1, pictureId: 902, clientX: 40, clientY: 50 });
     await take(901).trigger("contextmenu");
     expect(store.selectedTakes).toEqual([901]);
+    // A double click is two clicks and a dblclick: the take stays selected.
+    await take(900).trigger("click");
+    await take(900).trigger("click");
     await take(900).trigger("dblclick");
     await flushPromises();
+    expect(store.selectedTakes).toEqual([900]);
     expect(router.currentRoute.value.query.overlay).toBe("900");
   });
 
