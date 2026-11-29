@@ -145,6 +145,13 @@ def register_routes(router, server):
                 "the exported images. Stripped by default."
             ),
         ),
+        include_stack_members: bool = Query(
+            False,
+            description=(
+                "Export every member of each stack. By default a stack "
+                "exports its cover alone."
+            ),
+        ),
     ):
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
@@ -175,6 +182,7 @@ def register_routes(router, server):
             "tag_format": tag_format,
             "bbox_mode": bbox_mode,
             "keep_generation_data": keep_generation_data,
+            "include_stack_members": include_stack_members,
         }
         background_tasks.add_task(
             PictureServiceUtils.generate_zip,
@@ -219,6 +227,13 @@ def register_routes(router, server):
             description=(
                 "Leave the ComfyUI workflow, prompt and A1111 parameters in "
                 "the exported images. Stripped by default."
+            ),
+        ),
+        include_stack_members: bool = Query(
+            False,
+            description=(
+                "Export every member of each stack. By default a stack "
+                "exports its cover alone."
             ),
         ),
     ):
@@ -312,6 +327,7 @@ def register_routes(router, server):
             "tag_format": tag_format,
             "bbox_mode": bbox_mode,
             "keep_generation_data": keep_generation_data,
+            "include_stack_members": include_stack_members,
         }
         background_tasks.add_task(
             PictureServiceUtils.generate_folder_export,

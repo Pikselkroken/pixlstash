@@ -115,3 +115,30 @@ describe("TbExportPanel keep the workflow (#2417)", () => {
     wrapper.unmount();
   });
 });
+
+describe("TbExportPanel whole stacks", () => {
+  it("counts stack covers until whole stacks is on", async () => {
+    const exportStore = useExportStore();
+    exportStore.exportTotalCount = { covers: 3, all: 7 };
+    const wrapper = mountPanel();
+    const toggle = wrapper.get(".tb-export-whole-stacks");
+
+    expect(toggle.element.checked).toBe(false);
+    expect(wrapper.get(".tbm-title").text()).toContain("3");
+    await toggle.setValue(true);
+    await flushPromises();
+
+    expect(exportStore.exportIncludeStackMembers).toBe(true);
+    expect(wrapper.get(".tbm-title").text()).toContain("7");
+    wrapper.unmount();
+  });
+
+  it("counts the selection, not the view, when there is one", () => {
+    const exportStore = useExportStore();
+    exportStore.exportTotalCount = { covers: 3, all: 7 };
+    exportStore.exportSelectedCount = { covers: 1, all: 4 };
+    expect(exportStore.exportCount).toBe(1);
+    exportStore.exportIncludeStackMembers = true;
+    expect(exportStore.exportCount).toBe(4);
+  });
+});

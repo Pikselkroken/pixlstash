@@ -106,8 +106,8 @@ export function useAppEntityActions({
   function refreshExportCount() {
     const counts = gridContainer.value?.getExportCount?.();
     if (!counts) return;
-    exportStore.exportSelectedCount = Number(counts.selectedCount) || 0;
-    exportStore.exportTotalCount = Number(counts.totalCount) || 0;
+    exportStore.exportSelectedCount = counts.selectedCount;
+    exportStore.exportTotalCount = counts.totalCount;
   }
 
   function confirmExportZip() {
@@ -117,6 +117,7 @@ export function useAppEntityActions({
       tagFormat: exportStore.exportTagFormat,
       includeCharacterName: exportStore.exportIncludeCharacterName,
       useOriginalFileNames: exportStore.exportUseOriginalFileNames,
+      includeStackMembers: exportStore.exportIncludeStackMembers,
       resolution: exportStore.exportResolution,
       bboxMode: exportStore.exportBboxMode,
       keepGenerationData: userPrefsStore.keepWorkflowOnExport,
@@ -132,6 +133,7 @@ export function useAppEntityActions({
       tagFormat: exportStore.exportTagFormat,
       includeCharacterName: exportStore.exportIncludeCharacterName,
       useOriginalFileNames: exportStore.exportUseOriginalFileNames,
+      includeStackMembers: exportStore.exportIncludeStackMembers,
       resolution: exportStore.exportResolution,
       bboxMode: exportStore.exportBboxMode,
       keepGenerationData: userPrefsStore.keepWorkflowOnExport,

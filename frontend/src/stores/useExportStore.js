@@ -8,16 +8,20 @@ export const useExportStore = defineStore("export", () => {
   const exportTagFormat = ref("spaces");
   const exportIncludeCharacterName = ref(true);
   const exportUseOriginalFileNames = ref(false);
+  // A stack exports its cover alone unless this is on.
+  const exportIncludeStackMembers = ref(false);
   const exportResolution = ref("original");
   const exportBboxMode = ref("none");
-  const exportSelectedCount = ref(0);
-  const exportTotalCount = ref(0);
+  // Each as { covers, all }: a stack counts once, or as all its pictures.
+  const exportSelectedCount = ref({ covers: 0, all: 0 });
+  const exportTotalCount = ref({ covers: 0, all: 0 });
 
-  const exportCount = computed(() =>
-    exportSelectedCount.value > 0
-      ? exportSelectedCount.value
-      : exportTotalCount.value,
-  );
+  const exportCount = computed(() => {
+    const key = exportIncludeStackMembers.value ? "all" : "covers";
+    return exportSelectedCount.value.covers > 0
+      ? exportSelectedCount.value[key]
+      : exportTotalCount.value[key];
+  });
 
   const exportTypeLocksCaptions = computed(() => exportType.value !== "full");
 
@@ -63,6 +67,7 @@ export const useExportStore = defineStore("export", () => {
     exportTagFormat,
     exportIncludeCharacterName,
     exportUseOriginalFileNames,
+    exportIncludeStackMembers,
     exportResolution,
     exportBboxMode,
     exportSelectedCount,
