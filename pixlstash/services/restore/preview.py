@@ -994,6 +994,7 @@ class PreviewMixin:
             "colour_shares",
             "full_sha",
             "full_sha_stat",
+            "drawn_faces_checked",
             "metadata_hash",
         }
         changed: list[str] = []

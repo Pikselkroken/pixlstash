@@ -2022,6 +2022,20 @@ class Vault:
                 )
             return
 
+        if task.type == "DrawnFaceTask":
+            picture_ids = result.get("picture_ids") or []
+            if picture_ids:
+                # "faces" is card content: the grid re-reads the boxes in place.
+                self.notify(
+                    EventType.CHANGED_PICTURES,
+                    {
+                        "picture_ids": picture_ids,
+                        "change_kind": "updated",
+                        "fields": ["faces"],
+                    },
+                )
+            return
+
         if task.type == "FaceModelRefreshTask" and task.params.get("redetect"):
             picture_ids = result.get("picture_ids") or []
             if picture_ids:
@@ -2358,6 +2372,13 @@ class Vault:
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.DRAWN_FACES:
+                # A whole-library backfill; `planner_managed` would read finished.
+                missing = int(
+                    self.db.run_immediate_read_task(self._count_missing_drawn_faces)
+                    or 0
+                )
+                label = "drawn_faces"
             elif worker_type == TaskType.TEXT_EMBEDDING:
                 described = int(
                     self.db.run_immediate_read_task(self._count_total_described) or 0
@@ -2680,6 +2701,24 @@ class Vault:
             .where(Picture.deleted.is_(False))
             .where(Picture.thumbnail_width.is_not(None))
             .where(Picture.file_path.is_not(None))
+        )
+        suppressed = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed:
+            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+        result = session.exec(stmt).one()
+        if isinstance(result, (tuple, list)):
+            return result[0]
+        return result or 0
+
+    def _count_missing_drawn_faces(self, session: Session) -> int:
+        """Mirrors ``MissingDrawnFaceFinder._fetch_candidates``, so the row can reach 0."""
+        stmt = (
+            select(func.count())
+            .select_from(Picture)
+            .where(Picture.drawn_faces_checked.is_(None))
+            .where(Picture.deleted.is_(False))
+            .where(Picture.file_path.is_not(None))
+            .where(Picture.faces.any())
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
         if suppressed:

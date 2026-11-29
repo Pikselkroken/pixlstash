@@ -50,6 +50,8 @@ from .colour_shares_task import ColourSharesTask
 from .missing_colour_shares_finder import MissingColourSharesFinder
 from .dedup_scan_task import DedupScanTask
 from .dedup_scan_finder import DedupScanFinder
+from .drawn_face_task import DrawnFaceTask
+from .missing_drawn_face_finder import MissingDrawnFaceFinder
 
 __all__ = [
     "TaskType",
@@ -103,4 +105,6 @@ __all__ = [
     "MissingColourSharesFinder",
     "DedupScanTask",
     "DedupScanFinder",
+    "DrawnFaceTask",
+    "MissingDrawnFaceFinder",
 ]

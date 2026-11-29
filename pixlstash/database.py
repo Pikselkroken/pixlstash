@@ -81,6 +81,8 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         # the stat signature names this machine's inode and timestamps.
         "full_sha",
         "full_sha_stat",
+        # The drawn-face pass's marker: regenerable bookkeeping.
+        "drawn_faces_checked",
     }
 )
 
