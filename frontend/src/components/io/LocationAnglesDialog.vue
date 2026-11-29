@@ -345,7 +345,7 @@
           :variant="source === zoomedId ? 'secondary' : 'primary'"
           :disabled="source === zoomedId"
           data-testid="la-zoom-choose"
-          @click="pickSource(zoomedId)"
+          @click="startFrom(zoomedId)"
           >{{ source === zoomedId ? "Chosen" : "Start from this one" }}</AppButton
         >
       </template>
@@ -703,8 +703,11 @@ watch(source, askThings, { immediate: true });
 const formats = ref({});
 async function readFormats(ids, onlyDeleted) {
   if (!ids.length) return;
+  // An answer that comes back after a session change is the last library's.
+  const gen = cacheGen;
   try {
     const rows = await listPicturesByIds(ids, { fields: "grid", onlyDeleted });
+    if (gen !== cacheGen) return;
     formats.value = {
       ...formats.value,
       ...Object.fromEntries((rows || []).map((r) => [r.id, r.format])),
@@ -1256,6 +1259,13 @@ function pickSource(pid, event) {
   } else {
     lastSource.value = pid;
   }
+}
+
+/** The zoom's "Start from this one": it becomes the start, and the end the
+ * owner picked stays, unless it is this very picture. */
+function startFrom(pid) {
+  if (pid === lastSource.value) lastSource.value = null;
+  source.value = pid;
 }
 
 /** The first-and-last shots workflow's two inputs, by their nodes' titles:
