@@ -31,6 +31,7 @@ import {
   useFilterStore,
   workflowFilterParams,
   colourFilterParams,
+  dateFilterParams,
 } from "../stores/useFilterStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -225,6 +226,7 @@ export function useGridFetch(
       favouriteOnlyFilter: Boolean(filterStore.favouriteOnlyFilter),
       // Changes which pictures the grid shows (#2151).
       colourFilter: new URLSearchParams(colourFilterParams(filterStore)).toString(),
+      dateFilter: new URLSearchParams(dateFilterParams(filterStore)).toString(),
       similarityCharacter: sortStore.selectedSimilarityCharacter ?? null,
       comfyuiModelFilter: filterStore.comfyuiModelFilter ?? [],
       comfyuiLoraFilter: filterStore.comfyuiLoraFilter ?? [],
@@ -492,6 +494,9 @@ export function useGridFetch(
     colourFilterParams(filterStore).forEach(([name, value]) =>
       params.append(name, value),
     );
+    dateFilterParams(filterStore).forEach(([name, value]) =>
+      params.append(name, value),
+    );
     if (userPrefsStore.applyTagFilter) {
       params.append("apply_tag_filter", "true");
     }
@@ -619,6 +624,9 @@ export function useGridFetch(
       params.append("tag_confidence_below", e),
     );
     colourFilterParams(filterStore).forEach(([name, value]) =>
+      params.append(name, value),
+    );
+    dateFilterParams(filterStore).forEach(([name, value]) =>
       params.append(name, value),
     );
     if (filterStore.faceBboxFilter != null) {
@@ -1193,6 +1201,9 @@ export function useGridFetch(
         );
         // Filter params: picked colours, each at the shared amount (#2151)
         colourFilterParams(filterStore).forEach(([name, value]) =>
+          _filterP.append(name, value),
+        );
+        dateFilterParams(filterStore).forEach(([name, value]) =>
           _filterP.append(name, value),
         );
         // Filter params: face bbox filter

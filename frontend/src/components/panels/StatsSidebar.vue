@@ -33,6 +33,7 @@ import {
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
 import {
   colourFilterParams,
+  dateFilterParams,
   useFilterStore,
 } from "../../stores/useFilterStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
@@ -543,6 +544,9 @@ function buildQueryParams() {
     params.append("tag_confidence_below", e),
   );
   colourFilterParams(filterStore).forEach(([name, value]) =>
+    params.append(name, value),
+  );
+  dateFilterParams(filterStore).forEach(([name, value]) =>
     params.append(name, value),
   );
 

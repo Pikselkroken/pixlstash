@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 
-import { colourFilterParams, useFilterStore } from "../stores/useFilterStore";
+import {
+  colourFilterParams,
+  dateFilterParams,
+  useFilterStore,
+} from "../stores/useFilterStore";
 import { colourShareSegments } from "./colourSwatches";
 import { useTagGroupsStore } from "../stores/useTagGroupsStore";
 import {
+  dateChipValue,
   filterChips,
   scoreChipValue,
   tagTermLabel,
@@ -314,5 +319,52 @@ describe("colour filter", () => {
     );
     expect(colourShareSegments(null)).toEqual([]);
     expect(colourShareSegments([1, 2])).toEqual([]);
+  });
+});
+
+describe("date filter", () => {
+  // The words come from the browser's locale, so they are built the same way.
+  const day = (y, m, d) =>
+    new Date(y, m - 1, d).toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+
+  it("says from, until or the range, and its x clears both bounds", () => {
+    const s = useFilterStore();
+    s.dateFromFilter = "2026-01-15";
+    expect(chipText(s)).toEqual([`Date from ${day(2026, 1, 15)}`]);
+    s.dateFromFilter = "";
+    s.dateToFilter = "2026-03-31";
+    expect(chipText(s)).toEqual([`Date until ${day(2026, 3, 31)}`]);
+    s.dateFromFilter = "2026-01-15";
+    expect(dateChipValue(s.dateFromFilter, s.dateToFilter)).toBe(
+      `${day(2026, 1, 15)} – ${day(2026, 3, 31)}`,
+    );
+    filterChips(s)[0].remove();
+    expect([s.dateFromFilter, s.dateToFilter]).toEqual(["", ""]);
+    expect(filterChips(s)).toEqual([]);
+  });
+
+  it("sends the local start of From and of the day after To", () => {
+    const s = useFilterStore();
+    expect(dateFilterParams(s)).toEqual([]);
+    s.dateFromFilter = "2026-01-15";
+    s.dateToFilter = "2026-03-31";
+    expect(dateFilterParams(s)).toEqual([
+      ["created_from", new Date(2026, 0, 15).toISOString()],
+      ["created_before", new Date(2026, 3, 1).toISOString()],
+    ]);
+    s.resetFilters();
+    expect(dateFilterParams(s)).toEqual([]);
+  });
+
+  it("keeps a year below 100 rather than reading it as 19xx", () => {
+    const s = useFilterStore();
+    s.dateFromFilter = "0050-06-01";
+    const [[, sent]] = dateFilterParams(s);
+    expect(new Date(sent).getFullYear()).toBe(50);
+    expect(dateChipValue("0050-06-01", "")).not.toContain("1950");
   });
 });

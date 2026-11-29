@@ -346,6 +346,54 @@
         </div>
       </div>
 
+      <!-- Date: when the picture was made. From alone is "newer than", To
+           alone "older than", both a range; each field caps the other. -->
+      <div
+        v-else-if="sub === 'date'"
+        class="tbm fm-sub"
+        role="group"
+        aria-label="Date"
+      >
+        <div class="tbm-header">
+          <span class="tbm-title">Date</span>
+          <span class="tbm-spacer"></span>
+          <button
+            class="tbm-ghost"
+            type="button"
+            :disabled="!store.dateFromFilter && !store.dateToFilter"
+            @click="clearDates"
+          >
+            Clear
+          </button>
+        </div>
+        <div class="tbm-section">
+          <label class="tbm-label" for="fm-date-from">From</label>
+          <input
+            id="fm-date-from"
+            class="tbm-input"
+            type="date"
+            :value="store.dateFromFilter"
+            :max="store.dateToFilter || undefined"
+            @change="store.dateFromFilter = $event.target.value"
+          />
+        </div>
+        <div class="tbm-section">
+          <label class="tbm-label" for="fm-date-to">To</label>
+          <input
+            id="fm-date-to"
+            class="tbm-input"
+            type="date"
+            :value="store.dateToFilter"
+            :min="store.dateFromFilter || undefined"
+            @change="store.dateToFilter = $event.target.value"
+          />
+        </div>
+        <div class="tbm-footer">
+          Both days count. One alone is newer or older than; pictures with no
+          date are left out.
+        </div>
+      </div>
+
       <FilterTagField
         v-else-if="sub === 'tags'"
         title="Tags"
@@ -493,6 +541,7 @@ import {
   MEDIA_OPTIONS,
   STACK_OPTIONS,
   confidenceEntry,
+  dateChipValue,
   filterChips,
   formatCount,
   modelLabel,
@@ -528,6 +577,8 @@ const PICTURE_KINDS = [
     label: "Imported from",
     icon: "mdi-folder-download-outline",
   },
+  // When the picture was made (`created_at`, the Date Created sort).
+  { id: "date", label: "Date", icon: "mdi-calendar-range" },
 ];
 const CONTENT_KINDS = [
   { id: "score", label: "Score", icon: "mdi-star-outline" },
@@ -671,6 +722,7 @@ const KIND_OF_CHIP = {
   Stacks: "stacks",
   Sharing: "sharing",
   "Imported from": "importedFrom",
+  Date: "date",
   "Has tag": "tags",
   "Lacks tag": "tags",
   "Missing tag": "confidence",
@@ -690,12 +742,20 @@ function rowValue(kind) {
       store.unscoredOnlyFilter,
     );
   }
+  if (kind === "date") {
+    return dateChipValue(store.dateFromFilter, store.dateToFilter);
+  }
   const n = chips.value.filter((c) => KIND_OF_CHIP[c.kind] === kind).length;
   return n || "";
 }
 
 function clearAll() {
   for (const chip of chips.value) chip.remove();
+}
+
+function clearDates() {
+  store.dateFromFilter = "";
+  store.dateToFilter = "";
 }
 
 // A swatch's count: the view plus that one colour at the current amount.

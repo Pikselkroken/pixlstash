@@ -149,6 +149,26 @@ export function scoreChipValue(min, max, unscored) {
   return range ? `${range} or unscored` : "unscored";
 }
 
+// "15 Jan 2026" for a "YYYY-MM-DD" day, read as the user's local day.
+function dayLabel(day) {
+  const [y, m, d] = day.split("-").map(Number);
+  const at = new Date(2000, 0, 1);
+  at.setFullYear(y, m - 1, d); // the constructor reads a year below 100 as 19xx
+  return at.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+/** The Date chip's words: "from X", "until Y" or "X – Y"; "" for no filter. */
+export function dateChipValue(from, to) {
+  if (from && to) return `${dayLabel(from)} – ${dayLabel(to)}`;
+  if (from) return `from ${dayLabel(from)}`;
+  if (to) return `until ${dayLabel(to)}`;
+  return "";
+}
+
 function without(list, value) {
   return (list || []).filter((v) => v !== value);
 }
@@ -316,6 +336,14 @@ export function filterChips(store, { allPicturesView = true } = {}) {
       .pop();
     push("imported-from", "Imported from", leaf || store.importedFromFilter, () => {
       store.importedFromFilter = null;
+    });
+  }
+
+  const dates = dateChipValue(store.dateFromFilter, store.dateToFilter);
+  if (dates) {
+    push("date", "Date", dates, () => {
+      store.dateFromFilter = "";
+      store.dateToFilter = "";
     });
   }
 

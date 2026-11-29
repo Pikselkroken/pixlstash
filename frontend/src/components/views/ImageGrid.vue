@@ -5549,6 +5549,8 @@ const selectedExpandedCount = computed(() => {
     !filterStore.unscoredOnlyFilter &&
     !filterStore.favouriteOnlyFilter &&
     (filterStore.colourFilter || []).length === 0 &&
+    !filterStore.dateFromFilter &&
+    !filterStore.dateToFilter &&
     filterStore.smartScoreBucketFilter == null &&
     filterStore.resolutionBucketFilter == null;
 
@@ -7566,6 +7568,8 @@ watch(
     // The picked colours at the shared amount: the amount alone, with no
     // swatch picked, narrows nothing and must not refetch (#2151).
     () => new URLSearchParams(colourFilterParams(filterStore)).toString(),
+    () => filterStore.dateFromFilter,
+    () => filterStore.dateToFilter,
     () => filterStore.faceBboxFilter,
     () => filterStore.impossibleSources,
     () => filterStore.stackStateFilter,

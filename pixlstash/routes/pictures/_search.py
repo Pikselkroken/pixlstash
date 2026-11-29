@@ -82,6 +82,8 @@ def register_routes(router, server):
         unscored = False
         favourite_only = False
         colour_filter = []
+        created_from = None
+        created_before = None
         comfyui_models = []
         comfyui_loras = []
         tags_filter = []
@@ -114,6 +116,8 @@ def register_routes(router, server):
             unscored = _predicate_filter.unscored
             favourite_only = _predicate_filter.favourite_only
             colour_filter = _predicate_filter.colour_filter or []
+            created_from = _predicate_filter.created_from
+            created_before = _predicate_filter.created_before
             comfyui_models = _predicate_filter.comfyui_models_filter or []
             comfyui_loras = _predicate_filter.comfyui_loras_filter or []
             tags_filter = _predicate_filter.tags_filter or []
@@ -452,6 +456,8 @@ def register_routes(router, server):
                 unscored=unscored,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter or None,
+                created_from=created_from,
+                created_before=created_before,
                 comfyui_models_filter=comfyui_models or None,
                 comfyui_loras_filter=comfyui_loras or None,
                 tags_filter=tags_filter or None,
@@ -488,6 +494,8 @@ def register_routes(router, server):
                 unscored=unscored,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter or None,
+                created_from=created_from,
+                created_before=created_before,
                 comfyui_models_filter=comfyui_models or None,
                 comfyui_loras_filter=comfyui_loras or None,
                 tags_filter=tags_filter or None,

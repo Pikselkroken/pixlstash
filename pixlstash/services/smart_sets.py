@@ -38,7 +38,7 @@ from pixlstash.services.project_membership_service import (
     reconcile_entity_projects_change,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.utils.query.predicate_filter import parse_colour_entry
+from pixlstash.utils.query.predicate_filter import parse_colour_entry, parse_instant
 
 logger = get_logger(__name__)
 
@@ -63,6 +63,8 @@ RULE_KEYS = frozenset(
         "unscored",
         "favourite",
         "colour",
+        "created_from",
+        "created_before",
         "smart_score_bucket",
         "resolution_bucket",
         "file_path_prefix",
@@ -106,7 +108,8 @@ def normalise_filter(query: str) -> str:
     Raises:
         SmartFilterError: Nothing that narrows the library is left, the
             rule is larger than :data:`MAX_FILTER_CHARS`, or a ``colour``
-            entry is malformed (it would fail every refresh, quietly).
+            entry or a date bound is malformed (it would fail every refresh,
+            quietly).
     """
     if not isinstance(query, str):
         raise SmartFilterError("smart_filter must be a query string")
@@ -120,10 +123,11 @@ def normalise_filter(query: str) -> str:
             "smart_filter has nothing a smart set can keep: pick a filter first"
         )
     for key, value in pairs:
-        if key != "colour":
-            continue
         try:
-            parse_colour_entry(value)
+            if key == "colour":
+                parse_colour_entry(value)
+            elif key in ("created_from", "created_before"):
+                parse_instant(key, value)
         except HTTPException as exc:
             raise SmartFilterError(str(exc.detail)) from exc
     encoded = urlencode(pairs)
