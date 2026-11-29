@@ -179,18 +179,21 @@ def pick_frame(
     return max(range(first, last), key=score)
 
 
-def shot_spans(starts: list[int], total: int) -> list[tuple[int, int]]:
+def shot_spans(
+    starts: list[int], total: int, ends_on_picture: bool = False
+) -> list[tuple[int, int]]:
     """Each new shot's ``(start, end)`` frames, from the cuts' *starts* in a
     video of *total* frames. One no longer than the settle after its cut is a
     flash, not a shot: it holds no steady frame, so it is left out (a cut on
-    the last frames would otherwise give back its own blur). Raises
-    :class:`ShotsNotFound` when no shot is left."""
+    the last frames would otherwise give back its own blur). With
+    *ends_on_picture* the last span is the second picture held still and is
+    dropped first, before the flashes, so a short picture shot cannot take a
+    real new shot with it. Raises :class:`ShotsNotFound` when no shot is left."""
     bounds = [*starts, total]
-    spans = [
-        (start, end)
-        for start, end in zip(bounds, bounds[1:])
-        if end - start > SETTLE_FRAMES
-    ]
+    spans = list(zip(bounds, bounds[1:]))
+    if ends_on_picture:
+        spans = new_spans_before_the_last_picture(spans)
+    spans = [(start, end) for start, end in spans if end - start > SETTLE_FRAMES]
     if not spans:
         raise ShotsNotFound(
             "The video's cuts leave no shot long enough to hold still. Draw it again."
@@ -224,9 +227,7 @@ def sharpest_frames(path: str, ends_on_picture: bool = False) -> list[int]:
     if len(sharpness) < 2:
         raise ShotsNotFound("The video could not be read frame by frame.")
     motion = [0.0, *diffs]
-    spans = shot_spans(find_cuts(diffs), len(sharpness))
-    if ends_on_picture:
-        spans = new_spans_before_the_last_picture(spans)
+    spans = shot_spans(find_cuts(diffs), len(sharpness), ends_on_picture)
     return [pick_frame(start, end, sharpness, motion) for start, end in spans]
 
 

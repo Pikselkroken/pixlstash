@@ -347,6 +347,23 @@ def test_the_tag_names_pictures_for_a_minimax_consumer_only():
     assert picture_tag(other, ["1"]) == "picture {n}"
 
 
+def test_the_tag_reaches_a_minimax_conditioner_behind_a_resize():
+    # A resize between the loader and the conditioner is walked, as fan-out
+    # walks it, so the prompt still names the pictures the way MiniMax reads.
+    graph = {
+        "1": _loader("1"),
+        "2": {
+            "class_type": "ImageScaleToTotalPixels",
+            "inputs": {"image": ["1", 0], "megapixels": 1.0},
+        },
+        "3": {
+            "class_type": "MiniMaxH3ImageConditioning",
+            "inputs": {"images.image_1": ["2", 0]},
+        },
+    }
+    assert picture_tag(graph, ["1"]) == "<Picture {n}>"
+
+
 def test_a_graph_reads_box_lines_when_its_model_file_is_a_bbox_one():
     graph = _graph("TextEncodeQwenImageEditPlus", "image1")
     graph["9"] = {
@@ -650,6 +667,14 @@ def test_a_small_box_is_pasted_larger_around_its_centre_keeping_its_shape():
     assert cut_out_box([0.1, 0.2, 0.3, 0.4], (1000, 800)) == (100, 160, 300, 320)
     # A small box in a corner grows but stays in the frame.
     assert cut_out_box([0.99, 0.99, 0.01, 0.01], (1000, 800)) == (900, 720, 100, 80)
+
+
+def test_a_grown_box_at_the_frame_edge_keeps_its_shape():
+    # A 200 x 10 px strip of a 2560 x 1440 frame (20:1) grows to the full
+    # width and keeps its 20:1 shape, rather than stretching to 12.5:1.
+    x, y, w, h = cut_out_box([0.5, 0.5, 200 / 2560, 10 / 1440], (2560, 1440))
+    assert (x, w, h) == (0, 2560, 128)
+    assert y == 661
 
 
 def test_a_collage_pastes_a_small_box_at_the_minimum():

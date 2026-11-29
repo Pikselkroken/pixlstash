@@ -375,8 +375,12 @@ def _spoken(text: str) -> tuple[str, bool]:
 
     def line(match: re.Match) -> str:
         nonlocal found
-        found = True
         said = match.group(1).strip()
+        if not said:
+            # Quotes of nothing but spaces are no line; a bare full stop would
+            # be read aloud as dialogue.
+            return ""
+        found = True
         if said[-1:] not in ".?!":
             said += "."
         return f"<d>[English] {said}</d>"

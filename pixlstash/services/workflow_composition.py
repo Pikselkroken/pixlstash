@@ -118,14 +118,17 @@ def cut_out_box(
     """``(x, y, w, h)`` in pixels of *box* (fractions of *size*) as pasted.
 
     A box whose shorter side is under :data:`MIN_CUT_OUT` of the frame's width
-    grows around its centre, keeping its shape, until it is not; it stays in
-    the frame. Only the collage grows: the prompt keeps the box as drawn.
+    grows around its centre, keeping its shape, until it is not, or until one
+    side reaches the frame's edge; it stays in the frame. Only the collage
+    grows: the prompt keeps the box as drawn.
     """
     width, height = size
     x, y, w, h = (float(v) for v in box)
     cw, ch = max(1.0, w * width), max(1.0, h * height)
     grow = max(1.0, MIN_CUT_OUT * width / min(cw, ch))
-    cw, ch = min(width, cw * grow), min(height, ch * grow)
+    # Capped by the frame along both sides at once, so the shape holds.
+    grow = min(grow, width / cw, height / ch)
+    cw, ch = cw * grow, ch * grow
     cx, cy = (x + w / 2) * width, (y + h / 2) * height
     left = min(max(0.0, cx - cw / 2), width - cw)
     top = min(max(0.0, cy - ch / 2), height - ch)

@@ -926,6 +926,30 @@ def test_a_scene_camera_keeps_its_canvas_aspect_and_megapixels(env):
         assert resp.status_code == 422, refused
 
 
+def test_a_partial_camera_or_setting_patch_keeps_the_fields_it_leaves_out(env):
+    client = env.client
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Partial"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    resp = client.patch(
+        url,
+        json={
+            "camera": {"shot": "close", "view": 2},
+            "setting": {"weather": "rain", "time": "dusk"},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.patch(
+        url, json={"camera": {"aspect": "1:1"}, "setting": {"light": "lamps"}}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"] == {"shot": "close", "view": 2, "aspect": "1:1"}
+    assert resp.json()["setting"] == {
+        "weather": "rain",
+        "time": "dusk",
+        "light": "lamps",
+    }
+
+
 def test_a_shot_with_composition_answers_a_collage_list_even_when_empty(env):
     """No location, so no layout and no collage: the key is there and empty."""
     client = env.client
@@ -1152,12 +1176,29 @@ def test_the_sharpest_frame_of_each_new_shot_is_past_the_settle(tmp_path):
         assert shot * 24 + 8 <= index < (shot + 1) * 24
 
 
+def test_a_short_picture_shot_at_the_end_takes_no_real_shot_with_it():
+    # Cuts at 48 and 96 of 144 frames, the last shot (141-144) the second
+    # picture held for three frames: the shot before it is still a new view.
+    assert location_angles.shot_spans([48, 96, 141], 144, ends_on_picture=True) == [
+        (48, 96),
+        (96, 141),
+    ]
+
+
 def test_a_cut_too_near_the_end_gives_no_shot_of_its_own():
     # Cuts at 48 and 96 of 144 frames: two shots. One more at 141 is a flash.
     assert location_angles.shot_spans([48, 96, 141], 144) == [(48, 96), (96, 141)]
     assert location_angles.shot_spans([48], 144) == [(48, 144)]
     with pytest.raises(location_angles.ShotsNotFound):
         location_angles.shot_spans([140], 144)
+
+
+def test_a_quote_of_nothing_but_spaces_is_no_dialogue():
+    assert studio_service._spoken('Hi " " there') == ("Hi  there", False)
+    assert studio_service._spoken('She says "Go".') == (
+        "She says <d>[English] Go.</d>.",
+        True,
+    )
 
 
 def test_the_picked_frame_is_steady_over_its_neighbours_and_near_the_middle():

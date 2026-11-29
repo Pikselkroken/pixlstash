@@ -681,10 +681,19 @@ def create_router(server) -> APIRouter:
                 scene.project_id = payload.project_id
             if "location_set_id" in sent:
                 scene.location_set_id = payload.location_set_id
+            # Only the fields a nested object sends change: its defaults would
+            # otherwise reset the ones left out (a camera patch of its aspect
+            # alone reset the shot and view).
             if payload.camera is not None:
-                scene.camera = payload.camera.model_dump()
+                scene.camera = {
+                    **(scene.camera or {}),
+                    **payload.camera.model_dump(exclude_unset=True),
+                }
             if payload.setting is not None:
-                scene.setting = payload.setting.model_dump()
+                scene.setting = {
+                    **(scene.setting or {}),
+                    **payload.setting.model_dump(exclude_unset=True),
+                }
             if payload.cast is not None:
                 scene.cast = [m.model_dump() for m in payload.cast]
             if payload.props is not None:

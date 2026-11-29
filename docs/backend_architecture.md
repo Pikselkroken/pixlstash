@@ -10546,9 +10546,10 @@ server or I/O.
   it is reported as `RunPictureInput.more_pictures` (0 when the input cannot fan
   out, or when `object_info` is unavailable). It is read off the card as it
   stands, before any input's clones are wired in. `RunPictureInput.picture_tag`
-  is a template with `{n}`: `<Picture {n}>` when a node the loader feeds is a
-  `MiniMaxH3ImageConditioning` or a `MiniMaxH3ReferenceToVideo` (its
-  `ref_images`), else `picture {n}`. `RunPictureInput.box_lines`
+  is a template with `{n}`: `<Picture {n}>` when a `MiniMaxH3ImageConditioning`
+  or a `MiniMaxH3ReferenceToVideo` (its `ref_images`) is fed by the loader,
+  directly or through a chain of single-input nodes such as a resize, else
+  `picture {n}`. `RunPictureInput.box_lines`
   (`reads_box_lines`) is true when a loader's model file name says `bbox`: a
   model trained on box lines, which the Studio writes its shot for.
 - **The path is cloned with its picture.** A node between the loader and a
@@ -10592,7 +10593,8 @@ server or I/O.
   pixel size, over picture 1 at the box's corner (`ImageCompositeMasked`), chained
   in order. A box whose shorter side is under 8% of the frame's width
   (`MIN_CUT_OUT`, `cut_out_box`) is pasted larger around its centre, keeping its
-  shape and staying in the frame: MiniMax lets a cut-out that small drift. The
+  shape and staying in the frame (it grows only until one side reaches the
+  frame's edge): MiniMax lets a cut-out that small drift. The
   prompt keeps the box as drawn. The last paste is the collage, wired as one more picture: into the slot
   after the fanned pictures, through the same path clones a picture takes
   (`fan_out_picture_input(collage=...)`; no loader is cloned for it). Each boxed

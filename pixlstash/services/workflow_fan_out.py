@@ -373,17 +373,26 @@ def picture_tag(graph: dict, loader_ids: list[str]) -> str:
 
     A template with ``{n}``: ``<Picture {n}>`` when a node the loaders feed is
     a MiniMax H3 image conditioner or video reference conditioner, which name
-    their pictures that way, else ``picture {n}``.
+    their pictures that way, else ``picture {n}``. The conditioner may sit
+    behind a path of single-input nodes (a resize on the way in), as fan-out
+    walks it.
     """
-    loaders = set(loader_ids)
-    for node in graph.values():
-        if not isinstance(node, dict):
-            continue
-        for value in (node.get("inputs") or {}).values():
-            if (
-                _is_link(value)
-                and str(value[0]) in loaders
-                and node.get("class_type") in MINIMAX_CONSUMERS
-            ):
+    links = _links(graph)
+    seen = set(loader_ids)
+    pending = list(loader_ids)
+    while pending:
+        source = pending.pop()
+        for consumer, _key, _output in links.get(source, ()):
+            if consumer in seen:
+                continue
+            seen.add(consumer)
+            if graph[consumer].get("class_type") in MINIMAX_CONSUMERS:
                 return "<Picture {n}>"
+            linked = [
+                key
+                for key, value in (graph[consumer].get("inputs") or {}).items()
+                if _is_link(value)
+            ]
+            if len(linked) == 1:
+                pending.append(consumer)
     return "picture {n}"
