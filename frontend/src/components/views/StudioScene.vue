@@ -173,9 +173,8 @@
              person and prop. A box is dragged to where it stands and sized by
              how close it is; its words are placed by it ("on the left, in the
              foreground"). The stage takes the picture's own shape, so a box
-             is a share of the frame the shot is drawn in. One take selected
-             in the sidebar shows here instead, and the selection's pill
-             floats over its foot. -->
+             is a share of the frame the shot is drawn in. Takes selected in
+             the sidebar leave it as it is; their pill floats over its foot. -->
         <div class="scene-stage-wrap">
           <div v-if="selectedTakes.length" class="selbar-float">
             <StudioSelectionBar
@@ -189,29 +188,7 @@
               @select-all="selectedTakes = scene.takes.map((t) => t.picture_id)"
             />
           </div>
-          <div v-if="shownTake" class="scene-stage scene-stage--take">
-            <video
-              v-if="shownTake.kind === 'clip' && shownTake.format"
-              :src="pictureMediaUrl(shownTake.picture_id, shownTake.format)"
-              controls
-              loop
-              class="scene-take-media"
-              data-testid="scene-take-video"
-            ></video>
-            <img
-              v-else
-              class="scene-take-media"
-              :src="pictureThumbnailUrl(shownTake.picture_id)"
-              alt="A take of this scene"
-              data-testid="scene-take-shown"
-              @dblclick="openInLightbox(shownTake.picture_id)"
-            />
-            <AppButton class="scene-take-back" variant="secondary" size="sm" @click="selectedTakes = []"
-              >Back to the stage</AppButton
-            >
-          </div>
           <div
-            v-else
             ref="stageEl"
             class="scene-stage"
             :class="{ 'scene-stage--empty': !stageUrl }"
@@ -708,8 +685,8 @@
  * selection, in groups that fold, so it still works with four or more people.
  * Its takes, stills and clips, are listed in the sidebar under the scene
  * (`store.sceneTakes`) and selected there as a picture grid's pictures are
- * (`store.selectedTakes`): one selected shows on the stage, the pill and the
- * menu act on them all, and selecting a person or prop puts them away. Shoot writes the shot
+ * (`store.selectedTakes`): the pill and the menu act on them all, a double
+ * click opens the Lightbox, and selecting a person or prop puts them away. Shoot writes the shot
  * (`POST /studio/scenes/{id}/shot`), runs the chosen workflow with it and
  * hands the runs to the scene, which files their pictures as takes.
  */
@@ -721,7 +698,7 @@ import AppSelect from "../widgets/AppSelect.vue";
 import AppTextarea from "../widgets/AppTextarea.vue";
 import FavouriteHeart from "../widgets/FavouriteHeart.vue";
 import Segmented from "../widgets/Segmented.vue";
-import { deletePictures, pictureMediaUrl, pictureThumbnailUrl } from "../../api/pictures";
+import { deletePictures, pictureThumbnailUrl } from "../../api/pictures";
 import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
 import StudioShelf from "../panels/StudioShelf.vue";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
@@ -747,7 +724,6 @@ import {
   isSceneWorkflow,
   sceneWorkflowRank,
 } from "../../utils/studioWorkflows";
-import { useOpenInLightbox } from "../../composables/useOpenInLightbox";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { errorMessage } from "../../utils/apiError";
@@ -785,8 +761,6 @@ watch(
   { immediate: true },
 );
 const { confirm } = useConfirm();
-// A double-click on a take opens it in the Lightbox; Esc or Back comes here.
-const openInLightbox = useOpenInLightbox();
 
 const SHOTS = [
   { id: "wide", label: "Wide", tip: "The whole figure, with the place round it." },
@@ -1206,13 +1180,6 @@ const selectedPerson = computed(() =>
 const selectedProp = computed(() =>
   selection.value?.type === "prop" ? draft.value?.props[selection.value.index] || null : null,
 );
-// One take selected in the sidebar shows on the stage.
-const shownTake = computed(() =>
-  selectedTakes.value.length === 1
-    ? scene.value?.takes.find((t) => t.picture_id === selectedTakes.value[0]) || null
-    : null,
-);
-
 // The sidebar lists what this lightbox last read. A take picked there and a
 // person or prop picked here put each other away.
 watch(scene, (body) => {
@@ -1828,7 +1795,7 @@ async function follow(runs) {
 
 // ── The takes' selection ──────────────────────────────────────────────────
 // The takes selected in the sidebar's list (StudioSceneTakes), kept in the
-// store so the list, the stage, the pill and the menu read one selection.
+// store so the list, the pill and the menu read one selection.
 const selectedTakes = computed({
   get: () => store.selectedTakes,
   set: (ids) => {

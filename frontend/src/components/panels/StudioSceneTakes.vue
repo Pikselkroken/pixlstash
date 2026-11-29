@@ -3,10 +3,10 @@
  * The open scene's takes, in the Studio sidebar under the scene: the shoots
  * still drawing, then its stills and clips, newest first. The scene's
  * lightbox reads them (`store.sceneTakes`). They select as a picture grid's
- * pictures do (`store.selectedTakes`): click selects, Ctrl adds, Shift
- * ranges, a click on the one selected goes back to the stage, a double click
- * opens the Lightbox. One selected shows on the scene's stage; its pill, its
- * menu (a right-click here, `store.takeMenuRequest`) and Delete act on them.
+ * pictures do (`store.selectedTakes`): click selects only that take, Ctrl
+ * adds, Shift ranges, a double click opens the Lightbox. Selecting leaves the
+ * scene's stage as it is; the pill, the menu (a right-click here,
+ * `store.takeMenuRequest`) and Delete act on them.
  */
 import { computed } from "vue";
 import { pictureThumbnailUrl } from "../../api/pictures";
@@ -46,7 +46,7 @@ function pick(pictureId, event) {
       ? selected.filter((id) => id !== pictureId)
       : [...selected, pictureId];
   } else {
-    store.selectedTakes = selected.length === 1 && selected[0] === pictureId ? [] : [pictureId];
+    store.selectedTakes = [pictureId];
   }
 }
 

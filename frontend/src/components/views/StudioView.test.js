@@ -785,19 +785,12 @@ describe("a picture from the Studio in the Lightbox", () => {
     expect(overlay).toBe("32");
   });
 
-  it("opens a person's picture and a scene's take the same way", async () => {
+  // A scene's take opens from the sidebar (StudioSidebar.test.js).
+  it("opens a person's picture the same way", async () => {
     const person = await mountAt("/studio?section=cast&open=cast:5");
     expect(
       await opensAndComesBack(() => person.find('[data-testid="studio-person-face"]').trigger("dblclick")),
     ).toBe("50");
-    person.unmount();
-    // The take selected in the sidebar, shown on the stage.
-    const scene = await mountAt("/studio?section=scenes&open=scene:1");
-    useStudioStore().selectedTakes = [900];
-    await flushPromises();
-    expect(
-      await opensAndComesBack(() => scene.find('[data-testid="scene-take-shown"]').trigger("dblclick")),
-    ).toBe("900");
   });
 });
 
@@ -1421,20 +1414,23 @@ describe("a scene", () => {
     await flushPromises();
   };
 
-  it("shows one selected take on the stage, until a person is picked", async () => {
+  it("keeps the stage under one selected take, until a person is picked", async () => {
     const wrapper = await mountAt("/studio?open=scene:1");
     const store = useStudioStore();
     expect(store.sceneTakes).toEqual({ sceneId: 1, takes: SCENE.takes, runs: [] });
     // The lightbox draws no takes of its own: the sidebar lists them.
     expect(wrapper.find("[data-testid^=scene-take-]").exists()).toBe(false);
     await select(900);
-    expect(wrapper.find(".scene-stage--take img").attributes("src")).toBe("/thumb/900.webp");
-    // The take hides the stage, not the shelf: Enter on someone in the scene
-    // picks them.
+    // Selecting only selects: the blocking stays, with the takes' pill over it.
+    expect(wrapper.find('[data-testid="scene-stage"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="scene-mark-person-0"]').exists()).toBe(true);
+    expect(wrapper.find('img[src="/thumb/900.webp"]').exists()).toBe(false);
+    expect(wrapper.findComponent({ name: "StudioSelectionBar" }).props("count")).toBe(1);
+    // Enter on someone in the scene picks them and puts the take away.
     await wrapper.find('[data-testid="scene-shelf-cast-5"]').trigger("keydown", { key: "Enter" });
     expect(store.selectedTakes).toEqual([]);
     expect(wrapper.find('[data-testid="scene-stage"]').exists()).toBe(true);
-    // Esc goes back to the stage from a take before it closes the scene.
+    // Esc clears the takes before it closes the scene.
     await select(900);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     await flushPromises();
@@ -1467,7 +1463,7 @@ describe("a scene", () => {
     if (SCENE_CLIPS) expect(bar.props("verbs")[0].reason).toBe("Make a clip: select one still");
   });
 
-  it.skipIf(SCENE_CLIPS)("offers no clip while scene clips are off, and still plays a clip taken", async () => {
+  it.skipIf(SCENE_CLIPS)("offers no clip while scene clips are off", async () => {
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
     const wrapper = await mountAt("/studio?open=scene:1");
     await select(900);
@@ -1476,8 +1472,6 @@ describe("a scene", () => {
     const bar = wrapper.findComponent({ name: "StudioSelectionBar" });
     expect(bar.props("verbs").map((v) => v.key)).toEqual(["drop", "delete"]);
     expect(api.preflightWorkflowRun.mock.calls.some(([body]) => body.workflow_id === "manual:i2v")).toBe(false);
-    await select(902);
-    expect(wrapper.find('[data-testid="scene-take-video"]').exists()).toBe(true);
   });
 
   it("takes the selected takes out of the scene, and deletes from the menu the sidebar asks for", async () => {
