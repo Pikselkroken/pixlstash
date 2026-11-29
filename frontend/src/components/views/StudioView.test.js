@@ -1892,6 +1892,16 @@ describe("the shelf under a scene's stage", () => {
     expect(layers.lastIndexOf("scene-pic")).toBeLessThan(layers.findIndex((c) => c.includes("scene-mark")));
   });
 
+  it("shows a person's face on their tile, their picture when no face is found", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const img = wrapper.find('[data-testid="scene-shelf-cast-5"] img');
+    expect(img.attributes("src")).toBe("/character/5.webp");
+    await img.trigger("error");
+    expect(wrapper.find('[data-testid="scene-shelf-cast-5"] img').attributes("src")).toBe("/thumb/50.webp");
+    // A prop has no face: its picture as before.
+    expect(wrapper.find('[data-testid="scene-shelf-prop-40"] img').attributes("src")).toBe("/thumb/41.webp");
+  });
+
   it("adds a box where a thumbnail is dropped, bigger the lower it lands", async () => {
     withIvo({ ...IVO, favourite: true });
     const wrapper = await mountAt("/studio?open=scene:1");

@@ -25,8 +25,8 @@ from pixlstash.inference.anime_face_detector import (
 from pixlstash.server import Server
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
-from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from tests.utils import quiesce_background_work
 
 # ── the merge rule ───────────────────────────────────────────────────────────
 
@@ -108,18 +108,11 @@ SRC_W, SRC_H = 800, 600
 def server():
     with tempfile.TemporaryDirectory() as temp_dir:
         with Server(f"{temp_dir}/server-config.json") as srv:
-            # The real sweeps would run on these rows under the tests: the pass
-            # itself, face extraction (it would give "unextracted" a sentinel),
-            # the pack refresh (the "SCRFD" row below has an embedding) and the
-            # thumbnail pass, which also writes the crop.
-            srv.vault._work_planner.detach_finders(
-                [
-                    TaskType.DRAWN_FACES,
-                    TaskType.FACE_EXTRACTION,
-                    TaskType.FACE_MODEL_REFRESH,
-                    TaskType.THUMBNAIL_GENERATION,
-                ]
-            )
+            # Every sweep goes, not just the face ones: any worker that cannot
+            # read a fixture picture (colour shares finds no thumbnail for any
+            # of them) suppresses it, and the drawn-face finder skips
+            # suppressed pictures.
+            quiesce_background_work(srv)
             yield srv
 
 
