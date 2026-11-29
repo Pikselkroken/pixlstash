@@ -1,9 +1,9 @@
 import { test, expect } from '../fixtures/test.js'
 
 // The lightbox filmstrip is a band under the picture that scrolls natively and
-// on its own: the wheel never changes the picture, a click never moves the
-// strip, and the strip only follows the picture on screen when that would
-// leave view. Read-only.
+// on its own: the wheel and a mouse drag never change the picture, a click
+// never moves the strip, and the strip only follows the picture on screen
+// when that would leave view. Read-only.
 
 /** Where the highlighted thumb sits in the strip's viewport, in px. */
 function activePlacement(page) {

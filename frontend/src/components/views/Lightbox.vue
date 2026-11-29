@@ -1884,6 +1884,7 @@ function resetLightboxStackState() {
 }
 
 function applyInitialExpandedStackState() {
+  lightboxAutoExpandedStackIds.clear();
   const raw = Array.isArray(initialExpandedStackIds.value)
     ? initialExpandedStackIds.value
     : [];
@@ -3020,6 +3021,7 @@ watch(showStacks, (value) => {
     void ensureLightboxFilmstripForImage();
   } else {
     lightboxExpandedStackIds.value = new Set();
+    lightboxAutoExpandedStackIds.clear();
   }
 });
 
@@ -3066,7 +3068,13 @@ function navigateLightboxImage(direction) {
   const stackId = getPictureStackId(image.value);
   if (stackId && lightboxAutoExpandedStackIds.has(stackId)) {
     const inStack = (i) => getPictureStackId(sorted[i]) === stackId;
-    while (inStack(idx + direction)) idx += direction;
+    let first = idx;
+    let last = idx;
+    while (inStack(first - 1)) first -= 1;
+    while (inStack(last + 1)) last += 1;
+    // The stack is the whole strip: folded, there is nowhere to step.
+    if (first === 0 && last === sorted.length - 1) return;
+    idx = direction > 0 ? last : first;
   }
   const nextIdx = (idx + direction + sorted.length) % sorted.length;
   setLightboxImageById(sorted[nextIdx]?.id ?? null);

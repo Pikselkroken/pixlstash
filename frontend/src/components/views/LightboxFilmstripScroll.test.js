@@ -269,6 +269,17 @@ describe("Lightbox stack chip", () => {
     expect(strip(wrapper).props("offsets")).toHaveLength(3);
   });
 
+  it("does not step when a stack opened by the chip is the whole strip", async () => {
+    const wrapper = await openLightboxOn(2, STACK.slice(1, 4));
+    await step(wrapper, 1);
+    await flush();
+    expect(activeId(wrapper)).toBe(3);
+    await arrow("ArrowLeft");
+    expect(activeId(wrapper)).toBe(3);
+    await arrow("ArrowRight");
+    expect(activeId(wrapper)).toBe(3);
+  });
+
   it("walks a stack the reader opened, member by member", async () => {
     const wrapper = await openLightboxOn(1, STACK);
     await arrow("ArrowRight");

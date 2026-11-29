@@ -222,9 +222,11 @@ describe("LightboxFilmstrip scrolling", () => {
     expect(el.scrollLeft).toBe(0);
   });
 
-  // jsdom has no PointerEvent: a MouseEvent carrying its two fields.
+  // jsdom has no PointerEvent: a MouseEvent carrying its two fields, with
+  // the button held from the press until the release.
   function pointer(target, type, pointerType, clientX = 0) {
-    const event = new MouseEvent(type, { bubbles: true, clientX });
+    const buttons = type === "pointerup" ? 0 : 1;
+    const event = new MouseEvent(type, { bubbles: true, clientX, buttons });
     Object.assign(event, { pointerType, pointerId: 1 });
     target.element.dispatchEvent(event);
   }
@@ -241,7 +243,9 @@ describe("LightboxFilmstrip scrolling", () => {
     pointer(thumb, "pointermove", "mouse", 400);
     expect(el.scrollLeft).toBe(400);
     pointer(thumb, "pointerup", "mouse", 400);
-    await thumb.trigger("click");
+    thumb.element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, detail: 1 }),
+    );
     expect(strip.emitted("select")).toBeUndefined();
     el.dispatchEvent(new Event("scroll"));
     expect(strip.emitted("visible-range").at(-1)).toEqual([
@@ -253,6 +257,33 @@ describe("LightboxFilmstrip scrolling", () => {
     pointer(thumb, "pointerup", "mouse", 300);
     await thumb.trigger("click");
     expect(strip.emitted("select")).toEqual([[5]]);
+  });
+
+  it("lets a thumb take the keyboard straight after a drag", () => {
+    const { strip } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "mouse", 300);
+    pointer(thumb, "pointermove", "mouse", 200);
+    pointer(thumb, "pointerup", "mouse", 200);
+    // Enter on a focused button: a click with detail 0.
+    thumb.element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(strip.emitted("select")).toEqual([[5]]);
+  });
+
+  it("forgets a press released outside the strip", () => {
+    const { strip, el } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "mouse", 300);
+    // Back over the strip later with no button held: a hover, not a pan.
+    const hover = new MouseEvent("pointermove", {
+      bubbles: true,
+      clientX: 100,
+      buttons: 0,
+    });
+    Object.assign(hover, { pointerType: "mouse", pointerId: 1 });
+    thumb.element.dispatchEvent(hover);
+    pointer(thumb, "pointermove", "mouse", 50);
+    expect(el.scrollLeft).toBe(500);
   });
 
   it("leaves a touch to pan natively", () => {

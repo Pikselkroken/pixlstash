@@ -309,6 +309,11 @@ function onViewportPointerDown(event) {
 
 function onViewportPointerMove(event) {
   if (!drag || event.pointerId !== drag.pointerId) return;
+  // Released outside the strip before the pan took the pointer.
+  if (!(event.buttons & 1)) {
+    endDrag();
+    return;
+  }
   const el = viewportRef.value;
   const dx = event.clientX - drag.x;
   if (!dragging.value) {
@@ -326,9 +331,11 @@ function endDrag() {
 }
 
 // The click that ends a pan (when the browser sends one) goes nowhere. The
-// flag is cleared by the next press, which a real click always starts with.
+// flag is cleared by the next press; a keyboard click (no press, detail 0)
+// always goes through.
 function onViewportClickCapture(event) {
-  if (!panned) return;
+  if (!panned || event.detail === 0) return;
+  panned = false;
   event.stopPropagation();
   event.preventDefault();
 }
@@ -450,6 +457,7 @@ function reveal(index, { centre = false } = {}) {
 .filmstrip-viewport--dragging,
 .filmstrip-viewport--dragging .filmstrip-thumb {
   cursor: grabbing;
+  user-select: none;
 }
 
 /* Short strips sit in the middle of the band; a long one starts at its
