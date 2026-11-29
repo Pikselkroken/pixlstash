@@ -8980,7 +8980,7 @@ inside its lightboxes, so the rail is empty on `/studio`.
   throws away what was made. The dialog reports `{locationId, name, status,
   fraction, ready}` to the store, a run's share from its `percent` in Tasks;
   `widgets/DrawProgress.vue` draws it under the location's card and sidebar
-  row, and a new location not made yet gets a card of its own in Locations.
+  row, and a new location not made yet gets a placeholder in Locations.
   A draw that ends with the dialog shut says so in a notice. One draw at a
   time: opening for another location opens the one under way.
 - **What draws in the background has a placeholder where it will land**

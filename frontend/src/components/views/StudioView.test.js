@@ -820,6 +820,14 @@ describe("placeholders for what is drawing in the background", () => {
     expect(wardrobe.emitted("item-sheets").at(-1)).toEqual([
       { kind: "outfit", character: { id: 5, name: "Mira" }, sheet: true },
     ]);
+    // Worn by someone else, or by nobody, the outfit would not land here.
+    const filter = wardrobe.findComponent('[data-testid="studio-filter-wearer"]');
+    await filter.vm.$emit("update:modelValue", "6");
+    expect(wardrobe.find('[data-testid="studio-sheet-placeholder-outfit"]').exists()).toBe(false);
+    await filter.vm.$emit("update:modelValue", "nobody");
+    expect(wardrobe.find('[data-testid="studio-sheet-placeholder-outfit"]').exists()).toBe(false);
+    await filter.vm.$emit("update:modelValue", "5");
+    expect(wardrobe.find('[data-testid="studio-sheet-placeholder-outfit"]').exists()).toBe(true);
     wardrobe.unmount();
 
     const person = await mountAt("/studio?section=cast&open=cast:5");

@@ -23,9 +23,10 @@ export const cardKey = (card) => `${card.kind}:${card.id}`;
 /**
  * *items* with each draw's placeholder where its item will land:
  * `[{ key, item, index }]` for an item (`index` its place in *items*),
- * `[{ key, draw }]` for a draw. The overview lists sets by name in byte order
- * (SQLite's `ORDER BY PictureSet.name`), as `<` compares, and a draw's `name`
- * is the one its set is made with.
+ * `[{ key, draw }]` for a draw. The overview lists sets by name in SQLite's
+ * byte order (`ORDER BY PictureSet.name`), which `<` matches for every name
+ * short of rare characters past U+E000, and a draw's `name` is the one its
+ * set is made with (a taken name is refused, so no draw ties a card).
  */
 export function withDraws(items, draws) {
   const left = [...draws].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));

@@ -481,7 +481,12 @@ const SECTION_DRAW_KIND = { wardrobe: "outfit", locations: "location", props: "p
 const sectionDraws = computed(() => {
   const kind = SECTION_DRAW_KIND[section.value];
   if (!kind) return [];
-  const draws = sheetDraws.of(kind).map((draw) => ({
+  // Wardrobe's "Worn by" hides the outfit once it lands, so it hides its draw.
+  const worn = (draw) =>
+    kind !== "outfit" ||
+    wornBy.value == null ||
+    (wornBy.value === "nobody" ? !draw.character : draw.character?.id === wornBy.value);
+  const draws = sheetDraws.of(kind).filter(worn).map((draw) => ({
     key: draw.key,
     kind,
     name: draw.name,
