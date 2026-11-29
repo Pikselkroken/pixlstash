@@ -104,10 +104,7 @@
         @pointerdown="onBackgroundPress"
         @click="onBackgroundClick"
       >
-        <div
-          v-if="store.loaded && !cards.length && !newLocationDraw && !sectionDraws.length"
-          class="studio-empty"
-        >
+        <div v-if="store.loaded && !tiles.length" class="studio-empty">
           <v-icon size="32">{{ emptyIcon }}</v-icon>
           <span>{{ emptyText }}</span>
         </div>
@@ -118,169 +115,149 @@
           role="list"
           @keydown="onGridKey"
         >
-          <!-- A new location being drawn, not a set yet: its card is the draw. -->
-          <div v-if="newLocationDraw" role="listitem" class="studio-cell">
-            <button
-              type="button"
-              class="studio-card"
-              data-testid="studio-new-location-draw"
-              @click="locationDraw.reopen()"
-            >
-              <span class="studio-card__ph studio-tile-media studio-tile-media--one">
-                <span class="studio-card__empty"
-                  ><v-icon size="28">mdi-map-marker-plus-outline</v-icon></span
-                >
-              </span>
-              <span class="studio-card__name studio-card__line"
-                ><span class="studio-card__title">{{ newLocationDraw.name }}</span
-                ><span class="studio-card__meta">New location</span></span
-              >
-            </button>
-            <DrawProgress :job="newLocationDraw" @open="locationDraw.reopen()" />
-          </div>
-          <!-- Sheets drawing in the background for an item of this section:
-               where it will land, with the draw's bar. -->
-          <div v-for="draw in sectionDraws" :key="draw.key" role="listitem" class="studio-cell">
-            <DrawPlaceholder
-              :job="draw"
-              :label="draw.name"
-              :icon="STUDIO_KINDS[draw.kind].icon"
-              :aspect="draw.kind === 'outfit' ? 4 / 5 : 5 / 3"
-              :testid="`studio-sheet-placeholder-${draw.kind}`"
-              @open="reopenSheets(draw)"
-            />
-            <span class="studio-card__name studio-card__line"
-              ><span class="studio-card__title">{{ draw.name }}</span
-              ><span class="studio-card__meta">{{
-                draw.character ? `${draw.character.name}'s, drawing` : "Drawing"
-              }}</span></span
-            >
-          </div>
-          <div
-            v-for="(card, index) in cards"
-            :key="cardKey(card)"
-            role="listitem"
-            class="studio-cell"
-            :class="{ 'studio-cell--selected': isSelected(card) }"
-          >
-            <!-- Click selects (Ctrl adds, Shift ranges), double-click or
-                 Enter opens, right-click is the menu: the picture grid's
-                 gestures. -->
-            <button
-              type="button"
-              class="studio-card"
-              :aria-pressed="isSelected(card) ? 'true' : 'false'"
-              :data-key="cardKey(card)"
-              :data-testid="`studio-card-${card.kind}-${card.id}`"
-              @click="onCardClick(card, index, $event)"
-              @dblclick="openItem(card.kind, card.id)"
-              @keydown.enter.prevent="openItem(card.kind, card.id)"
-              @contextmenu.prevent="openCardMenu(card, $event)"
-            >
-              <span
-                class="studio-card__ph studio-tile-media"
-                :class="`studio-tile-media--${card.tile.shape}`"
-                :style="card.tile.aspect ? { '--tile-aspect': card.tile.aspect } : undefined"
-              >
-                <span
-                  v-for="panel in card.tile.panels"
-                  :key="panel.key"
-                  class="studio-tile-panel"
-                  :class="{ 'studio-tile-panel--empty': !panel.src }"
-                  :style="{ gridArea: panel.area }"
-                  :data-testid="panel.src ? `studio-panel-${panel.key}` : undefined"
-                >
-                  <img v-if="panel.src" :src="panel.src" alt="" loading="lazy" />
-                  <span v-if="panel.label" class="studio-tile-label">{{
-                    panel.label
-                  }}</span>
-                </span>
-                <span v-if="card.tile.chips.length" class="studio-tile-chips">
-                  <img
-                    v-for="chip in card.tile.chips"
-                    :key="chip"
-                    :src="chip"
-                    alt=""
-                    loading="lazy"
-                    @error="$event.target.hidden = true"
-                  />
-                </span>
-                <span
-                  v-if="!card.tile.panels.length && !card.tile.prompt"
-                  class="studio-card__empty"
-                  ><v-icon size="28">{{ STUDIO_KINDS[card.kind].icon }}</v-icon></span
-                >
-                <span
-                  v-if="section === 'favourites'"
-                  class="studio-badge"
-                  :style="kindStyle(card.kind)"
-                >
-                  <span class="studio-tile"
-                    ><v-icon size="12">{{ STUDIO_KINDS[card.kind].icon }}</v-icon></span
-                  >{{ STUDIO_KINDS[card.kind].label }}
-                </span>
-              </span>
-              <span class="studio-card__name studio-card__line"
-                ><span
-                  class="studio-card__title"
-                  :data-testid="`studio-title-${card.kind}-${card.id}`"
-                  @dblclick.stop="startRename(card)"
-                  >{{ card.name }}</span
-                ><span class="studio-card__meta">{{ card.meta }}</span></span
-              >
-            </button>
-            <!-- Rename in place, over the card's name line: a field cannot sit
-                 inside the card's button. -->
-            <input
-              v-if="renaming === cardKey(card)"
-              ref="renameEl"
-              v-model="renameText"
-              class="studio-rename tbm-input"
-              :aria-label="`New name for ${card.name}`"
-              maxlength="200"
-              data-testid="studio-rename"
-              @keydown.enter.prevent="commitRename(card)"
-              @keydown.esc.prevent.stop="renaming = null"
-              @blur="commitRename(card)"
-            />
-            <span
-              v-if="card.tile.prompt"
-              class="studio-tile-prompt"
-              :class="`studio-tile-prompt--${card.tile.prompt.where}`"
-            >
-              <span>{{ card.tile.prompt.text }}</span>
-              <AppButton
-                variant="secondary"
-                size="sm"
-                icon-left="draw"
-                :data-testid="`studio-draw-sheet-${card.id}`"
-                @click="drawSheet(card, $event)"
-                >Draw a character sheet…</AppButton
-              >
-            </span>
-            <!-- A person's sheets drawing in the background. -->
-            <DrawProgress
-              v-if="card.kind === 'cast' && castDraws(card.id).length"
-              :job="castDraws(card.id)[0]"
-              :data-testid="`studio-sheets-progress-${card.id}`"
-              @open="reopenSheets(castDraws(card.id)[0])"
-            />
-            <DrawProgress
-              v-if="card.kind === 'location' && locationDraw.jobFor(card.id)"
-              :job="locationDraw.jobFor(card.id)"
-              :data-testid="`studio-draw-progress-${card.id}`"
-              @open="locationDraw.reopen()"
-            />
-            <span class="studio-fav">
-              <FavouriteHeart
-                variant="cover"
-                :on="!!card.favourite"
-                :label="card.name"
-                :tabindex="0"
-                @toggle="toggleFavourite(card)"
+          <!-- Each draw going on in the background for this section where
+               its item will land, with the draw's bar: a new location not
+               made yet, an item's sheets. -->
+          <template v-for="{ key, draw, item: card, index } in tiles" :key="key">
+            <div v-if="draw" role="listitem" class="studio-cell studio-cell--draw">
+              <DrawPlaceholder
+                :job="draw.job"
+                :label="draw.name"
+                :icon="draw.icon"
+                :aspect="draw.kind === 'outfit' ? 4 / 5 : 5 / 3"
+                :testid="draw.testid"
+                @open="draw.open()"
               />
-            </span>
-          </div>
+              <span class="studio-card__name studio-card__line"
+                ><span class="studio-card__title">{{ draw.name }}</span
+                ><span class="studio-card__meta">{{ draw.meta }}</span></span
+              >
+            </div>
+            <div
+              v-else
+              role="listitem"
+              class="studio-cell"
+              :class="{ 'studio-cell--selected': isSelected(card) }"
+            >
+              <!-- Click selects (Ctrl adds, Shift ranges), double-click or
+                   Enter opens, right-click is the menu: the picture grid's
+                   gestures. -->
+              <button
+                type="button"
+                class="studio-card"
+                :aria-pressed="isSelected(card) ? 'true' : 'false'"
+                :data-key="cardKey(card)"
+                :data-testid="`studio-card-${card.kind}-${card.id}`"
+                @click="onCardClick(card, index, $event)"
+                @dblclick="openItem(card.kind, card.id)"
+                @keydown.enter.prevent="openItem(card.kind, card.id)"
+                @contextmenu.prevent="openCardMenu(card, $event)"
+              >
+                <span
+                  class="studio-card__ph studio-tile-media"
+                  :class="`studio-tile-media--${card.tile.shape}`"
+                  :style="card.tile.aspect ? { '--tile-aspect': card.tile.aspect } : undefined"
+                >
+                  <span
+                    v-for="panel in card.tile.panels"
+                    :key="panel.key"
+                    class="studio-tile-panel"
+                    :class="{ 'studio-tile-panel--empty': !panel.src }"
+                    :style="{ gridArea: panel.area }"
+                    :data-testid="panel.src ? `studio-panel-${panel.key}` : undefined"
+                  >
+                    <img v-if="panel.src" :src="panel.src" alt="" loading="lazy" />
+                    <span v-if="panel.label" class="studio-tile-label">{{
+                      panel.label
+                    }}</span>
+                  </span>
+                  <span v-if="card.tile.chips.length" class="studio-tile-chips">
+                    <img
+                      v-for="chip in card.tile.chips"
+                      :key="chip"
+                      :src="chip"
+                      alt=""
+                      loading="lazy"
+                      @error="$event.target.hidden = true"
+                    />
+                  </span>
+                  <span
+                    v-if="!card.tile.panels.length && !card.tile.prompt"
+                    class="studio-card__empty"
+                    ><v-icon size="28">{{ STUDIO_KINDS[card.kind].icon }}</v-icon></span
+                  >
+                  <span
+                    v-if="section === 'favourites'"
+                    class="studio-badge"
+                    :style="kindStyle(card.kind)"
+                  >
+                    <span class="studio-tile"
+                      ><v-icon size="12">{{ STUDIO_KINDS[card.kind].icon }}</v-icon></span
+                    >{{ STUDIO_KINDS[card.kind].label }}
+                  </span>
+                </span>
+                <span class="studio-card__name studio-card__line"
+                  ><span
+                    class="studio-card__title"
+                    :data-testid="`studio-title-${card.kind}-${card.id}`"
+                    @dblclick.stop="startRename(card)"
+                    >{{ card.name }}</span
+                  ><span class="studio-card__meta">{{ card.meta }}</span></span
+                >
+              </button>
+              <!-- Rename in place, over the card's name line: a field cannot sit
+                   inside the card's button. -->
+              <input
+                v-if="renaming === cardKey(card)"
+                ref="renameEl"
+                v-model="renameText"
+                class="studio-rename tbm-input"
+                :aria-label="`New name for ${card.name}`"
+                maxlength="200"
+                data-testid="studio-rename"
+                @keydown.enter.prevent="commitRename(card)"
+                @keydown.esc.prevent.stop="renaming = null"
+                @blur="commitRename(card)"
+              />
+              <span
+                v-if="card.tile.prompt"
+                class="studio-tile-prompt"
+                :class="`studio-tile-prompt--${card.tile.prompt.where}`"
+              >
+                <span>{{ card.tile.prompt.text }}</span>
+                <AppButton
+                  variant="secondary"
+                  size="sm"
+                  icon-left="draw"
+                  :data-testid="`studio-draw-sheet-${card.id}`"
+                  @click="drawSheet(card, $event)"
+                  >Draw a character sheet…</AppButton
+                >
+              </span>
+              <!-- A person's sheets drawing in the background. -->
+              <DrawProgress
+                v-if="card.kind === 'cast' && castDraws(card.id).length"
+                :job="castDraws(card.id)[0]"
+                :data-testid="`studio-sheets-progress-${card.id}`"
+                @open="reopenSheets(castDraws(card.id)[0])"
+              />
+              <DrawProgress
+                v-if="card.kind === 'location' && locationDraw.jobFor(card.id)"
+                :job="locationDraw.jobFor(card.id)"
+                :data-testid="`studio-draw-progress-${card.id}`"
+                @open="locationDraw.reopen()"
+              />
+              <span class="studio-fav">
+                <FavouriteHeart
+                  variant="cover"
+                  :on="!!card.favourite"
+                  :label="card.name"
+                  :tabindex="0"
+                  @toggle="toggleFavourite(card)"
+                />
+              </span>
+            </div>
+          </template>
         </div>
       </div>
     </template>
@@ -473,6 +450,7 @@ import {
   duplicateReason,
   renameCard,
   setCardProject,
+  withDraws,
 } from "../../utils/studioCardActions";
 import { nameFromDescription } from "../../utils/itemNames";
 import {
@@ -500,9 +478,42 @@ const locationDraw = useLocationDrawStore();
 // item will land in, a bar under the person whose sheets they are.
 const sheetDraws = useSheetDrawsStore();
 const SECTION_DRAW_KIND = { wardrobe: "outfit", locations: "location", props: "prop" };
-const sectionDraws = computed(() =>
-  SECTION_DRAW_KIND[section.value] ? sheetDraws.of(SECTION_DRAW_KIND[section.value]) : [],
-);
+const sectionDraws = computed(() => {
+  const kind = SECTION_DRAW_KIND[section.value];
+  if (!kind) return [];
+  // Wardrobe's "Worn by" hides the outfit once it lands, so it hides its draw.
+  const worn = (draw) =>
+    kind !== "outfit" ||
+    wornBy.value == null ||
+    (wornBy.value === "nobody" ? !draw.character : draw.character?.id === wornBy.value);
+  const draws = sheetDraws.of(kind).filter(worn).map((draw) => ({
+    key: draw.key,
+    kind,
+    name: draw.name,
+    meta: draw.character ? `${draw.character.name}'s, drawing` : "Drawing",
+    icon: STUDIO_KINDS[kind].icon,
+    testid: `studio-sheet-placeholder-${kind}`,
+    job: draw,
+    open: () => reopenSheets(draw),
+  }));
+  // A new location still being drawn shows in Locations before its set exists.
+  const job = locationDraw.job;
+  if (kind === "location" && job && job.locationId == null) {
+    draws.push({
+      key: "new-location",
+      kind,
+      name: job.name,
+      meta: "New location",
+      icon: "mdi-map-marker-plus-outline",
+      testid: "studio-new-location-draw",
+      job,
+      open: () => locationDraw.reopen(),
+    });
+  }
+  return draws;
+});
+// The cards, with each draw where its item will land.
+const tiles = computed(() => withDraws(cards.value, sectionDraws.value));
 
 /** Open the sheet dialog on a draw kept while it runs. */
 // A person's card shows their likeness sheets drawing, else their outfit sheets.
@@ -513,13 +524,6 @@ function castDraws(id) {
 function reopenSheets(draw) {
   emit("item-sheets", { kind: draw.kind, character: draw.character, sheet: true });
 }
-
-// A new location still being drawn shows in Locations before its set exists.
-const newLocationDraw = computed(() =>
-  section.value === "locations" && locationDraw.job && locationDraw.job.locationId == null
-    ? locationDraw.job
-    : null,
-);
 
 const section = computed(() => route.query.section || "scenes");
 const openKind = computed(() => String(route.query.open || "").split(":")[0] || "");
@@ -1283,6 +1287,14 @@ async function addSet() {
 .studio-cell {
   position: relative;
   min-width: 0;
+}
+
+/* A draw's placeholder takes the height of its row, as tall as the cards
+   beside it (DrawPlaceholder grows into it). */
+.studio-cell--draw {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 /* The rename field over the card's name line. */

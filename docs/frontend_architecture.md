@@ -8980,7 +8980,7 @@ inside its lightboxes, so the rail is empty on `/studio`.
   throws away what was made. The dialog reports `{locationId, name, status,
   fraction, ready}` to the store, a run's share from its `percent` in Tasks;
   `widgets/DrawProgress.vue` draws it under the location's card and sidebar
-  row, and a new location not made yet gets a card of its own in Locations.
+  row, and a new location not made yet gets a placeholder in Locations.
   A draw that ends with the dialog shut says so in a notice. One draw at a
   time: opening for another location opens the one under way.
 - **What draws in the background has a placeholder where it will land**
@@ -8992,6 +8992,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   Locations or Props and in the wearer's lightbox, a bar under the person
   whose sheets they are, progress from each run's percent in Tasks, ready
   once none is left. A click opens the dialog on the draw.
+  A new location not made yet is one of these placeholders too. Each sits
+  where its item will land (`withDraws` in `utils/studioCardActions.js`: by
+  name in byte order, as the overview sorts sets) and grows to its row's
+  height, as tall as the cards beside it.
 - **The takes are in the sidebar**, not under the stage. `StudioScene`
   publishes what it last read to `useStudioStore.sceneTakes`
   (`{ sceneId, takes, runs }`) and clears it on close; the sidebar's
