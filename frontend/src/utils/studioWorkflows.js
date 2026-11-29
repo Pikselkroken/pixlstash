@@ -10,6 +10,10 @@
  * a hidden workflow, a draft that cannot run yet, a sheet workflow, or one of
  * the Studio's own pipeline steps, each made for one job elsewhere.
  */
+/** Whether a scene offers clips at all. Off for now: they are not yet good
+ * enough. Clips already taken still list and play. */
+export const SCENE_CLIPS = false;
+
 export const STUDIO_PIPELINE_WORKFLOWS = new Set([
   "MiniMax H3 Location Shots (PixlStash)",
   "MiniMax H3 Location Shots, First and Last (PixlStash)",
