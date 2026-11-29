@@ -105,6 +105,33 @@ def insert_crop(
                 node["inputs"][key] = [crop_id, IMAGE_OUTPUT]
 
 
+# The shortest side a collage cut-out is pasted at, as a share of the frame's
+# width. A wine glass boxed at 127 x 112 px of a 2560 px frame drifted out of
+# its box; MiniMax reads a cut-out that small as noise. ponytail: one share
+# for every item, read off one scene; a per-kind minimum if props need more.
+MIN_CUT_OUT = 0.08
+
+
+def cut_out_box(
+    box: tuple[float, float, float, float] | list[float], size: tuple[int, int]
+) -> tuple[int, int, int, int]:
+    """``(x, y, w, h)`` in pixels of *box* (fractions of *size*) as pasted.
+
+    A box whose shorter side is under :data:`MIN_CUT_OUT` of the frame's width
+    grows around its centre, keeping its shape, until it is not; it stays in
+    the frame. Only the collage grows: the prompt keeps the box as drawn.
+    """
+    width, height = size
+    x, y, w, h = (float(v) for v in box)
+    cw, ch = max(1.0, w * width), max(1.0, h * height)
+    grow = max(1.0, MIN_CUT_OUT * width / min(cw, ch))
+    cw, ch = min(width, cw * grow), min(height, ch * grow)
+    cx, cy = (x + w / 2) * width, (y + h / 2) * height
+    left = min(max(0.0, cx - cw / 2), width - cw)
+    top = min(max(0.0, cy - ch / 2), height - ch)
+    return round(left), round(top), max(1, round(cw)), max(1, round(ch))
+
+
 def build_collage(
     graph: dict,
     *,
@@ -120,7 +147,8 @@ def build_collage(
     *pictures* is ``(picture_id, [x, y, w, h])`` in paste order, the boxes as
     fractions of *size* (the frame the collage is made at). Each picture is a
     clone of *loader_id* (its feed *target* retargeted to the clone), scaled to
-    the box's pixel size with a centre crop, and pasted at the box's corner.
+    the box's pixel size with a centre crop, and pasted at the box's corner;
+    a box too small to read is pasted larger (:func:`cut_out_box`).
 
     Returns ``(picture_id, feed target)`` for each clone: the caller feeds them
     as it feeds fan-out clones. *collage_id* must not be in *graph* yet.
@@ -139,7 +167,7 @@ def build_collage(
     previous = base
     fed: list[tuple[int, dict]] = []
     for k, (picture_id, box) in enumerate(pictures, start=1):
-        x, y, w, h = box
+        x, y, w, h = cut_out_box(box, size)
         clone = unused_id(f"{loader_id}_composition{k}", taken)
         taken.add(clone)
         graph[clone] = copy.deepcopy(graph[loader_id])
@@ -155,8 +183,8 @@ def build_collage(
             "inputs": {
                 "image": [clone, IMAGE_OUTPUT],
                 "upscale_method": "lanczos",
-                "width": max(1, round(w * width)),
-                "height": max(1, round(h * height)),
+                "width": w,
+                "height": h,
                 "crop": "center",
             },
             "class_type": "ImageScale",
@@ -170,8 +198,8 @@ def build_collage(
             "inputs": {
                 "destination": [previous[0], previous[1]],
                 "source": [scaled, IMAGE_OUTPUT],
-                "x": round(x * width),
-                "y": round(y * height),
+                "x": x,
+                "y": y,
                 "resize_source": False,
             },
             "class_type": "ImageCompositeMasked",

@@ -15,6 +15,7 @@ from pixlstash.services.workflow_composition import (
     aspect_crop,
     build_collage,
     canvas_megapixels,
+    cut_out_box,
     insert_crop,
     set_canvas_megapixels,
     shown_size,
@@ -632,6 +633,39 @@ def test_a_collage_pastes_each_picture_scaled_into_its_box_in_order():
         "y": 400,
         "resize_source": False,
     }
+
+
+def test_a_small_box_is_pasted_larger_around_its_centre_keeping_its_shape():
+    # A wine glass's box on a 2560 x 1440 frame: 127 x 112 px, under 8% of
+    # the width (204.8 px) on its short side, grows by 204.8 / 112.
+    x, y, w, h = cut_out_box([0.62, 0.55, 127 / 2560, 112 / 1440], (2560, 1440))
+    assert (w, h) == (232, 205)
+    assert abs((x + w / 2) - (0.62 * 2560 + 63.5)) <= 1
+    assert abs((y + h / 2) - (0.55 * 1440 + 56)) <= 1
+    # A box big enough already is pasted as drawn.
+    assert cut_out_box([0.1, 0.2, 0.3, 0.4], (1000, 800)) == (100, 160, 300, 320)
+    # A small box in a corner grows but stays in the frame.
+    assert cut_out_box([0.99, 0.99, 0.01, 0.01], (1000, 800)) == (900, 720, 100, 80)
+
+
+def test_a_collage_pastes_a_small_box_at_the_minimum():
+    graph = {"1": _loader()}
+    build_collage(
+        graph,
+        base=("1", 0),
+        loader_id="1",
+        target=_target(),
+        pictures=[(70, [0.5, 0.5, 0.02, 0.02])],
+        size=(1000, 800),
+        collage_id="composition",
+    )
+    scale = graph["scale_composition1"]["inputs"]
+    # 20 x 16 px grows fivefold to 80 px on its short side, keeping its shape.
+    assert (scale["width"], scale["height"]) == (100, 80)
+    assert (
+        graph["composition"]["inputs"]["x"],
+        graph["composition"]["inputs"]["y"],
+    ) == (460, 368)
 
 
 def test_the_built_in_krea_canvas_is_its_model_s_area_and_takes_a_new_size():

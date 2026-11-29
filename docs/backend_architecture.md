@@ -10539,7 +10539,10 @@ server or I/O.
   .../shot` answers it with `composition: true`. After the input's fan-out, the
   run pastes each picture, scaled (`ImageScale`, lanczos, centre crop) to its box's
   pixel size, over picture 1 at the box's corner (`ImageCompositeMasked`), chained
-  in order. The last paste is the collage, wired as one more picture: into the slot
+  in order. A box whose shorter side is under 8% of the frame's width
+  (`MIN_CUT_OUT`, `cut_out_box`) is pasted larger around its centre, keeping its
+  shape and staying in the frame: MiniMax lets a cut-out that small drift. The
+  prompt keeps the box as drawn. The last paste is the collage, wired as one more picture: into the slot
   after the fanned pictures, through the same path clones a picture takes
   (`fan_out_picture_input(collage=...)`; no loader is cloned for it). Each boxed
   picture is a loader clone `<loader>_composition<k>`, fed and checked like a fan-out
