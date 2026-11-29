@@ -40,7 +40,10 @@ from pixlstash.services import (
     scrapheap_service,
 )
 from pixlstash.tasks import TaskType
-from pixlstash.tasks.picture_import_task import PictureImportTask
+from pixlstash.tasks.picture_import_task import (
+    IMPORT_YIELD_LEASE_S,
+    PictureImportTask,
+)
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     is_tag_sentinel,
@@ -544,7 +547,18 @@ def register_routes(router, server):
         )
 
         def run_import_task(server, vault, background_lease):
+            # Background lanes yield the CPU to the import while it runs
+            # (#2842); see IMPORT_YIELD_LEASE_S.
+            planner = getattr(vault, "_work_planner", None)
+            yield_owner = f"import:{task_id}"
             try:
+                if planner is not None:
+                    planner.hold(yield_owner, IMPORT_YIELD_LEASE_S)
+                    logger.info(
+                        "import yield: holding background work (owner=%s task_id=%s)",
+                        yield_owner,
+                        task_id,
+                    )
                 task = server.import_tasks[task_id]
 
                 def _mark_stage(stage: str, **extra):
@@ -564,6 +578,8 @@ def register_routes(router, server):
                 def _on_picture_written():
                     task["processed"] = task.get("processed", 0) + 1
                     task["last_update_epoch_ms"] = int(time.time() * 1000)
+                    if planner is not None:
+                        planner.hold(yield_owner, IMPORT_YIELD_LEASE_S)
 
                 fingerprints, existing_map, scrapheaped_map, new_picture_map = (
                     _create_picture_imports(
@@ -961,6 +977,9 @@ def register_routes(router, server):
                 )
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
+                if planner is not None:
+                    planner.release(yield_owner)
+                    logger.info("import yield: released (owner=%s)", yield_owner)
                 server.library_coordinator.release_read(background_lease)
 
         # Schedule independently from the ASGI/event-loop lifecycle. Using

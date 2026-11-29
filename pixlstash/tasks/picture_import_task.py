@@ -37,6 +37,12 @@ logger = get_logger(__name__)
 _INSERT_BATCH = 32
 _INSERT_EVERY_S = 10.0
 
+# While an import runs it holds the work planner, so background lanes stop
+# submitting work and leave the CPU to it (#2842). A lease renewed per file,
+# the same pattern as ``_WORKER_HOLD_S`` in ``routes/folder_structure.py``: an
+# import that hangs or dies hands the workers back on its own.
+IMPORT_YIELD_LEASE_S = 60.0
+
 
 def _sidecar_stem(name: str) -> str:
     """Basename stem for sidecar matching.
@@ -185,6 +191,29 @@ class PictureImportTask(BaseTask):
         )
 
     def _run_task(self):
+        planner = getattr(self._vault, "_work_planner", None)
+        if planner is None:
+            return self._import_staged_files()
+        owner = f"import:{self.id}"
+        planner.hold(owner, IMPORT_YIELD_LEASE_S)
+        logger.info(
+            "import yield: holding background work (owner=%s staging_id=%s)",
+            owner,
+            self._staging_id,
+        )
+        try:
+            return self._import_staged_files()
+        finally:
+            planner.release(owner)
+            logger.info("import yield: released (owner=%s)", owner)
+
+    def _renew_yield(self) -> None:
+        """Renew this import's hold on the work planner for another lease."""
+        planner = getattr(self._vault, "_work_planner", None)
+        if planner is not None:
+            planner.hold(f"import:{self.id}", IMPORT_YIELD_LEASE_S)
+
+    def _import_staged_files(self):
         started = time.monotonic()
         # Seconds each new picture took to build, for the [IMPORT_TIMING] line.
         create_s: list[float] = []
@@ -228,6 +257,7 @@ class PictureImportTask(BaseTask):
             )
 
         for index, entry in enumerate(self._staged_files):
+            self._renew_yield()
             if pending and (
                 len(pending) >= _INSERT_BATCH
                 or time.monotonic() - pending_since >= _INSERT_EVERY_S

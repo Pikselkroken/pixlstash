@@ -27,6 +27,7 @@ from sqlmodel import select
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.server import Server
+from pixlstash.tasks import picture_import_task
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 
@@ -768,3 +769,113 @@ def test_reaper_keeps_fresh_session(owner_server):
     # A just-opened session is within TTL and must survive the reaper.
     import_mod._reap_staging_sessions(srv)
     assert staging_id in srv.staging_sessions, "Fresh session must not be evicted"
+
+
+def _record_planner_holds(srv, monkeypatch) -> tuple:
+    """Record every hold and release on the server's work planner.
+
+    Returns:
+        ``(planner, holds, releases)``: the planner and the owner keys passed to
+        each ``hold`` and ``release`` call, in order. The real methods still run.
+    """
+    planner = srv.vault._work_planner
+    assert planner is not None, "the test server must run its work planner"
+    holds: list[str] = []
+    releases: list[str] = []
+    real_hold, real_release = planner.hold, planner.release
+
+    def hold(owner, seconds):
+        holds.append(owner)
+        real_hold(owner, seconds)
+
+    def release(owner):
+        releases.append(owner)
+        real_release(owner)
+
+    monkeypatch.setattr(planner, "hold", hold)
+    monkeypatch.setattr(planner, "release", release)
+    return planner, holds, releases
+
+
+def test_staged_import_holds_background_work_until_it_ends(owner_server, monkeypatch):
+    """The import keeps background lanes off the CPU, renewed per file (#2842)."""
+    srv, client = owner_server
+    planner, holds, releases = _record_planner_holds(srv, monkeypatch)
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[
+            ("file", ("a.png", _png_bytes((1, 2, 3)), "image/png")),
+            ("file", ("b.png", _png_bytes((4, 5, 6)), "image/png")),
+        ],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    owner = f"import:{r.json()['task_id']}"
+
+    status = _wait_for_stage(client, staging_id, target=("completed",))
+    assert status["imported_count"] == 2, status
+    # Taken once, then renewed for each of the two files.
+    assert holds.count(owner) >= 3, holds
+    assert owner in releases, releases
+    assert owner not in planner._holds
+
+
+def test_failed_staged_import_still_releases_background_work(owner_server, monkeypatch):
+    """An import that raises hands the workers back at once, not after a lease."""
+    srv, client = owner_server
+    planner, _holds, releases = _record_planner_holds(srv, monkeypatch)
+
+    def broken_placement(*_args, **_kwargs):
+        raise RuntimeError("test-placement refused")
+
+    monkeypatch.setattr(picture_import_task, "resolve_placement", broken_placement)
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    owner = f"import:{r.json()['task_id']}"
+
+    status = _wait_for_stage(client, staging_id, target=("completed", "failed"))
+    assert status["stage"] == "failed", status
+    assert owner in releases, releases
+    assert owner not in planner._holds
+
+
+def test_one_shot_import_holds_background_work_until_it_ends(owner_server, monkeypatch):
+    """``POST /pictures/import`` yields the CPU the same way the staged path does."""
+    srv, client = owner_server
+    planner, holds, releases = _record_planner_holds(srv, monkeypatch)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    owner = f"import:{task_id}"
+
+    deadline = time.time() + 30
+    status = None
+    while time.time() < deadline:
+        status = client.get(
+            f"{API}/pictures/import/status", params={"task_id": task_id}
+        ).json()
+        if status.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert status.get("status") == "completed", status
+    # The release runs in the worker's finally, just after the status flips.
+    deadline = time.time() + 5
+    while owner not in releases and time.time() < deadline:
+        time.sleep(0.05)
+    # Taken once, then renewed when the one file was written.
+    assert holds.count(owner) >= 2, holds
+    assert owner in releases, releases
+    assert owner not in planner._holds
