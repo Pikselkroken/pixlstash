@@ -44,13 +44,16 @@ class LibraryScoped(SQLModel):
 
     Attributes:
         library_id: The ``library`` row this row belongs to. Left unset, the
-            database fills in the vault's one library. Not a declared foreign
-            key: SQLite cannot add a ``REFERENCES`` column with a non-NULL
-            default to an existing table while foreign keys are enforced.
+            database fills in the vault's one library. Deliberately no Python
+            default: a default would put the attribute in every new instance,
+            and ``session.merge`` copies what an instance holds onto the
+            stored row, so a merged row lost its library. Not a declared
+            foreign key: SQLite cannot add a ``REFERENCES`` column with a
+            non-NULL default to an existing table while foreign keys are
+            enforced.
     """
 
     library_id: Optional[int] = Field(
-        default=None,
         nullable=False,
         index=True,
         sa_column_kwargs={"server_default": text(str(SINGLE_LIBRARY_ID))},

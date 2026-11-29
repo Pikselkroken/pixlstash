@@ -708,7 +708,8 @@ def _vault_with_snapshots(tmp_path, rows):
         "CREATE TABLE snapshot (id INTEGER PRIMARY KEY, kind TEXT, "
         "created_at TIMESTAMP, relative_path TEXT, manifest_relative_path TEXT, "
         "byte_size INTEGER, picture_count INTEGER, schema_version TEXT, "
-        "label TEXT, identity_scrubbed_at TIMESTAMP)"
+        "label TEXT, identity_scrubbed_at TIMESTAMP, "
+        "library_id INTEGER NOT NULL DEFAULT 1)"
     )
     for snapshot_id, scrubbed in rows:
         conn.execute(

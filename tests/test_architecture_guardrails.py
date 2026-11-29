@@ -3685,3 +3685,39 @@ def test_every_vault_table_is_library_classified():
         ):
             problems.append(f"{name}: library_id is not indexed")
     assert problems == []
+
+
+def test_a_new_scoped_row_leaves_library_id_to_the_database():
+    """Constructing a scoped row must not put ``library_id`` in it.
+
+    ``session.merge`` copies every attribute the new instance holds onto the
+    stored row, so a Python default of None became ``UPDATE ... SET
+    library_id=NULL`` (bulk set replace, the run follower's generation rows).
+    Left unset, the INSERT takes the server default and a merge keeps the
+    stored value.
+    """
+    import pixlstash.db_models  # noqa: F401
+    from sqlalchemy import create_engine
+    from sqlmodel import Session, SQLModel
+
+    from pixlstash.db_models import Picture
+    from pixlstash.library_scope import scoped_tables
+
+    scoped = set(scoped_tables())
+    models = [
+        m.class_ for m in SQLModel._sa_registry.mappers if m.local_table.name in scoped
+    ]
+    assert len(models) == len(scoped)
+    assert [m.__name__ for m in models if "library_id" in m().__dict__] == []
+
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        picture = Picture(file_path="a.png")
+        session.add(picture)
+        session.commit()
+        merged = session.merge(Picture(id=picture.id, file_path="b.png"))
+        session.commit()
+        session.refresh(merged)
+        assert (merged.file_path, merged.library_id) == ("b.png", 1)
+    engine.dispose()
