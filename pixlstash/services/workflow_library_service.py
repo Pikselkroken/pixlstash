@@ -772,4 +772,8 @@ def stack_for_picture(vault, picture_id: int) -> Optional[int]:
     reaches for ``vault.db`` itself (the guardrail in
     ``tests/test_architecture_guardrails.py``).
     """
-    return vault.db.run_task(get_or_create_stack_for_picture, picture_id)
+    stack_id = vault.db.run_task(get_or_create_stack_for_picture, picture_id)
+    # A new stack moves the picture's stack id without an event, and stacks
+    # feed the likeness rankings.
+    vault.likeness_rankings.clear()
+    return stack_id

@@ -32,6 +32,7 @@ from pixlstash.db_models.guest_score import GuestScore
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import (
+    character_likeness_ranking,
     count_pictures_by_character_likeness,
     find_pictures_by_character_likeness_sql,
 )
@@ -1206,13 +1207,26 @@ def select_pictures_for_listing(
             )
         if candidate_ids is not None and not candidate_ids:
             return _empty_result()
+        candidate_list = list(candidate_ids) if candidate_ids is not None else None
         if count_only:
+            if reference_character_id:
+                # The count ranks once and warms the cache, so the pages
+                # that follow it are slices of the same list (#2870).
+                return len(
+                    character_likeness_ranking(
+                        server,
+                        character_id,
+                        reference_character_id,
+                        descending,
+                        candidate_ids=candidate_list,
+                        deleted_only=only_deleted,
+                        stack_leaders_only=stack_leaders_only,
+                    )
+                )
             return count_pictures_by_character_likeness(
                 server,
                 character_id,
-                candidate_ids=list(candidate_ids)
-                if candidate_ids is not None
-                else None,
+                candidate_ids=candidate_list,
                 deleted_only=only_deleted,
                 stack_leaders_only=stack_leaders_only,
             )
@@ -1223,9 +1237,10 @@ def select_pictures_for_listing(
             offset,
             effective_limit,
             descending,
-            candidate_ids=list(candidate_ids) if candidate_ids is not None else None,
+            candidate_ids=candidate_list,
             deleted_only=only_deleted,
             stack_leaders_only=stack_leaders_only,
+            use_cache=True,
         )
         pics = _record_sql_count(pics)
         if return_ids_only:

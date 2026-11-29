@@ -15,8 +15,9 @@ import json
 import os
 import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -25,7 +26,11 @@ from fastapi.testclient import TestClient
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.db_models.tag import Tag
+from pixlstash.event_types import EventType
+from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.server import Server
+from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.vault import Vault
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 
 # The SPA catch-all answers unmatched GETs with 200, so a wrong URL can make a
@@ -481,3 +486,255 @@ def test_pictures_endpoint_paginates_correctly():
         server.close()
         tmp.cleanup()
         gc.collect()
+
+
+def _likeness_vector(*values: float) -> bytes:
+    vector = np.zeros(8, dtype=np.float32)
+    vector[: len(values)] = values
+    return vector.tobytes()
+
+
+def test_likeness_sort_ranks_once_per_grid_load():
+    """#2870: the count and every page of one likeness grid share one ranking.
+
+    Covers paging against a one-shot read (with ties), compute-once, a face
+    assignment invalidating the ranking, and a smart-score event not doing so.
+    """
+    tmp, client, server = _setup_server()
+    try:
+        # Background passes over these file-less pictures fire events that
+        # would drop the ranking mid-test and make the compute counts flaky.
+        server.vault._work_planner.stop()
+        candidate_features = [
+            _likeness_vector(1.0),  # identical to the reference
+            _likeness_vector(1.0, 1.0),  # tie
+            _likeness_vector(1.0, 1.0),  # tie
+            _likeness_vector(1.0, 2.0),
+            _likeness_vector(1.0, 3.0),
+            _likeness_vector(1.0, 4.0),
+            _likeness_vector(0.0, 1.0),  # orthogonal: 0.0
+            None,  # no features: 0.0, ties with the one above
+            None,
+        ]
+
+        def _insert(session):
+            character = Character(name="Likeness reference")
+            session.add(character)
+            session.flush()
+            reference = Picture(
+                file_path="likeness_ref.jpg",
+                score=5,
+                imported_at=datetime.now(timezone.utc),
+            )
+            session.add(reference)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=int(reference.id),
+                    face_index=0,
+                    character_id=int(character.id),
+                    bbox=[0, 0, 16, 16],
+                    features=_likeness_vector(1.0),
+                )
+            )
+            # Insert in reverse so id order is not insertion-of-likeness order.
+            face_ids = {}
+            for index, features in reversed(list(enumerate(candidate_features))):
+                picture = Picture(
+                    file_path=f"likeness_{index}.jpg",
+                    score=0,
+                    imported_at=datetime.now(timezone.utc),
+                )
+                session.add(picture)
+                session.flush()
+                face = Face(
+                    picture_id=int(picture.id),
+                    face_index=0,
+                    bbox=[0, 0, 16, 16],
+                    features=features,
+                )
+                session.add(face)
+                session.flush()
+                face_ids[int(picture.id)] = int(face.id)
+            session.commit()
+            return int(character.id), face_ids
+
+        character_id, face_ids = server.vault.db.run_task(
+            _insert, priority=DBPriority.IMMEDIATE
+        )
+        cache = server.vault.likeness_rankings
+        computes = []
+        original_get_or_compute = cache.get_or_compute
+
+        def counting_get_or_compute(key, compute):
+            def wrapped():
+                computes.append(key)
+                return compute()
+
+            return original_get_or_compute(key, wrapped)
+
+        cache.get_or_compute = counting_get_or_compute
+        params = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": character_id,
+            "descending": "true",
+            "character_id": "UNASSIGNED",
+            # The grid sends this on the count too, so both share one key.
+            "stack_leaders_only": "true",
+        }
+
+        def page(offset, limit):
+            response = client.get(
+                "/pictures/stream",
+                params={
+                    **params,
+                    "fields": "grid",
+                    "offset": offset,
+                    "batch_limit": limit,
+                },
+            )
+            assert response.status_code == 200, response.text
+            return response.json()["pictures"]
+
+        count = client.get("/pictures/count", params=params)
+        assert count.status_code == 200, count.text
+        assert count.json()["count"] == len(face_ids)
+        assert len(computes) == 1
+
+        # The grid's shape: first and tail pages at once, then the middle.
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(page, 0, 3)
+            tail = executor.submit(page, 6, 3)
+            first, tail = first.result(timeout=10), tail.result(timeout=10)
+        paged = first + page(3, 3) + tail
+        assert len(computes) == 1, "every page must slice the counted ranking"
+
+        cache.clear()
+        whole = page(0, 100)
+        assert [row["id"] for row in paged] == [row["id"] for row in whole]
+        assert len({row["id"] for row in whole}) == len(face_ids)
+        # Equal likeness is ordered by picture id, so ties are stable.
+        by_score = {}
+        for row in whole:
+            by_score.setdefault(round(row["character_likeness"], 6), []).append(
+                row["id"]
+            )
+        tied = [ids for ids in by_score.values() if len(ids) > 1]
+        assert len(tied) == 2, by_score
+        for ids in tied:
+            assert ids == sorted(ids), by_score
+
+        # A smart-score rescore event does not drop the ranking.
+        computes.clear()
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {"picture_ids": [whole[0]["id"]], "fields": ["smart_score"]},
+        )
+        page(0, 3)
+        assert computes == []
+        # A face event does, even when the request's key is unchanged.
+        server.vault.notify(EventType.CHANGED_FACES)
+        page(0, 3)
+        assert len(computes) == 1
+
+        # Assigning the top face to a character takes it out of Unassigned.
+        top_id = whole[0]["id"]
+        assigned = client.post(
+            f"/characters/{character_id}/faces",
+            json={"face_ids": [face_ids[top_id]]},
+        )
+        assert assigned.status_code == 200, assigned.text
+        assert top_id not in {row["id"] for row in page(0, 100)}
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
+def test_likeness_cache_drops_a_ranking_computed_across_a_clear():
+    """A ranking computed while the generation moves is returned, not stored."""
+    cache = LikenessRankingCache()
+    calls = []
+
+    def compute_racing_a_write():
+        calls.append(1)
+        cache.clear()
+        return [(1, 0.5)]
+
+    assert cache.get_or_compute("key", compute_racing_a_write) == [(1, 0.5)]
+    assert cache.get_or_compute("key", lambda: [(2, 0.4)]) == [(2, 0.4)]
+    assert cache.get_or_compute("key", lambda: [(3, 0.3)]) == [(2, 0.4)]
+    assert calls == [1]
+    # A hit holds the key's lock too; no key (a whole candidate set) is kept.
+    assert cache._key_locks == {}
+
+
+def test_likeness_cache_ignores_only_events_that_cannot_reorder():
+    cache = LikenessRankingCache()
+    kept = [
+        (EventType.CHANGED_TAGS, None),
+        (EventType.CHANGED_PICTURES, {"fields": ["smart_score"]}),
+        (EventType.CHANGED_PICTURES, {"fields": ["ocr_text", "smart_score"]}),
+    ]
+    dropped = [
+        (EventType.CHANGED_FACES, None),
+        (EventType.CHANGED_PICTURES, [1, 2]),
+        (EventType.CHANGED_PICTURES, {"picture_ids": [1]}),
+        (EventType.CHANGED_PICTURES, {"fields": ["smart_score", "faces"]}),
+        (EventType.RESTORE_COMPLETED, None),
+    ]
+    for event_type, data in kept:
+        generation = cache.generation
+        cache.on_event(event_type, data)
+        assert cache.generation == generation, (event_type, data)
+    for event_type, data in dropped:
+        generation = cache.generation
+        cache.on_event(event_type, data)
+        assert cache.generation > generation, (event_type, data)
+
+
+def test_likeness_cache_computes_once_for_concurrent_misses():
+    cache = LikenessRankingCache()
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow_compute():
+        calls.append(1)
+        started.set()
+        assert release.wait(timeout=5)
+        return [(1, 0.9)]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(cache.get_or_compute, "key", slow_compute)
+        assert started.wait(timeout=5)
+        second = executor.submit(cache.get_or_compute, "key", slow_compute)
+        release.set()
+        assert first.result(timeout=5) == second.result(timeout=5) == [(1, 0.9)]
+    assert calls == [1]
+    assert cache._key_locks == {}
+
+
+def test_face_extraction_clears_likeness_rankings():
+    """Face extraction writes faces without an event, so it clears explicitly."""
+    vault = Vault.__new__(Vault)
+    vault.likeness_rankings = LikenessRankingCache()
+    vault._notify_worker_ids_processed = lambda *_args: None
+    vault._process_pending_character_assignments = lambda _ids: None
+    deferred_write = Future()
+    task = SimpleNamespace(
+        type="FaceExtractionTask",
+        status=TaskStatus.COMPLETED,
+        result={"changed": [(None, 7, None, None)], "picture_ids": [7]},
+        params={},
+        pending_writes=[deferred_write],
+    )
+
+    generation = vault.likeness_rankings.generation
+    Vault._on_task_completed(vault, task, None)
+    assert vault.likeness_rankings.generation > generation
+
+    # The face rows land after the handler: their landing clears again.
+    generation = vault.likeness_rankings.generation
+    deferred_write.set_result(None)
+    assert vault.likeness_rankings.generation > generation
