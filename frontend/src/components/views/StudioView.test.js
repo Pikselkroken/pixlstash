@@ -85,6 +85,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
+import { SCENE_CLIPS } from "../../utils/studioWorkflows";
 import StudioView from "./StudioView.vue";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
@@ -1429,7 +1430,20 @@ describe("a scene", () => {
     expect(wrapper.find('[data-testid="scene-mark-person-0"]').exists()).toBe(true);
     const bar = wrapper.findComponent({ name: "StudioSelectionBar" });
     expect(bar.props("count")).toBe(2);
-    expect(bar.props("verbs")[0].reason).toBe("Make a clip: select one still");
+    if (SCENE_CLIPS) expect(bar.props("verbs")[0].reason).toBe("Make a clip: select one still");
+  });
+
+  it.skipIf(SCENE_CLIPS)("offers no clip while scene clips are off, and still plays a clip taken", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await select(900);
+    expect(wrapper.find('[data-testid="scene-clip-workflow"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="scene-clip"]').exists()).toBe(false);
+    const bar = wrapper.findComponent({ name: "StudioSelectionBar" });
+    expect(bar.props("verbs").map((v) => v.key)).toEqual(["drop", "delete"]);
+    expect(api.preflightWorkflowRun.mock.calls.some(([body]) => body.workflow_id === "manual:i2v")).toBe(false);
+    await select(902);
+    expect(wrapper.find('[data-testid="scene-take-video"]').exists()).toBe(true);
   });
 
   it("takes the selected takes out of the scene, and deletes from the menu the sidebar asks for", async () => {
@@ -1526,7 +1540,7 @@ describe("a scene", () => {
     expect(router.currentRoute.value.query.open).toBe("scene:1");
   });
 
-  it("makes a clip from a still take with the video workflow", async () => {
+  it.runIf(SCENE_CLIPS)("makes a clip from a still take with the video workflow", async () => {
     const wrapper = await mountAt("/studio?open=scene:1");
     useStudioStore().selectedTakes = [900];
     await flushPromises();
@@ -1548,7 +1562,7 @@ describe("a scene", () => {
     });
   });
 
-  it("offers Lightning, on, for a clip workflow with a speed LoRA switch, and sends it", async () => {
+  it.runIf(SCENE_CLIPS)("offers Lightning, on, for a clip workflow with a speed LoRA switch, and sends it", async () => {
     const answer = (lightning) => ({
       groups: [
         {
@@ -1580,7 +1594,7 @@ describe("a scene", () => {
     expect(api.runWorkflowCard.mock.calls[1][0].lightning).toBe(false);
   });
 
-  it("keeps a video workflow listed, not checked, when its pre-flight fails", async () => {
+  it.runIf(SCENE_CLIPS)("keeps a video workflow listed, not checked, when its pre-flight fails", async () => {
     api.preflightWorkflowRun.mockRejectedValue(new Error("server down"));
     const wrapper = await mountAt("/studio?open=scene:1");
     await flushPromises();
@@ -1645,7 +1659,7 @@ describe("a scene", () => {
     trigger.remove();
   });
 
-  it("offers no video workflow that takes no picture, and says why a clip cannot be made", async () => {
+  it.runIf(SCENE_CLIPS)("offers no video workflow that takes no picture, and says why a clip cannot be made", async () => {
     api.preflightWorkflowRun.mockResolvedValue({ groups: [{ picture_inputs: [] }] });
     const wrapper = await mountAt("/studio?open=scene:1");
     useStudioStore().selectedTakes = [900];
@@ -1678,7 +1692,7 @@ describe("a scene", () => {
     const offered = (pick) =>
       selects.map((s) => s.props("options").map((o) => o.value)).find(pick) ?? [];
     expect(offered((v) => v.includes("manual:edit"))).toEqual(["manual:edit"]);
-    expect(offered((v) => v.includes("manual:i2v"))).toEqual(["manual:i2v"]);
+    expect(offered((v) => v.includes("manual:i2v"))).toEqual(SCENE_CLIPS ? ["manual:i2v"] : []);
   });
 });
 

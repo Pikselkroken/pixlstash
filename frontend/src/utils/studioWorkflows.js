@@ -62,3 +62,7 @@ export function isSceneStillWorkflow(card) {
 export function isSceneClipCandidate(card) {
   return offerable(card) && card.type === "video";
 }
+
+/** Whether a scene offers clips at all. Off for now: they are not yet good
+ * enough. Clips already taken still list and play. */
+export const SCENE_CLIPS = false;

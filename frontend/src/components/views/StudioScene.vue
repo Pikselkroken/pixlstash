@@ -441,6 +441,7 @@
               @click="shoot('still')"
               >Shoot {{ count }}</AppButton
             >
+            <template v-if="SCENE_CLIPS">
             <AppSelect
               :model-value="clipWorkflow ?? ''"
               label="Clips with"
@@ -470,6 +471,7 @@
               @click="shoot('clip')"
               >Make a clip of the scene</AppButton
             >
+            </template>
             <p v-if="shootError" class="studio-hint scene-error" role="alert">{{ shootError }}</p>
           </div>
         </details>
@@ -638,6 +640,7 @@ import {
 } from "../../api/workflows";
 import { useConfirm } from "../../composables/useConfirm";
 import {
+  SCENE_CLIPS,
   isSceneClipCandidate,
   isSceneStillWorkflow,
   isSceneWorkflow,
@@ -1484,7 +1487,7 @@ watch(
   () => clipWorkflow.value,
   async (id) => {
     clipLightning.value = false;
-    if (!id) return;
+    if (!id || !SCENE_CLIPS) return;
     try {
       const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
       if (clipWorkflow.value !== id) return;
@@ -1558,6 +1561,7 @@ async function loadCards() {
     // A choice kept from before that is no longer offered gives way.
     const stills = new Set(stillCards.value.map((c) => c.id));
     if (!stills.has(stillWorkflow.value)) stillWorkflow.value = stillCards.value[0]?.id ?? null;
+    if (!SCENE_CLIPS) return;
     await weighClipWorkflows(list);
     if (!alive) return;
     const clips = clipCards.value;
@@ -1729,7 +1733,9 @@ const takeVerbs = computed(() => {
           ? "Make a clip: a shoot is starting"
           : "";
   return [
-    { key: "clip", icon: "movie-open-play-outline", label: "Make a clip from this still", reason: clipReason },
+    ...(SCENE_CLIPS
+      ? [{ key: "clip", icon: "movie-open-play-outline", label: "Make a clip from this still", reason: clipReason }]
+      : []),
     { key: "drop", icon: "playlist-remove", label: "Take out of the takes: the picture stays in the library" },
     {
       key: "delete",
@@ -1742,7 +1748,7 @@ const takeVerbs = computed(() => {
 
 function takeVerb(key) {
   if (key === "clip") {
-    if (!takeVerbs.value[0].reason) shoot("clip", selectedTakes.value[0]);
+    if (SCENE_CLIPS && !takeVerbs.value[0].reason) shoot("clip", selectedTakes.value[0]);
   } else if (key === "drop") dropTakes();
   else if (key === "delete") deleteTakes();
 }

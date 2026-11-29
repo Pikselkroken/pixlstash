@@ -1519,13 +1519,12 @@ export const CONCEPTS = [
       {
         id: "shoot-takes",
         name: "Shoot takes",
-        sentence: "Shoot a take of a staged scene as stills or as a short clip.",
-        entry: "a scene › Shoot (stills or a clip); Make a clip from this take",
+        sentence: "Shoot a take of a staged scene as stills.",
+        entry: "a scene › Shoot",
         needs: ["scene"],
         unstable: true,
         steps: [
           { go: "/studio", target: '[data-testid="scene-shoot"]', say: "Open a scene and click Shoot." },
-          { say: "Choose stills or a clip." },
         ],
       },
     ],
