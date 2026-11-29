@@ -34,7 +34,11 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
-from pixlstash.services import operation_log_service, scrapheap_service
+from pixlstash.services import (
+    import_dedup_service,
+    operation_log_service,
+    scrapheap_service,
+)
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.picture_import_task import PictureImportTask
 from pixlstash.db_models.tag import (
@@ -609,14 +613,17 @@ def register_routes(router, server):
                     _mark_stage("persisting_new_pictures")
 
                     def import_task(session):
-                        session.add_all(new_pictures)
-                        session.flush()
-                        for pic in new_pictures:
+                        # A file the library scan indexed while this import
+                        # was still writing keeps the scan's row.
+                        fresh = import_dedup_service.insert_or_adopt_in_session(
+                            session, new_pictures
+                        )
+                        for pic in fresh:
                             session.add(
                                 Tag(tag=TAG_PENDING_SENTINEL, picture_id=pic.id)
                             )
                         session.commit()
-                        for pic in new_pictures:
+                        for pic in fresh:
                             session.refresh(pic)
                         return new_pictures
 
@@ -1352,6 +1359,17 @@ def register_routes(router, server):
             return added > 0
 
         for upload_index, upload in enumerate(file):
+            if session["stage"] != "staging":
+                # Cancelled meanwhile (a zip's unpack noticed and removed the
+                # dir): the rest of this request has nowhere to go.
+                logger.info(
+                    "Staging %s: session stopped (stage=%s); skipping the "
+                    "request's remaining %d upload(s)",
+                    staging_id,
+                    session["stage"],
+                    len(file) - upload_index,
+                )
+                break
             current_key = keys[upload_index] if upload_index < len(keys) else None
             if not upload.filename:
                 continue
@@ -1627,12 +1645,24 @@ def register_routes(router, server):
             origin_client_id=session["origin_client_id"],
             restore_context=operation_log_service.request_context(request),
         )
-        task_id = server.vault.submit_task(task)
-        if task_id is None:
-            raise HTTPException(status_code=503, detail="Task runner is not available")
+        # Handed off before the submit: a cancel landing meanwhile must be
+        # refused, not discard the staging dir the task is about to read.
         session["task"] = task
-        session["task_id"] = task_id
         session["stage"] = "importing"
+        try:
+            task_id = server.vault.submit_task(task)
+        except Exception:
+            # Never submitted: put the session back, or it reads as importing
+            # for ever and can no longer be cancelled.
+            session["task"] = None
+            session["stage"] = "staging"
+            logger.exception("Staging %s: submitting the import failed", staging_id)
+            raise
+        if task_id is None:
+            session["task"] = None
+            session["stage"] = "staging"
+            raise HTTPException(status_code=503, detail="Task runner is not available")
+        session["task_id"] = task_id
         session["last_update_epoch_ms"] = int(time.time() * 1000)
         logger.info(
             "Staging session committed: staging_id=%s task_id=%s staged_count=%d",

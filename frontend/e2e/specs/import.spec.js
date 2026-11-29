@@ -305,8 +305,8 @@ test.describe('picture import', () => {
     await chooseFiles(page, [pngFile('panel-one.png', 101)])
 
     // Acknowledged before a byte has gone up: the file's own tile, marked.
-    await expect(arriving).toContainText('Keep this tab open until the upload finishes')
-    await expect(arriving).toContainText('Uploading')
+    await expect(arriving).toContainText('Keep this tab open until the files are copied in')
+    await expect(arriving).toContainText('Importing')
     await expect(arriving.locator('[data-arriving-state="uploading"]')).toHaveCount(1)
     releaseUpload()
     await page.unroute('**/pictures/import/staging/*/files')
