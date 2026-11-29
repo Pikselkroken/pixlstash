@@ -685,6 +685,12 @@ from a different pack and refreshes those embeddings in place, in the background
 keeping each face's identity intact. New imports are always processed first, so a
 refresh sweep never starves brand-new pictures.
 
+Drawn faces (anime, cartoon) are found by a second detector,
+[`deepghs/anime_face_detection`](https://huggingface.co/deepghs/anime_face_detection)
+`face_detect_v1.4_n` (YOLOv8 nano, **MIT licensed**), whichever pack is
+selected. It only adds boxes where no face was found; those faces carry no
+recognition embedding, so they are not grouped into people automatically.
+
 To remove stale database records for missing source files at startup, run:
 
 ```bash

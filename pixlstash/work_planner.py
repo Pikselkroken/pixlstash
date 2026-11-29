@@ -104,6 +104,7 @@ class WorkPlanner:
             MissingColourSharesFinder,
         )
         from pixlstash.tasks.dedup_scan_finder import DedupScanFinder
+        from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
         from pixlstash.tasks.missing_stack_cohesion_finder import (
             MissingStackCohesionFinder,
         )
@@ -124,6 +125,10 @@ class WorkPlanner:
                 engine_getter=engine_getter,
             ),
             TaskType.FACE_MODEL_REFRESH: MissingFaceModelRefreshFinder(
+                database=database,
+                engine_getter=engine_getter,
+            ),
+            TaskType.DRAWN_FACES: MissingDrawnFaceFinder(
                 database=database,
                 engine_getter=engine_getter,
             ),

@@ -288,7 +288,7 @@ class DeclaredEntry:
 
 # Mirrors `pixlstash_tagger.PIXLSTASH_TAGGER_FILENAME` /
 # `..._META_FILENAME` / `..._CONFIG_FILENAME` / `..._LICENSE_FILENAME`,
-# `wd14.WD14_CSV_FILE`, and
+# `wd14.WD14_CSV_FILE`, `anime_face_detector.ANIME_FACE_FILENAME`, and
 # `ImageEmbeddingTask.AESTHETIC_MODELS`. Pinned by tests/test_builtin_models.py.
 BUILTIN_ENGINES: tuple[BuiltinEngine, ...] = (
     BuiltinEngine(
@@ -313,6 +313,14 @@ BUILTIN_ENGINES: tuple[BuiltinEngine, ...] = (
         relpath=os.path.join("SmilingWolf_wd-convnext-tagger-v3", "model.onnx"),
         companions=(
             os.path.join("SmilingWolf_wd-convnext-tagger-v3", "selected_tags.csv"),
+        ),
+    ),
+    BuiltinEngine(
+        key="anime-face-detector-v1.4-n",
+        display_name="Drawn-face detector (deepghs YOLOv8n)",
+        role="face",
+        relpath=os.path.join(
+            "deepghs_anime_face_detection", "face_detect_v1.4_n", "model.onnx"
         ),
     ),
     BuiltinEngine(

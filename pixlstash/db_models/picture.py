@@ -321,6 +321,10 @@ class Picture(SQLModel, table=True):
     # read) still matches; filled lazily, NULL means "read the file".
     full_sha: Optional[str] = Field(default=None)
     full_sha_stat: Optional[str] = Field(default=None)
+    # The drawn-face pass (``MissingDrawnFaceFinder``): the version of the anime
+    # face detector that has looked at this picture's faces, NULL = not yet.
+    # Set on videos too, which the pass skips.
+    drawn_faces_checked: Optional[int] = Field(default=None)
     deleted: bool = Field(default=False, index=True)
     # When the picture was soft-deleted to the scrapheap (UTC). Stamped on the
     # False -> True transition and cleared on restore, so it always describes the
@@ -708,6 +712,14 @@ class Picture(SQLModel, table=True):
             "deleted",
             "id",
             sqlite_where=text("colour_shares IS NULL"),
+        ),
+        # MissingDrawnFaceFinder: drawn_faces_checked IS NULL AND deleted IS 0.
+        Index(
+            "ix_picture_drawn_faces_missing",
+            "drawn_faces_checked",
+            "deleted",
+            "id",
+            sqlite_where=text("drawn_faces_checked IS NULL"),
         ),
         # "Favourites only": a few hundred rows out of tens of thousands, so
         # only the favourites are in the index.
@@ -1345,12 +1357,13 @@ class Picture(SQLModel, table=True):
         """
         # colour_shares is left out for the same reason as the OCR columns: it is a
         # raw JSON string here, and the metadata route serves it shaped as a list.
+        # drawn_faces_checked is the drawn-face pass's own bookkeeping.
         return (
             cls.scalar_fields()
             - cls.large_binary_fields()
             - cls.OCR_FIELDS
             - cls.FULL_SHA_FIELDS
-            - {"colour_shares"}
+            - {"colour_shares", "drawn_faces_checked"}
         )
 
     @classmethod

@@ -1039,7 +1039,9 @@ Picture
 
 ```text
 Face: id, picture_id, frame_index, face_index, character_id,
-      bbox (JSON), features (512-d InsightFace BLOB)
+      bbox (JSON), features (512-d InsightFace BLOB), model_pack
+      → features NULL: a box the owner drew (model_pack NULL) or one
+        the drawn-face pass added (model_pack "deepghs/face_detect_v1.4_n")
 
 Detection: id, picture_id, frame_index, detection_index,
            label (open-vocab, indexed), bbox (JSON pixel xyxy),
@@ -1392,6 +1394,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 |------|-------|--------|---------|
 | `FACE_EXTRACTION` | GPU | `MissingFaceExtractionFinder` | InsightFace detection + 512-d embedding |
 | `FACE_MODEL_REFRESH` | GPU | `MissingFaceModelRefreshFinder` | Re-embed `Face` rows in place when `insightface_model_pack` changes (selects faces whose `model_pack` differs from the configured pack, preserving `character_id`). `depends_on=[FACE_EXTRACTION]` so brand-new pictures are never starved by a pack-refresh sweep. Registered in `vault.py`. |
+| `DRAWN_FACES` | GPU | `MissingDrawnFaceFinder` | The drawn-face pass: runs the deepghs `face_detect_v1.4_n` anime face detector (YOLOv8 nano, `inference/anime_face_detector.py`) on every still with `Picture.drawn_faces_checked IS NULL` that already has `Face` rows, and **adds** each box that does not cover, or is not covered by, an existing frame-0 box by half of the smaller one (`merge`). Added rows carry `features = NULL` and `model_pack = "deepghs/face_detect_v1.4_n"`: ArcFace does not tell drawn characters apart, so they stay out of clustering, likeness and face search. It never deletes or moves a row it did not write; the one exception is the "no face" sentinel, removed when the picture gains a face. Recomputes the square crop over every box (`FaceExtractionTask.square_crop_update`). Videos and animated GIFs are marked and skipped; an undecodable picture stays NULL and suppressed (#585). `depends_on=[FACE_EXTRACTION]`, MEDIUM, CPU spillover; a failed task pauses the finder 10 min. The session is released with InsightFace's (`release_detection_models`) and by its own drain. Counted as `drawn_faces`. |
 | `QUALITY` | CPU | `MissingQualityFinder` | OpenCV quality metrics |
 | `TAGGER` | GPU | `MissingTagFinder` | All enabled tag plugins (union) |
 | `TAG_PREDICTION_BACKFILL` | GPU | `MissingTagPredictionFinder` | Recover `tag_prediction` rows for pictures with tags but no predictions (runs the PixlStash tagger for raw scores only; never re-tags). Gated on the PixlStash tagger being active; depends on `FACE_EXTRACTION` + `TAGGER` so live work runs first. |
@@ -9530,6 +9533,11 @@ next start-up declares straight back. Forget reports `is_a_builtin_engine` as a
 speaks — and the check runs *inside* the delete transaction, alongside the state
 gate, rather than as a route-level read that would break the one-critical-section
 invariant.
+
+**The drawn-face detector** (`deepghs/anime_face_detection`,
+`face_detect_v1.4_n/model.onnx`, MIT, 12 MB) is declared here with role `face`.
+`AnimeFaceDetector.download` fetches it from a pinned revision into
+`deepghs_anime_face_detection/` the first time the `DRAWN_FACES` pass runs.
 
 **Declared-but-absent is normal, and it has its own word.**
 `sac+logos+ava1-l14-linearMSE.pth` is fetched only for the CLIP model that needs
