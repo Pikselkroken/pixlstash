@@ -41,6 +41,18 @@
           @change="save(['name'])"
         />
         <span class="studio-spacer"></span>
+        <!-- Outlines and name tabs off, to see the stage as the shot will be;
+             the selected box keeps its own, since it is being worked on. -->
+        <AppButton
+          v-if="draft"
+          variant="ghost"
+          icon-only
+          :icon-left="showOutlines ? 'vector-square' : 'vector-square-remove'"
+          :tooltip="'Hide box outlines and names'"
+          :aria-pressed="showOutlines ? 'false' : 'true'"
+          data-testid="scene-outlines"
+          @click="showOutlines = !showOutlines"
+        />
       </div>
 
       <!-- The camera band: how close, from which of the location's pictures,
@@ -214,7 +226,7 @@
             v-else
             ref="stageEl"
             class="scene-stage"
-            :class="{ 'scene-stage--empty': !stageUrl }"
+            :class="{ 'scene-stage--empty': !stageUrl, 'scene-stage--bare': !showOutlines }"
             :style="stageUrl && stageShape ? { aspectRatio: stageShape } : null"
             data-testid="scene-stage"
             @pointerdown.self="selectLocation"
@@ -245,6 +257,18 @@
               alt=""
               draggable="false"
               :data-testid="`scene-pic-${mark.key}`"
+            />
+            <!-- An outfit says what they wear, not who they are: their face
+                 sits in the box's corner. -->
+            <img
+              v-for="mark in marks.filter((m) => m.face)"
+              :key="`face-${mark.key}`"
+              class="scene-face"
+              :src="pictureThumbnailUrl(mark.face)"
+              :style="faceStyle(mark)"
+              alt=""
+              draggable="false"
+              :data-testid="`scene-face-${mark.key}`"
             />
             <div
               v-for="mark in marks"
@@ -1078,6 +1102,14 @@ function personPicture(member) {
   return outfit?.picture_ids?.[0] ?? person?.body_ids?.[0] ?? person?.thumbnail_picture_id ?? null;
 }
 
+/** Their headshot, for the corner of their box; none when the box already
+ * shows it. */
+function personFace(member, picture) {
+  const person = store.byKey.get(`cast:${member.character_id}`);
+  const face = person?.headshot_ids?.[0] ?? person?.thumbnail_picture_id ?? null;
+  return face === picture ? null : face;
+}
+
 function shelfAdd(kind, id) {
   if (kind === "cast") addPerson(id);
   else addProp(id);
@@ -1263,6 +1295,7 @@ const marks = computed(() => {
     label: personName(m.character_id),
     words: m.pose || m.doing,
     picture: personPicture(m),
+    face: personFace(m, personPicture(m)),
   }));
   const things = draft.value.props.map((p, i) => {
     const holder = p.held_by != null ? draft.value.cast.find((m) => m.character_id === p.held_by) : null;
@@ -1300,6 +1333,17 @@ function select(mark) {
 function markStyle(mark) {
   const [x, y, w, h] = mark.box;
   return { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` };
+}
+
+/** The face inset, in the box's top left corner, inside its outline; a
+ * narrow box gets a smaller face rather than one spilling out of it. */
+function faceStyle(mark) {
+  const [x, y, w] = mark.box;
+  return {
+    left: `calc(${x * 100}% + var(--space-2))`,
+    top: `calc(${y * 100}% + var(--space-2))`,
+    width: `min(var(--space-7), calc(${w * 100}% - 2 * var(--space-2)))`,
+  };
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -1589,6 +1633,22 @@ function keepChoice(kind, id) {
   }
 }
 watch(stillWorkflow, (id) => keepChoice("still", id));
+const showOutlines = ref(readOutlines());
+function readOutlines() {
+  try {
+    return localStorage.getItem("pixlstash:studioOutlines") !== "off";
+  } catch (e) {
+    console.warn("Couldn't read whether the Studio shows box outlines", e);
+    return true;
+  }
+}
+watch(showOutlines, (on) => {
+  try {
+    localStorage.setItem("pixlstash:studioOutlines", on ? "on" : "off");
+  } catch (e) {
+    console.warn("Couldn't keep the Studio's box outline choice; it resets on reload", e);
+  }
+});
 // The workflow's own size, as its pre-flight reports its canvas.
 const ownMegapixels = ref(null);
 watch(
@@ -2282,6 +2342,27 @@ onBeforeUnmount(() => {
   border: 2px solid var(--kind-tile);
   border-radius: var(--radius-sm);
   cursor: grab;
+}
+
+/* Outlines off: every box but the selected one keeps only its picture. It
+   still takes a press, so a box can be picked out from the picture alone. */
+.scene-stage--bare .scene-mark:not(.scene-mark--on):not(.scene-mark--target) {
+  border-color: transparent;
+}
+
+.scene-stage--bare .scene-mark:not(.scene-mark--on):not(.scene-mark--target) .scene-mark__tag {
+  display: none;
+}
+
+/* A face in a box's corner, under every outline as its picture is. */
+.scene-face {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: var(--radius-pill);
+  object-fit: cover;
+  object-position: top;
+  box-shadow: var(--elevation-1);
+  pointer-events: none;
 }
 
 .scene-mark:focus-visible {

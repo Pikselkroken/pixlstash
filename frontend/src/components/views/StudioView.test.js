@@ -1117,6 +1117,42 @@ describe("a scene", () => {
     expect(marks[2]).toContain("Red umbrella · held by Juno");
   });
 
+  it("puts a person's face in the corner of a box that shows their outfit, not twice", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    expect(wrapper.find('[data-testid="scene-pic-person-0"]').attributes("src")).toBe("/thumb/21.webp");
+    expect(wrapper.find('[data-testid="scene-face-person-0"]').attributes("src")).toBe("/thumb/50.webp");
+    // Juno has no outfit, so the box already shows their own picture.
+    expect(wrapper.find('[data-testid="scene-pic-person-1"]').attributes("src")).toBe("/thumb/60.webp");
+    expect(wrapper.find('[data-testid="scene-face-person-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="scene-face-prop-0"]').exists()).toBe(false);
+  });
+
+  it("hides box outlines and names but the selected box's, and keeps the choice", async () => {
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const stage = () => wrapper.find('[data-testid="scene-stage"]');
+    const toggle = () => wrapper.find('[data-testid="scene-outlines"]');
+    expect(stage().classes()).not.toContain("scene-stage--bare");
+    expect(toggle().attributes("aria-pressed")).toBe("false");
+    expect(toggle().attributes("aria-label")).toBe("Hide box outlines and names");
+
+    await toggle().trigger("click");
+    expect(stage().classes()).toContain("scene-stage--bare");
+    expect(toggle().attributes("aria-pressed")).toBe("true");
+    expect(toggle().attributes("aria-label")).toBe("Hide box outlines and names");
+    // Only the chrome goes: the face stays, it is the picture.
+    expect(wrapper.find('[data-testid="scene-face-person-0"]').exists()).toBe(true);
+    expect(localStorage.getItem("pixlstash:studioOutlines")).toBe("off");
+    await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    expect(wrapper.find('[data-testid="scene-mark-person-0"]').classes()).toContain("scene-mark--on");
+
+    wrapper.unmount();
+    const again = await mountAt("/studio?open=scene:1");
+    expect(again.find('[data-testid="scene-stage"]').classes()).toContain("scene-stage--bare");
+    await again.find('[data-testid="scene-outlines"]').trigger("click");
+    expect(again.find('[data-testid="scene-stage"]').classes()).not.toContain("scene-stage--bare");
+    expect(localStorage.getItem("pixlstash:studioOutlines")).toBe("on");
+  });
+
   it("gives the stage its location picture's shape, so a box is a share of the shot's frame", async () => {
     const wrapper = await mountAt("/studio?open=scene:1");
     const stage = wrapper.find('[data-testid="scene-stage"]');

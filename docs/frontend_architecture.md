@@ -8909,7 +8909,12 @@ inside its lightboxes, so the rail is empty on `/studio`.
   `--kind-prop`); the tab flips under a box touching the stage's top. The tab
   is a picker (a teleported `.ctx-menu`): find, the cast with a check on the
   current person, the rest of the scene as *swap places*, New cast member…,
-  Remove from the scene.
+  Remove from the scene. A person's box also carries their headshot as a
+  round inset in its top-left corner (`.scene-face`, under the outlines like
+  `.scene-pic`), left out when the box already shows that picture. The
+  toolbar's outline toggle (`scene-outlines`, kept in `localStorage` as
+  `pixlstash:studioOutlines`) hides every outline and name tab except the
+  selected box's and a drop target's; the boxes still take presses.
 - **A selected box is a level.** Its inspector shows only that box (Wearing,
   Doing, Pose, *Likeness by* Words | LoRA | Picture, which is `brings`) with
   *Remove from the scene* (also Delete) at its foot and no Shoot; the
