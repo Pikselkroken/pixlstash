@@ -201,7 +201,7 @@ describe("Start here and greying", () => {
     ]);
   });
 
-  it("an empty library leaves exactly the catalogue's seven concepts lit", async () => {
+  it("an empty library leaves exactly the catalogue's eight concepts lit", async () => {
     const store = storeWith({}, {
       picture: false,
       pictures2: false,
@@ -218,6 +218,7 @@ describe("Start here and greying", () => {
     expect(lit.sort()).toEqual(
       [
         "api",
+        "build-workflows",
         "generate-comfyui",
         "import-pictures",
         "libraries",

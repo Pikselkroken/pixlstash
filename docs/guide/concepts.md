@@ -429,6 +429,50 @@ Keep ComfyUI workflows as cards, swap their models and expose what you change.
 | Workflow sets | title bar *Models* › *Sets* › *New workflow set* | `frontend/src/components/views/ModelSetGrid.vue` | own workflow | a workflow set of three workflows |
 | Replace missing models | Models › *Sets* › a set with missing models › *Replace…* | `frontend/src/components/panels/ModelSetPanel.vue`, `frontend/src/components/io/ReplaceMissingDialog.vue` | own workflow | the Replace missing dialog offering a shelf model |
 
+### Build your own workflows
+
+Make a ComfyUI workflow of your own that PixlStash can run, edit pictures with and draw sheets with.
+
+- **Goal:** Generate · **Workspace:** Workflows
+- **Needs:** none (a reference: what to build in ComfyUI needs nothing in the library)
+- **Startup:** no · **New:** no
+- **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, video workflow, API format, export
+- **Illustration:** the Workflows grid with an Inpaint and an Outpaint card side by side.
+
+Every task is text alone: its steps are done in ComfyUI, so they ring nothing
+and get no figure. Each one states the rule the code applies, so a change to
+the rule changes the task:
+
+- **What every workflow needs:** a save node, one positive prompt, `LoadImage`
+  picture inputs (`services/workflow_io.py`); bypassed nodes are dropped.
+- **Image to image:** a picture into `VAEEncode` reads `img2img`
+  (`workflow_identity.reduced_workflow_type`); the Edit tab lists `img2img`,
+  `inpaint` and `outpaint` cards (`LightboxEditPanel.vue`).
+- **Inpaint:** `SetLatentNoiseMask`, `VAEEncodeForInpaint` or
+  `InpaintModelConditioning` reads `inpaint`; the selection is the loader's
+  alpha, and a run whose MASK nothing reads is `mask_not_read`.
+- **Outpaint:** `ImagePadForOutpaint` reads `outpaint`; a run writes the sides
+  and feathering into every pad fed straight from the loader's output 0
+  (`routes/workflows._extend_pads`), else `extend_not_read`.
+- **Character sheets / from a reference / outfit, location and prop:** the
+  filters in `CharacterSheetStep.sortCards` and the checks in `checkCard`
+  (a settable width and height, the model family from the shelf,
+  `reference_inputs`, `sheet_layout`).
+- **Studio stills and clips:** `StudioScene.vue`'s `stillOptions` (any
+  non-video card, the cast's pictures into its open picture inputs) and
+  `clipOptions` (`video` cards, a video saver).
+
+| Task | Entry point | File | Needs | Illustration |
+|---|---|---|---|---|
+| What every workflow needs | ComfyUI, then the Workflows grid | `pixlstash/services/workflow_io.py` | none | none: text alone |
+| Image to image | lightbox › *Edit*, with nothing marked | `frontend/src/components/views/LightboxEditPanel.vue` | none | none: text alone |
+| Inpaint | lightbox › *Edit* › *Mark where*, then an Inpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone |
+| Outpaint (Extend) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone (**unstable**) |
+| Character sheets | right-click a person › *Generate character sheets…* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
+| Sheets from a reference picture | *Generate character sheets…* › *Draw from* › *Reference and text* | `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
+| Outfit, location and prop sheets | Studio › a person › *Wardrobe* › *New outfit…*; *Locations* or *Props* › *New sheets…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone (**unstable**) |
+| Studio stills and clips | Studio › a scene › *Shoot* › *Stills with* / *Clips with* | `frontend/src/components/views/StudioScene.vue` | none | none: text alone (**unstable**) |
+
 ### Studio
 
 Dress your cast, draw locations and props, and stage scenes. **Unstable.**
@@ -619,8 +663,9 @@ lit on an empty library.
 ### Check: the empty library
 
 On an empty library the concepts that are **not** greyed are New in 2.x,
-Import pictures, Libraries, Generate with ComfyUI, People, Models and API (seven:
-the plan's six plus API, added after the plan). Only Import pictures and
+Import pictures, Libraries, Generate with ComfyUI, People, Models, API and Build
+your own workflows (eight: the plan's six plus API and Build your own workflows,
+added after the plan). Only Import pictures and
 Generate with ComfyUI are Start here. Every other concept needs at least a
 picture, a recipe, a workflow of the user's own or a person.
 
@@ -659,7 +704,8 @@ Checking each task against `develop` changed these:
   light all five on an empty library. The plan's table wins, and those tasks
   stay tryable inside their greyed concept.
 - **API is a concept** (owner, after the plan). It needs nothing, so the empty
-  library leaves seven concepts lit, not six.
+  library leaves seven concepts lit, not six (eight since *Build your own
+  workflows*, which needs nothing either).
 - **People › Colour and icon is dropped.** People have no colour or icon
   control; sets do, so *Icon and colour* moved to Sets & projects. *Assign
   faces* needs a face and a person; *Draw a face box* needs only a picture.
