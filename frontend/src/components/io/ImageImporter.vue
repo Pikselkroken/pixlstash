@@ -314,7 +314,9 @@ async function startImport(files, options = {}) {
       percent,
       current: 0,
       total: importTotal.value,
-      message: "Uploading - keep this tab open",
+      message: window.pixlstashDesktop
+        ? "Uploading"
+        : "Uploading - keep this tab open",
       label: "Uploading pictures",
       abortable: true,
     });

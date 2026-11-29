@@ -25,6 +25,10 @@ const emit = defineEmits(["show-picture"]);
 // the library out of sight.
 const COLLAPSED_ROWS = 2;
 
+// The desktop app has no tabs, and closing its window hides it to the tray
+// with the upload still running, so the keep-open note is for browsers only.
+const inDesktopApp = Boolean(window.pixlstashDesktop);
+
 const arrivals = useImportArrivalsStore();
 const tasksStore = useTasksStore();
 
@@ -460,7 +464,10 @@ onBeforeUnmount(() => {
         :id="`arr-body-${run.id}`"
         data-testid="arriving-body"
       >
-        <div v-if="run.stage === 'uploading'" class="arr-note">
+        <div
+          v-if="run.stage === 'uploading' && !inDesktopApp"
+          class="arr-note"
+        >
           <VIcon size="14">mdi-tray-arrow-up</VIcon>
           Keep this tab open until the upload finishes
         </div>
