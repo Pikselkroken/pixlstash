@@ -349,3 +349,70 @@ def test_reorder_needs_only_the_live_members_of_a_stack_with_a_scrapheaped_one()
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def _insert_loose(server, kinds):
+    """Insert unstacked pictures, one per entry of *kinds* (``"video"``/``"still"``)."""
+
+    def insert(session):
+        ids = []
+        for i, kind in enumerate(kinds):
+            picture = Picture(
+                file_path=f"/vault/loose_{i}.{'mp4' if kind == 'video' else 'jpg'}",
+                format="mp4" if kind == "video" else "jpeg",
+                width=100,
+                height=100,
+                size_bytes=100,
+                is_video=kind == "video",
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        session.commit()
+        return ids
+
+    return server.vault.db.run_task(insert, priority=DBPriority.IMMEDIATE)
+
+
+def test_a_still_leads_a_stack_it_shares_with_a_video():
+    """A camera's photo and its clip of the same moment: the photo is the face.
+
+    Without the rule the lower id leads a new stack, and the clip is imported
+    first here, so every assertion on position 0 fails with it removed.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        clip, photo, clip_b, photo_b, late_photo, clip_c, photo_c = _insert_loose(
+            server, ["video", "still", "video", "still", "still", "video", "still"]
+        )
+
+        # A new stack, whatever order the request names them in.
+        resp = client.post("/stacks", json={"picture_ids": [clip, photo]})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == [photo, clip]
+
+        # A still joining a clip-only stack takes the lead.
+        resp = client.post("/stacks", json={"picture_ids": [clip_b]})
+        assert resp.status_code == 200, resp.text
+        stack_b = resp.json()["id"]
+        resp = client.post(
+            f"/stacks/{stack_b}/members", json={"picture_ids": [photo_b]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == [photo_b, clip_b]
+
+        # A clip put in front of a still by hand keeps its place on both routes.
+        resp = client.patch(f"/stacks/{stack_b}/members/{clip_b}", json={"position": 0})
+        assert resp.status_code == 200, resp.text
+        resp = client.post(
+            f"/stacks/{stack_b}/members", json={"picture_ids": [late_photo]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"][0] == clip_b
+        resp = client.post("/stacks", json={"picture_ids": [clip_b, clip_c, photo_c]})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"][0] == clip_b
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()

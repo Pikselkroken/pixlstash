@@ -584,6 +584,7 @@ class CandidateMember:
     tag_count: int = 0
     smart_score: Optional[float] = None
     sharpness: Optional[float] = None
+    is_video: bool = False
 
     @property
     def thumbnail_version(self) -> str:
@@ -813,6 +814,10 @@ def cover_order_key(member: CandidateMember) -> tuple:
     weighted sum (``px*4 + tags*3 + score*2 + RAW``) could not express: there a
     40 MP blurry scan outscored a sharp 12 MP original on pixels alone.
 
+    0. **A still before a video** (``Picture.is_video``). A camera that records
+       a photo and a short clip of one moment produces both, and the photo is
+       the stack's face - the same rule ``stacking.lead_with_a_still`` applies
+       to ``POST /stacks``.
     1. **Smart score**, in quarter-star buckets
        (:data:`COVER_SMART_SCORE_BUCKET`): the library's one composite quality
        opinion (CLIP anchors, aesthetics, sharpness, resolution, detail,
@@ -847,6 +852,7 @@ def cover_order_key(member: CandidateMember) -> tuple:
     created = member.created_at
     created_ts = created.timestamp() if isinstance(created, datetime) else float("inf")
     return (
+        1 if member.is_video else 0,
         -member.smart_score_bucket,
         -member.pixels,
         -member.effective_sharpness,
@@ -998,6 +1004,10 @@ def build_candidate_evidence(
     """
     pills: list[dict[str, Any]] = []
 
+    # Tier 0: a still leads a video, so say why a sharper clip lost.
+    if member.is_video and any(not m.is_video for m in members):
+        pills.append(_pill("Video clip, a still is preferred", against=True))
+
     # Tier 1: smart score, compared in the same quarter-star buckets the
     # ranking uses, so two effectively-tied candidates both read as best
     # instead of one carrying a "lower" pill over scoring noise.
@@ -1102,6 +1112,7 @@ def load_candidates(
                 Picture.thumbnail_height,
                 Picture.orientation,
                 Picture.smart_score,
+                Picture.is_video,
             ).where(Picture.id.in_(chunk), Picture.deleted.is_(False))
         ).all()
         for row in rows:
@@ -1123,6 +1134,7 @@ def load_candidates(
                 thumbnail_height=row[14],
                 orientation=row[15],
                 smart_score=row[16],
+                is_video=bool(row[17]),
             )
         tag_rows = session.exec(
             select(Tag.picture_id, func.count(Tag.id))
