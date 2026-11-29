@@ -311,7 +311,7 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
     try:
         cover = _upload_picture(client, "Bad1.png")
         member = _upload_picture(client, "Bad2.png")
-        _upload_picture(client, "Reference1.png")
+        loose = _upload_picture(client, "Reference1.png")
         resp = client.post("/stacks", json={"picture_ids": [cover, member]})
         assert resp.status_code == 200, resp.text
         # The grid sends a collapsed stack as its cover's id alone.
@@ -322,6 +322,23 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         assert _exported_stems(client, selection) == ["Bad1"]
         assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
         assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]
+
+        # A whole set view exports what the grid shows: its filters apply.
+        resp = client.patch(f"/pictures/{cover}", json={"score": 4})
+        assert resp.status_code == 200, resp.text
+        resp = client.post("/picture_sets", json={"name": "Export"})
+        assert resp.status_code == 200, resp.text
+        set_id = resp.json()["picture_set"]["id"]
+        resp = client.post(
+            f"/picture_sets/{set_id}/members", json={"picture_ids": [cover, loose]}
+        )
+        assert resp.status_code == 200, resp.text
+        in_set = [("set_id", set_id)]
+        rated = [("min_score", "3")]
+
+        assert _exported_stems(client, in_set) == ["Bad1", "Reference1"]
+        assert _exported_stems(client, in_set + rated) == ["Bad1"]
+        assert _exported_stems(client, in_set + rated + whole) == ["Bad1", "Bad2"]
     finally:
         server.close()
         temp_dir.cleanup()

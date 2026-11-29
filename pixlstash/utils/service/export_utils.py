@@ -727,7 +727,11 @@ class ExportUtils:
                 select_fields=select_fields,
                 include_deleted=only_deleted,
             )
-        elif set_id is not None:
+        # A set export from the grid goes through the listing below, so the
+        # view's filters (min score, media type, ...) apply as the grid shows
+        # them. The whole set is taken only for the training builder (no
+        # request) and a search, whose query branch would leave the set.
+        elif set_id is not None and (request is None or query):
             logger.debug("Exporting pictures set {} ".format(set_id))
 
             def fetch_members(session, set_id):
@@ -799,7 +803,6 @@ class ExportUtils:
                 return_ids_only=True,
                 exclude_query_params={
                     "query",
-                    "set_id",
                     "threshold",
                     "caption_mode",
                     "include_character_name",
