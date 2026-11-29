@@ -442,6 +442,18 @@
               data-testid="scene-clip-workflow"
               @update:model-value="clipWorkflow = $event || null"
             />
+            <!-- The clip workflow's speed LoRA switch (`prompt.lightning`):
+                 on by default whatever the workflow saved. -->
+            <label v-if="clipLightning" class="scene-check">
+              <input
+                v-model="lightning"
+                type="checkbox"
+                class="scene-check__box"
+                data-testid="scene-lightning"
+              />
+              <v-icon size="14" aria-hidden="true">mdi-lightning-bolt</v-icon>
+              Lightning: a few steps with the speed LoRA
+            </label>
             <AppButton
               variant="secondary"
               icon-left="movie-open-outline"
@@ -1063,6 +1075,25 @@ watch(
   { immediate: true },
 );
 watch(clipWorkflow, (id) => keepChoice("clip", id));
+// Whether the clip workflow switches a speed LoRA in, as its pre-flight says;
+// the toggle for it starts on.
+const clipLightning = ref(false);
+const lightning = ref(true);
+watch(
+  () => clipWorkflow.value,
+  async (id) => {
+    clipLightning.value = false;
+    if (!id) return;
+    try {
+      const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
+      if (clipWorkflow.value !== id) return;
+      clipLightning.value = (check?.groups || []).some((g) => g.prompt?.lightning);
+    } catch (e) {
+      console.warn("Couldn't read whether the clip workflow has a Lightning switch", id, e);
+    }
+  },
+  { immediate: true },
+);
 
 // Only the workflows that can shoot a scene (utils/studioWorkflows.js).
 const stillCards = computed(() =>
@@ -1214,6 +1245,7 @@ async function shoot(kind, fromPictureId = null) {
       negative: written.negative,
       inputs: fills,
       ...(canvas ? { canvas } : {}),
+      ...(kind === "clip" && clipLightning.value ? { lightning: lightning.value } : {}),
       add_loras: written.loras.map((sha256) => ({ sha256, strength_model: 1, strength_clip: 1 })),
       count: kind === "clip" ? 1 : count.value,
       label: `${kind === "clip" ? "Clip" : "Take"} · ${scene.value.name}`,
@@ -1774,5 +1806,21 @@ onBeforeUnmount(() => {
 
 .scene-error {
   color: rgb(var(--v-theme-error));
+}
+
+.scene-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.scene-check__box {
+  width: 16px;
+  height: 16px;
+  margin-right: var(--space-2);
+  accent-color: rgb(var(--v-theme-primary));
+  cursor: pointer;
 }
 </style>

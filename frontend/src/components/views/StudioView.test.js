@@ -1292,6 +1292,38 @@ describe("a scene", () => {
     });
   });
 
+  it("offers Lightning, on, for a clip workflow with a speed LoRA switch, and sends it", async () => {
+    const answer = (lightning) => ({
+      groups: [
+        {
+          prompt: { lightning, lightning_on: false },
+          picture_inputs: [{ slot_label: "Picture 1", input_name: "image", mode: "fill" }],
+        },
+      ],
+    });
+    api.preflightWorkflowRun.mockResolvedValue(answer(false));
+    let wrapper = await mountAt("/studio?open=scene:1");
+    expect(wrapper.find('[data-testid="scene-lightning"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="scene-clip"]').trigger("click");
+    await flushPromises();
+    expect(api.runWorkflowCard.mock.calls[0][0]).not.toHaveProperty("lightning");
+    wrapper.unmount();
+
+    api.runWorkflowCard.mockClear();
+    api.preflightWorkflowRun.mockResolvedValue(answer(true));
+    wrapper = await mountAt("/studio?open=scene:1");
+    const box = wrapper.find('[data-testid="scene-lightning"]');
+    // On although the workflow saved it off.
+    expect(box.element.checked).toBe(true);
+    await wrapper.find('[data-testid="scene-clip"]').trigger("click");
+    await flushPromises();
+    expect(api.runWorkflowCard.mock.calls[0][0].lightning).toBe(true);
+    await box.setValue(false);
+    await wrapper.find('[data-testid="scene-clip"]').trigger("click");
+    await flushPromises();
+    expect(api.runWorkflowCard.mock.calls[1][0].lightning).toBe(false);
+  });
+
   it("offers no video workflow that takes no picture, and says why a clip cannot be made", async () => {
     api.preflightWorkflowRun.mockResolvedValue({ groups: [{ picture_inputs: [] }] });
     const wrapper = await mountAt("/studio?open=scene:1");

@@ -11007,6 +11007,21 @@ is a no-op on them. The pre-flight and the run report `prompt.sampler_choice`
 `"euler"`; null where not offered). A recipe of a picture made with Euler reads
 `euler` through `extract_recipe_extras`, which names the `KSamplerSelect`.
 
+#### A run with the Lightning switch
+
+ComfyUI's templates switch a speed LoRA in with a boolean ("Enable Lightning
+LoRA", "Enable 4steps LoRA", "Turbo LoRA"...): a `PrimitiveBoolean` feeding the
+`switch` of a `ComfySwitchNode` whose `on_true` is the model through a LoRA
+loader, and further switches (the step count) reading the same boolean.
+`comfyui_utilities.lightning_switches` finds those booleans by that structure,
+counting one only where its title or the LoRA's file names speed (lightning,
+lightx2v, turbo, distil, N steps), so a style LoRA's "Enable LoRA?" is not one.
+A body's `lightning` sets every one in the run's copy
+(`apply_prompts(..., lightning=)`); null runs each as saved. The pre-flight and
+the run report `prompt.lightning` (the graph has one) and `prompt.lightning_on`
+(the copy runs with it on). The Run popup and Studio's Shoot send `true` unless
+the owner unticks it, so a workflow saved with it off still runs fast by default.
+
 #### What a delete leaves behind: companions (#1314)
 
 `POST /api/v1/models/companions` answers the question in front of Delete that

@@ -1596,6 +1596,7 @@ Load-bearing behaviours:
 - **Enhance prompt** (`data-testid="rund-enhance"`), a checkbox under the Prompt box with a one-line hint, drawn only where the pre-flight's first group reports `prompt.enhancer` (a `TextGenerate` language model rewrites the prompt before its encoder; the popup runs one workflow, so the first group is the card's). Per run and never remembered, like the stack and the stages. Untouched it shows the server's `prompt.enhancer_on` (off while Photo look adds lines, which the hint then says) and sends nothing; touched, `enhance_prompt` is sent either way in `runBody`, so the pre-flight, the run and Open in ComfyUI all carry it, and the box re-asks the pre-flight, whose answer is about the graph without the enhancer (its model no longer counts as missing). The server keeps reporting `enhancer: true` with the enhancer cut, so the box does not vanish when turned off, and `false` on a graph with no enhancer is a no-op, so the field is not gated on the box being drawn.
 - **Sampler** (`data-testid="rund-sampler"`, a `Segmented` labelled Sampler, LCM and Euler, with the hint "LCM keeps the person closest; Euler keeps a little more skin detail."), drawn only where the pre-flight's first group reports `prompt.sampler_choice`. LCM is the default and sends nothing; Euler sends `sampler: "euler"` on the pre-flight it asks and the run. Per run and never remembered: `clearStages` resets it with the Blank picture switch. The character sheet step (`CharacterSheetStep.vue`, `data-testid="cs-sampler"`) reads the same cue from its own pre-flight and sends the same field, reset to LCM whenever the sheet's workflow or layout changes. The labels and hint are `utils/samplerChoice.js`.
 - **Blank picture** (`data-testid="rund-blank"`), a checkbox under the Prompt box beside Enhance prompt, drawn only where the pre-flight's first group reports `prompt.blank_picture` (the graph feeds an `EmptyImage` to a conditioning encoder's image input; the MiniMax H3 Image text workflows). On by default, per run and never remembered, like the enhancer. Off is `blank_picture: false` in `runBody`, and the box re-asks the pre-flight. The server keeps reporting `blank_picture: true` with it cut, so the box stays drawn. The character sheet step has no such switch and sends nothing for it.
+- **Lightning** (`data-testid="rund-lightning"`), a checkbox with `mdi-lightning-bolt` after Blank picture, drawn only where the pre-flight's first group reports `prompt.lightning` (a boolean switches a speed LoRA in). On by default even where the workflow saved it off, per run and never remembered; `runBody` sends `lightning` with the box's value only to a graph that has one, so no other run's body changes, and a change re-asks the pre-flight.
 - **`count` is per RECIPE, unless the recipe takes its pictures.** `_submit_every` runs each card `count` times; the pictures only choose which cards run — except where a card's picture input is fed from them (`fill: "selection"`, #1457), when the run repeats once per picture. `MakeMoreDialog` therefore counts each runnable group once, or once per picture where it feeds them, times `count`, reads that from the pre-flight rather than deciding it, and labels the field plain **"Count"** since it is per recipe for one card and per picture for another. A card it cannot run because it needs a picture chosen is named with `picture_input_unfilled`'s sentence; that dialog has no picture UI of its own.
 - **The ceiling is on the TOTAL, and it is 200.** `MAX_RUNS_PER_REQUEST` (`routes/comfyui.py`) is checked by `_plan` against the sum over every group, so two recipes at 150 each is a 400 although each count is legal. Both popups guard the product and name the number rather than letting the owner find it by pressing Run.
 - **A pre-flight 4xx is a refusal and is shown at once.** The route answers 400/404/422 on the dry run exactly as on the run, "so the two never disagree". Anything else - the network, a 5xx - is the question not being asked, which is not a refusal: the button stays live and the run itself answers. Over-blocking is its own regression.
@@ -1617,6 +1618,7 @@ Load-bearing behaviours:
   | Prompt, negative prompt, seed, count, stack | no | as before | no |
   | Enhance prompt, off | no | `enhance_prompt: false` | no |
   | Blank picture, off | no | `blank_picture: false` | no |
+  | Lightning (a graph with the switch) | no | `lightning`, always | no |
   | Sampler, Euler | no | `sampler: "euler"` | no |
   | Pictures put in, where results go | no | `inputs`, `destination` | no |
   | People picked, and a LoRA added by hand | no | `add_loras` | no |
@@ -8876,6 +8878,11 @@ inside its lightboxes, so the rail is empty on `/studio`.
   this still* (one still selected, a video workflow that takes a picture),
   *Take out of the takes* (they stay in the library) and *Delete*. A take
   never replaces the stage.
+- **Lightning under *Clips with*** (`data-testid="scene-lightning"`): drawn
+  where the clip workflow's pre-flight reports `prompt.lightning`, on by
+  default, and every clip run of it (a scene's or a still's) sends
+  `lightning` with its value. Stills send none: no scene still workflow has
+  the switch.
 - **Shoot offers only the workflows that can shoot a scene**
   (`utils/studioWorkflows.js`): a still on an image workflow with at least
   one reference input, a clip on a video workflow whose pre-flight names a

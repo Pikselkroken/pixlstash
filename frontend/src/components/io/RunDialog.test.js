@@ -6638,6 +6638,48 @@ describe("the blank picture", () => {
   });
 });
 
+// "Lightning": shown only where a boolean switches a speed LoRA in, on by
+// default whatever the graph saved, and sent only to a graph that has one.
+describe("the Lightning toggle", () => {
+  const box = (wrapper) => wrapper.find('[data-testid="rund-lightning"]');
+  const answer = (lightning, lightning_on = false) => ({
+    ok: true,
+    runs: 1,
+    groups: [{ prompt: { positive_settable: true, lightning, lightning_on } }],
+  });
+
+  it("is not offered, nor sent, where the graph has no speed LoRA switch", async () => {
+    preflightWorkflowRun.mockResolvedValue(answer(false));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    expect(box(wrapper).exists()).toBe(false);
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(runWorkflowCard.mock.calls[0][0]).not.toHaveProperty("lightning");
+  });
+
+  it("is on even where the graph saved it off, and runs with it on", async () => {
+    preflightWorkflowRun.mockResolvedValue(answer(true, false));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    expect(box(wrapper).element.checked).toBe(true);
+    expect(wrapper.text()).toContain("Lightning");
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(runWorkflowCard.mock.calls[0][0].lightning).toBe(true);
+  });
+
+  it("off, sends lightning: false on the pre-flight it asks and the run", async () => {
+    preflightWorkflowRun.mockResolvedValue(answer(true, true));
+    const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+    preflightWorkflowRun.mockClear();
+    await box(wrapper).setValue(false);
+    await flushPromises();
+    expect(preflightWorkflowRun.mock.calls[0][0].lightning).toBe(false);
+    await wrapper.vm.submit();
+    await flushPromises();
+    expect(runWorkflowCard.mock.calls[0][0].lightning).toBe(false);
+  });
+});
+
 // "Sampler": shown only where the graph samples with LCM and takes a picture,
 // LCM by default, and Euler is the one value sent. Per run, never remembered.
 describe("the sampler choice", () => {

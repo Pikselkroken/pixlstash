@@ -1079,6 +1079,10 @@ Seven rules the client must not re-derive:
    samples with (`"lcm"` or `"euler"`; null where not offered). The body's
    `sampler: "euler"` samples the copy with Euler in place of LCM; `"lcm"` or
    null runs the graph as it is. Per run only, like `blank_picture`.
+   `prompt.lightning` says the graph switches a speed LoRA in with a boolean
+   (`lightning_switches`), and `prompt.lightning_on` whether the run's copy has
+   it on. The body's `lightning` sets it either way; null runs it as saved.
+   The Run popup and Studio's Shoot send `true` by default where it is found.
 3. **A missing model blocks the whole batch**, mixed or not, and so does an
    unreachable ComfyUI. Every group's `runs` goes to zero and nothing is
    submitted — including the groups whose own `reasons` are empty.

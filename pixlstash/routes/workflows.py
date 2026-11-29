@@ -1999,6 +1999,10 @@ class RunRequest(BaseModel):
     # "lcm" and null run the graph as saved; "euler" samples the run's copy
     # with Euler in place of LCM, and is a no-op on a graph without the choice.
     sampler: Literal["lcm", "euler"] | None = None
+    # Whether a speed LoRA switched in by a boolean (a group's
+    # `prompt.lightning` says the graph has one, as ComfyUI's "Enable Lightning
+    # LoRA" templates do) is on for this run; null runs each as saved.
+    lightning: bool | None = None
     # The canvas a scene run draws on (`RunCanvas`): an aspect that centre-crops
     # each picture-input's picture 1, and the megapixels of the canvas nodes.
     # Absent, or null in each, runs the workflow as saved.
@@ -2707,6 +2711,10 @@ class RunPrompt(BaseModel):
     sampler_choice: bool = False
     # What the run's copy samples with, where the choice applies; else null.
     sampler: Literal["lcm", "euler"] | None = None
+    # True where a boolean switches a speed LoRA in (the Lightning toggle);
+    # `lightning_on` is whether this request's run has it on.
+    lightning: bool = False
+    lightning_on: bool = False
     # Whether the enhancer rewrites this request's prompt: `enhancer` unless
     # `enhance_prompt: false`, or `null` with the prompt assist applied, cut it.
     enhancer_on: bool = False
@@ -8218,6 +8226,7 @@ def create_router(server) -> APIRouter:
                 stamp,
                 blank_picture=body.blank_picture,
                 sampler=body.sampler,
+                lightning=body.lightning,
             )
             group.prompt = RunPrompt(
                 positive_settable=placed["positive_settable"],
@@ -8228,6 +8237,8 @@ def create_router(server) -> APIRouter:
                 sampler_choice=placed["sampler_choice"],
                 sampler=placed["sampler"],
                 enhancer_on=placed["enhancer_on"],
+                lightning=placed["lightning"],
+                lightning_on=placed["lightning_on"],
                 assist=offered
                 and RunPromptAssist(
                     **{

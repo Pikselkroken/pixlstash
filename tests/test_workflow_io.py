@@ -2448,3 +2448,63 @@ def test_the_built_in_blank_picture_is_read_as_no_picture():
             if any(v == ["20", 0] for v in node["inputs"].values())
         ]
         assert readers == ["6"]
+
+
+def _lightning_graph(
+    title="Boolean (Enable Lightning LoRA)",
+    lora="ref2v_turbo_4step.safetensors",
+    saved=False,
+):
+    """ComfyUI's MiniMax H3 video templates: a boolean picks the model with the
+    speed LoRA, and the steps, through two switches."""
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+        "2": {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": ["1", 0], "lora_name": lora, "strength_model": 1},
+        },
+        "3": {
+            "class_type": "PrimitiveBoolean",
+            "inputs": {"value": saved},
+            "_meta": {"title": title},
+        },
+        "4": {
+            "class_type": "ComfySwitchNode",
+            "inputs": {"switch": ["3", 0], "on_false": ["1", 0], "on_true": ["2", 0]},
+        },
+        "5": {"class_type": "PrimitiveInt", "inputs": {"value": 20}},
+        "6": {"class_type": "PrimitiveInt", "inputs": {"value": 4}},
+        "7": {
+            "class_type": "ComfySwitchNode",
+            "inputs": {"switch": ["3", 0], "on_false": ["5", 0], "on_true": ["6", 0]},
+        },
+    }
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_lightning_toggle_sets_the_speed_lora_switch(asked):
+    graph = _lightning_graph(saved=not asked)
+    report = run_service.apply_prompts(graph, None, None, lightning=asked)
+    assert graph["3"]["inputs"]["value"] is asked
+    assert report["lightning"] is True
+    assert report["lightning_on"] is asked
+
+
+def test_without_a_lightning_choice_the_switch_runs_as_saved():
+    graph = _lightning_graph(saved=True)
+    report = run_service.apply_prompts(graph, None, None)
+    assert graph["3"]["inputs"]["value"] is True
+    assert (report["lightning"], report["lightning_on"]) == (True, True)
+
+
+def test_a_switch_for_a_lora_that_is_not_a_speed_lora_is_no_lightning_toggle():
+    """Krea 2's "Enable LoRA?" switches a style LoRA in: the toggle leaves it."""
+    graph = _lightning_graph(
+        title="Boolean (Enable LoRA?)", lora="watercolour.safetensors"
+    )
+    report = run_service.apply_prompts(graph, None, None, lightning=True)
+    assert graph["3"]["inputs"]["value"] is False
+    assert (report["lightning"], report["lightning_on"]) == (False, False)
+    # Named by the LoRA's file alone, it is one.
+    graph = _lightning_graph(title="Boolean", lora="qwen_lightning_8steps.safetensors")
+    assert run_service.apply_prompts(graph, None, None, lightning=True)["lightning_on"]

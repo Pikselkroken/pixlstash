@@ -8,6 +8,7 @@ picture tagger when building text embeddings from ComfyUI generation data.
 
 import json
 import math
+import re
 from functools import lru_cache
 from typing import Any
 
@@ -590,6 +591,46 @@ def blank_picture_inputs(workflow: dict) -> list[tuple[str, str]]:
             for reader, name in links
         ):
             found.extend(links)
+    return found
+
+
+# A speed LoRA's switch names speed in its title or its LoRA's file: ComfyUI's
+# templates have "Enable Lightning LoRA", "Enable 4steps LoRA", "Turbo LoRA",
+# "Enable Distill LoRA?" and "Enable lightx2v lora".
+_SPEED_LORA_RE = re.compile(r"lightning|lightx2v|turbo|distil|\d\s*-?\s*steps?\b", re.I)
+
+
+def lightning_switches(workflow: dict) -> list[str]:
+    """The ``PrimitiveBoolean`` nodes that switch a speed LoRA in, by node id.
+
+    One feeds the ``switch`` of a ``ComfySwitchNode`` whose ``on_true`` is a
+    LoRA loader (the model with the LoRA, its other side the model without),
+    and its title or that LoRA's file names speed (:data:`_SPEED_LORA_RE`).
+    Its other switches, such as the steps, read the same boolean. Empty when
+    the graph has none.
+    """
+    found: list[str] = []
+    for node in workflow.values():
+        if not isinstance(node, dict) or node.get("class_type") != "ComfySwitchNode":
+            continue
+        inputs = node.get("inputs") or {}
+        switch, on_true = inputs.get("switch"), inputs.get("on_true")
+        if not (_is_api_ref(switch) and _is_api_ref(on_true)):
+            continue
+        boolean = workflow.get(str(switch[0]))
+        lora = workflow.get(str(on_true[0]))
+        if not (
+            isinstance(boolean, dict)
+            and boolean.get("class_type") == "PrimitiveBoolean"
+            and isinstance(lora, dict)
+            and "lora" in str(lora.get("class_type", "")).lower()
+        ):
+            continue
+        title = str((boolean.get("_meta") or {}).get("title") or "")
+        files = [v for v in (lora.get("inputs") or {}).values() if isinstance(v, str)]
+        if _SPEED_LORA_RE.search(" ".join([title, *files])):
+            if str(switch[0]) not in found:
+                found.append(str(switch[0]))
     return found
 
 

@@ -13413,6 +13413,52 @@ def test_references_go_up_shrunk_and_the_first_picture_as_it_is(i2i, monkeypatch
     assert sizes[str(small)] == ((800, 600), str(i2i.tmp_path / "r-small.png"))
 
 
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_lightning_toggle_reaches_the_runs_graph(i2i, asked):
+    """The request's `lightning` sets the speed LoRA's boolean in the run's
+    copy, and the group says the graph has one and how it runs."""
+    i2i.graph = _i2i_graph()
+    i2i.graph.update(
+        {
+            "20": {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {"model": ["1", 0], "lora_name": "x_4step.safetensors"},
+            },
+            "21": {
+                "class_type": "PrimitiveBoolean",
+                "inputs": {"value": not asked},
+                "_meta": {"title": "Boolean (Enable Lightning LoRA)"},
+            },
+            "22": {
+                "class_type": "ComfySwitchNode",
+                "inputs": {
+                    "switch": ["21", 0],
+                    "on_false": ["1", 0],
+                    "on_true": ["20", 0],
+                },
+            },
+        }
+    )
+    i2i.graph["3"]["inputs"]["model"] = ["22", 0]
+    subject = _add_picture(i2i.server, i2i.tmp_path, f"l-{asked}.png")
+    body = {
+        "workflow_id": RUN_WF,
+        "lightning": asked,
+        "inputs": [
+            {
+                "slot_label": _label_of(i2i.graph, "5"),
+                "input_name": "image",
+                "picture_id": subject,
+            }
+        ],
+    }
+    r = i2i.owner.post(f"{API}/workflows/run/preflight", json=body)
+    assert r.status_code == 200, r.text
+    prompt = r.json()["groups"][0]["prompt"]
+    # Saved the other way: only the request's value makes these agree.
+    assert (prompt["lightning"], prompt["lightning_on"]) == (True, asked)
+
+
 def test_a_run_without_more_pictures_submits_no_clone(i2i, monkeypatch):
     """The ordinary run is unchanged: no extra node, no extra input name."""
     _fan_out_object_info(monkeypatch)
