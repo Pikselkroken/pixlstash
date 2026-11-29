@@ -5188,7 +5188,7 @@ this record and needs its own independent adversarial sign-off.
 | Cache | Location | Notes |
 |-------|----------|-------|
 | Thumbnails | Disk, `<library root>/.pixlstash-thumbnails/`, named by a hash of the picture's stored path | Made by the thumbnail task, or on demand by `GET /pictures/thumbnails/{id}.webp` |
-| Video storyboards | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS` in `image_utils.py`) | Made on demand by `GET /pictures/storyboards/{id}.webp`; deleted and moved with the thumbnail (below) |
+| Video storyboards | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS` in `image_utils.py`) | Made on demand by `GET /pictures/storyboards/{id}.webp` (a clip of up to `STORYBOARD_READ_THROUGH_MAX_FRAMES` frames is read straight through, since a seek cannot reach the last frames of some short generated mp4s and their reported count can overstate them; a longer clip is sought tile by tile); deleted and moved with the thumbnail (below) |
 | Video waveforms | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS`, `_waveform.json`) | Made on demand by `GET /pictures/waveforms/{id}.json`; a silent clip's null answer is cached too |
 | Playable video copies | Disk, `<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4`, plus a `video_copy` row | Made by `POST /pictures/video-copies/{id}` (below); kept for the picture's lifetime; not in backups |
 | Watermarks | In-memory rendered images | Seed-keyed |

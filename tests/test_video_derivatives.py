@@ -114,6 +114,8 @@ def test_a_clip_shorter_than_the_strip_repeats_frames(tmp_path):
 def test_one_unreadable_frame_refuses_the_whole_strip(tmp_path, monkeypatch, caplog):
     clip = _write_clip(str(tmp_path / "broken.mp4"), 30)
     real = cv2.VideoCapture
+    # The sought path, as a clip too long to read through takes.
+    monkeypatch.setattr(video_utils, "STORYBOARD_READ_THROUGH_MAX_FRAMES", 0)
 
     class OneBadFrame:
         def __init__(self, *args):
@@ -135,6 +137,66 @@ def test_one_unreadable_frame_refuses_the_whole_strip(tmp_path, monkeypatch, cap
     monkeypatch.setattr(video_utils.cv2, "VideoCapture", OneBadFrame)
     assert VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES) == []
     assert "could not read frame 9" in caplog.text
+
+
+class _LikeAGeneratedClip:
+    """A capture over a real clip that behaves as some short generated mp4s
+    do: it reports more frames than there are, and a seek to one of the last
+    frames that do exist reads nothing."""
+
+    real = cv2.VideoCapture
+    overstated_by = 7
+    unreachable_tail = 3
+
+    def __init__(self, *args):
+        self._cap = self.real(*args)
+        self._frames = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        self._seek = None
+
+    def get(self, prop):
+        if prop == cv2.CAP_PROP_FRAME_COUNT:
+            return self._frames + self.overstated_by
+        return self._cap.get(prop)
+
+    def set(self, prop, value):
+        self._seek = value
+        return self._cap.set(prop, value)
+
+    def read(self):
+        if self._seek is not None and self._seek >= (
+            self._frames - self.unreachable_tail
+        ):
+            return False, None
+        return self._cap.read()
+
+    def __getattr__(self, name):
+        return getattr(self._cap, name)
+
+
+def test_a_short_clip_is_read_through_to_its_true_last_frame(tmp_path, monkeypatch):
+    clip = _write_clip(str(tmp_path / "generated.mp4"), 30)
+    monkeypatch.setattr(video_utils.cv2, "VideoCapture", _LikeAGeneratedClip)
+    frames = VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES)
+    assert len(frames) == STORYBOARD_FRAMES
+    # Spaced over the 30 frames there are, not the 37 reported, ending on the
+    # last one, which no seek reaches.
+    for i, frame in enumerate(frames):
+        expected = round(i * 29 / 10)
+        assert abs(_mean(frame) - _shade(expected)) < 3, (i, _mean(frame))
+
+
+def test_a_frame_unreadable_on_the_read_through_refuses_the_strip(
+    tmp_path, monkeypatch, caplog
+):
+    clip = _write_clip(str(tmp_path / "broken.mp4"), 30)
+
+    class NoPictures(_LikeAGeneratedClip):
+        def retrieve(self):
+            return False, None
+
+    monkeypatch.setattr(video_utils.cv2, "VideoCapture", NoPictures)
+    assert VideoUtils.extract_storyboard_frames(clip, STORYBOARD_FRAMES) == []
+    assert "could not read frame 0 of 30" in caplog.text
 
 
 def test_a_rotated_clip_tiles_like_its_thumbnail(tmp_path):
