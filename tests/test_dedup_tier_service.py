@@ -275,6 +275,27 @@ def test_ties_break_to_the_oldest_capture_then_the_lowest_id():
     assert tiers.select_cover([b, a]) == 21
 
 
+def test_a_still_leads_a_video_whatever_the_clip_scores():
+    """A camera's photo and its short clip of the same moment: the photo is the
+    cover even when the clip out-scores it on every quality tier."""
+    clip = _member(id=1, width=8000, height=6000, smart_score=4.9, sharpness=0.9)
+    clip.is_video = True
+    photo = _member(id=2, width=1000, height=1000, smart_score=2.0)
+    assert tiers.select_cover([clip, photo]) == 2
+    clip_pills = [
+        p["text"] for p in tiers.build_candidate_evidence(clip, [clip, photo], 2)
+    ]
+    assert "Video clip, a still is preferred" in clip_pills
+    # Two clips fall through to the quality tiers as before.
+    other_clip = _member(id=3, width=1000, height=1000, smart_score=2.0)
+    other_clip.is_video = True
+    assert tiers.select_cover([other_clip, clip]) == 1
+    assert not any(
+        "Video" in p["text"]
+        for p in tiers.build_candidate_evidence(clip, [clip, other_clip], 1)
+    )
+
+
 def test_raw_is_detected_by_format_or_extension():
     assert _member(format="ARW").is_raw
     assert _member(format="jpeg", file_path="/shoots/A7R0912.arw").is_raw

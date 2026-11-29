@@ -19,7 +19,11 @@ from pixlstash.services.set_lock_service import (
     enforce_stack_membership_not_locked,
 )
 from pixlstash.services.stack_membership import reconcile_stack_membership
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import (
+    lead_with_a_still,
+    normalize_stack_positions,
+    video_leads_a_still,
+)
 from pixlstash.scoring import (
     fetch_smart_score_data,
     get_smart_score_penalised_tags_from_request,
@@ -921,6 +925,10 @@ def create_router(server) -> APIRouter:
             )
 
             existing_stack_ids = {pic.stack_id for pic in pictures if pic.stack_id}
+            # A video someone already put in front of a still keeps its place.
+            chosen_video_leads = {
+                sid for sid in existing_stack_ids if video_leads_a_still(session, sid)
+            }
             if len(existing_stack_ids) > 1:
                 # Merge: keep the stack whose leader appears first in the incoming
                 # picture_ids order (frontend sends them sorted by grid position).
@@ -1019,6 +1027,8 @@ def create_router(server) -> APIRouter:
             # Compact to guarantee unique, contiguous positions after any merge
             # or append that may have left gaps or duplicates.
             _compact_stack_positions_in_session(session, stack.id)
+            if stack.id not in chosen_video_leads:
+                lead_with_a_still(session, stack.id)
 
             # Stacks are atomic for project/set membership: reconcile the (newly
             # enlarged) stack to the union of its members' memberships.
@@ -1157,6 +1167,7 @@ def create_router(server) -> APIRouter:
             enforce_stack_membership_not_locked(
                 session, picture_ids, stack_id, "add pictures to a stack"
             )
+            chosen_video_lead = video_leads_a_still(session, stack_id)
 
             existing_positions = []
             rows = session.exec(
@@ -1179,6 +1190,8 @@ def create_router(server) -> APIRouter:
             # append above (which may have left gaps, duplicates, or no position-0
             # member if the stack previously had NULL positions).
             _compact_stack_positions_in_session(session, stack_id)
+            if not chosen_video_lead:
+                lead_with_a_still(session, stack_id)
 
             # Stacks are atomic for project/set membership: reconcile the (newly
             # enlarged) stack to the union of its members' memberships.
