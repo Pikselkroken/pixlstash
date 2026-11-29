@@ -1388,6 +1388,8 @@ def create_router(server) -> APIRouter:
         unscored = _predicate_filter.unscored
         favourite_only = _predicate_filter.favourite_only
         colour_filter = _predicate_filter.colour_filter
+        created_from = _predicate_filter.created_from
+        created_before = _predicate_filter.created_before
         tags_filter = _predicate_filter.tags_filter
         tags_rejected_filter = _predicate_filter.tags_rejected_filter
         tags_confidence_above_filter = _predicate_filter.tags_confidence_above_filter
@@ -1577,6 +1579,8 @@ def create_router(server) -> APIRouter:
                 unscored=unscored,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 tags_filter=tags_filter,

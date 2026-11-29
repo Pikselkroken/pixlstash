@@ -52,6 +52,7 @@ from pixlstash.utils.query.predicate_filter import (
     inbox_cutoff,
     is_truthy_flag,
     parse_colour_entry,
+    parse_instant,
 )
 
 from ._helpers import (
@@ -412,6 +413,23 @@ class PictureListFilters:
         ),
         import_source_folder: str | None = Query(
             None, description="Filter by import source folder."
+        ),
+        created_from: str | None = Query(
+            None,
+            description=(
+                "Only pictures created at or after this ISO 8601 date or time "
+                "(a bare date or naive time is UTC). Pictures with no creation "
+                "date never match."
+            ),
+            examples=["2026-01-01T00:00:00Z"],
+        ),
+        created_before: str | None = Query(
+            None,
+            description=(
+                "Only pictures created strictly before this ISO 8601 date or "
+                "time. With created_from, the range between them."
+            ),
+            examples=["2026-02-01T00:00:00Z"],
         ),
         inbox: Literal["24h", "7d", "14d", "30d", "90d", "all"] | None = Query(
             None,
@@ -787,6 +805,11 @@ def select_pictures_for_listing(
     query_params.pop("colour", None)
     for _colour_entry in colour_filter or []:
         parse_colour_entry(_colour_entry)
+    # The date filter's bounds, popped for the same reason as ``unscored``.
+    created_from = parse_instant("created_from", query_params.pop("created_from", None))
+    created_before = parse_instant(
+        "created_before", query_params.pop("created_before", None)
+    )
     smart_score_bucket = query_params.pop("smart_score_bucket", None) or None
     resolution_bucket = query_params.pop("resolution_bucket", None) or None
     project_id_raw = query_params.pop("project_id", None)
@@ -973,6 +996,8 @@ def select_pictures_for_listing(
         unscored_value: bool = False,
         favourite_only_value: bool = False,
         colour_filter_value: list[str] | None = None,
+        created_from_value: datetime | None = None,
+        created_before_value: datetime | None = None,
         smart_score_bucket_value: str | None = None,
         resolution_bucket_value: str | None = None,
         tags_filter_value: list[str] | None = None,
@@ -1025,6 +1050,8 @@ def select_pictures_for_listing(
                 and not unscored_value
                 and not favourite_only_value
                 and not colour_filter_value
+                and created_from_value is None
+                and created_before_value is None
                 and smart_score_bucket_value is None
                 and resolution_bucket_value is None
                 and not tags_filter_value
@@ -1083,6 +1110,8 @@ def select_pictures_for_listing(
             unscored=unscored_value,
             favourite_only=favourite_only_value,
             colour_filter=colour_filter_value,
+            created_from=created_from_value,
+            created_before=created_before_value,
             smart_score_bucket=smart_score_bucket_value,
             resolution_bucket=resolution_bucket_value,
             tags_filter=tags_filter_value,
@@ -1125,6 +1154,8 @@ def select_pictures_for_listing(
             unscored_value=unscored,
             favourite_only_value=favourite_only,
             colour_filter_value=colour_filter,
+            created_from_value=created_from,
+            created_before_value=created_before,
             smart_score_bucket_value=smart_score_bucket,
             resolution_bucket_value=resolution_bucket,
             tags_filter_value=query_params.get("tags_filter"),
@@ -1254,6 +1285,8 @@ def select_pictures_for_listing(
                 unscored=unscored,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
@@ -1295,6 +1328,8 @@ def select_pictures_for_listing(
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             project_id=unassigned_project_id,
@@ -1343,6 +1378,8 @@ def select_pictures_for_listing(
                 unscored=unscored,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
@@ -1368,6 +1405,8 @@ def select_pictures_for_listing(
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             face_filter=face_filter,
@@ -1629,6 +1668,8 @@ def select_pictures_for_listing(
                 unscored=unscored,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 file_path_prefix=file_path_prefix,
@@ -1652,6 +1693,8 @@ def select_pictures_for_listing(
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             file_path_prefix=file_path_prefix,

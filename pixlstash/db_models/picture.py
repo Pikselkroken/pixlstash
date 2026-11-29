@@ -176,6 +176,8 @@ def _scope_predicates_for_leaders(
     face_filter: Optional[str] = None,
     favourite_only: bool = False,
     colour_filter: Optional[List[str]] = None,
+    created_from: Optional[datetime] = None,
+    created_before: Optional[datetime] = None,
 ) -> list:
     """The intrinsic narrowings a stack-leader collapse has to know about.
 
@@ -208,6 +210,11 @@ def _scope_predicates_for_leaders(
         # The same kind as the heart: the blue picture of a stack is often a
         # variant, and its stack must still show, represented by it (#2151).
         predicates += PredicateFilter(colour_filter=colour_filter).colour_predicates()
+    # The same kind again: a stack's members are often made on different days,
+    # and a stack with one inside the range must show, represented by it.
+    predicates += PredicateFilter(
+        created_from=created_from, created_before=created_before
+    ).created_predicates()
     return predicates
 
 
@@ -796,6 +803,8 @@ class Picture(SQLModel, table=True):
         unscored: bool = False,
         favourite_only: bool = False,
         colour_filter: Optional[List[str]] = None,
+        created_from: Optional[datetime] = None,
+        created_before: Optional[datetime] = None,
         smart_score_bucket: Optional[str] = None,
         resolution_bucket: Optional[str] = None,
         comfyui_models_filter: Optional[List[str]] = None,
@@ -960,6 +969,8 @@ class Picture(SQLModel, table=True):
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             comfyui_models_filter=comfyui_models_filter,
@@ -1105,6 +1116,8 @@ class Picture(SQLModel, table=True):
         unscored: bool = False,
         favourite_only: bool = False,
         colour_filter: Optional[List[str]] = None,
+        created_from: Optional[datetime] = None,
+        created_before: Optional[datetime] = None,
         smart_score_bucket: Optional[str] = None,
         resolution_bucket: Optional[str] = None,
         file_path_prefix: Optional[str] = None,
@@ -1192,6 +1205,8 @@ class Picture(SQLModel, table=True):
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             tags_filter=tags_filter,
@@ -1257,6 +1272,8 @@ class Picture(SQLModel, table=True):
                 face_filter=face_filter,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
             )
 
             if not leader_scope:
@@ -1453,6 +1470,8 @@ class Picture(SQLModel, table=True):
         unscored: bool = False,
         favourite_only: bool = False,
         colour_filter: Optional[List[str]] = None,
+        created_from: Optional[datetime] = None,
+        created_before: Optional[datetime] = None,
         smart_score_bucket: Optional[str] = None,
         resolution_bucket: Optional[str] = None,
         project_id: Optional[int] = None,
@@ -1529,6 +1548,8 @@ class Picture(SQLModel, table=True):
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             tags_filter=tags_filter,
@@ -1573,6 +1594,8 @@ class Picture(SQLModel, table=True):
                 face_filter=face_filter,
                 favourite_only=favourite_only,
                 colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
             )
 
             if not leader_scope:

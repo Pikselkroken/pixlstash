@@ -88,6 +88,31 @@ def inbox_cutoff(period: Optional[str]) -> Optional[datetime]:
     return None if span is None else datetime.now(timezone.utc) - span
 
 
+def parse_instant(name: str, raw: Optional[str]) -> Optional[datetime]:
+    """An ISO 8601 date or instant from a query param, as an aware UTC datetime.
+
+    The date filter's bounds (``created_from`` / ``created_before``). The grid
+    sends instants (the user's local midnight in UTC), so a day means the
+    user's day; a bare date or a naive time is read as UTC.
+
+    Raises:
+        HTTPException: 422 for a value that is not ISO 8601, rather than a
+            filter silently dropped.
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        value = datetime.fromisoformat(raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid {name}: must be an ISO 8601 date or time",
+        ) from exc
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 # In a workflow filter's key list, a workflow whose runs file on it and whose
 # pictures are therefore NOT a plain variant's (``!manual:<uuid>``,
 # ``!auto:<digest>``). See :func:`workflow_keys_predicate`.
@@ -435,6 +460,11 @@ class PredicateFilter(BaseModel):
     import_source_folder: Optional[str] = None
     # Added at or after this time (the Inbox's period, see ``inbox_cutoff``).
     imported_since: Optional[datetime] = None
+    # The date filter: created at or after ``created_from`` and strictly before
+    # ``created_before``, either alone for "newer than" / "older than". A picture
+    # with no ``created_at`` matches neither.
+    created_from: Optional[datetime] = None
+    created_before: Optional[datetime] = None
 
     # --- scope / lifecycle flags ---
     include_deleted: bool = False
@@ -534,6 +564,19 @@ class PredicateFilter(BaseModel):
         """
         return [Picture.favourite.is_(True)] if self.favourite_only else []
 
+    def created_predicates(self) -> list[ColumnElement]:
+        """The date filter's clauses on ``created_at``.
+
+        Public for the stack-leader collapse, like :meth:`favourite_predicates`:
+        a stack's members are often made on different days.
+        """
+        preds: list[ColumnElement] = []
+        if self.created_from is not None:
+            preds.append(Picture.created_at >= self.created_from)
+        if self.created_before is not None:
+            preds.append(Picture.created_at < self.created_before)
+        return preds
+
     def colour_predicates(self) -> list[ColumnElement]:
         """One clause per ``colour`` entry, each a bound comparison on a JSON index."""
         preds: list[ColumnElement] = []
@@ -591,6 +634,7 @@ class PredicateFilter(BaseModel):
 
         preds.extend(self.favourite_predicates())
         preds.extend(self.colour_predicates())
+        preds.extend(self.created_predicates())
 
         preds.extend(self._smart_score_bucket_predicates())
         preds.extend(self._resolution_bucket_predicates())
@@ -849,4 +893,6 @@ class PredicateFilter(BaseModel):
             file_path_prefix_children_only=children_only,
             import_source_folder=qp.get("import_source_folder") or None,
             imported_since=inbox_cutoff(qp.get("inbox")),
+            created_from=parse_instant("created_from", qp.get("created_from")),
+            created_before=parse_instant("created_before", qp.get("created_before")),
         )
