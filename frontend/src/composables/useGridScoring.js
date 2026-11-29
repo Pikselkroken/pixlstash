@@ -57,6 +57,7 @@ export function useGridScoring({
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
+  searchResultsActive,
 }) {
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
@@ -471,6 +472,13 @@ export function useGridScoring({
     // therefore falls through to `score` and would splice the card at the wrong
     // position. Fall back to a full refetch, which DOES recompute likeness.
     if (isCharacterLikenessSortActive()) {
+      refetchOrDeferToLightboxClose();
+      return;
+    }
+
+    // Search results hold only the matches, in the search's order, and the id
+    // read can check neither: run the search again.
+    if (searchResultsActive.value) {
       refetchOrDeferToLightboxClose();
       return;
     }

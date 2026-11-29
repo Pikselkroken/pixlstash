@@ -105,6 +105,7 @@ describe("inserting new pictures into the fetched rows", () => {
       triggerNewImageHighlight,
       updateVisibleThumbnails: vi.fn(),
       removeImagesById: vi.fn(),
+      searchResultsActive: ref(false),
     };
     return { scoring: useGridScoring(deps), ...deps };
   }

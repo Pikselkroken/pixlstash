@@ -16,6 +16,7 @@ function makeHarness(overrides = {}) {
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
     isImagesLoading: vi.fn(() => false),
+    isSearchResultsActive: vi.fn(() => false),
     isLightboxOpen: vi.fn(() => overrides.lightboxOpen === true),
     markLightboxDeferredRefresh: vi.fn(),
     hasPendingGridImages: vi.fn(() => overrides.pendingGridImages === true),
@@ -117,6 +118,19 @@ describe("useGridRealtimeSync decision table", () => {
       origin_client_id: OTHER_ID,
       picture_ids: [10],
       change_kind: "added",
+    });
+    expect(res.action).toBe("pill");
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
+    expect(h.wsStore.addPendingExternalImportIds).toHaveBeenCalledWith([10]);
+  });
+
+  it("an import while search results show -> the pill, not an insert", () => {
+    h.grid.isSearchResultsActive.mockReturnValue(true);
+    const res = h.sync.handleMessage({
+      type: "picture_imported",
+      source: "ui",
+      origin_client_id: OTHER_ID,
+      picture_ids: [10],
     });
     expect(res.action).toBe("pill");
     expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
@@ -804,6 +818,7 @@ function makeCoalescingHarness(overrides = {}) {
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
     isImagesLoading: vi.fn(() => false),
+    isSearchResultsActive: vi.fn(() => false),
     isLightboxOpen: vi.fn(() => overrides.lightboxOpen === true),
     markLightboxDeferredRefresh: vi.fn(),
     hasPendingGridImages: vi.fn(() => overrides.pendingGridImages === true),
