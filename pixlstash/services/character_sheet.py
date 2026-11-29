@@ -626,7 +626,7 @@ ITEM_GRIDS: dict[str, tuple[int, int]] = {
 }
 ITEM_ANGLES: dict[str, tuple[str, ...]] = {
     "outfit": ("Front", "¾", "Side", "Back"),
-    "location": ("Wide", "Reverse", "Left", "Right"),
+    "location": ("Front", "Reverse", "Left", "Right"),
     "prop": ("Front", "¾", "Side", "Back"),
 }
 _ANGLE_VIEWS = (

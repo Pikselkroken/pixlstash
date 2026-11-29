@@ -9030,7 +9030,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   /picture_sets/{id}/members/{picture}`, the picture stays) and *Delete*
   (`deletePictures`, to the Scrapheap; also the Delete key).
 - **`StudioScene`** is blocking on the picture: the location's view (the
-  camera's `view`) is the stage, each person and prop a box dragged into
+  camera's `view`, any of its pictures) is the stage, picked in the camera
+  band under the toolbar with the shot and the `hold` (three media-only
+  `Segmented` tracks, names in their tooltips; past six pictures a "+n"
+  menu), each person and prop a box dragged into
   place and sized from its corner. The inspector shows the selection in
   `<details>` groups. Shoot pre-flights the chosen workflow for its picture
   inputs, asks the scene for a shot with that many references, runs it, and

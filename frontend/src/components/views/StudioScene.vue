@@ -41,27 +41,128 @@
           @change="save(['name'])"
         />
         <span class="studio-spacer"></span>
-        <template v-if="draft">
+      </div>
+
+      <!-- The camera band: how close, from which of the location's pictures,
+           and how far the camera may move from it. Pictures only; each name
+           is its tooltip and its radio's name. -->
+      <div v-if="draft" class="scene-camera" data-testid="scene-camera">
+        <Segmented
+          v-model="draft.camera.shot"
+          variant="media"
+          :options="SHOTS"
+          aria-label="Shot"
+          data-testid="scene-shot"
+          @update:model-value="save(['camera'])"
+        >
+          <template #media="{ option }">
+            <svg class="scene-camera__glyph" viewBox="0 0 56 40" aria-hidden="true">
+              <rect x="4" y="4" width="48" height="32" rx="2" fill="none" stroke="currentColor" stroke-opacity=".55" />
+              <svg x="4" y="4" width="48" height="32" viewBox="4 4 48 32" fill="currentColor">
+                <g v-if="option.id === 'wide'">
+                  <line x1="10" y1="31.5" x2="46" y2="31.5" stroke="currentColor" stroke-opacity=".4" />
+                  <circle cx="28" cy="15" r="2.4" />
+                  <rect x="25.6" y="18" width="4.8" height="8" rx="2" />
+                  <rect x="26" y="25" width="1.6" height="6.5" />
+                  <rect x="28.4" y="25" width="1.6" height="6.5" />
+                </g>
+                <g v-else-if="option.id === 'medium'">
+                  <circle cx="28" cy="14.5" r="4.6" />
+                  <path d="M16 38c0-10 5-15 12-15s12 5 12 15z" />
+                </g>
+                <g v-else>
+                  <circle cx="28" cy="17" r="8" />
+                  <path d="M9 42c1-9 9-14 19-14s18 5 19 14z" />
+                </g>
+              </svg>
+            </svg>
+          </template>
+        </Segmented>
+        <template v-if="viewOptions.length">
+          <span class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
-            v-model="draft.camera.shot"
-            :options="SHOTS"
-            aria-label="Camera"
-            @update:model-value="save(['camera'])"
-          />
-          <AppSelect
-            :model-value="optionValue(draft.camera.view)"
-            class="scene-view"
-            compact
-            hide-label
-            label="Seen from"
+            :model-value="draft.camera.view"
+            variant="media"
             :options="viewOptions"
-            :disabled="!location"
+            aria-label="Seen from"
             data-testid="scene-view"
-            @update:model-value="
-              draft.camera.view = fromOption($event) ?? 0;
-              save(['camera']);
-            "
-          />
+            @update:model-value="setView"
+          >
+            <template #media="{ option }">
+              <img class="scene-camera__view" :src="option.src" alt="" draggable="false" />
+            </template>
+            <template v-if="moreViews.length" #after>
+              <v-menu v-model="moreViewsOpen" location="bottom start" :offset="4">
+                <template #activator="{ props: menuProps }">
+                  <!-- Not one of the track's radios: its keys stay its own. -->
+                  <button
+                    type="button"
+                    class="scene-camera__more"
+                    :aria-label="`${moreViews.length} more pictures to shoot from`"
+                    v-bind="menuProps"
+                    data-testid="scene-view-more"
+                    @keydown.stop
+                  >
+                    +{{ moreViews.length }}
+                  </button>
+                </template>
+                <div
+                  class="ctx-menu studio-ctx-menu"
+                  role="menu"
+                  tabindex="-1"
+                  aria-label="Seen from"
+                  data-testid="scene-view-menu"
+                  @keydown="onMenuKeydown"
+                >
+                  <button
+                    v-for="view in moreViews"
+                    :key="view.id"
+                    type="button"
+                    role="menuitemradio"
+                    class="ctx-item"
+                    :aria-checked="view.id === draft.camera.view ? 'true' : 'false'"
+                    @click="setView(view.id)"
+                  >
+                    <img class="scene-camera__view" :src="view.src" alt="" draggable="false" />
+                    <span class="ctx-label-text">{{ view.label }}</span>
+                  </button>
+                </div>
+              </v-menu>
+            </template>
+          </Segmented>
+          <!-- The hold is how far from the picture: no picture, nothing to hold. -->
+          <span class="scene-camera__div" aria-hidden="true"></span>
+          <Segmented
+            v-model="draft.camera.hold"
+            variant="media"
+            :options="HOLDS"
+            aria-label="Camera may move"
+            data-testid="scene-hold"
+            @update:model-value="save(['camera'])"
+          >
+            <template #media="{ option }">
+              <svg class="scene-camera__glyph" viewBox="0 0 56 40" fill="currentColor" aria-hidden="true">
+                <template v-if="option.id === 'loose'">
+                  <circle cx="28" cy="20" r="2.2" />
+                  <circle cx="28" cy="20" r="13" fill="none" stroke="currentColor" stroke-dasharray="2 2" />
+                  <rect x="25" y="32" width="6" height="4.5" rx="1" />
+                  <rect x="11" y="12" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                  <rect x="37" y="6" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                  <rect x="40" y="24" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                </template>
+                <template v-else>
+                  <circle cx="28" cy="9" r="2.2" />
+                  <polygon points="28,30 21,11 35,11" fill-opacity=".28" />
+                  <template v-if="option.id === 'near'">
+                    <path d="M15 29q13 8 26 0" fill="none" stroke="currentColor" stroke-dasharray="2 2" />
+                    <rect x="12" y="27" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                    <rect x="38" y="27" width="6" height="4.5" rx="1" fill-opacity=".45" />
+                  </template>
+                  <rect x="25" y="30" width="6" height="4.5" rx="1" />
+                </template>
+              </svg>
+            </template>
+          </Segmented>
         </template>
       </div>
 
@@ -613,7 +714,7 @@
  * hands the runs to the scene, which files their pictures as takes.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { VIcon } from "vuetify/components";
+import { VIcon, VMenu } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
 import AppSelect from "../widgets/AppSelect.vue";
@@ -688,9 +789,16 @@ const { confirm } = useConfirm();
 const openInLightbox = useOpenInLightbox();
 
 const SHOTS = [
-  { id: "wide", label: "Wide" },
-  { id: "medium", label: "Medium" },
-  { id: "close", label: "Close" },
+  { id: "wide", label: "Wide", tip: "The whole figure, with the place round it." },
+  { id: "medium", label: "Medium", tip: "From the waist up." },
+  { id: "close", label: "Close", tip: "Head and shoulders." },
+];
+// How far the camera may move from the picture it is seen from
+// (`camera.hold`); the prompt says each in its own words (services/studio.py).
+const HOLDS = [
+  { id: "exact", label: "Exact", tip: "It stays exactly where the picture was taken." },
+  { id: "near", label: "Near", tip: "It may step and turn a little from where the picture was taken." },
+  { id: "loose", label: "Loose", tip: "It may stand anywhere in the place." },
 ];
 const BRINGS = [
   { id: "text", label: "Words" },
@@ -726,7 +834,7 @@ function toDraft(body) {
   return {
     name: body.name,
     location_set_id: body.location_set_id,
-    camera: { shot: "medium", view: 0, ...(body.camera || {}) },
+    camera: { shot: "medium", view: 0, hold: "exact", ...(body.camera || {}) },
     setting: { weather: "", time: "", happening: "", light: "", ...(body.setting || {}) },
     cast: (body.cast || []).map((m) => ({ ...m })),
     props: (body.props || []).map((p) => ({ ...p })),
@@ -884,13 +992,34 @@ const framePixels = computed(() => {
   const width = Math.round(Math.sqrt(area * ratio) / 32) * 32;
   return { width, height: Math.round(area / width / 32) * 32 };
 });
-const viewOptions = computed(() =>
-  LOCATION_VIEWS.map((label, i) => ({
-    label: `Seen from: ${label}`,
-    value: String(i),
-    disabled: i >= (location.value?.picture_ids.length ?? 0),
+// Every picture the location has is a view to shoot from. Past six the track
+// shows five, the fifth being the chosen one when it is further on, and "+n"
+// lists the rest.
+const VIEWS_SHOWN = 6;
+const allViews = computed(() =>
+  (location.value?.picture_ids || []).map((pid, i) => ({
+    id: i,
+    label: LOCATION_VIEWS[i] ?? `Picture ${i + 1}`,
+    tip: "Click to shoot from this picture.",
+    src: pictureThumbnailUrl(pid),
   })),
 );
+const viewOptions = computed(() => {
+  const views = allViews.value;
+  if (views.length <= VIEWS_SHOWN) return views;
+  const fifth = Math.max(VIEWS_SHOWN - 2, draft.value?.camera.view ?? 0);
+  return [...views.slice(0, VIEWS_SHOWN - 2), views[fifth] ?? views[VIEWS_SHOWN - 2]];
+});
+const moreViews = computed(() => {
+  const shown = new Set(viewOptions.value.map((v) => v.id));
+  return allViews.value.filter((v) => !shown.has(v.id));
+});
+const moreViewsOpen = ref(false);
+function setView(view) {
+  moreViewsOpen.value = false;
+  draft.value.camera.view = view;
+  save(["camera"]);
+}
 const locationOptions = computed(() => [
   { label: "No location", value: "" },
   ...store.overview.locations.map((l) => ({ label: l.name, value: String(l.id) })),
@@ -1921,6 +2050,9 @@ function drawOutfit(characterId) {
 // the scene.
 function onEscape(event) {
   if (event.key !== "Escape" || event.defaultPrevented) return;
+  // The "+n" views menu closes itself (Vuetify's own Esc); focus stays on
+  // its button, so it is told by its state, not by where focus is.
+  if (moreViewsOpen.value) return;
   if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
   if (picker.value) {
     event.preventDefault();
@@ -1950,7 +2082,7 @@ function onKey(event) {
   }
   if (event.target?.closest?.("input, textarea, [role=dialog], [role=listbox]")) return;
   // With the menu open its keys are its own.
-  if (takeMenu.value) return;
+  if (takeMenu.value || moreViewsOpen.value) return;
   if ((event.key === "Delete" || event.key === "Backspace") && selectedTakes.value.length) {
     deleteTakes();
     return;
@@ -2022,8 +2154,61 @@ onBeforeUnmount(() => {
   outline: var(--focus-width) solid var(--focus-stroke);
 }
 
-.scene-view {
-  width: 170px;
+/* One 48px row under the toolbar, inside the main column only, so the
+   toolbar stays 36px and level with the sidebar's slot. */
+.scene-camera {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--space-8);
+  padding: 0 var(--space-5);
+  overflow: hidden;
+  background: rgb(var(--v-theme-toolbar));
+  border-bottom: 1px solid rgb(var(--v-theme-divider));
+}
+
+.scene-camera__div {
+  flex: none;
+  width: 1px;
+  height: var(--control-h-sm);
+  background: rgb(var(--v-theme-divider));
+}
+
+.scene-camera__glyph {
+  display: block;
+  width: 39px;
+  height: 100%;
+}
+
+.scene-camera__view {
+  display: block;
+  width: 47px;
+  height: 100%;
+  object-fit: cover;
+  border-radius: calc(var(--radius-sm) - var(--space-1));
+}
+
+.ctx-item .scene-camera__view {
+  height: var(--control-h-sm);
+  flex: none;
+}
+
+.scene-camera__more {
+  height: var(--control-h-bar);
+  min-width: var(--control-h-bar);
+  padding: 0 var(--space-3);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.7);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.scene-camera__more:hover {
+  background: var(--hover-wash);
+  color: rgb(var(--v-theme-on-surface));
 }
 
 .scene-body {

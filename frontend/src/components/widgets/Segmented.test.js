@@ -208,3 +208,29 @@ describe("Segmented", () => {
     w.unmount();
   });
 });
+
+describe("Segmented media variant", () => {
+  it("draws only the media slot and names each radio by the track and its value", async () => {
+    const w = mount(Segmented, {
+      props: {
+        variant: "media",
+        ariaLabel: "Shot",
+        modelValue: "a",
+        options: [
+          { id: "a", label: "Wide", tip: "The whole figure." },
+          { id: "b", label: "Close" },
+        ],
+      },
+      slots: { media: '<template #media="{ option }"><b class="pic">{{ option.id }}</b></template>', after: "<i class='more'>+3</i>" },
+    });
+    const radios = w.findAll('[role="radio"]');
+    expect(radios.map((r) => r.attributes("aria-label"))).toEqual(["Shot: Wide", "Shot: Close"]);
+    expect(w.findAll(".pic").map((p) => p.text())).toEqual(["a", "b"]);
+    expect(w.find(".seg__label").exists()).toBe(false);
+    // The tooltip, built on hover, says the name and what the value does.
+    await radios[0].trigger("mouseenter");
+    expect(radios[0].text()).toContain("Shot: Wide");
+    expect(radios[0].text()).toContain("The whole figure.");
+    expect(w.find(".more").exists()).toBe(true);
+  });
+});

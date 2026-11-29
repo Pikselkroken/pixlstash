@@ -195,8 +195,64 @@ def test_the_reverse_view_takes_the_location_s_reverse_and_the_outfits_backs():
         outfits=outfits,
         props={},
     )
-    assert "seen from its reverse view" in plain["prompt"]
+    assert "(picture 1), seen from the same camera viewpoint" in plain["prompt"]
     assert plain["prompt"].startswith("A wide shot")
+
+
+@pytest.mark.parametrize(
+    ("hold", "plain_words", "laid_out_words", "grounded_words"),
+    [
+        (
+            "exact",
+            "(picture 1), seen from the same camera viewpoint: everything stays",
+            "picture 1: everything there stays exactly as in that picture",
+            "~The place in picture 1, kept as it is:",
+        ),
+        (
+            "near",
+            "(picture 1), seen from about where that picture was taken; the camera may step",
+            "picture 1, seen from about where that picture was taken",
+            "~The place in picture 1, from about where it was taken:",
+        ),
+        (
+            "loose",
+            "(picture 1 shows the place); the camera may stand anywhere in it.",
+            "; picture 1 shows the place, and the camera may stand anywhere in it",
+            "~The place in picture 1, from anywhere in it:",
+        ),
+    ],
+)
+def test_the_camera_s_hold_says_how_far_it_may_move_from_the_picture(
+    hold, plain_words, laid_out_words, grounded_words
+):
+    people, outfits, cast = _three_people()
+    camera = {"shot": "medium", "view": 4, "hold": hold}
+    unboxed = [{k: v for k, v in m.items() if k != "box"} for m in cast]
+    many_views = Item(STREET.name, STREET.description, [10, 11, 12, 13, 14, 15])
+
+    def prompt(scene_cast, **kw):
+        return compose_shot(
+            _scene(cast=scene_cast, camera=camera),
+            location=many_views,
+            people=people,
+            outfits=outfits,
+            props={},
+            **kw,
+        )
+
+    plain = prompt(unboxed)
+    assert plain_words in plain["prompt"]
+    # Any of the location's pictures can be the view, not only the first four.
+    assert plain["references"][0] == 14
+    marks = {
+        "exact": "same camera viewpoint",
+        "near": "step and turn",
+        "loose": "anywhere",
+    }
+    assert [h for h, w in marks.items() if w in plain["prompt"]] == [hold]
+    assert laid_out_words in prompt(cast)["prompt"]
+    grounded = prompt(cast, grounded=True)["prompt"].split("\n")
+    assert grounded[2].startswith(grounded_words)
 
 
 def test_only_as_many_references_as_the_workflow_takes_are_named():
@@ -1075,7 +1131,12 @@ def test_a_scene_camera_keeps_its_canvas_aspect_and_megapixels(env):
     assert resp.status_code == 200, resp.text
     assert resp.json()["camera"]["aspect"] is None
     assert resp.json()["camera"]["megapixels"] is None
-    for refused in ({"aspect": "5:4"}, {"megapixels": 3}):
+    resp = client.patch(url, json={"camera": {"hold": "loose", "view": 7}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["camera"]["hold"] == "loose"
+    assert resp.json()["camera"]["view"] == 7
+
+    for refused in ({"aspect": "5:4"}, {"megapixels": 3}, {"hold": "far"}):
         resp = client.patch(url, json={"camera": refused})
         assert resp.status_code == 422, refused
 

@@ -70,7 +70,10 @@ class Camera(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     shot: Literal["wide", "medium", "close"] = "medium"
-    view: int = Field(default=0, ge=0, le=3)
+    # Any of the location's pictures, by its place in the set.
+    view: int = Field(default=0, ge=0, le=999)
+    # How far the camera may move from that picture's viewpoint.
+    hold: Literal["exact", "near", "loose"] = "exact"
     # The canvas a run draws on: None is the location picture's own shape, and
     # the workflow's own size, for each.
     aspect: Optional[CanvasAspect] = None
