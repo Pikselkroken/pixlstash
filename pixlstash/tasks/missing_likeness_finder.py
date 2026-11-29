@@ -24,6 +24,7 @@ class MissingLikenessFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._bulk_cache: BulkCandidateArrays | None = None
+        self._seeded = False
 
     def finder_name(self) -> str:
         return "MissingLikenessFinder"
@@ -53,8 +54,15 @@ class MissingLikenessFinder(BaseTaskFinder):
         # Without this guard, the finder spams "building bulk candidate cache…"
         # every planning cycle whenever newly-enqueued pictures lack the other
         # two fields (build_bulk_arrays returns None → cache stays None → loop).
+        # No pairs stands for "never swept", but a sweep can also find none:
+        # start one sweep per stretch without pairs, not one per turn. A
+        # restore swaps in a snapshot whose pairs were stripped, which starts a
+        # new stretch.
+        if int(pair_count or 0) > 0:
+            self._seeded = False
         has_work = int(candidate_count or 0) > 0 and (
-            int(queue_count or 0) > 0 or int(pair_count or 0) == 0
+            int(queue_count or 0) > 0
+            or (int(pair_count or 0) == 0 and not self._seeded)
         )
         if not has_work:
             # Sweep done - drop the cache so the next sweep gets fresh data.
@@ -67,6 +75,7 @@ class MissingLikenessFinder(BaseTaskFinder):
             self._db.result_or_throw(
                 self._db.submit_task(LikenessUtils.seed_queue, priority=DBPriority.LOW)
             )
+            self._seeded = True
             logger.info("MissingLikenessFinder: building bulk candidate cache…")
             self._bulk_cache = self._db.run_immediate_read_task(
                 LikenessUtils.build_bulk_arrays

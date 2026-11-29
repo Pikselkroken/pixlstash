@@ -2,16 +2,20 @@ import tempfile
 import os
 import time
 
+import numpy as np
+
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
+from pixlstash.tasks.likeness_task import LikenessTask
+from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
 from pixlstash.tasks.task_type import TaskType
-from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture import LikenessParameter, Picture
 from pixlstash.db_models.quality import Quality
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.vault import Vault
-from sqlalchemy import func
+from sqlalchemy import delete, func
 from sqlmodel import select
 
 
@@ -235,6 +239,63 @@ def test_a_binned_picture_does_not_hold_back_the_likeness_stage(tmp_path):
         # pending.
         vault.db.run_task(add_picture, "live.png", False)
         assert pending() == 1
+
+
+def test_a_sweep_that_finds_no_pair_lets_the_likeness_finder_rest(tmp_path):
+    """No pairs also means "never swept", so a sweep that legitimately finds
+    none must not be offered again on every planner turn: the empty tasks kept
+    the planner at its minimum interval and one core busy for ever. A library
+    that loses its pairs (a restore strips them) is still swept again."""
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            # Opposite perceptual hashes: the phash filter drops the pair.
+            pictures = [
+                Picture(
+                    file_path=name,
+                    filename=name,
+                    format="png",
+                    width=64,
+                    height=64,
+                    image_embedding=np.ones(8, dtype=np.float32).tobytes(),
+                    likeness_parameters=np.zeros(
+                        len(LikenessParameter), dtype=np.float32
+                    ).tobytes(),
+                    perceptual_hash=phash,
+                    size_bin_index=0,
+                )
+                for name, phash in (("a.png", "0" * 16), ("b.png", "f" * 16))
+            ]
+            session.add_all(pictures)
+            session.commit()
+            return [picture.id for picture in pictures]
+
+        a, b = vault.db.run_task(seed)
+        finder = MissingLikenessFinder(vault.db)
+        task = finder.find_task()
+        assert isinstance(task, LikenessTask)
+        assert task.run()["pairs_written"] == 0
+        assert finder.find_task() is None
+
+        def add_pair(session):
+            session.add(
+                PictureLikeness(
+                    picture_id_a=a,
+                    picture_id_b=b,
+                    likeness=0.9,
+                    metric="image_embedding",
+                )
+            )
+            session.commit()
+
+        def drop_pairs(session):
+            session.exec(delete(PictureLikeness))
+            session.commit()
+
+        vault.db.run_task(add_pair)
+        assert finder.find_task() is None
+        vault.db.run_task(drop_pairs)
+        assert isinstance(finder.find_task(), LikenessTask)
 
 
 def test_write_blob_updates_skips_hard_deleted_pictures():
