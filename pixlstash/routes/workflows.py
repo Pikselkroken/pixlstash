@@ -367,6 +367,7 @@ from pixlstash.services.workflow_composition import (
     build_collage,
     canvas_megapixels,
     insert_crop,
+    read_instead,
     set_canvas_megapixels,
 )
 from pixlstash.services.workflow_fan_out import (
@@ -7125,12 +7126,14 @@ def create_router(server) -> APIRouter:
         canvas crop and the collage are inserted after and the clones do not copy
         them. Then *aspect* centre-crops every loader's picture (picture 1), and
         *composed* builds the collage on that crop, its pictures fed as clones are.
+        The collage is picture 1 from then on: what read the picture reads it.
+        Drawn into the place's own picture, the model follows its boxes' sizes;
+        as a separate reference, people came out 1.4-1.8x their boxes.
 
-        Refused as a 400 when the input cannot take them all (the capacity counts
-        the collage), or when the picture's size is not known to crop or lay it out.
+        Refused as a 400 when the input cannot take them all, or when the
+        picture's size is not known to crop or lay it out.
         """
         by_id = item.class_type == PIXLSTASH_PICTURE_LOADER
-        collage_id = unused_id("composition", set(graph)) if composed else None
         # Read before the clones are wired, so a refusal for the size leaves the
         # graph as it was.
         size = None
@@ -7150,7 +7153,6 @@ def create_router(server) -> APIRouter:
                 list(zip(item.node_ids, targets)),
                 more,
                 object_info,
-                collage=collage_id,
             )
         except FanOutError as exc:
             raise HTTPException(status_code=400, detail=f"{item.title}: {exc}") from exc
@@ -7158,9 +7160,9 @@ def create_router(server) -> APIRouter:
             Feed(picture.targets, picture.picture_id, by_id=by_id) for picture in fanned
         ]
         base = item.node_ids[0]
+        crops: dict[str, str] = {}
         if aspect is not None:
             box = aspect_crop(size, aspect)
-            crops: dict[str, str] = {}
             for node_id in item.node_ids:
                 crops[node_id] = unused_id(
                     f"{node_id}_canvas", set(graph) | set(crops.values())
@@ -7169,6 +7171,8 @@ def create_router(server) -> APIRouter:
             base = crops[item.node_ids[0]]
             size = box[:2]
         if composed:
+            before = set(graph)
+            collage_id = unused_id("composition", before)
             try:
                 fed = build_collage(
                     graph,
@@ -7183,6 +7187,9 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=400, detail=f"{item.title}: {exc}"
                 ) from exc
+            made = set(graph) - before
+            for node_id in item.node_ids:
+                read_instead(graph, crops.get(node_id, node_id), collage_id, made)
             feeds.extend(
                 Feed([target], composed_id, by_id=by_id) for composed_id, target in fed
             )
@@ -7342,18 +7349,7 @@ def create_router(server) -> APIRouter:
                     ),
                     picture_missing=pin_gone,
                     fill=how,
-                    # A composition takes one of the slots the capacity counts.
-                    more_pictures=max(
-                        0,
-                        capacity[(item.slot_label, item.input_name)]
-                        - (
-                            1
-                            if composition_requested.get(
-                                (item.slot_label, item.input_name)
-                            )
-                            else 0
-                        ),
-                    ),
+                    more_pictures=capacity[(item.slot_label, item.input_name)],
                     picture_tag=tags[(item.slot_label, item.input_name)],
                     box_lines=box_lines,
                 )

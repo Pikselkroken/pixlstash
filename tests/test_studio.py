@@ -431,12 +431,13 @@ def _figure(box):
     return {"figure": "person", "box": box}
 
 
-def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes():
+def test_a_collage_is_picture_1_and_lists_the_boxes():
     """Each boxed person is a grey figure of their box in the collage, never their
     reference photo: a portrait cut to the box put a head where the whole person
-    should be, and the model drew them that much larger. The collage is named as
-    the picture after the last reference, straight after the opening that pins
-    the place, and says the figures are the people's heights."""
+    should be, and the model drew them that much larger. The collage is drawn
+    over the place, so it is picture 1: as a picture of its own, the people came
+    out 1.4-1.8x their figures. Its sentence follows the opening that pins the
+    place, and says each person replaces their figure at its size."""
     shot = _laid_out(composition=True)
     # Mira's pose ("turned ¾") picks the outfit's second angle, 42.
     assert shot["references"] == [10, 100, 42, 51, 61]
@@ -445,12 +446,20 @@ def test_a_collage_is_the_picture_after_the_last_reference_and_lists_the_boxes()
         _figure([0.4, 0.2, 0.2, 0.7]),
         _figure([0.75, 0.5, 0.1, 0.2]),
     ]
-    collage = shot["prompt"].split("\n")[1]
-    assert collage.startswith("Picture 6 is only a rough")
-    assert "they are exactly as tall as their figure" in collage
-    assert "the place in picture 1, not the collage." in shot["prompt"]
+    opening, collage = shot["prompt"].split("\n")[:2]
+    # The grey figures are not kept: the place is kept around them.
+    assert "everything there stays exactly" not in opening
+    assert collage.startswith("Picture 1 is the place with the scene blocked in.")
+    assert "each person replaces their grey figure" in collage
+    # Free to pose inside it, so they are not stiff cut-outs.
+    assert "not their outline: within it they pose naturally" in collage
+    assert "pasted rectangle" not in collage
+    assert "Everything else stays exactly as in picture 1." in collage
+    assert collage.endswith("nothing looks cut out or pasted in.")
     # Their size is not their reference picture's.
-    assert "how big they are comes from their figure in the collage" in shot["prompt"]
+    assert (
+        "how big they are comes from their grey figure in picture 1" in shot["prompt"]
+    )
     assert "proportions of their reference picture" not in shot["prompt"]
 
 
@@ -568,26 +577,41 @@ def test_a_person_s_references_are_the_faces_the_app_picks(monkeypatch):
     assert studio_service.person(session, 7).reference_ids == [9]
 
 
-def test_a_collage_leaves_one_reference_room_for_itself():
-    """Three references: the collage takes the third number, so one reference
-    fewer is named."""
+def test_a_collage_keeps_the_place_exactly_only_when_the_camera_holds_exactly():
+    """With the camera free to move, nothing says the place stays exactly as
+    picture 1 has it."""
+    people, outfits, cast = _three_people()
+    shot = compose_shot(
+        _scene(cast=cast, camera={"shot": "medium", "view": 0, "hold": "near"}),
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        composition=True,
+    )
+    assert "Picture 1 is the place with the scene blocked in." in shot["prompt"]
+    assert "stays exactly" not in shot["prompt"]
+
+
+def test_a_collage_takes_no_reference_room():
+    """Three references: the collage is picture 1, so all three are named."""
     shot = _laid_out(composition=True, max_references=3)
-    assert shot["references"] == [10, 100]
+    assert shot["references"] == [10, 100, 42]
     assert shot["composition"] == [
         _figure([0.05, 0.2, 0.2, 0.7]),
         _figure([0.4, 0.2, 0.2, 0.7]),
         _figure([0.75, 0.5, 0.1, 0.2]),
     ]
-    assert "Picture 3 is only a rough" in shot["prompt"]
+    assert "Picture 1 is the place with the scene blocked in." in shot["prompt"]
 
 
 def test_a_collage_with_room_for_one_picture_is_the_figures_alone():
-    """Two pictures: the place and the collage. A figure needs no picture of
-    its own, so the people are still placed and sized."""
-    shot = _laid_out(composition=True, max_references=2)
+    """One picture: the place with the collage on it. A figure needs no picture
+    of its own, so the people are still placed and sized."""
+    shot = _laid_out(composition=True, max_references=1)
     assert shot["references"] == [10]
     assert [c.get("figure") for c in shot["composition"]] == ["person"] * 3
-    assert "Picture 2 is only a rough" in shot["prompt"]
+    assert "Picture 1 is the place with the scene blocked in." in shot["prompt"]
 
 
 def test_a_collage_leaves_out_a_held_prop_and_keeps_an_unheld_boxed_one():
@@ -620,6 +644,7 @@ def test_a_collage_leaves_out_a_held_prop_and_keeps_an_unheld_boxed_one():
         composition=True,
     )
     assert [c.get("picture_id") for c in shot["composition"]] == [None] * 3 + [71]
+    assert "A pasted rectangle in picture 1 marks where a thing is" in shot["prompt"]
 
 
 def test_an_unboxed_shot_or_a_clip_is_unchanged_by_a_collage_request():

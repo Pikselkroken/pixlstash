@@ -857,8 +857,9 @@ pictures are not listed in `picture_inputs`; they show in the submitted graph.
 `canvas` sizes the run's scene. `composition` is a list of `{picture_id, box}`
 or `{figure: "person", box}` (a person's grey figure, no picture; one of the
 two, else 422) (at most 16; `box` is `[x, y, w, h]` as fractions of the frame, each in 0..1, with
-`w` and `h` above 0), needs the input's `picture_id` (422 otherwise), and counts
-against the input's capacity like one more `more_picture_ids` entry (the same 400).
+`w` and `h` above 0), and needs the input's `picture_id` (422 otherwise). The
+collage is drawn over that picture and stands in for it as picture 1, so it takes
+no slot of the input's capacity.
 The Studio's `POST /studio/scenes/{id}/shot` with `composition: true` answers the
 list to send: a figure per boxed person and `{picture_id, box}` per boxed prop,
 empty unless the shot is laid out.

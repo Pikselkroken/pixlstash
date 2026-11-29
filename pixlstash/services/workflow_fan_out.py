@@ -239,7 +239,6 @@ def fan_out_picture_input(
     loaders: list[tuple[str, dict]],
     picture_ids: list[int],
     object_info: dict | None,
-    collage: str | None = None,
 ) -> list[FannedPicture]:
     """Clone each picture's path once per extra picture, wired into the next slots.
 
@@ -247,23 +246,15 @@ def fan_out_picture_input(
     target's path ends ``[node_id, "inputs", field]``, and the clone's target is
     the same path on the loader's clone. *graph* is changed in place: the clone
     nodes are added and the consumers gain their new inputs. Nothing is changed
-    when *picture_ids* is empty and there is no *collage*.
-
-    *collage* is the id of a composed picture the caller adds to *graph* after
-    this call (``workflow_composition.build_collage``). It takes the slot after
-    the pictures: its output is wired as a picture's clone would be, through the
-    same path nodes, and no loader is cloned for it. The id must not be in
-    *graph* yet, and it counts against the capacity.
+    when *picture_ids* is empty.
 
     Raises:
         FanOutError: more pictures than the input can take (the message gives
             the capacity), or a loader whose target does not end in an input
             field of its own node.
     """
-    if not loaders or (not picture_ids and collage is None):
+    if not loaders or not picture_ids:
         return []
-    if collage is not None and collage in graph:
-        raise ValueError(f"The collage id {collage} is already a node of the graph.")
     loader_ids = [node_id for node_id, _target in loaders]
     targets = dict(loaders)
     for node_id, target in loaders:
@@ -274,7 +265,7 @@ def fan_out_picture_input(
                 "of its own inputs."
             )
     plan = _wiring(graph, loader_ids, object_info)
-    sent = len(picture_ids) + (collage is not None)
+    sent = len(picture_ids)
     if sent > len(plan):
         if object_info is None:
             # Without ComfyUI's node map no slot can be counted: say so,
@@ -289,39 +280,29 @@ def fan_out_picture_input(
         )
     # Every clone is cut from the graph as it was, before this call wires it.
     original = copy.deepcopy(graph)
-    taken = set(graph) | ({collage} if collage is not None else set())
+    taken = set(graph)
     fanned = []
     for k in range(sent):
-        is_collage = k == len(picture_ids)
         clone_targets = []
         for node_id in loader_ids:
             wired = plan[k][node_id]
-            if is_collage:
-                # The collage's output stands where the loader's clone would.
-                mapping = {node_id: collage}
-                suffix = "composition"
-            else:
-                mapping = {node_id: unused_id(f"{node_id}_pic{k + 1}", taken)}
-                taken.add(mapping[node_id])
-                suffix = f"pic{k + 1}"
-            _clone_path(graph, original, wired, mapping, suffix, taken)
-            if not is_collage:
-                graph[mapping[node_id]] = copy.deepcopy(original[node_id])
+            mapping = {node_id: unused_id(f"{node_id}_pic{k + 1}", taken)}
+            taken.add(mapping[node_id])
+            _clone_path(graph, original, wired, mapping, f"pic{k + 1}", taken)
+            graph[mapping[node_id]] = copy.deepcopy(original[node_id])
             for end, key in wired:
                 graph[end.consumer]["inputs"][key] = [
                     mapping[end.source],
                     IMAGE_OUTPUT,
                 ]
-            if not is_collage:
-                path = targets[node_id]["path"]
-                clone_targets.append(
-                    {
-                        **targets[node_id],
-                        "path": [*path[:-3], mapping[node_id], "inputs", path[-1]],
-                    }
-                )
-        if not is_collage:
-            fanned.append(FannedPicture(picture_ids[k], clone_targets))
+            path = targets[node_id]["path"]
+            clone_targets.append(
+                {
+                    **targets[node_id],
+                    "path": [*path[:-3], mapping[node_id], "inputs", path[-1]],
+                }
+            )
+        fanned.append(FannedPicture(picture_ids[k], clone_targets))
     return fanned
 
 

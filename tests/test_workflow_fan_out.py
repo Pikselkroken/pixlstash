@@ -556,52 +556,6 @@ def test_every_node_on_a_two_node_chain_reads_its_own_upstream():
 # --- the Studio's collage, canvas crop and canvas size ----------------------
 
 
-def test_a_collage_takes_the_slot_after_the_pictures_and_no_loader_is_cloned():
-    """Two fixed slots, one picture and a collage: the picture takes image2, the
-    collage image3, and only the picture's loader is cloned."""
-    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
-    fan_out_picture_input(
-        graph, [("1", _target())], [10], OBJECT_INFO, collage="composition"
-    )
-
-    assert _links_of(graph, "2") == {
-        "image1": "1",
-        "image2": "1_pic1",
-        "image3": "composition",
-    }
-    assert "1_composition" not in graph and "1_pic2" not in graph
-
-
-def test_a_collage_runs_through_the_path_it_is_fed_by():
-    """loader -> resize -> encoder: the collage reads the resize's clone, as a
-    picture's own clone would."""
-    graph = {
-        "1": _loader(),
-        "2": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["1", 0]}},
-        "3": {
-            "class_type": "TextEncodeQwenImageEditPlus",
-            "inputs": {"image1": ["2", 0]},
-        },
-    }
-    fan_out_picture_input(graph, [("1", _target())], [], OBJECT_INFO, collage="comp")
-
-    assert _links_of(graph, "3") == {"image1": "2", "image2": "2_composition"}
-    assert graph["2_composition"]["inputs"]["image"] == ["comp", 0]
-    assert graph["3"]["inputs"]["image2"] == ["2_composition", 0]
-
-
-def test_a_collage_counts_against_the_capacity_and_refuses_before_wiring():
-    """Capacity 2 (image2, image3): a picture and a collage fit, two pictures
-    and a collage do not, and a refused request leaves the graph as it was."""
-    graph = _graph("TextEncodeQwenImageEditPlus", "image1")
-    before = copy.deepcopy(graph)
-    with pytest.raises(FanOutError, match="at most 2 more pictures; 3 were sent"):
-        fan_out_picture_input(
-            graph, [("1", _target())], [10, 11], OBJECT_INFO, collage="composition"
-        )
-    assert graph == before
-
-
 @pytest.mark.parametrize(
     "size, aspect, crop",
     [
@@ -701,16 +655,16 @@ def test_a_collage_pastes_each_picture_scaled_into_its_box_in_order():
 
 
 def test_a_small_box_is_pasted_larger_around_its_centre_keeping_its_shape():
-    # A wine glass's box on a 2560 x 1440 frame: 127 x 112 px, under 8% of
-    # the width (204.8 px) on its short side, grows by 204.8 / 112.
+    # A wine glass's box on a 2560 x 1440 frame: 127 x 112 px, under 6% of
+    # the width (153.6 px) on its short side, grows by 153.6 / 112.
     x, y, w, h = cut_out_box([0.62, 0.55, 127 / 2560, 112 / 1440], (2560, 1440))
-    assert (w, h) == (232, 205)
+    assert (w, h) == (174, 154)
     assert abs((x + w / 2) - (0.62 * 2560 + 63.5)) <= 1
     assert abs((y + h / 2) - (0.55 * 1440 + 56)) <= 1
     # A box big enough already is pasted as drawn.
     assert cut_out_box([0.1, 0.2, 0.3, 0.4], (1000, 800)) == (100, 160, 300, 320)
     # A small box in a corner grows but stays in the frame.
-    assert cut_out_box([0.99, 0.99, 0.01, 0.01], (1000, 800)) == (900, 720, 100, 80)
+    assert cut_out_box([0.99, 0.99, 0.01, 0.01], (1000, 800)) == (925, 740, 75, 60)
 
 
 def test_a_grown_box_at_the_frame_edge_keeps_its_shape():
@@ -733,12 +687,12 @@ def test_a_collage_pastes_a_small_box_at_the_minimum():
         collage_id="composition",
     )
     scale = graph["scale_composition1"]["inputs"]
-    # 20 x 16 px grows fivefold to 80 px on its short side, keeping its shape.
-    assert (scale["width"], scale["height"]) == (100, 80)
+    # 20 x 16 px grows 3.75-fold to 60 px on its short side, keeping its shape.
+    assert (scale["width"], scale["height"]) == (75, 60)
     assert (
         graph["composition"]["inputs"]["x"],
         graph["composition"]["inputs"]["y"],
-    ) == (460, 368)
+    ) == (472, 378)
 
 
 def test_a_person_is_a_grey_figure_of_exactly_their_box_and_no_picture():

@@ -92,24 +92,31 @@ def insert_crop(
         "class_type": "ImageCrop",
         "_meta": {"title": "Canvas crop"},
     }
+    read_instead(graph, loader_id, crop_id, skip={crop_id})
+
+
+def read_instead(graph: dict, source_id: str, new_id: str, skip: set[str]) -> None:
+    """Every node not in *skip* that reads *source_id*'s IMAGE (output 0) reads
+    *new_id*'s instead; mask links are left as they are."""
     for node_id, node in graph.items():
-        if node_id == crop_id or not isinstance(node, dict):
+        if node_id in skip or not isinstance(node, dict):
             continue
         for key, value in (node.get("inputs") or {}).items():
             if (
                 isinstance(value, list)
                 and len(value) == 2
-                and str(value[0]) == str(loader_id)
+                and str(value[0]) == str(source_id)
                 and value[1] == IMAGE_OUTPUT
             ):
-                node["inputs"][key] = [crop_id, IMAGE_OUTPUT]
+                node["inputs"][key] = [new_id, IMAGE_OUTPUT]
 
 
 # The shortest side a collage cut-out is pasted at, as a share of the frame's
 # width. A wine glass boxed at 127 x 112 px of a 2560 px frame drifted out of
-# its box; MiniMax reads a cut-out that small as noise. ponytail: one share
+# its box at 4.4%; MiniMax reads a cut-out that small as noise. 8% drew small
+# props too big, so 6%, just above where it drifted. ponytail: one share
 # for every item, read off one scene; a per-kind minimum if props need more.
-MIN_CUT_OUT = 0.08
+MIN_CUT_OUT = 0.06
 
 
 def cut_out_box(
