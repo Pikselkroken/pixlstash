@@ -175,6 +175,44 @@ def test_updates_accepts_read_token_via_query(server, owner_client):
         ws.send_json({"type": "set_filters"})
 
 
+def test_updates_refuses_an_unknown_bearer_token(server):
+    """A bearer token that matches no stored token is refused before accept,
+    with the same 1008 as no credential at all."""
+    anon = TestClient(server.api)
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with anon.websocket_connect(
+            WS_UPDATES, headers={"authorization": "Bearer example-unknown-token"}
+        ):
+            pass
+    assert refused.value.code == 1008
+
+
+def test_updates_checks_a_bearer_token_off_the_event_loop(
+    server, owner_client, monkeypatch
+):
+    """A bearer token is honoured, and checking it runs on a worker thread: a
+    cache miss costs a bcrypt verify and waits on the vault, which on the loop
+    would stall every other request and stream for that long."""
+    token = _read_token(owner_client)
+    loops_seen = []
+    original = server.auth.authenticate_websocket
+
+    def _authenticate(websocket):
+        try:
+            loops_seen.append(asyncio.get_running_loop())
+        except RuntimeError:
+            loops_seen.append(None)
+        return original(websocket)
+
+    monkeypatch.setattr(server.auth, "authenticate_websocket", _authenticate)
+    anon = TestClient(server.api)
+    with anon.websocket_connect(
+        WS_UPDATES, headers={"authorization": f"Bearer {token}"}
+    ) as ws:
+        ws.send_json({"type": "set_filters"})
+    assert loops_seen == [None], "the handshake authenticated on the event loop"
+
+
 # ---------------------------------------------------------------------------
 # Event delivery is scoped: only owner connections receive the global stream
 # ---------------------------------------------------------------------------

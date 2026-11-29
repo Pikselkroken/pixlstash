@@ -21,6 +21,7 @@ import json
 
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.websockets import WebSocketState
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -486,7 +487,11 @@ class WsBroadcasterMixin:
                 ):
                     await websocket.close(code=1008)
                     return
-                ws_auth = self.auth.authenticate_websocket(websocket)
+                # A token-cache miss runs bcrypt and waits on the vault, which
+                # on the loop would stall every other request and stream.
+                ws_auth = await run_in_threadpool(
+                    self.auth.authenticate_websocket, websocket
+                )
                 if ws_auth is None:
                     await websocket.close(code=1008)
                     return
