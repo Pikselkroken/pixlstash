@@ -403,21 +403,28 @@ describe("More angles", () => {
     expect(api.deletePictures).toHaveBeenCalledWith([41]);
   });
 
-  /** A new location's dialog with the wide workflow ready; `llmType` is its
-   * text encoder loader's type. */
-  function newLocation({ llmType = "minimax" } = {}) {
+  /** A new location's dialog with the wide workflow ready. `llms` maps each
+   * extra card's name to its text encoder loader's type; every MiniMax card
+   * encodes with MiniMax H3's. */
+  function newLocation({ llms = { "Krea 2 Scene (PixlStash)": "krea2" } } = {}) {
+    const extra = Object.keys(llms).map((name, i) => ({ id: `manual:llm${i}`, name }));
     api.listWorkflowCards.mockResolvedValue({
       cards: [
         { id: "manual:wide", name: "MiniMax H3 Image T2I (PixlStash)" },
         { id: "manual:shots", name: "MiniMax H3 Location Shots (PixlStash)" },
         { id: "manual:restore", name: "MiniMax H3 Restore a Frame (PixlStash)" },
+        ...extra,
       ],
     });
-    api.exportWorkflow.mockResolvedValue({
-      workflow: {
-        4: { class_type: "CLIPLoader", inputs: { clip_name: "qwen3vl.safetensors", type: llmType, junk: "x" } },
-        5: { class_type: "VAELoader", inputs: { vae_name: "vae.safetensors" } },
-      },
+    api.exportWorkflow.mockImplementation(async (id) => {
+      const card = extra.find((c) => c.id === id);
+      const type = card ? llms[card.name] : "minimax";
+      return {
+        workflow: {
+          4: { class_type: "CLIPLoader", inputs: { clip_name: `${type}.safetensors`, type, junk: "x" } },
+          5: { class_type: "VAELoader", inputs: { vae_name: "vae.safetensors" } },
+        },
+      };
     });
     api.getWorkflowCard.mockResolvedValue({
       card: { defaults: [{ slot_label: "core:w", input_name: "width" }] },
@@ -475,8 +482,8 @@ describe("More angles", () => {
     const wrapper = newLocation();
     await flushPromises();
     expect(wrapper.find('[data-testid="la-embellish"]').exists()).toBe(true);
-    // The new library's wide workflow encodes with no LLM.
-    api.exportWorkflow.mockResolvedValue({ workflow: {} });
+    // The new library's workflows encode with no LLM.
+    api.exportWorkflow.mockImplementation(async () => ({ workflow: {} }));
     useLocationDrawStore().reset();
     await wrapper.setProps({ open: false });
     await wrapper.setProps({ open: true });
@@ -484,7 +491,7 @@ describe("More angles", () => {
     expect(wrapper.find('[data-testid="la-embellish"]').exists()).toBe(false);
   });
 
-  it("embellishes the prompt with the LLM the wide workflow encodes with, and only with one", async () => {
+  it("embellishes the prompt with Krea 2's encoder, and only with one that can write", async () => {
     api.embellishPrompt.mockResolvedValue({ prompt: "A richer pub." });
     const wrapper = newLocation();
     await flushPromises();
@@ -493,15 +500,26 @@ describe("More angles", () => {
     await flushPromises();
     // Nothing written yet: the place's prompt first, then its rewrite.
     expect(api.embellishPrompt).toHaveBeenCalledWith(
-      { class_type: "CLIPLoader", inputs: { clip_name: "qwen3vl.safetensors", type: "minimax" } },
+      { class_type: "CLIPLoader", inputs: { clip_name: "krea2.safetensors", type: "krea2" } },
       "WIDE",
     );
     expect(wrapper.find('[data-testid="la-prompt"] textarea').element.value).toBe("A richer pub.");
     wrapper.unmount();
 
-    const plain = newLocation({ llmType: "sd3" });
+    // Without Krea 2, Qwen-Image's encoder.
+    api.embellishPrompt.mockClear();
+    const qwen = newLocation({ llms: { "Qwen-Image 2.1 Sheet": "qwen_image" } });
     await flushPromises();
-    expect(plain.find('[data-testid="la-embellish"]').exists()).toBe(false);
+    await qwen.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await qwen.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    expect(api.embellishPrompt.mock.calls[0][0].inputs.type).toBe("qwen_image");
+    qwen.unmount();
+
+    // MiniMax H3's encoder only writes commas: no Embellish with it alone.
+    const minimax = newLocation({ llms: {} });
+    await flushPromises();
+    expect(minimax.find('[data-testid="la-embellish"]').exists()).toBe(false);
   });
 
   it("shows the picture it started from beside the views, and zooms through them from it", async () => {

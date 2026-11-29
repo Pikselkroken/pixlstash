@@ -1684,7 +1684,7 @@ def test_a_workflow_llm_rewrites_a_prompt_through_generate_text(client, monkeypa
         # A number as the node holds it is taken, and dropped with the rest.
         "inputs": {
             "clip_name": "qwen3vl.safetensors",
-            "type": "minimax",
+            "type": "krea2",
             "evil": "x",
             "strength": 1.0,
         },
@@ -1700,7 +1700,7 @@ def test_a_workflow_llm_rewrites_a_prompt_through_generate_text(client, monkeypa
     # the rewrite instruction as its system prompt, read back from a preview.
     assert graph["1"] == {
         "class_type": "CLIPLoader",
-        "inputs": {"clip_name": "qwen3vl.safetensors", "type": "minimax"},
+        "inputs": {"clip_name": "qwen3vl.safetensors", "type": "krea2"},
     }
     assert graph["2"]["class_type"] == "TextGenerateV2"
     assert graph["2"]["inputs"]["clip"] == ["1", 0]
@@ -1710,7 +1710,12 @@ def test_a_workflow_llm_rewrites_a_prompt_through_generate_text(client, monkeypa
 
     for bad in (
         {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "x"}},
-        {"class_type": "CLIPLoader", "inputs": {"type": "minimax"}},
+        {"class_type": "CLIPLoader", "inputs": {"type": "krea2"}},
+        # Its file stops before the layers that write: it answers commas.
+        {
+            "class_type": "CLIPLoader",
+            "inputs": {"clip_name": "q.safetensors", "type": "minimax"},
+        },
     ):
         refused = client.post(
             f"{API_PREFIX}/item-sheets/prompt/embellish",
@@ -1743,7 +1748,7 @@ def test_embellish_prepares_the_graph_before_it_is_sent(monkeypatch):
     )
     loader = {
         "class_type": "CLIPLoader",
-        "inputs": {"clip_name": "q.safetensors", "type": "minimax"},
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
     }
     assert prompt_llm.embellish("http://x", loader, "a pub", prepare=prepare) == "ok"
     # The shelf's loader is what ComfyUI is sent.

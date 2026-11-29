@@ -1,7 +1,7 @@
 """Rewrite a prompt with the LLM a workflow already loads as its text encoder.
 
-Image models such as MiniMax H3 (Qwen3-VL), Z-Image (Qwen3) and FLUX.2
-(Mistral) encode their prompt with a chat LLM. ComfyUI's core *Generate Text*
+Image models such as Krea 2 (Qwen3-VL), Qwen-Image (Qwen2.5-VL) and Z-Image
+(Qwen3) encode their prompt with a chat LLM. ComfyUI's core *Generate Text*
 node (``TextGenerateV2``) runs that same encoder as an LLM, so a library with
 such a workflow has an LLM without installing one: one loader node, the
 generate node and a *Preview as Text* node are submitted to the owner's
@@ -31,6 +31,10 @@ LLM_LOADERS = {
     "CLIPLoader": {"clip_name", "type", "device"},
     "CLIPLoaderGGUF": {"clip_name", "type"},
 }
+# Encoders by loader type whose files stop before the layers that write:
+# MiniMax H3's Qwen3-VL 32B ends at layer 50 with no final norm or output head,
+# so it encodes a prompt and generates commas.
+CANNOT_WRITE = {"minimax": "MiniMax H3's text encoder"}
 
 EMBELLISH_INSTRUCTION = (
     "You rewrite prompts for a photorealistic image model. Rewrite the "
@@ -62,6 +66,11 @@ def generate_graph(loader: dict, prompt: str, instruction: str, seed: int) -> di
     }
     if not inputs.get("clip_name"):
         raise PromptLlmUnavailable("The text encoder loader names no file.")
+    if inputs.get("type") in CANNOT_WRITE:
+        raise PromptLlmUnavailable(
+            f"{CANNOT_WRITE[inputs['type']]} is cut short of the layers that "
+            "write text, so it cannot rewrite a prompt."
+        )
     return {
         "1": {"class_type": class_type, "inputs": inputs},
         "2": {

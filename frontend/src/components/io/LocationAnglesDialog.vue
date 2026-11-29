@@ -508,18 +508,20 @@ const LIGHTS = [
 ];
 const POLL_MS = 3000;
 // Text encoders that are chat LLMs, by their loader's type: ComfyUI's Generate
-// Text node can run them (MiniMax H3: Qwen3-VL; Qwen-Image, HunyuanImage,
-// OmniGen2, LongCat: Qwen2.5-VL; Z-Image and Lumina 2: Qwen3 or Gemma; FLUX.2:
-// Mistral or Qwen3).
+// Text node can run them (Krea 2: Qwen3-VL 4B; Qwen-Image, HunyuanImage,
+// OmniGen2, LongCat: Qwen2.5-VL; Z-Image and Lumina 2: Qwen3 4B or Gemma).
+// Not MiniMax H3's Qwen3-VL 32B nor FLUX.2 Klein 9B's Qwen3 8B: both files
+// stop before the layers that write, so they encode a prompt but write commas.
 const LLM_LOADERS = new Set(["CLIPLoader", "CLIPLoaderGGUF"]);
+// The built-in workflows whose encoder Embellish runs, the first one found.
+const LLM_WORKFLOWS = ["Krea 2 Scene (PixlStash)", "Qwen-Image 2.1 Sheet"];
 const LLM_TYPES = new Set([
-  "minimax",
+  "krea2",
   "qwen_image",
   "hunyuan_image",
   "omnigen2",
   "longcat_image",
   "lumina2",
-  "flux2",
   "ovis",
 ]);
 
@@ -541,8 +543,8 @@ const views = ref([]);
 const kept = ref([]);
 // The wide pictures' prompt: written from the place, the owner's to change.
 const widePrompt = ref("");
-// The LLM the wide-picture workflow encodes with, when it is one:
-// `{ loader: {class_type, inputs}, name }`, else null.
+// The LLM Embellish writes with: `{ loader: {class_type, inputs}, name,
+// workflow }`, else null.
 const llm = ref(null);
 const embellishing = ref(false);
 let videoId = null;
@@ -859,34 +861,41 @@ async function start(body) {
   return (await startAll(body))[0];
 }
 
-/** The loader of the LLM the wide-picture workflow encodes its prompt with. */
+/** The loader of the first LLM_WORKFLOWS workflow's encoder that can write. */
 async function findLlm() {
   try {
     const { cards } = await listWorkflowCards();
-    const card = cards.find((c) => c.name === WIDE_WORKFLOW);
-    if (!card) return;
-    const { workflow } = await exportWorkflow(card.id);
-    const node = Object.values(workflow || {}).find(
-      (n) =>
-        LLM_LOADERS.has(n?.class_type) &&
-        LLM_TYPES.has(n?.inputs?.type) &&
-        typeof n?.inputs?.clip_name === "string",
-    );
-    if (!node) return;
-    const inputs = Object.fromEntries(
-      ["clip_name", "type", "device"]
-        .filter((k) => typeof node.inputs[k] === "string")
-        .map((k) => [k, node.inputs[k]]),
-    );
-    llm.value = { loader: { class_type: node.class_type, inputs }, name: inputs.clip_name };
+    for (const name of LLM_WORKFLOWS) {
+      const card = cards.find((c) => c.name === name);
+      if (!card) continue;
+      const { workflow } = await exportWorkflow(card.id);
+      const node = Object.values(workflow || {}).find(
+        (n) =>
+          LLM_LOADERS.has(n?.class_type) &&
+          LLM_TYPES.has(n?.inputs?.type) &&
+          typeof n?.inputs?.clip_name === "string",
+      );
+      if (!node) continue;
+      const inputs = Object.fromEntries(
+        ["clip_name", "type", "device"]
+          .filter((k) => typeof node.inputs[k] === "string")
+          .map((k) => [k, node.inputs[k]]),
+      );
+      llm.value = {
+        loader: { class_type: node.class_type, inputs },
+        name: inputs.clip_name,
+        workflow: name,
+      };
+      return;
+    }
   } catch (e) {
-    console.warn("Couldn't find an LLM in the wide-picture workflow; no Embellish", e);
+    console.warn("Couldn't find an LLM to embellish with; no Embellish", e);
   }
 }
 
 const llmTip = computed(() =>
   llm.value
-    ? `Rewrites the prompt richer with ${llm.value.name}, the LLM ${WIDE_WORKFLOW} reads its prompt with. Every fact in it is kept.`
+    ? `Rewrites the prompt richer with ${llm.value.name}, the LLM ${llm.value.workflow} reads its prompt with. Every fact in it is kept.`
     : "",
 );
 

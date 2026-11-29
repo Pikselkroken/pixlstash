@@ -9028,7 +9028,7 @@ def create_router(server) -> APIRouter:
         summary="Rewrite a prompt richer with a workflow's own LLM",
         description=(
             "Runs the text encoder *loader* loads (a workflow's CLIPLoader whose "
-            "encoder is a chat LLM, such as MiniMax H3's Qwen3-VL) through "
+            "encoder is a chat LLM, such as Krea 2's Qwen3-VL) through "
             "ComfyUI's Generate Text node, asked to rewrite *prompt* richer "
             "while keeping every fact it gives, and answers with the rewrite. "
             "A file this ComfyUI does not list is loaded off the shelf, as a "

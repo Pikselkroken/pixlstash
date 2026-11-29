@@ -14108,7 +14108,9 @@ stills or video clips. Models in `db_models/studio.py`, routes in
   text. Only `CLIPLoader`/`CLIPLoaderGGUF` and their own string inputs
   reach the graph, and a file the ComfyUI does not list is loaded off the
   shelf by `_swap_in_shelf_loaders` as a run's is (the route lives in
-  `routes/workflows.py` for that helper).
+  `routes/workflows.py` for that helper). A loader whose `type` is in
+  `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
+  no final norm or output head, so Generate Text gets commas from it.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the
   design proposes): a shot is one run of one workflow.
 
