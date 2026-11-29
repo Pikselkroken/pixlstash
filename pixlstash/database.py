@@ -887,6 +887,14 @@ SQLITE_BUSY_TIMEOUT_S = 30
 # measured gain (32 MiB -> ~513 MB, 64 MiB -> ~1010 MB across 15 connections).
 SQLITE_CACHE_SIZE_KIB = -16384
 
+# Size the WAL is cut back to when it resets. SQLite keeps the file at its
+# high-water size and has no limit by default, so one long read that pins the
+# checkpoint leaves a WAL of that burst's size on disk until a clean close.
+# SQLite checkpoints automatically at 1000 pages, about 4 MB at the default
+# 4096-byte page; 4 MiB sits just above that, so an ordinary reset keeps the
+# file and only a pinned burst is truncated.
+SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 4 * 1024 * 1024
+
 
 def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None:
     """Apply the documented SQLite connection settings to a raw DBAPI connection.
@@ -916,6 +924,7 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
         cursor.execute("PRAGMA synchronous=NORMAL;")
     cursor.execute(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
     cursor.execute(f"PRAGMA cache_size={SQLITE_CACHE_SIZE_KIB}")
+    cursor.execute(f"PRAGMA journal_size_limit={SQLITE_JOURNAL_SIZE_LIMIT_BYTES}")
     cursor.close()
 
 
