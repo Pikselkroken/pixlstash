@@ -32,13 +32,15 @@ class MissingFilePurgeTask(BaseTask):
 
     BATCH_SIZE = 250
 
-    def __init__(self, database, pictures: list):
+    def __init__(self, database, pictures: list, revoke_removed=None):
         """Initialise the task.
 
         Args:
             database: The application database instance.
             pictures: Sequence of picture rows returned by the finder (must
                 expose ``id``, ``file_path``, and ``pixel_sha`` attributes).
+            revoke_removed: ``Vault.revoke_share_links``, called the moment
+                pictures are purged, before anything can take their ids.
         """
         picture_ids = [p.id for p in (pictures or []) if getattr(p, "id", None)]
         super().__init__(
@@ -47,8 +49,7 @@ class MissingFilePurgeTask(BaseTask):
         )
         self._db = database
         self._pictures = pictures or []
-        # Ids this task deleted for good; see ``Vault._on_task_completed``.
-        self.removed_picture_ids: list[int] = []
+        self._revoke_removed = revoke_removed
 
     @property
     def priority(self) -> TaskPriority:
@@ -123,9 +124,10 @@ class MissingFilePurgeTask(BaseTask):
             len(self._pictures),
         )
 
-        # Read by the vault when the task ends, to revoke share links to them.
-        self.removed_picture_ids = self._db.run_task(self._purge_pictures, missing)
-        purged = len(self.removed_picture_ids)
+        purged_ids = self._db.run_task(self._purge_pictures, missing)
+        if self._revoke_removed is not None:
+            self._revoke_removed("picture", purged_ids)
+        purged = len(purged_ids)
         logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
         return {"purged": purged, "repaired": repaired, "deferred": deferred}
 

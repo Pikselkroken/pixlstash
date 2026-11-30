@@ -51,6 +51,7 @@ class WorkPlanner:
         image_root=None,
         path_mapper=None,
         notifier=None,
+        revoke_share_links=None,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -112,6 +113,7 @@ class WorkPlanner:
             database=database,
             path_mapper=effective_path_mapper,
             image_root=image_root,
+            revoke_removed=revoke_share_links,
         )
 
         return {
@@ -169,6 +171,7 @@ class WorkPlanner:
             TaskType.MISSING_FILE_PURGE: MissingFilePurgeFinder(
                 database=database,
                 is_ready=reference_folder_scan_finder.root_scan_complete,
+                revoke_removed=revoke_share_links,
             ),
             TaskType.SNAPSHOT_IDENTITY_SCRUB: MissingSnapshotIdentityScrubFinder(
                 database=database,

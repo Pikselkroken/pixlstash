@@ -2245,33 +2245,101 @@ class TestShareLinkDiesWithItsObject:
         finally:
             _drop_picture_row(env.server, old_id)
 
-    def test_a_task_that_deleted_pictures_revokes_their_links(self, env):
-        """The background sweeps (missing-file purge, folder scan) hand their
-        deletions to the vault's task-completion hook - even when they fail
-        after the delete committed."""
-        owner = env.owner_client
-        pic_id = _seed_picture(env.server, deleted=False)
-        try:
-            token = mint_read_token(
-                owner, "doomed link", resource_type="picture", resource_id=pic_id
-            )
-            r = self._scoped_get(env, token, "picture", pic_id)
-            assert r.status_code == 200, r.text
-            failed_task = SimpleNamespace(
-                type="MissingFilePurgeTask",
-                status=None,
-                result=None,
-                removed_picture_ids=[pic_id],
-            )
-            env.server.vault._on_task_completed(failed_task, RuntimeError("late"))
-            self._assert_link_dead_and_control_alive(env, token, "picture", pic_id)
-        finally:
-            _drop_picture_row(env.server, pic_id)
-
     def _create(self, env, resource_type: str, name: str) -> int:
         if resource_type == "picture":
             return _seed_picture(env.server, deleted=False)
         return _create_via_api(env.owner_client, resource_type, name)
+
+    def test_deleting_a_person_ends_the_links_to_their_reference_set(self, env):
+        owner = env.owner_client
+        person = _create_via_api(owner, "character", "shared reference set")
+        ref_set = env.server.vault.db.run_task(
+            lambda s: s.get(Character, person).reference_picture_set_id
+        )
+        set_link = mint_read_token(
+            owner, "ref set link", resource_type="picture_set", resource_id=ref_set
+        )
+        assert (
+            self._scoped_get(env, set_link, "picture_set", ref_set).status_code == 200
+        )
+        assert owner.delete(f"{API}/characters/{person}").status_code == 200
+        r = self._scoped_get(env, set_link, "picture_set", ref_set)
+        assert r.status_code == 401, (
+            f"the person's reference set kept its share link: {r.status_code}"
+        )
+        r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
+        assert r.status_code == 200, r.text
+
+    def test_a_person_delete_that_fails_half_way_still_ends_the_persons_links(
+        self, env, monkeypatch
+    ):
+        """The person is committed before the reference set is touched; a
+        failure there must not leave the gone person's link live."""
+        import pixlstash.routes.characters as characters_module
+
+        owner = env.owner_client
+        person = _create_via_api(owner, "character", "half deleted")
+        link = mint_read_token(
+            owner, "person link", resource_type="character", resource_id=person
+        )
+        real_lift = characters_module.lift_children
+
+        def fail_on_the_reference_set(session, **kwargs):
+            if "set_id" in kwargs:
+                raise RuntimeError("test: the reference set step fails")
+            return real_lift(session, **kwargs)
+
+        monkeypatch.setattr(
+            characters_module, "lift_children", fail_on_the_reference_set
+        )
+        with pytest.raises(RuntimeError, match="reference set step fails"):
+            owner.delete(f"{API}/characters/{person}")
+        assert env.server.vault.db.run_task(lambda s: s.get(Character, person)) is None
+        assert self._scoped_get(env, link, "character", person).status_code == 401
+
+    def test_a_revoke_that_fails_does_not_fail_the_delete(self, env, monkeypatch):
+        owner = env.owner_client
+        project = _create_via_api(owner, "project", "revoke fails")
+
+        def broken_revoke(*args, **kwargs):
+            raise RuntimeError("test: the hub write fails")
+
+        monkeypatch.setattr(env.server.auth, "revoke_resource_tokens", broken_revoke)
+        r = owner.delete(f"{API}/projects/{project}")
+        assert r.status_code == 200, r.text
+        assert env.server.vault.db.run_task(lambda s: s.get(Project, project)) is None
+
+    def test_the_start_up_missing_file_cleanup_ends_the_links_it_orphans(self, env):
+        owner = env.owner_client
+        pic_id = _seed_picture(env.server, deleted=False)  # no file on disk
+        link = mint_read_token(
+            owner, "orphan link", resource_type="picture", resource_id=pic_id
+        )
+        assert self._scoped_get(env, link, "picture", pic_id).status_code == 200
+        env.server._cleanup_missing_pictures()
+        assert env.server.vault.db.run_task(lambda s: s.get(Picture, pic_id)) is None
+        assert self._scoped_get(env, link, "picture", pic_id).status_code == 401
+        r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
+        assert r.status_code == 200, r.text
+
+    @pytest.mark.parametrize(
+        "resource_type", ["project", "picture_set", "character", "picture"]
+    )
+    def test_a_link_cannot_be_minted_for_an_object_that_does_not_exist(
+        self, env, resource_type
+    ):
+        """A tab still showing something deleted must not mint a link that
+        opens whatever takes the id next."""
+        r = env.owner_client.post(
+            f"{API}/users/me/token",
+            json={
+                "description": "for nothing",
+                "scope": "READ",
+                "resource_type": resource_type,
+                "resource_id": 987654,
+            },
+        )
+        assert r.status_code == 404, r.text
 
     def _sweep(self, env) -> None:
         """What every library open runs (start-up and switch alike)."""

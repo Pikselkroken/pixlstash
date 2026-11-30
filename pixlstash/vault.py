@@ -356,6 +356,9 @@ class Vault:
             # method rather than the vault, to keep the finders' surface to what
             # they actually use.
             notifier=self.notify,
+            # The two sweeps that delete pictures revoke their share links on
+            # the spot, before anything can take the ids.
+            revoke_share_links=self.revoke_share_links,
         )
         from pixlstash.tasks import (
             TaskType,
@@ -1899,9 +1902,6 @@ class Vault:
         return self._task_runner.submit(task)
 
     def _on_task_completed(self, task, error):
-        # Before the status check: a task that deleted pictures and then
-        # failed has still deleted them.
-        self.revoke_share_links("picture", getattr(task, "removed_picture_ids", ()))
         if error is not None or task.status != TaskStatus.COMPLETED:
             return
 

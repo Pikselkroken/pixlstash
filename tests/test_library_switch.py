@@ -17,6 +17,7 @@ import threading
 import time
 
 import pytest
+from PIL import Image
 from sqlmodel import delete, select
 
 from pixlstash.db_models import Picture
@@ -1088,3 +1089,133 @@ class TestDiscardingAFirstImport:
         )
         assert again.pending_import_at is not None
         server.library_registry.forget(again.id)
+
+
+class TestShareLinksStayInTheirLibrary:
+    """Ids repeat across libraries: project 1 here is not project 1 there.
+
+    Deleting an object, "stop sharing" and the share badge must all act on the
+    active library's links only, and leave another library's link for the same
+    number working when that library is open.
+    """
+
+    @staticmethod
+    def _owner(server):
+        from fastapi.testclient import TestClient
+
+        owner = TestClient(server.api, raise_server_exceptions=True)
+        r = owner.post(
+            "/api/v1/login",
+            json={"username": "owner", "password": "example-owner-password"},
+        )
+        assert r.status_code == 200, r.text
+        return owner
+
+    @staticmethod
+    def _project(owner, name):
+        r = owner.post("/api/v1/projects", json={"name": name})
+        assert r.status_code in {200, 201}, r.text
+        return r.json()["id"]
+
+    @staticmethod
+    def _link(owner, resource_type, resource_id):
+        r = owner.post(
+            "/api/v1/users/me/token",
+            json={
+                "description": "library link",
+                "scope": "READ",
+                "resource_type": resource_type,
+                "resource_id": resource_id,
+            },
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["token"]
+
+    @staticmethod
+    def _opens(server, token, project_id):
+        from fastapi.testclient import TestClient
+
+        return (
+            TestClient(server.api)
+            .get(
+                f"/api/v1/projects/{project_id}/summary",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            .status_code
+        )
+
+    @staticmethod
+    def _seed_picture(server):
+        # A real file, or the live missing-file purge takes the row mid-test.
+        Image.new("RGB", (4, 4), (90, 60, 30)).save(
+            os.path.join(server.vault.image_root, "library-link.png")
+        )
+
+        def _do(session):
+            picture = Picture(file_path="library-link.png")
+            session.add(picture)
+            session.commit()
+            session.refresh(picture)
+            return picture.id
+
+        return server.vault.db.run_task(_do)
+
+    def test_deletes_unsharing_and_the_badge_keep_to_the_active_library(
+        self, server, second_library
+    ):
+        owner = self._owner(server)
+        original = server.library_registry.active_library()
+        a_first = self._project(owner, "A first")
+        a_second = self._project(owner, "A second")
+        a_picture = self._seed_picture(server)
+        a_link = self._link(owner, "project", a_first)
+        try:
+            server.library_switch.switch_to(second_library.uuid)
+            b_first = self._project(owner, "B first")
+            b_second = self._project(owner, "B second")
+            b_picture = self._seed_picture(server)
+            assert (b_first, b_second, b_picture) == (a_first, a_second, a_picture), (
+                "precondition: both libraries number their objects alike"
+            )
+            b_first_link = self._link(owner, "project", b_first)
+            b_second_link = self._link(owner, "project", b_second)
+            self._link(owner, "picture", b_picture)
+            server.library_switch.switch_to(original.uuid)
+
+            # The badge: only this library's link, not B's for the same ids.
+            r = owner.get(
+                "/api/v1/users/me/shared-resource-ids",
+                params={"resource_type": "project"},
+            )
+            assert r.status_code == 200, r.text
+            assert sorted(r.json()["ids"]) == [a_first]
+            r = owner.post(
+                "/api/v1/users/me/shared-picture-ids/batch",
+                json={"picture_ids": [a_picture]},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["shared_ids"] == []
+
+            # Stop sharing A's second project: B's link for that number stays.
+            r = owner.delete(
+                "/api/v1/users/me/tokens/by-resource",
+                params={"resource_type": "project", "resource_id": a_second},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["deleted_count"] == 0
+
+            # Deleting A's first project ends A's link only.
+            assert self._opens(server, a_link, a_first) == 200
+            assert owner.delete(f"/api/v1/projects/{a_first}").status_code == 200
+            assert self._opens(server, a_link, a_first) == 401
+
+            server.library_switch.switch_to(second_library.uuid)
+            assert self._opens(server, b_first_link, b_first) == 200, (
+                "a delete in library A revoked library B's link for the same id"
+            )
+            assert self._opens(server, b_second_link, b_second) == 200, (
+                "stop sharing in library A revoked library B's link"
+            )
+        finally:
+            server.library_switch.switch_to(original.uuid)
+            owner.delete(f"/api/v1/projects/{a_second}")
