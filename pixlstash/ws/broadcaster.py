@@ -528,6 +528,11 @@ class WsBroadcasterMixin:
                             "Ignoring unparseable websocket message (%s).", exc
                         )
                         continue
+                    if not isinstance(payload, dict):
+                        logger.debug(
+                            "Ignoring websocket message that is not an object."
+                        )
+                        continue
                     if payload.get("type") == "set_filters":
                         filters = {
                             "selected_character": payload.get("selected_character"),
