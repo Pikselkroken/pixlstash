@@ -29,10 +29,10 @@ def root_logging():
     try:
         yield root
     finally:
-        for handler in root.handlers:
-            if handler not in saved[0][1]:
-                handler.close()
         for logger, handlers, level, propagate in saved:
+            for handler in logger.handlers:
+                if handler not in handlers:
+                    handler.close()
             logger.handlers = handlers
             logger.setLevel(level)
             logger.propagate = propagate
