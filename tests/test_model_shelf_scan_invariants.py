@@ -33,6 +33,7 @@ from pixlstash.services.model_folder_scanner import (
 )
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
+from tests.test_checkpoint_hash_finder import queued
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -587,19 +588,21 @@ class TestCheckpointCollision:
         failures = []
         start = threading.Barrier(2)
 
-        def hash_one(model_id, path):
+        def hash_one(entry):
             try:
                 start.wait(10)
-                CheckpointHashTask(hub, [(model_id, str(path))]).run()
+                CheckpointHashTask(hub, [entry]).run()
             except Exception as exc:  # noqa: BLE001 - the whole point is to see it
                 failures.append(repr(exc))
 
         workers = [
             threading.Thread(
-                target=hash_one, args=(ids[0], first / "sdxl.safetensors")
+                target=hash_one,
+                args=(queued(hub, ids[0], first / "sdxl.safetensors"),),
             ),
             threading.Thread(
-                target=hash_one, args=(ids[1], second / "sdxl.safetensors")
+                target=hash_one,
+                args=(queued(hub, ids[1], second / "sdxl.safetensors"),),
             ),
         ]
         for worker in workers:
@@ -639,7 +642,7 @@ class TestCheckpointCollision:
         os.remove(first / "sdxl.safetensors")
 
         result = CheckpointHashTask(
-            hub, [(doomed, str(second / "sdxl.safetensors"))]
+            hub, [queued(hub, doomed, second / "sdxl.safetensors")]
         ).run()
 
         assert result["merged"] == 1

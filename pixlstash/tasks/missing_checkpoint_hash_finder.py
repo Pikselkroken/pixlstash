@@ -45,8 +45,8 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
     The query is left as the plain ``sha256 IS NULL`` all the same, so it
     matches ``ix_model_hash_queue`` exactly and cannot silently strand a row.
 
-    A row the task could not hash - an unreadable file, a path that has moved -
-    is *deferred* (:class:`BaseDeferringFinder`). A re-scan is what re-queues
+    A row the task could not hash - an unreadable file, a path that has moved,
+    a file changed since the scan recorded its size and mtime - is *deferred* (:class:`BaseDeferringFinder`). A re-scan is what re-queues
     it, because a re-scan is what proves the file is back. A cancelled task
     never ran, so its rows stay eligible: deferring them would strand
     checkpoints over a plain planner stop or a queue drain (every restore does
@@ -103,12 +103,19 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
         # is `missing` or `unreachable` has nothing to read, and handing it out
         # would defer it for the session over a drive that is merely unplugged.
         # GROUP BY, because a model legitimately has several locations and the
-        # unit of work is one file read, not one path.
+        # unit of work is one file read, not one path. The size and mtime go
+        # with the path, so the task reads only the file the scan recorded.
         batch = self._take(
             lambda limit: [
-                (row["id"], os.path.join(row["folder_path"], row["relpath"]))
+                (
+                    row["id"],
+                    os.path.join(row["folder_path"], row["relpath"]),
+                    row["file_size"],
+                    row["file_mtime"],
+                )
                 for row in self._hub.fetchall(
-                    "SELECT m.id AS id, f.path AS folder_path, mf.relpath AS relpath "
+                    "SELECT m.id AS id, f.path AS folder_path, mf.relpath AS relpath, "
+                    "m.file_size AS file_size, mf.file_mtime AS file_mtime "
                     "FROM model m "
                     "JOIN model_file mf ON mf.model_id = m.id "
                     "JOIN model_folder f ON f.id = mf.model_folder_id "
