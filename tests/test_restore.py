@@ -4878,7 +4878,8 @@ def test_restoring_a_set_over_a_newer_set_with_its_id_ends_that_sets_links(serve
     alpha = owner.post("/api/v1/picture_sets", json={"name": "Alpha private"})
     alpha = alpha.json()["picture_set"]["id"]
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-    assert owner.delete(f"/api/v1/picture_sets/{alpha}").status_code == 200
+    deleted = owner.delete(f"/api/v1/picture_sets/{alpha}")
+    assert deleted.status_code == 200, deleted.text
     beta = owner.post("/api/v1/picture_sets", json={"name": "Beta shared"})
     beta = beta.json()["picture_set"]["id"]
     assert beta == alpha, "precondition: the id was reused"
@@ -4947,7 +4948,8 @@ def test_restoring_a_picture_into_a_newer_set_with_its_old_sets_id_ends_its_link
         f"/api/v1/picture_sets/{old_set}/members/{moved}"
     ).status_code in {200, 201, 204}
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-    assert owner.delete(f"/api/v1/picture_sets/{old_set}").status_code == 200
+    deleted = owner.delete(f"/api/v1/picture_sets/{old_set}")
+    assert deleted.status_code == 200, deleted.text
     newer = owner.post("/api/v1/picture_sets", json={"name": "Newer shared"})
     newer = newer.json()["picture_set"]["id"]
     assert newer == old_set, "precondition: the id was reused"
@@ -4989,7 +4991,8 @@ def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_r
     )
     assert r.status_code == 200, r.text
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-    assert owner.delete(f"/api/v1/projects/{old_project}").status_code == 200
+    deleted = owner.delete(f"/api/v1/projects/{old_project}")
+    assert deleted.status_code == 200, deleted.text
     newer = owner.post("/api/v1/projects", json={"name": "Newer shared project"})
     newer = newer.json()["id"]
     assert newer == old_project, "precondition: the id was reused"

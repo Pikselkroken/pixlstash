@@ -257,7 +257,8 @@ def test_project_attachment_upload_list_delete():
         assert export.status_code == 200
         names = zipfile.ZipFile(BytesIO(export.content)).namelist()
         assert not any(n.endswith("rogue.txt") for n in names), names
-        assert client.delete(url).status_code == 200
+        deleted = client.delete(url)
+        assert deleted.status_code == 200, deleted.text
         assert os.path.isfile(victim_file), "deleted another project's file"
         resp = client.get(f"/projects/{victim_id}/attachments/{victim_att}")
         assert resp.status_code == 200 and resp.content == b"victim's"

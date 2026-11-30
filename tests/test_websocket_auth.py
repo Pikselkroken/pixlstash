@@ -1098,7 +1098,8 @@ def test_deleting_a_shared_object_closes_its_links_socket(
         by_link = _tracked_socket(server, link_ws, "deleted-set-link")
         link_codes = _record_close_codes(monkeypatch, by_link)
 
-        assert owner_client.delete(f"{API}/picture_sets/{set_id}").status_code == 200
+        deleted = owner_client.delete(f"{API}/picture_sets/{set_id}")
+        assert deleted.status_code == 200, deleted.text
 
         assert _closed_once(server, by_link, link_codes)
         _tracked_socket(server, owner_ws, "owner-after")

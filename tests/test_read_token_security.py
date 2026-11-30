@@ -2262,7 +2262,8 @@ class TestShareLinkDiesWithItsObject:
         assert (
             self._scoped_get(env, set_link, "picture_set", ref_set).status_code == 200
         )
-        assert owner.delete(f"{API}/characters/{person}").status_code == 200
+        deleted = owner.delete(f"{API}/characters/{person}")
+        assert deleted.status_code == 200, deleted.text
         r = self._scoped_get(env, set_link, "picture_set", ref_set)
         assert r.status_code == 401, (
             f"the person's reference set kept its share link: {r.status_code}"

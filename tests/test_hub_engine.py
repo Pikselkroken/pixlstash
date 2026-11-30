@@ -12,8 +12,10 @@ import stat
 import threading
 import time
 import types
+from datetime import datetime, timezone
 
 import pytest
+from passlib.hash import bcrypt
 from sqlmodel import select
 
 from pixlstash import database as database_module
@@ -1315,11 +1317,6 @@ class TestAuthServiceOnTheHub:
         tokens before it cannot lock it out), is given its prefix on that use,
         and an unknown token costs at most one bcrypt per legacy row, a
         matched prefix none."""
-        from datetime import datetime, timezone
-
-        import pixlstash.auth as auth_module
-        from passlib.hash import bcrypt
-
         user = auth.ensure_user()
         legacy_value = "legacy00" + "a" * 24
         current_value = "current0" + "b" * 24
@@ -1348,9 +1345,9 @@ class TestAuthServiceOnTheHub:
         assert auth.log_legacy_tokens() == 2
 
         verified = []
-        real_verify = auth_module.bcrypt.verify
+        real_verify = bcrypt.verify
         monkeypatch.setattr(
-            auth_module.bcrypt,
+            bcrypt,
             "verify",
             lambda value, hashed: verified.append(hashed) or real_verify(value, hashed),
         )

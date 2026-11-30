@@ -1208,7 +1208,8 @@ class TestShareLinksStayInTheirLibrary:
 
             # Deleting A's first project ends A's link only.
             assert self._opens(server, a_link, a_first) == 200
-            assert owner.delete(f"/api/v1/projects/{a_first}").status_code == 200
+            deleted = owner.delete(f"/api/v1/projects/{a_first}")
+            assert deleted.status_code == 200, deleted.text
             assert self._opens(server, a_link, a_first) == 401
 
             server.library_switch.switch_to(second_library.uuid)
