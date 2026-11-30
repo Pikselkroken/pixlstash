@@ -42,6 +42,7 @@ from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.routes.pictures._helpers import _enrich_stack_counts
 from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
@@ -340,82 +341,6 @@ def create_router(server) -> APIRouter:
                 PictureProjectMember.picture_id == Picture.id
             )
         )
-
-    def _enrich_with_stack_counts(pictures: list[dict]) -> list[dict]:
-        if not pictures:
-            return pictures
-
-        picture_ids = [
-            int(pic.get("id"))
-            for pic in pictures
-            if isinstance(pic, dict) and pic.get("id") is not None
-        ]
-        if not picture_ids:
-            return pictures
-
-        def fetch_stack_info(session: Session, ids: list[int]):
-            id_stack_rows = session.exec(
-                select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
-                    Picture.deleted.is_(False),
-                )
-            ).all()
-            stack_ids = sorted(
-                {
-                    int(stack_id)
-                    for _pic_id, stack_id in id_stack_rows
-                    if stack_id is not None
-                }
-            )
-            if not stack_ids:
-                return id_stack_rows, []
-
-            stack_count_rows = session.exec(
-                select(Picture.stack_id, func.count(Picture.id))
-                .where(
-                    Picture.stack_id.in_(stack_ids),
-                    Picture.deleted.is_(False),
-                )
-                .group_by(Picture.stack_id)
-            ).all()
-            return id_stack_rows, stack_count_rows
-
-        id_stack_rows, stack_count_rows = server.vault.db.run_immediate_read_task(
-            fetch_stack_info, picture_ids
-        )
-        stack_id_by_picture_id = {
-            int(pic_id): stack_id for pic_id, stack_id in id_stack_rows
-        }
-        stack_count_by_stack_id = {
-            int(stack_id): int(count)
-            for stack_id, count in stack_count_rows
-            if stack_id is not None
-        }
-
-        enriched: list[dict] = []
-        for pic in pictures:
-            if not isinstance(pic, dict):
-                enriched.append(pic)
-                continue
-            picture_id = pic.get("id")
-            if picture_id is None:
-                enriched.append(pic)
-                continue
-            numeric_id = int(picture_id)
-            stack_id = pic.get("stack_id")
-            if stack_id is None:
-                stack_id = stack_id_by_picture_id.get(numeric_id)
-            stack_count = 0
-            if stack_id is not None:
-                stack_count = stack_count_by_stack_id.get(int(stack_id), 1)
-            enriched.append(
-                {
-                    **pic,
-                    "stack_id": stack_id,
-                    "stack_count": stack_count,
-                }
-            )
-        return enriched
 
     def _get_hidden_tags_from_request(request: Request) -> list[str]:
         if request.query_params.get("apply_tag_filter", "").lower() != "true":
@@ -1496,7 +1421,7 @@ def create_router(server) -> APIRouter:
             )
             if deduplicate_stacks:
                 pictures = deduplicate_by_stack(pictures)
-            pictures = _enrich_with_stack_counts(pictures)
+            pictures = _enrich_stack_counts(server, pictures)
             narrow_picture_project_ids(server, request, pictures)
             return {
                 "pictures": pictures,
@@ -1522,7 +1447,7 @@ def create_router(server) -> APIRouter:
             )
             if deduplicate_stacks:
                 pictures = deduplicate_by_stack(pictures)
-            pictures = _enrich_with_stack_counts(pictures)
+            pictures = _enrich_stack_counts(server, pictures)
             narrow_picture_project_ids(server, request, pictures)
             return {
                 "pictures": pictures,
@@ -1564,7 +1489,7 @@ def create_router(server) -> APIRouter:
             ]
 
         pictures = server.vault.db.run_immediate_read_task(fetch_pics, picture_ids)
-        pictures = _enrich_with_stack_counts(pictures)
+        pictures = _enrich_stack_counts(server, pictures)
         # The set's own scalar is narrowed just below; the member rows carry the
         # raw `Picture.project_id` from `metadata_fields()` and need the same
         # treatment, one payload shape at a time (issue #719, §16.6).
