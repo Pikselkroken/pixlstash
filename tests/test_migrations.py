@@ -40,6 +40,8 @@ def test_alembic_upgrade_head_fresh_db():
             f"alembic upgrade head failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
         assert os.path.isfile(db_path), "Database file was not created"
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert _rowid_tables_without_autoincrement(conn) == []
 
 
 def test_alembic_downgrade_and_reupgrade_multi_library_lane():
@@ -2434,3 +2436,142 @@ def test_0155_scopes_a_populated_vault_to_its_one_library():
             conn.commit()
         again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
+
+
+def _rowid_tables_without_autoincrement(conn):
+    """Tables whose primary key is one INTEGER column of their own (a rowid
+    alias, not a foreign key) but which would reuse a deleted row's id."""
+    missing = []
+    for name, sql in conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+        "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name != 'alembic_version'"
+    ):
+        keys = [row for row in conn.execute(f'PRAGMA table_info("{name}")') if row[5]]
+        if len(keys) != 1 or keys[0][2].upper() != "INTEGER":
+            continue
+        if any(
+            fk[3] == keys[0][1]
+            for fk in conn.execute(f'PRAGMA foreign_key_list("{name}")')
+        ):
+            continue
+        if "AUTOINCREMENT" not in sql.upper():
+            missing.append(name)
+    return sorted(missing)
+
+
+def test_the_models_declare_autoincrement_on_every_rowid_table():
+    """The baseline's ``create_all()`` is a fresh vault's only definition of a
+    table, so the models themselves must carry ``AUTOINCREMENT``; 0156 only
+    rebuilds the tables it names.
+
+    Built in a fresh interpreter, as the baseline is: in the test process other
+    modules add scratch tables of their own to ``SQLModel.metadata``.
+    """
+    script = (
+        "import sys, pixlstash.db_models\n"
+        "from sqlalchemy import create_engine\n"
+        "from sqlmodel import SQLModel\n"
+        "SQLModel.metadata.create_all(create_engine('sqlite:///' + sys.argv[1]))\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "models.db")
+        result = subprocess.run(
+            [sys.executable, "-c", script, db_path],
+            cwd=_PROJECT_ROOT,
+            env={**os.environ, "PYTHONPATH": _PROJECT_ROOT},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert _rowid_tables_without_autoincrement(conn) == []
+            assert {"picture", "project", "pictureset", "character", "tag"} <= {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE sql LIKE '%AUTOINCREMENT%'"
+                )
+            }
+
+
+def _schema_and_rows(conn):
+    tables = [
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT IN ('sqlite_sequence', 'alembic_version')"
+        )
+    ]
+    return {
+        "dependents": sorted(
+            conn.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "WHERE type IN ('index', 'trigger', 'view')"
+            ).fetchall()
+        ),
+        "columns": {
+            t: conn.execute(f'PRAGMA table_info("{t}")').fetchall() for t in tables
+        },
+        "foreign_keys": {
+            t: conn.execute(f'PRAGMA foreign_key_list("{t}")').fetchall()
+            for t in tables
+        },
+        # repr, because a NaN score never compares equal to itself.
+        "rows": {
+            t: repr(
+                conn.execute(f'SELECT rowid, * FROM "{t}" ORDER BY rowid').fetchall()
+            )
+            for t in tables
+        },
+    }
+
+
+def test_0156_stops_a_populated_library_reusing_deleted_ids():
+    """Every rowid table is rebuilt with AUTOINCREMENT, keeping its rows, ids,
+    columns, foreign keys, indexes and triggers, and a deleted newest id is no
+    longer handed out again.
+
+    Upgrades through ``VaultDatabase`` because that engine enforces foreign keys,
+    where a careless ``DROP TABLE`` would cascade.
+    """
+    from pixlstash.database import VaultDatabase
+
+    assert os.path.isfile(_E2E_FIXTURE), (
+        f"committed e2e fixture missing at {_E2E_FIXTURE}"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        up = _run_alembic(
+            ["upgrade", "0155_library_id_on_vault_tables"],
+            f"sqlite:///{db_path}",
+            _MIGRATIONS_DIR,
+        )
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            missing = _rowid_tables_without_autoincrement(conn)
+            assert {"picture", "project", "pictureset", "character"} <= set(missing)
+            assert conn.execute("SELECT COUNT(*) FROM picture").fetchone()[0] > 0
+            before = _schema_and_rows(conn)
+
+        VaultDatabase(db_path).close()
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            # ``changelog`` is a table from before the baseline that no code
+            # reads; the fixture still carries it and 0156 leaves it alone.
+            assert _rowid_tables_without_autoincrement(conn) == ["changelog"]
+            after = _schema_and_rows(conn)
+            for key in before:
+                assert after[key] == before[key], f"the rebuild changed {key}"
+            sequence = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))
+            newest = conn.execute("SELECT MAX(id) FROM picture").fetchone()[0]
+            assert sequence["picture"] == newest
+
+            conn.execute("PRAGMA foreign_keys = ON")
+            _insert_minimal_row(conn, "project", name="newest")
+            gone = conn.execute("SELECT MAX(id) FROM project").fetchone()[0]
+            conn.execute("DELETE FROM project WHERE id = ?", (gone,))
+            _insert_minimal_row(conn, "project", name="next")
+            reissued = conn.execute(
+                "SELECT id FROM project WHERE name = 'next'"
+            ).fetchone()[0]
+            assert reissued > gone
