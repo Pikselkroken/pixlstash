@@ -508,8 +508,6 @@ def unlink_source(
         # ``os.link`` never replaces a name, so a file written to the source
         # name since the rename keeps it.
         os.link(aside, source_path, **_NO_FOLLOW_LINK)
-        os.unlink(aside)
-        return False
     except OSError:
         logger.debug(
             "Could not link %s back to %s; renaming it back instead.",
@@ -517,6 +515,19 @@ def unlink_source(
             source_path,
             exc_info=True,
         )
+    else:
+        try:
+            os.unlink(aside)
+        except OSError:
+            # Back under its own name already; only the private name lingers,
+            # and the scanner ignores it.
+            logger.warning(
+                "Put %s back by hard link, but could not remove %s.",
+                source_path,
+                aside,
+                exc_info=True,
+            )
+        return False
     try:
         # No hard links here (FAT, exFAT, some network mounts). Windows' rename
         # refuses a taken name; POSIX's would replace one, so look first.

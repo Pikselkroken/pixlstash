@@ -25,6 +25,7 @@ standing up a server would cost 1.35 s and prove nothing extra. The route half
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 
 import pytest
@@ -2279,3 +2280,32 @@ def test_relocating_the_download_folder_never_overwrites_a_registered_copy(
     assert (new / "alice.safetensors").read_bytes() == b"registered copy"
     assert (old / "alice.safetensors").read_bytes() == b"kept original"
     assert (new / "selected_tags.csv").read_text() == "companion"
+
+
+def test_a_kept_source_linked_back_is_not_reported_stranded(
+    tmp_path, monkeypatch, caplog
+):
+    """Once the link has put the file back, failing to drop the private name
+    is a leftover, not a file stranded away from its name."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+    real_unlink = os.unlink
+
+    def changed_once_aside(path):
+        found = real_signature(path)
+        return found if path == str(source) else (0, 0, 0, 0)
+
+    def aside_held_open(path, *args, **kwargs):
+        if str(path).endswith(".pixlstash-removing"):
+            raise PermissionError(13, "in use", path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "file_signature", changed_once_aside)
+    monkeypatch.setattr(mover_module.os, "unlink", aside_held_open)
+
+    with caplog.at_level(logging.WARNING, logger=mover_module.logger.name):
+        assert mover_module.unlink_source(str(source), copied) is False
+    assert source.read_bytes() == b"a" * 1024
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
