@@ -774,7 +774,7 @@ const pendingForThisLibrary = computed(() => {
 });
 
 /**
- * The empty library's "Choose a folder…" / "Import them…".
+ * The empty library's "Use existing folder…" / "Import them…".
  *
  * When the library's own folder holds pictures the way in is the mapping
  * wizard over that folder, the same one the offer opens, never "Add a
@@ -817,7 +817,7 @@ async function chooseLibraryFolder() {
 }
 
 // The wizard's open state is the store's, so Settings › Libraries & imports and the
-// empty library's "Choose a folder…" open this same mounted instance.
+// empty library's "Use existing folder…" open this same mounted instance.
 function openFolderMappingWizard(resume = null) {
   mappingStore.openWizard(resume);
 }

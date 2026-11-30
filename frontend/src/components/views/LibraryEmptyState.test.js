@@ -58,7 +58,7 @@ describe("what it offers", () => {
       "Connect ComfyUI",
     ]);
     expect(buttonLabels(wrapper)).toEqual([
-      "Choose a folder…",
+      "Use existing folder…",
       "Copy in pictures…",
       "Copy in folder…",
       "Connect…",
@@ -187,8 +187,9 @@ describe("what the buttons do", () => {
   });
 
   it("offers to import the pictures the library's own folder already holds", async () => {
-    // The state a dismissed import offer leaves: "Choose a folder…" would lead
-    // to "Add a library", which refuses the folder the library already is.
+    // The state a dismissed import offer leaves: "Use existing folder…" would
+    // lead to "Add a library", which refuses the folder the library already
+    // is.
     const wrapper = mountState();
     useFolderMappingStore().setRootPictureCount(12);
     await wrapper.vm.$nextTick();

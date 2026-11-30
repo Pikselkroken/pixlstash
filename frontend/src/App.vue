@@ -798,7 +798,7 @@ async function onTrainingSetCancelled({ characterId }) {
   await handleSelectCharacter({ id: characterId, label: person?.name });
 }
 
-/** The empty library's "Choose a folder…" / "Import them…".
+/** The empty library's "Use existing folder…" / "Import them…".
  *
  * The sidebar picks the route: the local_import wizard over the library's own
  * folder when it already holds pictures (the way back in once the offer was

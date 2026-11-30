@@ -105,7 +105,7 @@ function filesChosen(event) {
             </span>
           </span>
           <AppButton size="sm" variant="primary" @click="emit('choose-folder')">
-            {{ rootMayHoldPictures ? "Import them…" : "Choose a folder…" }}
+            {{ rootMayHoldPictures ? "Import them…" : "Use existing folder…" }}
           </AppButton>
         </li>
 

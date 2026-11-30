@@ -1023,7 +1023,7 @@ the owner what to type instead.
 `+ Add a library…` opens **`FolderMappingWizard.vue`**, the one dialog the whole
 add flow lives in (mounted once, in `SideBar`; opened through
 `useFolderMappingStore.openWizard()` from Settings, the empty library's
-`Choose a folder…` and the sidebar's add-folder alike). Its first pane is
+`Use existing folder…` and the sidebar's add-folder alike). Its first pane is
 `folders/FolderMappingChooseStep.vue`: one path field, `Browse…` (reusing
 `FolderBrowser`, including its `New folder`, since `POST /libraries` creates no
 directory), and one `FolderMappingCard` rendering the `GET /libraries/inspect`
