@@ -104,6 +104,7 @@ import os
 import posixpath
 import shutil
 import sqlite3
+import stat
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -378,7 +379,8 @@ def copy_and_digest(
     checked = os.lstat(source_path)
     digest = hashlib.sha256()
     with open(source_path, "rb") as source:
-        if not os.path.samestat(os.fstat(source.fileno()), checked):
+        opened = os.fstat(source.fileno())
+        if not os.path.samestat(opened, checked):
             raise OSError(
                 f"{source_path} changed after it was checked, so it was not copied."
             )
@@ -388,7 +390,9 @@ def copy_and_digest(
                 destination.write(chunk)
                 if on_bytes is not None:
                     on_bytes(len(chunk))
-    shutil.copystat(source_path, destination_path)
+    # From the handle that was read: by now the name may hold another file.
+    os.utime(destination_path, ns=(opened.st_atime_ns, opened.st_mtime_ns))
+    os.chmod(destination_path, stat.S_IMODE(opened.st_mode))
     return digest.hexdigest()
 
 

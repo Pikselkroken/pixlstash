@@ -333,6 +333,32 @@ def test_a_source_swapped_for_a_link_at_its_copy_is_not_read(
     assert not os.path.exists(two_folders["destination_path"] + PARTIAL_SUFFIX)
 
 
+def test_a_copy_takes_its_times_and_mode_from_the_file_it_read(tmp_path):
+    """Another file can take the source name while the copy runs. The copy
+    carries the mtime and mode of the bytes it holds, not of that file."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 4096)
+    os.chmod(source, 0o644)
+    os.utime(source, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+    stranger = tmp_path / "stranger.safetensors"
+    stranger.write_bytes(b"b" * 4096)
+    os.chmod(stranger, 0o600)
+    os.utime(stranger, ns=(2_000_000_000_000_000_000, 2_000_000_000_000_000_000))
+    destination = tmp_path / "copy.safetensors"
+
+    def renamed_over_mid_copy(_length):
+        if stranger.exists():
+            os.replace(stranger, source)
+
+    mover_module.copy_and_digest(
+        str(source), str(destination), on_bytes=renamed_over_mid_copy
+    )
+
+    copied = os.stat(destination)
+    assert copied.st_mtime_ns == 1_000_000_000_000_000_000
+    assert copied.st_mode & 0o777 == 0o644
+
+
 # ===========================================================================
 # The move itself
 # ===========================================================================
