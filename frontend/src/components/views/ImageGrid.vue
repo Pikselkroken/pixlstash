@@ -4304,6 +4304,9 @@ async function deleteSelected(
   // Retain confirmed successes if a later chunk fails or loses its response.
   // Named by the server, never inferred from a missing skip/failure outcome.
   const movedIds = new Set();
+  // A delete chunk commits as one operation and names only what it skipped,
+  // so an answered chunk's other ids are confirmed deleted.
+  const deletedIds = new Set();
   try {
     // Soft-delete via the bulk endpoint instead of one DELETE per id, which
     // floods the browser/Electron per-host connection pool on large selections
@@ -4332,6 +4335,11 @@ async function deleteSelected(
       const skipped = resp?.skipped_locked;
       if (Array.isArray(skipped)) {
         for (const id of skipped) skippedLocked.add(String(id));
+      }
+      if (!moveTo) {
+        for (const id of chunk) {
+          if (!skippedLocked.has(String(id))) deletedIds.add(String(id));
+        }
       }
       for (const id of resp?.moved ?? []) movedIds.add(String(id));
       for (const id of resp?.skipped_already_there ?? []) {
@@ -4411,18 +4419,18 @@ async function deleteSelected(
     return removedIds;
   } catch (err) {
     console.error(moveTo ? "Move to library failed" : "Bulk delete failed", err);
-    if (moveTo) {
-      // Earlier chunks may have committed, and even the failed request may
-      // have committed before its response was lost. Drop confirmed moves
-      // immediately and re-read the grid and sidebar for the actual state.
-      removeImagesById([...movedIds]);
-      if (movedIds.has(String(lastSelectedImageId.value))) {
-        lastSelectedImageId.value = null;
-      }
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
-      emit("refresh-sidebar");
+    // Earlier chunks may have committed, and even the failed request may have
+    // committed before its response was lost: re-read the grid and sidebar
+    // for the actual state. Drop the confirmed ones at once, selection too,
+    // rather than waiting for the re-read, which leaves the selection alone.
+    const confirmedIds = moveTo ? movedIds : deletedIds;
+    removeImagesById([...confirmedIds]);
+    if (confirmedIds.has(String(lastSelectedImageId.value))) {
+      lastSelectedImageId.value = null;
     }
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages();
+    emit("refresh-sidebar");
     noticeStore.error(
       moveTo
         ? `Couldn't move those pictures to ${moveTo.name}. ${errorDetail(err)}`
