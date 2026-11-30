@@ -18,7 +18,7 @@ from pixlstash.utils.accelerator import (
     is_apple_silicon,
     physical_memory_mb,
 )
-from pixlstash.utils.model_utils import from_pretrained_local_first
+from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.service.caption_utils import sanitise_tag
 
 logger = get_logger(__name__)
@@ -323,11 +323,12 @@ class JoyCaptionService:
             if self._precision in ("nf4", "int8"):
                 import bitsandbytes  # noqa: F401 - validates availability
 
-            from transformers import (
-                AutoProcessor,
-                BitsAndBytesConfig,
-                LlavaForConditionalGeneration,
-            )
+            with locked_ml_import():
+                from transformers import (
+                    AutoProcessor,
+                    BitsAndBytesConfig,
+                    LlavaForConditionalGeneration,
+                )
 
             logger.info(
                 "[JoyCaption] Loading model %s (precision=%s, device=%s) …",

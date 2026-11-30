@@ -1,6 +1,8 @@
+import asyncio
 import os
 import sys
 import tempfile
+import threading
 import numpy as np
 import pytest
 
@@ -14,6 +16,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
+from pixlstash.services import plugin_service
 
 API_PREFIX = "/api/v1"
 
@@ -783,3 +786,60 @@ def test_two_user_plugins_with_one_name_keep_the_first_and_are_not_errors():
         # Sorted order: a_first.py claims the name, b_second.py is the duplicate.
         assert type(manager.get_plugin("twin")).__name__ == "A"
         assert manager.list_errors() == []
+
+
+def test_loading_image_plugins_does_not_wait_for_a_model_load():
+    """A model load holds MODEL_CONSTRUCTION_LOCK for the whole download; the
+    image plugins import no ML library, so loading them must not wait on it."""
+    from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        _write(
+            os.path.join(temp_dir, "user"),
+            "grain.py",
+            _CONCRETE_PLUGIN.format(cls="Grain", name="grain"),
+        )
+        manager = _manager(temp_dir)
+        reloaded = threading.Event()
+
+        def _reload():
+            manager.reload()
+            reloaded.set()
+
+        reloader = threading.Thread(target=_reload, daemon=True)
+        with MODEL_CONSTRUCTION_LOCK:
+            reloader.start()
+            finished = reloaded.wait(10)
+        reloader.join()
+
+        assert finished, "loading the plugins waited for the model lock"
+        assert type(manager.get_plugin("grain")).__name__ == "Grain"
+
+
+def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
+    """A reload runs every plugin module and get_plugin waits for a reload in
+    another thread; on the loop either stalls every request."""
+    ran_on = {}
+
+    class _Manager:
+        def reload(self):
+            ran_on["reload"] = threading.current_thread()
+
+        def get_plugin(self, name):
+            ran_on["get_plugin"] = threading.current_thread()
+            return None
+
+    def get_manager():
+        ran_on["get_image_plugin_manager"] = threading.current_thread()
+        return _Manager()
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", get_manager)
+    loop_thread = threading.current_thread()
+
+    with pytest.raises(ValueError, match="Plugin not found"):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(None, "example-plugin", [1], {})
+        )
+
+    assert sorted(ran_on) == ["get_image_plugin_manager", "get_plugin", "reload"]
+    assert [call for call, thread in ran_on.items() if thread is loop_thread] == []
