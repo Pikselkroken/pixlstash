@@ -55,6 +55,7 @@ from pixlstash.services.folder_structure_service import (
 from pixlstash.utils.library_layout import Facet, _match_key
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
+from tests.utils import named_pipe
 
 API = "/api/v1"
 
@@ -251,6 +252,18 @@ def test_our_own_thumbnails_are_not_counted_or_sampled():
 
     assert result["root"]["picture_count"] == 2, "two pictures and their thumbnails"
     assert _rows(result, 2)["Trip"]["direct_picture_count"] == 2
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_is_not_sampled():
+    """Opening a named pipe to read waits for a writer, so sampling one named
+    like a picture would hold the read."""
+    pictures = [f"{i}.jpg" for i in range(MIN_FACE_SAMPLE)]
+    with _tree({"": [], "Shoot": pictures}) as root:
+        with named_pipe(os.path.join(root, "Shoot", "pipe.jpg")) as freed:
+            FolderStructureRead(root).run()
+
+    assert freed == [], "the read opened the named pipe"
 
 
 def test_a_row_never_carries_an_absolute_path():

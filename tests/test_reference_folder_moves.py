@@ -37,6 +37,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from tests.utils import named_pipe
 
 # ``Server.__init__`` calls ``vault.start()``, so the planner is live for the
 # whole life of a module-scoped server and its sweeps land *inside* these tests
@@ -261,6 +262,27 @@ def test_deleted_file_is_still_removed(server, tmp_path):
     assert sorted(os.path.basename(p.file_path) for p in remaining) == [
         "kept.png",
         "unrelated.png",
+    ]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
+    """A named pipe named like a picture is not read: opening one waits for a
+    writer. A removal rides along so the move matcher, which hashes the new
+    files too, is entered."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    os.remove(gone)
+    _make_image(os.path.join(folder_dir, "new.png"), (7, 200, 90))
+
+    with named_pipe(os.path.join(folder_dir, "pipe.png")) as freed:
+        _run_scan(server, folder_id, folder_dir)
+
+    assert freed == [], "the scan opened the named pipe"
+    assert [os.path.basename(p.file_path) for p in _pictures(server, folder_dir)] == [
+        "new.png"
     ]
 
 

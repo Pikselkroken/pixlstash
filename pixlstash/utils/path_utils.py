@@ -1,6 +1,8 @@
 """Path safety utilities for server-side file I/O."""
 
 import os
+import shutil
+import stat
 
 
 class LibraryRootsUnavailable(RuntimeError):
@@ -103,3 +105,16 @@ def path_is_within(path: str, base: str) -> bool:
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
         return False
+
+
+def require_regular_file(path: str) -> None:
+    """Raise unless *path* is a regular file, following a symlink as ``open`` does.
+
+    For a reader handed a path it found in a folder: opening a named pipe to
+    read waits for a writer, so one named like a picture or a model would hold
+    the reader for good. The error is ``shutil.SpecialFileError``, an
+    ``OSError``, so a caller's ``except OSError`` treats the path as
+    unreadable; a missing path raises ``FileNotFoundError`` as ``open`` does.
+    """
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise shutil.SpecialFileError(f"{path} is not a regular file")

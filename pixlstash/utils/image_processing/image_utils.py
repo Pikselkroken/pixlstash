@@ -30,6 +30,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -1035,6 +1036,7 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
+        require_regular_file(file_path)
         file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
 

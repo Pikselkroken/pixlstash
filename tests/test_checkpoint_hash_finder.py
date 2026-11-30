@@ -28,6 +28,7 @@ from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
 from pixlstash.work_planner import WorkPlanner
+from tests.utils import named_pipe
 
 
 def register(
@@ -111,6 +112,29 @@ class TestHashing:
 
         assert result["deferred"] == [checkpoint_id]
         assert rows(hub)[0]["sha256"] is None
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+    def test_a_named_pipe_swapped_in_is_deferred_unopened(self, hub, tmp_path):
+        """Opening a named pipe to read waits for a writer, so one swapped in
+        for a registered checkpoint would hold the task for good."""
+        real = write_model(tmp_path / "real.safetensors")
+        real_id = register(hub, real)
+        swapped = tmp_path / "swapped.safetensors"
+        swapped_id = register(hub, write_model(swapped, b"another model"))
+        os.remove(swapped)
+
+        with named_pipe(str(swapped)) as freed:
+            result = CheckpointHashTask(
+                hub, [(swapped_id, str(swapped)), (real_id, str(real))]
+            ).run()
+
+        assert freed == [], "the task opened the named pipe"
+        assert result["deferred"] == [swapped_id]
+        assert result["hashed"] == 1
+        assert {row["id"]: row["sha256"] for row in rows(hub)} == {
+            real_id: hashlib.sha256(real.read_bytes()).hexdigest(),
+            swapped_id: None,
+        }
 
 
 class TestCollisionIsAMerge:

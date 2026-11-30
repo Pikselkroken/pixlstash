@@ -67,6 +67,7 @@ from pixlstash.utils.adapter_header import (
 )
 from pixlstash.utils.known_base_models import SOURCE_RANK, identify, rank
 from pixlstash.utils.model_utils import quant_from_filename
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -255,6 +256,7 @@ def sha256_file(path: str) -> str:
     lookup, the public ``{sha256}/file`` path, the ComfyUI node), so a sampled
     digest in that column would break interop silently rather than loudly.
     """
+    require_regular_file(path)
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         while chunk := handle.read(_HASH_CHUNK_BYTES):

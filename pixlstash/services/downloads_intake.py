@@ -59,7 +59,7 @@ from pixlstash.services.model_mover import (
     same_device,
     unlink_source,
 )
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -132,6 +132,7 @@ def safetensors_complete(path: str) -> bool:
     if not path.lower().endswith(HEADER_SUFFIX):
         return True
     try:
+        require_regular_file(path)
         size = os.path.getsize(path)
         with open(path, "rb") as handle:
             prefix = handle.read(8)

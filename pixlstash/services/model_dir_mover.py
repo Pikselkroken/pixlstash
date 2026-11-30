@@ -67,7 +67,7 @@ from pixlstash.services.model_mover import (
     same_device,
 )
 from pixlstash.utils.library_layout import refusal_for_folder_name
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import path_is_within, require_regular_file
 
 logger = get_logger(__name__)
 
@@ -483,6 +483,9 @@ def _copy(
     def copy_one(source: str, destination: str):
         if cancelled():
             raise _CopyCancelled()
+        # A custom copy function skips copyfile's refusal of a named pipe,
+        # whose open would wait for a writer and hold the move past a cancel.
+        require_regular_file(source)
         copied_mtimes[source] = os.stat(source).st_mtime_ns
         # Chunked rather than ``shutil.copy2`` so one large model in the folder
         # fills the progress bar as it copies. Mode and times are kept the same.

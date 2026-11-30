@@ -116,7 +116,7 @@ from pixlstash.services.workflow_io import (
     with_converted_graph,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX
@@ -261,6 +261,7 @@ class WorkflowChanged(Exception):
 
 
 def _load_workflow_json(path: str) -> dict:
+    require_regular_file(path)
     with open(path, "r", encoding="utf-8") as handle:
         size = os.fstat(handle.fileno()).st_size
         if size > MAX_WORKFLOW_FILE_BYTES:

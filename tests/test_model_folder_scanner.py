@@ -35,6 +35,7 @@ from pixlstash.services.model_folder_scanner import (
 )
 from pixlstash.hub.schema import _backfill_base_model_canonical
 from pixlstash.services.model_shelf_service import update_models
+from tests.utils import named_pipe
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -868,6 +869,27 @@ class TestUnreadableFiles:
         assert result.unreadable == 1
         assert models(hub) == {}
         assert located(hub) == {}
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+    def test_a_named_pipe_with_a_model_name_is_not_opened(self, hub, scanner, tmp_path):
+        """Opening a named pipe to read waits for a writer, which would hold
+        the scan for good: the header read takes a ``.safetensors`` name and
+        the hash a ``.gguf`` one."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        write_adapter(folder / "real.safetensors")
+        folder_id = register_folder(hub, folder)
+
+        with (
+            named_pipe(str(folder / "pipe.safetensors")) as freed_header,
+            named_pipe(str(folder / "pipe.gguf")) as freed_hash,
+        ):
+            _settled(folder / "pipe.gguf")
+            result = scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert freed_header == [] and freed_hash == [], "the scan opened a pipe"
+        assert result.unreadable == 2
+        assert set(located(hub)) == {"real.safetensors"}
 
 
 class TestProgressReporting:
