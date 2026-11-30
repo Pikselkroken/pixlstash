@@ -690,6 +690,16 @@ def no_test_connects_to_comfyui_or_off_this_machine():
     a warning. Loopback servers a test binds itself, UDP and Unix sockets, and
     the addresses ``_MODEL_HOSTS`` resolved to pass. Session-scoped so module-
     and session-scoped server fixtures are covered too.
+
+    **A safeguard against accidental network calls, not an isolation boundary.**
+    Lookups still go to real DNS, and an address a model host resolved to is let
+    through on any port and for any name that shares it (a CDN address serves
+    many sites). It catches a test that reaches for ComfyUI or the internet by
+    mistake; it does not prove a run is offline. A gate that has to be offline
+    fetches its models before the tests and cuts the network at the runner,
+    which this cannot do from inside the process. The allowed addresses are
+    reset after every test (``model_host_addresses_do_not_outlive_their_test``)
+    so one test's download does not open them for the rest of the shard.
     """
     from pixlstash.routes import comfyui as comfyui_routes
 
@@ -747,6 +757,19 @@ def no_test_connects_to_comfyui_or_off_this_machine():
         yield
     finally:
         patch.undo()
+
+
+@pytest.fixture(autouse=True)
+def model_host_addresses_do_not_outlive_their_test():
+    """Forget the model-host addresses a test resolved once it ends.
+
+    ``_model_host_addresses`` is process-wide, so without this one test's model
+    lookup lets every later test in the shard reach those addresses.
+    """
+    saved = set(_model_host_addresses)
+    yield
+    _model_host_addresses.clear()
+    _model_host_addresses.update(saved)
 
 
 class _NoGpusLedger:
