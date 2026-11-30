@@ -299,6 +299,9 @@ def torch_importing(tmp_path, monkeypatch):
     finally:
         gate.release.set()
         importer.join(5)
+        # Still running, it would put the stand-in into sys.modules after
+        # monkeypatch has restored the real torch entry.
+        assert not importer.is_alive(), "the stand-in's import never finished"
 
 
 def test_loaded_module_hands_out_a_module_only_once_its_import_finishes(
