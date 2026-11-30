@@ -16,7 +16,7 @@ from platformdirs import user_data_dir
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TaggerPlugin
-from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+from pixlstash.utils.model_utils import locked_ml_import
 
 logger = get_logger(__name__)
 
@@ -310,7 +310,7 @@ class TaggerPluginManager:
         Errors are caught and recorded without re-raising.
         """
         try:
-            with MODEL_CONSTRUCTION_LOCK:
+            with locked_ml_import():
                 module = importlib.import_module(module_path)
             cls = getattr(module, class_name)
             instance = cls()
@@ -412,7 +412,7 @@ class TaggerPluginManager:
         displaced = sys.modules.get(module_name)
         sys.modules[module_name] = module
         try:
-            with MODEL_CONSTRUCTION_LOCK:
+            with locked_ml_import():
                 spec.loader.exec_module(module)
         except BaseException:
             if displaced is not None:

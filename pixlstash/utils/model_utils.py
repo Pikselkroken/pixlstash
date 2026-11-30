@@ -29,9 +29,7 @@ logger = get_logger(__name__)
 #: are rare and already seconds long, so serialising them costs little.
 #: Reentrant because a loader may nest helpers.
 #:
-#: Also held for the first import of the ML stack at the model entry points
-#: and the plugin loaders: ``accelerate``'s modules import each other, and two
-#: threads importing them at once hand one of them a half-initialised module.
+#: Also held for the first import of the ML stack; see ``locked_ml_import``.
 MODEL_CONSTRUCTION_LOCK = threading.RLock()
 
 
@@ -119,6 +117,22 @@ def quiet_transformers_load_report():
         yield
     finally:
         transformers_logging.set_verbosity(previous)
+
+
+@contextmanager
+def locked_ml_import():
+    """Hold ``MODEL_CONSTRUCTION_LOCK`` around an import of the ML stack.
+
+    ``accelerate``'s modules import each other, and two threads importing them
+    at once hand one of them a half-initialised module ("cannot import name
+    'AcceleratorState' from partially initialized module"). Search, the
+    embedding pass, the captioners and the tagger plugins can each be first to
+    import it. ``transformers`` loads a model's code, and ``accelerate`` with
+    it, at ``from transformers import <ModelClass>``, so that statement goes
+    inside the block.
+    """
+    with MODEL_CONSTRUCTION_LOCK:
+        yield
 
 
 def load_sentence_transformer(*args, **kwargs) -> SentenceTransformer:
