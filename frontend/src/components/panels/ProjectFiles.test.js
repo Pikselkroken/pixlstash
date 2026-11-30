@@ -35,25 +35,31 @@ const Host = defineComponent({
   },
 });
 
-function pictureDrop() {
-  const file = new File(["x"], "reference.jpg", { type: "image/jpeg" });
-  const entry = {
+function fileDrop(files) {
+  const entry = (file) => ({
     isFile: true,
     isDirectory: false,
     name: file.name,
     fullPath: `/${file.name}`,
     file: (ok) => ok(file),
-  };
+  });
   const event = new Event("drop", { bubbles: true, cancelable: true });
   event.dataTransfer = {
     types: ["Files"],
-    files: [file],
-    items: [
-      { kind: "file", webkitGetAsEntry: () => entry, getAsFile: () => file },
-    ],
+    files,
+    items: files.map((file) => ({
+      kind: "file",
+      webkitGetAsEntry: () => entry(file),
+      getAsFile: () => file,
+    })),
     getData: () => "",
   };
-  return { event, file };
+  return event;
+}
+
+function pictureDrop() {
+  const file = new File(["x"], "reference.jpg", { type: "image/jpeg" });
+  return { event: fileDrop([file]), file };
 }
 
 async function dropOn(selector, { open }) {
@@ -92,5 +98,32 @@ describe("a picture dropped on Project Files", () => {
 
     expect(api.uploadProjectAttachment).toHaveBeenCalledWith(3, file);
     expect(startLocalImport).not.toHaveBeenCalled();
+  });
+});
+
+describe("a model file dropped on Project Files with other files", () => {
+  it("is left to the model shelf, and the others are attached", async () => {
+    setActivePinia(createPinia());
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    api.uploadProjectAttachment.mockReset().mockResolvedValue({});
+    const wrapper = mount(ProjectFiles, {
+      props: { projectId: 3, backendUrl: "/api/v1" },
+      global: {
+        stubs: {
+          Tooltip: true,
+          "v-icon": { template: "<i />" },
+          AppButton: { template: '<button type="button"><slot /></button>' },
+        },
+      },
+    });
+    await wrapper.find(".pf-header").trigger("click");
+    await flushPromises();
+    const model = new File(["x"], "style.safetensors");
+    const notes = new File(["x"], "brief.pdf", { type: "application/pdf" });
+
+    wrapper.find(".pf-panel").element.dispatchEvent(fileDrop([model, notes]));
+    await flushPromises();
+
+    expect(api.uploadProjectAttachment.mock.calls).toEqual([[3, notes]]);
   });
 });
