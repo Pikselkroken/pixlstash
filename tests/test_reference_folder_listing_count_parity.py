@@ -25,6 +25,7 @@ import tempfile
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash.database import DBPriority
@@ -36,20 +37,20 @@ from pixlstash.server import Server
 PREFIX = "/home/user/Bilder fra 2020"
 
 
-def _setup_server():
-    tmp = tempfile.TemporaryDirectory()
-    image_root = os.path.join(tmp.name, "images")
-    os.makedirs(image_root, exist_ok=True)
-    config_path = os.path.join(tmp.name, "server-config.json")
-    with open(config_path, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps({"port": 0}))
-    server = Server(config_path)
-    client = TestClient(server.api)
-    resp = client.post(
-        "/login", json={"username": "testuser", "password": "testpassword"}
-    )
-    assert resp.status_code == 200, resp.text
-    return tmp, client, server
+@pytest.fixture(scope="module")
+def browsed():
+    """One logged-in server with the reference folder seeded, for the module."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = os.path.join(tmp, "server-config.json")
+        with open(config_path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"port": 0}))
+        with Server(config_path) as server:
+            client = TestClient(server.api)
+            resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert resp.status_code == 200, resp.text
+            yield client, _seed(server)
 
 
 def _seed(server):
@@ -81,28 +82,24 @@ def _seed(server):
     return server.vault.db.run_task(_insert, priority=DBPriority.IMMEDIATE)
 
 
-def _run(prefix_value: str):
-    tmp, client, server = _setup_server()
-    try:
-        seeded = _seed(server)
-        list_resp = client.get(
-            f"/pictures?reference_folder_id=3&file_path_prefix={prefix_value}"
-        )
-        count_resp = client.get(
-            "/pictures/count?stack_leaders_only=true"
-            f"&reference_folder_id=3&file_path_prefix={prefix_value}"
-        )
-        assert list_resp.status_code == 200, list_resp.text
-        assert count_resp.status_code == 200, count_resp.text
-        pics = list_resp.json()
-        count = count_resp.json()["count"]
-        return seeded, pics, count
-    finally:
-        tmp.cleanup()
+def _run(browsed, prefix_value: str):
+    client, seeded = browsed
+    list_resp = client.get(
+        f"/pictures?reference_folder_id=3&file_path_prefix={prefix_value}"
+    )
+    count_resp = client.get(
+        "/pictures/count?stack_leaders_only=true"
+        f"&reference_folder_id=3&file_path_prefix={prefix_value}"
+    )
+    assert list_resp.status_code == 200, list_resp.text
+    assert count_resp.status_code == 200, count_resp.text
+    pics = list_resp.json()
+    count = count_resp.json()["count"]
+    return seeded, pics, count
 
 
-def test_reference_folder_list_matches_count_percent_encoded():
-    seeded, pics, count = _run(quote(PREFIX))
+def test_reference_folder_list_matches_count_percent_encoded(browsed):
+    seeded, pics, count = _run(browsed, quote(PREFIX))
     assert count == len(seeded), f"count={count} expected {len(seeded)}"
     assert len(pics) == count, (
         f"list returned {len(pics)} pictures but count reported {count}"
@@ -110,9 +107,9 @@ def test_reference_folder_list_matches_count_percent_encoded():
     assert {p["id"] for p in pics} == set(seeded)
 
 
-def test_reference_folder_list_matches_count_plus_encoded():
+def test_reference_folder_list_matches_count_plus_encoded(browsed):
     # Browsers encode spaces in query strings as '+'; both endpoints must decode
     # it the same way.
-    seeded, pics, count = _run(PREFIX.replace(" ", "+"))
+    seeded, pics, count = _run(browsed, PREFIX.replace(" ", "+"))
     assert count == len(seeded)
     assert len(pics) == count
