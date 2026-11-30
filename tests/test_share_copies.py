@@ -761,7 +761,9 @@ def test_a_saved_edit_comes_back_on_top_of_the_original_once(env, opened):
     assert edit.source_picture_id == opened.picture_id
     assert edit.stack_id is not None and edit.stack_id == original.stack_id
     assert (edit.stack_position, original.stack_position) == (0, 1)
-    assert read_session(session_dir)["seen"]["sunset.png"] == edit.pixel_sha
+    assert read_session(session_dir)["seen"][
+        "sunset.png"
+    ] == ImageUtils.calculate_full_hash_from_bytes(edited)
 
 
 @pytest.mark.parametrize(
