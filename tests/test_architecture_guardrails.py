@@ -326,6 +326,7 @@ def test_finder_dependencies_resolve_to_registered_finders():
 
 def test_event_types_fully_classified():
     from pixlstash.event_types import EventType
+    from pixlstash.ws.broadcaster import WsBroadcasterMixin
 
     all_event_types = {et.name for et in EventType}
 
@@ -358,6 +359,15 @@ def test_event_types_fully_classified():
             # Models moved onto the shelf from the Downloads folder. The shelf
             # is machine-wide, so no grid filter applies.
             EventType.MODELS_ARRIVED.name,
+            # Captions changed; carries the picture ids.
+            EventType.CHANGED_DESCRIPTIONS.name,
+            # Snapshot and restore lifecycle: they carry snapshot or restore
+            # details rather than picture ids.
+            EventType.SNAPSHOT_CREATED.name,
+            EventType.SNAPSHOT_DELETED.name,
+            EventType.RESTORE_STARTED.name,
+            EventType.RESTORE_COMPLETED.name,
+            EventType.RESTORE_FAILED.name,
         }
     )
 
@@ -365,13 +375,7 @@ def test_event_types_fully_classified():
     # Extend this set when a new event type is intentionally excluded.
     non_broadcast_types = frozenset(
         {
-            EventType.CHANGED_DESCRIPTIONS.name,  # description updates do not trigger WS refresh
             EventType.QUALITY_UPDATED.name,  # used only to invalidate the stats cache
-            EventType.SNAPSHOT_CREATED.name,  # snapshot lifecycle event, not a picture change
-            EventType.SNAPSHOT_DELETED.name,  # snapshot lifecycle event
-            EventType.RESTORE_STARTED.name,  # restore lifecycle event
-            EventType.RESTORE_COMPLETED.name,  # restore lifecycle event; frontend can react via polling
-            EventType.RESTORE_FAILED.name,  # restore lifecycle event; clears activeJob in the UI
         }
     )
 
@@ -380,7 +384,7 @@ def test_event_types_fully_classified():
 
     assert not unclassified, (
         "New EventType member(s) added without broadcast classification.\n"
-        "Add each to broadcast_types in _should_send_ws_update (server.py) OR "
+        "Add each to broadcast_types in _should_send_ws_update (ws/broadcaster.py) OR "
         "to non_broadcast_types in this test with an explanatory comment:\n"
         + str(sorted(unclassified))
     )
@@ -393,6 +397,17 @@ def test_event_types_fully_classified():
     unknown_in_non_broadcast = non_broadcast_types - all_event_types
     assert not unknown_in_non_broadcast, (
         f"non_broadcast_types references EventType(s) that no longer exist: {unknown_in_non_broadcast}"
+    )
+
+    sent = {
+        et.name
+        for et in EventType
+        if WsBroadcasterMixin._should_send_ws_update(None, et, {})
+    }
+    assert sent == broadcast_types, (
+        "broadcast_types disagrees with _should_send_ws_update: "
+        f"sent but not listed {sorted(sent - broadcast_types)}, "
+        f"listed but not sent {sorted(broadcast_types - sent)}"
     )
 
 

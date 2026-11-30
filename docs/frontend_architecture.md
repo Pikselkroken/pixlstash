@@ -1500,6 +1500,9 @@ The review's stack is separate **on purpose**: a review decision also flips its 
 
 Two of the three blockers this note originally listed are now gone (`backend_architecture.md` §21.2): the human-label **ledger** is a captured facet (`tag_predictions`), `anomaly_tag_uncertainty` is **recomputed** on restore rather than needing a facet at all, and the scoped-token question was settled the same way — record regardless of principal, since `/operations*` is `OWNER_ONLY` so only the owner can see or undo the row. What is still missing is a `tag_suggestion.status` facet. Until that exists the two stacks stay separate.
 
+#### A key pressed in a dialog never reaches the grid
+Every dialog goes through `AppDialog`, which renders a scrim, and the window and document key listeners that act on the page behind it stand aside while one is open (`.v-overlay--active .v-overlay__scrim`: `isModalOverlayOpen()` in `useGlobalKeydown`, `modalDialogOpen()` in `useGridKeyboardNav`). Menus have no scrim, so a key pressed *inside* overlay content (`event.target.closest(".v-overlay__content")`: an open menu, popover or dialog) is that overlay's too: Vuetify lets a menu's keys bubble. The grid's `handleKeyDown`, `useGlobalKeydown` (bar the shortcuts sheet's own ?) and `DuplicateQueue`'s `foreignDialogOpen` return on both. A new window key listener that acts on the page checks both.
+
 #### `AddToEntityControl.vue` (1524 lines)
 Reusable control for assigning images to/from characters, sets and projects. Props: `type` (`'character'`|`'set'`|`'project'`), `pictureIds`, `placement`, `lockedSetIds`, … Emits: `added`, `removed`, `selected`. Used in `Toolbar`, `SelectionMenu`, `Lightbox`, `ImageGridContextMenu`.
 
@@ -4572,6 +4575,8 @@ The one deliberate exception is `api/imageUrls.test.js`, which is neither co-loc
 
 `App.vue` opens a WebSocket at `ws(s)://host/api/v1/ws/updates` and reconnects with a 2-second delay on close. The handshake is **authenticated** by the backend (the HTTP auth middleware does not cover WebSockets): a full session authenticates via the same-origin session cookie, so `buildUpdatesSocketUrl()` runs the URL through `appendShareToken()` to add the READ `?token=` for share/read-only sessions that have no cookie. The backend only delivers the global event stream to owner-level connections; a scoped/READ token may connect but receives no events.
 
+A close with code 1012 (Service Restart) reloads the tab only when its reason says why: "Library switched", or "Database restore in progress" (or a full restore the tab already saw start). uvicorn closes every socket with a bare 1012 when the server stops, and that takes the ordinary reconnect, so a stopped server never reloads open tabs onto the browser's error page.
+
 ### Message types
 
 | `type` | Action |
@@ -4583,7 +4588,7 @@ The one deliberate exception is `api/imageUrls.test.js`, which is neither co-loc
 | `plugin_progress` | Sets `wsPluginProgress`. For a ComfyUI run (`completed` or `failed`) `App.vue` asks the tasks store for a poll at once (`nudge`), so the run's row goes then and not at the next tick; it records every `failed` event on the workflow it names (`runDialogStore.runEvent`) and raises it as a notice keyed by its message, an error unless the run was `stopped`, whatever view is up. |
 | `vram_oom` | Pushes a notice keyed `vram-oom` (`vramOomNotice`) naming the attempt and pointing at the likely cause (another program holding the card) — warning while retrying or on give-up, success once a retry lands. A give-up short of `max_attempts` is worded as an early stop and promises no later retry. Keyed so the sequence is one card, with an explicit timeout that outlives the backend's pause between attempts (the 6 s warning default does not). Guarded by `!isReadOnly.value` like the snapshot/restore branches. |
 
-After connecting, and after any filter change, `App.vue` sends a `set_filters` message (carrying the tab's `client_id`) so the backend can scope `pictures_changed` events to the current view.
+After connecting, and after any filter change, `App.vue` sends a `set_filters` message (carrying the tab's `client_id`). The backend stores it but does not scope events by it: every owner socket receives every `pictures_changed` event, and the decision table below decides what it means for the current view.
 
 ### `useGridRealtimeSync` — the picture-event decision table
 
@@ -4609,7 +4614,7 @@ Driven from `useGridRealtimeSync`'s stack-facet branch (below), for every origin
 
 Both reuse the primary-coloured `pending-imports-pill` styling and never reshuffle the grid under the user without a click:
 
-- **"New pictures"** — raised for `source: "external", change_kind: "added"` (or foreign-UI adds that arrive mid-streaming-fetch). Backed by `useWsStore.pendingExternalImportIds`; click splices the new ids in. Replaces the old import-only "pending imports" pill.
+- **"New pictures"** — raised for `source: "external", change_kind: "added"` (or foreign-UI adds that arrive mid-streaming-fetch). Backed by `useWsStore.pendingExternalImportIds`; click splices the new ids in, or refetches the view when more than 1,000 of them are not on screen (`insertGridImagesById` reads them in one id URL). Replaces the old import-only "pending imports" pill.
 - **"View changed externally — click to refresh"** — a sibling pill raised when an external `updated` event has `pictureChangeAffectsView(fields) === true`, **or** when an external `tags_changed` arrives while a tag filter is active (`ImageGrid`'s `wsTagUpdate` watcher emits `flag-sort-changed`; `App.vue` skips ids already queued in the "New pictures" pill so a just-imported batch being tagged doesn't double-pill), **or** for an external `restored` (below). Backed by `useWsStore.sortChangedExternalIds`; click reconciles/re-sorts.
 
 ### `fields: ["stack_count"]`: the one update the per-card refresh cannot apply

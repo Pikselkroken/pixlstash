@@ -20,6 +20,8 @@ import asyncio
 import json
 
 from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.websockets import WebSocketState
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
@@ -88,14 +90,23 @@ class WsBroadcasterMixin:
             self._ws_clients.clear()
         await self._close_websocket_clients(clients)
 
-    @staticmethod
-    async def _close_websocket_clients(clients) -> None:
-        """Close a group of clients on the event loop that owns their sockets."""
-        for client in clients:
+    async def _close_websocket_clients(self, clients) -> None:
+        """Close a group of clients on the event loop that owns their sockets.
+
+        The closes run together, each abandoned after the restore drain's
+        per-socket bound, so a peer that stopped reading cannot hold the rest.
+        """
+
+        async def close(client) -> None:
             try:
-                await client["ws"].close(code=1012, reason="Library switched")
+                await asyncio.wait_for(
+                    client["ws"].close(code=1012, reason="Library switched"),
+                    timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
+                )
             except Exception as exc:
                 logger.debug("WebSocket close during library switch failed: %s", exc)
+
+        await asyncio.gather(*(close(client) for client in clients))
 
     def claim_websockets_for_switch(self) -> list:
         """Atomically remove and return the complete pre-publication socket set.
@@ -479,11 +490,18 @@ class WsBroadcasterMixin:
                 ):
                     await websocket.close(code=1008)
                     return
-                ws_auth = self.auth.authenticate_websocket(websocket)
+                # A token-cache miss runs bcrypt and waits on the vault, which
+                # on the loop would stall every other request and stream.
+                generation = self.auth.admission_generation()
+                ws_auth = await run_in_threadpool(
+                    self.auth.authenticate_websocket, websocket
+                )
                 if ws_auth is None:
                     await websocket.close(code=1008)
                     return
-                admission_lease = self.auth.register_authenticated_websocket(websocket)
+                admission_lease = self.auth.register_authenticated_websocket(
+                    websocket, ws_auth, generation
+                )
                 if admission_lease is None:
                     await websocket.close(code=1012)
                     return
@@ -512,15 +530,19 @@ class WsBroadcasterMixin:
                 # acceptance and tracked registration.  Every exit (including
                 # injected accept/lock failures) releases exactly once.
                 self.library_coordinator.release_read(lease)
-            if client is None:
-                # Admission can be granted before a later step in the leased
-                # block fails. The receive loop's ``finally`` never runs on this
-                # path, so release the admission lease here instead.
-                if admission_lease is not None:
+                if client is None:
+                    # Admission can be granted before a later step in the
+                    # leased block returns or raises - ``accept`` raises when
+                    # the peer has already gone. The receive loop's ``finally``
+                    # never runs on either path, so release the admission lease
+                    # here. Left held, it fails every later restore's drain.
                     self.auth.unregister_authenticated_websocket(admission_lease)
+            if client is None:
                 return
             try:
-                while True:
+                # A restore or a switch can close the socket while the handler
+                # is between receives; a receive after that raises.
+                while websocket.application_state == WebSocketState.CONNECTED:
                     message = await websocket.receive_text()
                     if not message:
                         continue
@@ -529,6 +551,11 @@ class WsBroadcasterMixin:
                     except Exception as exc:
                         logger.debug(
                             "Ignoring unparseable websocket message (%s).", exc
+                        )
+                        continue
+                    if not isinstance(payload, dict):
+                        logger.debug(
+                            "Ignoring websocket message that is not an object."
                         )
                         continue
                     if payload.get("type") == "set_filters":

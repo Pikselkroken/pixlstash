@@ -258,10 +258,14 @@ def wait_likeness_settled(server, timeout_s=_DEFAULT_TIMEOUT_S):
     ``(picture_id_a, picture_id_b)`` unique constraint.
 
     Once every picture is fully processed (embedding + likeness_parameters +
-    perceptual_hash all set), the queue is drained, and the pair table is stable
-    across two polls, the pipeline is quiescent: a subsequent atomic reseed (see
-    ``seed_likeness_stable``) then stays put because the finder has no further
-    work (queue empty + pairs present).
+    perceptual_hash all set), the queue is drained, no ``LikenessTask`` is
+    running, and the pair table is stable across two polls, the pipeline is
+    quiescent: a subsequent atomic reseed (see ``seed_likeness_stable``) then
+    stays put because the finder has no further work (queue empty + pairs
+    present). The running check is needed because ``LikenessTask`` deletes its
+    queue rows in one transaction and writes their pairs in a later one, which
+    it awaits before it ends; between the two, the queue reads empty and the
+    pair count holds still for as long as the compute takes.
     """
 
     def _snapshot(session):
@@ -288,10 +292,17 @@ def wait_likeness_settled(server, timeout_s=_DEFAULT_TIMEOUT_S):
     start = time.time()
     prev_pairs = None
     while time.time() - start < timeout_s:
+        # Read before the snapshot: a task that ends after it has written pairs
+        # the snapshot did not count.
+        computing = server.vault._task_runner.get_active_tasks_of_type("LikenessTask")
         total, ready, queued, pairs = server.vault.db.run_immediate_read_task(_snapshot)
-        # Quiescent only when every picture is fully processed and the queue is
-        # empty; stable across two polls confirms the last recompute wrote.
-        if total > 0 and ready == total and queued == 0 and pairs == prev_pairs:
+        if (
+            total > 0
+            and ready == total
+            and queued == 0
+            and not computing
+            and pairs == prev_pairs
+        ):
             return
         prev_pairs = pairs
         time.sleep(0.25)

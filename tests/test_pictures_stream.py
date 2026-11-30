@@ -453,6 +453,42 @@ def test_count_endpoint_excludes_hidden_tagged_pictures_when_filter_enabled():
         gc.collect()
 
 
+def test_listing_routes_read_offset_and_limit_as_the_route_types_them():
+    """Text that is not a number in ``offset`` or ``limit`` is a validation
+    error on every listing route, not a 500; a value the route accepts is read
+    as the route parsed it, and the stream's batch is ``batch_limit``."""
+    tmp, client, server = _setup_server()
+    try:
+        ids, _ = _seed_pictures(server, total=3)
+        for url in (
+            "/pictures/count?offset=abc",
+            "/pictures/count?limit=abc",
+            "/pictures/stream?limit=abc",
+        ):
+            resp = client.get(url)
+            assert resp.status_code == 422, (url, resp.text)
+
+        resp = client.get("/pictures/count?offset=1.0&limit=1.0")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["count"] == len(ids)
+
+        resp = client.get("/pictures?fields=grid&offset=1.0&limit=1.0")
+        assert resp.status_code == 200, resp.text
+        assert len(resp.json()) == 1
+
+        resp = client.get("/pictures/stream?offset=1.0&batch_limit=3")
+        assert resp.status_code == 200, resp.text
+        assert len(resp.json()["pictures"]) == len(ids) - 1
+
+        resp = client.get("/pictures/stream?batch_limit=3&limit=1")
+        assert resp.status_code == 200, resp.text
+        assert {p["id"] for p in resp.json()["pictures"]} == set(ids)
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
 def test_pictures_endpoint_paginates_correctly():
     """The non-stream /pictures endpoint must return all pictures when the
     caller advances offset by limit until fewer than limit results come back.

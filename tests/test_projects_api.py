@@ -7,7 +7,9 @@ import tempfile
 import zipfile
 from io import BytesIO
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
@@ -39,6 +41,19 @@ def _upload_picture(client, filename="Bad1.png"):
         )
     assert result["status"] == "completed"
     return result["results"][0]["picture_id"]
+
+
+def _attach(client, project_id, filename, content=b"attachment"):
+    resp = client.post(
+        f"/projects/{project_id}/attachments",
+        files={"file": (filename, content, "text/plain")},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["id"]
+
+
+def _project_dir(server, project_id):
+    return os.path.join(server.vault.image_root, "projects", str(project_id))
 
 
 def test_create_and_get_project():
@@ -217,6 +232,86 @@ def test_project_attachment_upload_list_delete():
         assert [a["url"] for a in resp.json() if a.get("url")] == [
             "https://example.com/ref"
         ]
+
+        # Deleting a project removes its files and its emptied folder, and
+        # leaves a file no row of it names, with the folder holding it.
+        other_id = client.post("/projects", json={"name": "Emptied"}).json()["id"]
+        _attach(client, other_id, "own.txt")
+        assert client.delete(f"/projects/{other_id}").status_code == 200
+        assert not os.path.exists(_project_dir(server, other_id))
+
+        _attach(client, project_id, "own.txt")
+        att_dir = os.path.join(_project_dir(server, project_id), "attachments")
+        with open(os.path.join(att_dir, "stray.txt"), "wb") as f:
+            f.write(b"not this project's")
+        assert client.delete(f"/projects/{project_id}").status_code == 200
+        assert os.listdir(att_dir) == ["stray.txt"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_deleting_a_project_keeps_the_files_of_a_project_reusing_its_id():
+    """A new project takes the deleted one's id (ids are reused) and uploads
+    before the delete's file cleanup runs: its file stays."""
+    temp_dir, client, server = _setup()
+    try:
+        old_id = client.post("/projects", json={"name": "Old"}).json()["id"]
+        _attach(client, old_id, "old.txt")
+        real_run_task = server.vault.db.run_task
+        reused = []
+
+        def run_task(fn, *args, **kwargs):
+            result = real_run_task(fn, *args, **kwargs)
+            if fn.__name__ == "do_delete":
+                new_id = client.post("/projects", json={"name": "New"}).json()["id"]
+                reused.append((new_id, _attach(client, new_id, "new.txt", b"new")))
+            return result
+
+        server.vault.db.run_task = run_task
+        try:
+            assert client.delete(f"/projects/{old_id}").status_code == 200
+        finally:
+            del server.vault.db.run_task
+        ((new_id, att_id),) = reused
+        assert new_id == old_id, "the id was not reused"
+        resp = client.get(f"/projects/{new_id}/attachments/{att_id}")
+        assert resp.status_code == 200
+        assert resp.content == b"new"
+        att_dir = os.path.join(_project_dir(server, new_id), "attachments")
+        assert len(os.listdir(att_dir)) == 1
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_an_attachment_whose_project_is_deleted_mid_upload_leaves_no_file():
+    """The project is deleted after the file is written and before its row
+    is inserted: the insert fails and the written file goes with it."""
+    temp_dir, client, server = _setup()
+    try:
+        project_id = client.post("/projects", json={"name": "Gone"}).json()["id"]
+        att_dir = os.path.join(_project_dir(server, project_id), "attachments")
+        real_run_task = server.vault.db.run_task
+
+        def run_task(fn, *args, **kwargs):
+            if fn.__name__ == "insert_record":
+                assert len(os.listdir(att_dir)) == 1, "the file was not written"
+                assert client.delete(f"/projects/{project_id}").status_code == 200
+            return real_run_task(fn, *args, **kwargs)
+
+        server.vault.db.run_task = run_task
+        try:
+            with pytest.raises(IntegrityError):
+                client.post(
+                    f"/projects/{project_id}/attachments",
+                    files={"file": ("late.txt", b"late", "text/plain")},
+                )
+        finally:
+            del server.vault.db.run_task
+        assert not os.path.exists(att_dir) or os.listdir(att_dir) == []
     finally:
         server.close()
         temp_dir.cleanup()

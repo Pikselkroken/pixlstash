@@ -2,14 +2,20 @@ import tempfile
 import os
 import time
 
+import numpy as np
+
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
+from pixlstash.tasks.likeness_task import LikenessTask
+from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
 from pixlstash.tasks.task_type import TaskType
-from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture import LikenessParameter, Picture
 from pixlstash.db_models.quality import Quality
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from sqlalchemy import func
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
+from pixlstash.vault import Vault
+from sqlalchemy import delete, func
 from sqlmodel import select
 
 
@@ -196,6 +202,138 @@ def test_likeness_worker():
                 desc_a = (pic_a.description or "") if pic_a else "?"
                 desc_b = (pic_b.description or "") if pic_b else "?"
                 logger.info(f"{desc_a:<30} | {desc_b:<30} | {r.likeness:<10.4f}")
+
+
+def test_a_binned_picture_does_not_hold_back_the_likeness_stage(tmp_path):
+    """A picture binned before its quality score is not pending parameter work.
+
+    The quality stage leaves the Scrapheap alone and the parameter finder waits
+    for a picture's quality, so such a picture never gets parameters. Counted as
+    pending, it kept the likeness parameter row above zero, and
+    MissingLikenessFinder, which builds no pairs while any parameter work is
+    pending, never ran.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def add_picture(session, name, deleted):
+            session.add(
+                Picture(
+                    file_path=name,
+                    filename=name,
+                    format="png",
+                    width=64,
+                    height=64,
+                    deleted=deleted,
+                )
+            )
+            session.commit()
+
+        def pending():
+            return vault.db.run_immediate_read_task(
+                LikenessParameterUtils.count_pending_parameters
+            )
+
+        vault.db.run_task(add_picture, "binned.png", True)
+        assert pending() == 0
+        # A live picture still waiting for its quality score keeps the stage
+        # pending.
+        vault.db.run_task(add_picture, "live.png", False)
+        assert pending() == 1
+
+
+def _add_two_unlike_pictures(vault, image_root) -> list[int]:
+    """Add two likeness candidates the sweep pairs with nothing: their
+    perceptual hashes are opposite, so the phash filter drops the pair. Their
+    files exist, so a full restore keeps them."""
+
+    def seed(session):
+        pictures = [
+            Picture(
+                file_path=name,
+                filename=name,
+                format="png",
+                width=64,
+                height=64,
+                image_embedding=np.ones(8, dtype=np.float32).tobytes(),
+                likeness_parameters=np.zeros(
+                    len(LikenessParameter), dtype=np.float32
+                ).tobytes(),
+                perceptual_hash=phash,
+                size_bin_index=0,
+            )
+            for name, phash in (("a.png", "0" * 16), ("b.png", "f" * 16))
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [picture.id for picture in pictures]
+
+    for name in ("a.png", "b.png"):
+        (image_root / name).touch()
+    return vault.db.run_task(seed)
+
+
+def test_a_sweep_that_finds_no_pair_lets_the_likeness_finder_rest(tmp_path):
+    """No pairs also means "never swept", so a sweep that legitimately finds
+    none must not be offered again on every planner turn: the empty tasks kept
+    the planner at its minimum interval and one core busy for ever. A library
+    that loses its pairs is still swept again."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        a, b = _add_two_unlike_pictures(vault, tmp_path)
+        finder = MissingLikenessFinder(vault.db)
+        task = finder.find_task()
+        assert isinstance(task, LikenessTask)
+        assert task.run()["pairs_written"] == 0
+        assert finder.find_task() is None
+
+        def add_pair(session):
+            session.add(
+                PictureLikeness(
+                    picture_id_a=a,
+                    picture_id_b=b,
+                    likeness=0.9,
+                    metric="image_embedding",
+                )
+            )
+            session.commit()
+
+        def drop_pairs(session):
+            session.exec(delete(PictureLikeness))
+            session.commit()
+
+        vault.db.run_task(add_pair)
+        assert finder.find_task() is None
+        vault.db.run_task(drop_pairs)
+        assert isinstance(finder.find_task(), LikenessTask)
+
+
+def test_a_full_restore_lets_the_likeness_finder_sweep_again(tmp_path):
+    """A full restore swaps the database under the running finder, and the
+    restored library has no pairs. It is swept again even when the library had
+    none before the restore either, and a restore in mid-sweep does not leave
+    the finder offering empty tasks."""
+    # Without workers, the restore starts no planner whose own likeness
+    # finder could seed the queue for this one.
+    with Vault(image_root=str(tmp_path), disable_background_workers=True) as vault:
+        _add_two_unlike_pictures(vault, tmp_path)
+        snapshot = vault.snapshot_service.create_snapshot("MANUAL")
+
+        def restore():
+            report = vault.restore_service.restore_full(snapshot.id)
+            assert not report.errors, report.errors
+
+        finder = MissingLikenessFinder(vault.db)
+        assert finder.find_task().run()["pairs_written"] == 0
+        assert finder.find_task() is None
+
+        restore()
+        assert isinstance(finder.find_task(), LikenessTask)
+
+        # Restore again before that sweep has run.
+        restore()
+        task = finder.find_task()
+        assert isinstance(task, LikenessTask)
+        assert task.run()["pairs_written"] == 0
+        assert finder.find_task() is None
 
 
 def test_write_blob_updates_skips_hard_deleted_pictures():

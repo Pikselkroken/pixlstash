@@ -13,7 +13,8 @@ import tempfile
 from contextlib import closing
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
 
@@ -579,6 +580,119 @@ def test_restore_resource_picture_set(server):
     )
     assert restored is not None
     assert restored.description == "snapshot version"
+
+
+def test_restore_resource_picture_set_past_the_sqlite_variable_limit(server):
+    """A set restore deletes the rows of every restored picture; with more
+    pictures than SQLite's historical 999 bound-variable cap it still runs."""
+    names = [f"big_set_{i}.jpg" for i in range(1000)]
+    for name in names:
+        _create_file(server, name)
+
+    def _setup(session):
+        picture_set = PictureSet(name="big set")
+        pictures = [Picture(file_path=name, filename=name) for name in names]
+        session.add(picture_set)
+        session.add_all(pictures)
+        session.flush()
+        session.add_all(
+            PictureSetMember(set_id=picture_set.id, picture_id=picture.id)
+            for picture in pictures
+        )
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _empty_set(session):
+        session.exec(delete(PictureSetMember).where(PictureSetMember.set_id == set_id))
+        session.commit()
+
+    server.vault.db.run_task(_empty_set)
+
+    engine = server.vault.db._engine
+
+    def _pin(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+    event.listen(engine, "connect", _pin)
+    engine.dispose()
+    try:
+        server.vault.restore_service.restore_resource(cp.id, "picture_set", set_id)
+    finally:
+        event.remove(engine, "connect", _pin)
+        engine.dispose()
+
+    members = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(PictureSetMember.picture_id).where(PictureSetMember.set_id == set_id)
+        ).all()
+    )
+    assert len(members) == 1000
+
+
+def test_restore_resource_picture_past_the_sqlite_variable_limit_of_parents(server):
+    """A picture restore looks up which of its parents exist live, and which
+    projects a re-inserted parent belonged to; with more of either than
+    SQLite's historical 999 bound-variable cap, both lookups still run."""
+    _create_file(server, "many_parents.jpg")
+    pic = _add_picture(server, filename="many_parents.jpg")
+
+    def _setup(session):
+        sets = [PictureSet(name=f"parent_set_{i}") for i in range(1000)]
+        projects = [Project(name=f"parent_project_{i}") for i in range(1000)]
+        session.add_all(sets + projects)
+        session.flush()
+        session.add_all(
+            PictureSetMember(set_id=picture_set.id, picture_id=pic.id)
+            for picture_set in sets
+        )
+        session.add_all(
+            PictureSetProjectMember(set_id=sets[0].id, project_id=project.id)
+            for project in projects
+        )
+        session.commit()
+        return sets[0].id
+
+    set_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _delete_set(session):
+        session.exec(
+            delete(PictureSetProjectMember).where(
+                PictureSetProjectMember.set_id == set_id
+            )
+        )
+        session.exec(delete(PictureSetMember).where(PictureSetMember.set_id == set_id))
+        session.exec(delete(PictureSet).where(PictureSet.id == set_id))
+        session.commit()
+
+    server.vault.db.run_task(_delete_set)
+
+    engine = server.vault.db._engine
+
+    def _pin(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+    event.listen(engine, "connect", _pin)
+    engine.dispose()
+    try:
+        server.vault.restore_service.restore_resource(
+            cp.id, "picture", pic.id, confirm_restore_dependencies=True
+        )
+    finally:
+        event.remove(engine, "connect", _pin)
+        engine.dispose()
+
+    project_ids = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(PictureSetProjectMember.project_id).where(
+                PictureSetProjectMember.set_id == set_id
+            )
+        ).all()
+    )
+    assert len(project_ids) == 1000
 
 
 # ---------------------------------------------------------------------------
@@ -3034,6 +3148,39 @@ def test_compare_hashes_leaves_current_snapshot_untouched(server):
     )
     assert stat_after.st_size == stat_before.st_size
     assert _snapshot_revision(legacy_abs) == revision_before
+
+
+def test_compare_hashes_past_the_sqlite_variable_limit(server):
+    """The route accepts 1,000 picture ids, more than SQLite's historical 999
+    bound-variable cap; both the live and the snapshot hash reads still run."""
+    names = [f"compare_many_{i}.jpg" for i in range(1000)]
+
+    def _setup(session):
+        pictures = [Picture(file_path=name, filename=name) for name in names]
+        session.add_all(pictures)
+        session.commit()
+        return [picture.id for picture in pictures]
+
+    ids = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    legacy_id, _legacy_abs = _register_legacy_uncompressed_snapshot(
+        server, cp, with_sidecar=False
+    )
+
+    def _pin(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+    # On the Engine class, so the snapshot file's own engine is pinned too.
+    event.listen(Engine, "connect", _pin)
+    server.vault.db._engine.dispose()
+    try:
+        result = server.vault.restore_service.compare_hashes(legacy_id, ids)
+    finally:
+        event.remove(Engine, "connect", _pin)
+        server.vault.db._engine.dispose()
+
+    assert sorted(result["identical_ids"]) == sorted(ids)
+    assert result["changed_ids"] == []
 
 
 def test_backfill_all_snapshot_hashes_repairs_intermediate_schema_snapshot(server):

@@ -465,7 +465,7 @@ Two routes, and the split is by **question**, not by caller:
 
 | Route | Answers | Costs |
 |---|---|---|
-| `GET /comfyui/pictures/{id}/recipe` | **What the picture was made with** — prompts, models with strengths, settings, seed, the shelf rows, the resolution lock, `workflow_id` (the workflow the picture's variant is in, #1623, or the live manual workflow whose run made it), `workflow_version` (which version of that manual workflow's document made it: the one a PixlStash Run submitted, or the one a ComfyUI-made picture's editor graph equals exactly; null when not known and for an automatic workflow; the version may since have been pruned), `topology_hash` (**derived from the graph this answer shows**, not from the picture's stored column, which describes whichever chunk the extraction pass read). Reads the graph that *executed*; for a picture carrying only the editor `workflow` chunk it rebuilds that into one first (`converted_from_editor_graph: true`), and answers for A1111 pictures through their infotext. | one file read; a ComfyUI `/object_info` read when the pre-flight is asked for, **and for an editor-graph picture either way** (from a one-minute cache) |
+| `GET /comfyui/pictures/{id}/recipe` | **What the picture was made with** — prompts, models with strengths, settings, seed, the shelf rows, the resolution lock, `workflow_id` (the workflow the picture's variant is in, #1623, or the live manual workflow whose run made it), `workflow_version` (which version of that manual workflow's document made it: the one a PixlStash Run submitted, or the one a ComfyUI-made picture's editor graph equals exactly; null when not known and for an automatic workflow; the version may since have been pruned), `topology_hash` (**derived from the graph this answer shows**, not from the picture's stored column, which describes whichever chunk the extraction pass read). Reads the graph that *executed*; for a picture carrying only the editor `workflow` chunk it rebuilds that into one first (`converted_from_editor_graph: true`), and answers for A1111 pictures through their infotext. | one file read; a ComfyUI `/object_info` read when the pre-flight is asked for, **and for an editor-graph picture either way** (from a one-minute cache); **none for a token that is not the owner's** |
 | `GET /comfyui/pictures/{id}/workflow` | **The graph's bytes**, in the editor's format — what Copy, Download and paste-into-ComfyUI need. | one file read |
 
 `?preflight=false` on the recipe read skips the ComfyUI round-trip. The
@@ -483,6 +483,10 @@ stays `false` on a request that asked for no check. A ComfyUI that cannot be
 reached at all answers `reason: "comfyui_unreachable"` rather than
 `"editor_graph"`: one is a machine to start and the other is a fact about the
 file, and reporting the second for the first reads as permanent.
+A token that is not the owner's has ComfyUI asked nothing, either way: which
+of the graph's nodes and models the owner's ComfyUI lacks is not a share
+link's to know. Its read answers from the file alone, with `preflight.checked`
+`false`, and an editor-graph picture answers `comfyui_unreachable`.
 
 The tab fetches the graph route
 separately and **only when the workflow box is opened**: the graph is the one
@@ -2365,7 +2369,7 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend uses these to scope which events the client receives.
+2. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
 3. The server pushes JSON events as state changes occur.
 4. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).
 
@@ -2434,7 +2438,7 @@ Per-type payload specifics (all carry the envelope fields above):
 5. Mutating in-request emits must pass `source`/`origin_client_id` (and `change_kind`) into the event `data` dict — see §8.1.
 6. Handle it via `useGridRealtimeSync` (picture events) or the remaining `App.vue` branches (tags/descriptions/characters/plugin).
 
-**Backend filtering**: the server uses the client's last `set_filters` to decide whether to push an event. Events outside the client's current view are dropped server-side to reduce noise. The stream is **owner-only** — scoped/READ tokens may connect but receive nothing.
+**Backend filtering**: by event type only. The server keeps the client's last `set_filters`, but every owner socket receives every event type the broadcaster forwards, whatever view it is showing; the SPA decides what an event means for its view (§8.2). The stream is **owner-only** — scoped/READ tokens may connect but receive nothing.
 
 ### 8.1 Client id & origin attribution
 
@@ -2453,7 +2457,7 @@ The backend's `OriginClientMiddleware` captures the header into `request.state.o
 The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/composables/useGridRealtimeSync.js) (App.vue keeps only socket lifecycle). For each picture event, in order:
 
 1. **Own-origin echo** (`origin_client_id === myClientId`) → **suppress** (the optimistic local op already applied it). **Exception:** an `updated` event whose `fields` include a *server-computed* sort field (`smart_score`, `character_likeness`) that is also the **active sort** → single-card `refreshSmartScoreForImage`/`refreshGridImage` reconcile, never a reload (the optimistic guess can diverge from server truth).
-2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight; `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
+2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight (a refetch of the view instead when more than 1,000 of the pictures are not on screen, since every id rides in one URL); `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
 3. **External** (`source: "external"`) →
    - `added` → the primary-coloured **"New pictures"** pill (never auto-inserts under the user);
    - `removed` → removed **silently** in place (never leave a 404-clickable card);
@@ -2951,7 +2955,7 @@ sequenceDiagram
     par Background pipeline
         V->>DB: write Picture, Quality, Tags, Embeddings
         V-->>API: emit events (snake_case type)
-        API-->>WS: filter by client's set_filters
+        API-->>WS: push to every owner socket
         WS-->>SPA: { type: pictures_changed, picture_ids: [...] }
         SPA->>SPA: refresh grid / sidebar
     end

@@ -56,7 +56,7 @@ describe("downloadableInPreflight", () => {
 });
 
 describe("downloadModels", () => {
-  it("starts each name once, skips one already running, and says so once", async () => {
+  it("starts each name once in any case, skips one already running, and says so once", async () => {
     startModelDownload.mockImplementation(async (file) => ({
       id: file,
       file: file.split("/").pop(),
@@ -67,11 +67,14 @@ describe("downloadModels", () => {
       file: "running.safetensors",
       status: "running",
     });
+    // The server names a file by its basename in any case.
     const started = await downloadModels([
       "vae/a.safetensors",
       "a.safetensors",
+      "A.safetensors",
       "b.safetensors",
       "running.safetensors",
+      "Running.safetensors",
     ]);
     expect(started).toBe(2);
     expect(startModelDownload.mock.calls.map(([file]) => file)).toEqual([

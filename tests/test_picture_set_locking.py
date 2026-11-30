@@ -325,6 +325,51 @@ def test_locked_set_rejects_field_edits_and_delete():
         gc.collect()
 
 
+def test_a_locked_reference_set_refuses_deleting_its_person():
+    """Deleting a person deletes their reference set, so a locked one refuses
+    it as the set's own delete does, before anything of the person changes."""
+    temp_dir, client, server = _setup()
+    try:
+        (pic_id,) = _first_n_pictures(server, 1)
+        resp = client.post("/characters", json={"name": "Frozen person"})
+        assert resp.status_code == 200, resp.text
+        person_id = resp.json()["character"]["id"]
+        ref_set_id = resp.json()["character"]["reference_picture_set_id"]
+        _add_member(client, ref_set_id, pic_id)
+
+        def mark_pending(session):
+            pic = session.get(Picture, pic_id)
+            pic.pending_character_id = person_id
+            session.add(pic)
+            session.commit()
+
+        def pending_person():
+            return server.vault.db.run_immediate_read_task(
+                lambda s: s.get(Picture, pic_id).pending_character_id
+            )
+
+        server.vault.db.run_task(mark_pending)
+        _set_locked(client, ref_set_id, True)
+
+        resp = client.delete(f"/characters/{person_id}")
+        assert resp.status_code == 423, resp.text
+        assert resp.json()["detail"]["code"] == "set_locked"
+        assert client.get(f"/characters/{person_id}").json()["id"] == person_id
+        assert _set_member_ids(server, ref_set_id) == {pic_id}
+        assert pending_person() == person_id
+
+        _set_locked(client, ref_set_id, False)
+        resp = client.delete(f"/characters/{person_id}")
+        assert resp.status_code == 200, resp.text
+        assert client.get(f"/characters/{person_id}").json() is None
+        assert _set_member_ids(server, ref_set_id) == set()
+        assert pending_person() is None
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_locked_set_rejects_membership_mutations():
     temp_dir, client, server = _setup()
     try:

@@ -780,6 +780,32 @@ describe("LightboxRecipePanel", () => {
     );
   });
 
+  // The same picture when ComfyUI was not asked: the owner's ComfyUI was not
+  // running, or the session is a share link, whose read never asks it.
+  const UNASKED = {
+    ...EDITOR_REFUSAL,
+    reason: "comfyui_unreachable",
+    conversionProblems: ["PixlStash could not ask ComfyUI which nodes it has"],
+  };
+
+  it("asks the owner to start a ComfyUI it could not reach", () => {
+    const wrapper = render({ recipe: UNASKED, comfyuiConfigured: true });
+    expect(wrapper.find(".recipe-run-reason").text()).toContain(
+      "Start ComfyUI",
+    );
+  });
+
+  it("does not ask a read-only reader to start ComfyUI", () => {
+    isReadOnly.value = true;
+    try {
+      const wrapper = render({ recipe: UNASKED, comfyuiConfigured: true });
+      expect(wrapper.text()).not.toContain("Start ComfyUI");
+      expect(wrapper.find(".recipe-run-reason").text()).toContain("read-only");
+    } finally {
+      isReadOnly.value = false;
+    }
+  });
+
   it("lists each thing that stopped the rebuild", () => {
     const wrapper = render({
       recipe: EDITOR_REFUSAL,

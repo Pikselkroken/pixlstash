@@ -672,7 +672,8 @@ def comfyui_reads(folders: list[dict], folder_paths) -> list[dict]:
     for category, kind in COMFYUI_CATEGORY_KINDS.items():
         paths = folder_paths.get(category)
         for path in paths if isinstance(paths, list) else []:
-            if not isinstance(path, str) or not path.strip():
+            # realpath raises on a NUL byte, and no file name holds one.
+            if not isinstance(path, str) or not path.strip() or "\x00" in path:
                 continue
             real = os.path.realpath(path)
             for folder_id, root in roots:
@@ -1126,6 +1127,15 @@ def register_comfyui_model_folders(server, base_url: str) -> list[int]:
     # Asked at the address `locate` vetted, so a second DNS answer cannot
     # supply the paths from somewhere else.
     for root in comfyui_model_roots(pinned.rstrip("/")):
+        # ComfyUI's answer, so checked before anything resolves it: realpath
+        # raises on a NUL byte, for which isdir answers False.
+        if not os.path.isdir(root):
+            logger.warning(
+                "ComfyUI reported %r as a model folder; it is not a directory on "
+                "this computer, so it is skipped.",
+                root,
+            )
+            continue
         resolved = os.path.realpath(root)
         if os.path.dirname(resolved) == resolved or resolved in too_broad:
             logger.warning(
