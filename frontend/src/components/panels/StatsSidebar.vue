@@ -558,6 +558,7 @@ function buildQueryParams() {
 // answer and the panel shows its tiles and "Failed to load stats" at once.
 let statsReadSeq = 0;
 
+// Resolves when the read fails too, leaving `stats` null and `error` set.
 async function fetchStats() {
   const seq = ++statsReadSeq;
   const qs = buildQueryParams();
@@ -651,6 +652,7 @@ watch(
     picStatsLoaded.value = false;
     picStats.value = null;
     fetchStats().then(() => {
+      if (!stats.value) return;
       if (coocOpen.value) fetchCooc();
       if (confHistOpen.value) fetchConf();
       if (activeTab.value === "pictures") fetchPicStats();
@@ -686,6 +688,7 @@ onMounted(() => {
 // tag change, and from the head's refresh button.
 function refreshStats() {
   fetchStats().then(() => {
+    if (!stats.value) return;
     if (coocOpen.value) fetchCooc();
     if (confHistOpen.value) fetchConf();
     if (activeTab.value === "pictures") fetchPicStats();

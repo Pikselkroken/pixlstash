@@ -253,6 +253,26 @@ describe("the rail's head row", () => {
     ]);
   });
 
+  it("reads no open section when the refresh button's stats read fails", async () => {
+    const wrapper = mountRail();
+    await flush();
+    await wrapper
+      .findAll(".inspector-tab")
+      .find((tab) => tab.text() === "Pictures")
+      .trigger("click");
+    await flush();
+    getPictureStats
+      .mockClear()
+      .mockRejectedValueOnce(new Error("timeout of 60000ms exceeded"));
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(true);
+    // The stats read alone: the Pictures tab's read waits for one that answers.
+    expect(getPictureStats.mock.calls.map(([, options]) => options)).toEqual([
+      undefined,
+    ]);
+  });
+
   it("closes the rail, keeps the selection and focuses the grid's toggle", async () => {
     // The lightbox's toggle comes first, so a first-match query would win it.
     document.body.innerHTML = `
