@@ -295,30 +295,20 @@ def _tag_in_exists(prefix: str, tags_lower: list[str]) -> tuple[str, dict]:
 def comfyui_leaf_parts(
     models_filter: Optional[List[str]],
     loras_filter: Optional[List[str]],
-) -> tuple[list[str], list[str], dict]:
+) -> tuple[list[str], dict]:
     """Build the leaf ``json_each EXISTS`` SQL fragments for ComfyUI membership.
 
-    Two parallel fragment lists are returned plus a shared bind-param dict:
-
-    * ``self_parts``   – fragments testing the picture row itself.
-    * ``member_parts`` – equivalent fragments testing an aliased stack-member row
-      (``_m``), used by :meth:`Picture.find` for stack-leader expansion.
-
-    Both lists use the same bind-param names so the dict applies to either.  This is
-    the single definition of the ComfyUI leaf snippet; callers decide how to combine
-    the fragments (``AND`` of separate clauses vs. ``OR`` within one clause, with or
-    without stack expansion).
+    Returns the fragments, each testing the ``picture`` row, plus their
+    bind-param dict.  This is the single definition of the ComfyUI leaf
+    snippet; callers decide how to combine the fragments (``AND`` of separate
+    clauses vs. ``OR`` within one clause, with or without stack expansion).
     """
     self_parts: list[str] = []
-    member_parts: list[str] = []
     bind_params: dict = {}
     if models_filter:
         for i, m in enumerate(models_filter):
             self_parts.append(
                 f"EXISTS (SELECT 1 FROM json_each(picture.comfyui_models) WHERE value = :cmf_{i})"
-            )
-            member_parts.append(
-                f"EXISTS (SELECT 1 FROM json_each(_m.comfyui_models) WHERE value = :cmf_{i})"
             )
             bind_params[f"cmf_{i}"] = m
     if loras_filter:
@@ -326,11 +316,8 @@ def comfyui_leaf_parts(
             self_parts.append(
                 f"EXISTS (SELECT 1 FROM json_each(picture.comfyui_loras) WHERE value = :clf_{i})"
             )
-            member_parts.append(
-                f"EXISTS (SELECT 1 FROM json_each(_m.comfyui_loras) WHERE value = :clf_{i})"
-            )
             bind_params[f"clf_{i}"] = m
-    return self_parts, member_parts, bind_params
+    return self_parts, bind_params
 
 
 class PredicateFilter(BaseModel):

@@ -6,7 +6,7 @@ import numpy as np
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
-from sqlalchemy import Float, Index, String, desc, func, or_, text
+from sqlalchemy import Float, Index, String, and_, desc, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
 from sqlalchemy.types import LargeBinary
 from sqlmodel import (
@@ -1179,6 +1179,7 @@ class Picture(SQLModel, table=True):
         # stack_position == 0 in its stack.  This inline condition replaces the
         # former _get_stack_leader_ids() round-trip + IN(ids) approach, which
         # was unacceptably slow on large libraries.
+        leader_scope: list = []
         if stack_leaders_only:
             project_scope = search.get("project_id", _NO_PROJECT_SCOPE)
             id_scope: list[int] = []
@@ -1198,7 +1199,6 @@ class Picture(SQLModel, table=True):
             # grid silently dropped every stack whose cover sat in a sibling
             # folder. The predicates must be the same ones the outer query
             # applies, so each is compiled from the same source.
-            leader_scope: list = []
             if id_scope:
                 # An id filter (a picture set, a share token's scope, a split).
                 leader_scope.append(cls.id.in_(id_scope))
@@ -1233,7 +1233,10 @@ class Picture(SQLModel, table=True):
             else:
                 query = query.where(cls.stack_leader_filter(leader_scope))
         for clause in cls.comfyui_filter_clauses(
-            comfyui_models_filter, comfyui_loras_filter, stack_leaders_only
+            comfyui_models_filter,
+            comfyui_loras_filter,
+            stack_leaders_only,
+            leader_scope,
         ):
             query = query.where(clause)
 
@@ -1499,16 +1502,12 @@ class Picture(SQLModel, table=True):
             workflow_structural_hashes=workflow_structural_hashes,
             apply_deleted_filter=False,
         ).apply(query)
-        for clause in cls.comfyui_filter_clauses(
-            comfyui_models_filter, comfyui_loras_filter, stack_leaders_only
-        ):
-            query = query.where(clause)
 
+        leader_scope: list = []
         if stack_leaders_only:
             # Same rule and same implementation as `find` - see
             # `stack_leader_filter`. This branch used to be a fourth private
             # copy of it, and the copy was the slow shape.
-            leader_scope: list = []
             if picture_ids is not None:
                 leader_scope.append(cls.id.in_(picture_ids))
             if project_id is not None or only_unassigned_project:
@@ -1536,6 +1535,13 @@ class Picture(SQLModel, table=True):
                 )
             else:
                 query = query.where(cls.stack_leader_filter(leader_scope))
+        for clause in cls.comfyui_filter_clauses(
+            comfyui_models_filter,
+            comfyui_loras_filter,
+            stack_leaders_only,
+            leader_scope,
+        ):
+            query = query.where(clause)
 
         select_fields = metadata_fields or cls.metadata_fields()
         if count_only:
@@ -1616,6 +1622,7 @@ class Picture(SQLModel, table=True):
         models_filter: Optional[List[str]],
         loras_filter: Optional[List[str]],
         stack_leaders_only: bool,
+        leader_scope: list,
     ) -> list:
         """WHERE clauses for the ComfyUI checkpoint and LoRA filters.
 
@@ -1625,39 +1632,46 @@ class Picture(SQLModel, table=True):
         the only useful reading of two. Both list-reading paths (`find` and
         `find_unassigned`) take them from here, so a scope cannot drop them.
 
-        With ``stack_leaders_only`` a leader also matches when *any* member of
-        its stack does, not only when the leader row itself does.
+        With ``stack_leaders_only`` a leader also matches when a member of its
+        stack does, not only when the leader row itself does. Only members
+        inside ``leader_scope``, the predicates the caller hands
+        `stack_leader_filter`, count: under a share link a member outside it
+        would tell the link what a picture it cannot see was made with.
         """
         # Imported lazily: predicate_filter imports Picture.
         from pixlstash.utils.query.predicate_filter import comfyui_leaf_parts
 
         clauses = []
         for models, loras in ((models_filter, None), (None, loras_filter)):
-            self_parts, member_parts, bind_params = comfyui_leaf_parts(models, loras)
+            self_parts, bind_params = comfyui_leaf_parts(models, loras)
             if not self_parts:
                 continue
-            self_where = " OR ".join(self_parts)
+            # ``text()`` is opaque, so SQLAlchemy adds no parentheses of its
+            # own, and SQL ``AND`` binds tighter than ``OR``.
+            self_match = text(f"({' OR '.join(self_parts)})").bindparams(**bind_params)
             if not stack_leaders_only:
-                clauses.append(text(f"({self_where})").bindparams(**bind_params))
+                clauses.append(self_match)
                 continue
-            member_where = " OR ".join(member_parts)
-            # The whole disjunction is wrapped in an extra outer pair of
-            # parentheses. ``text()`` is opaque, so SQLAlchemy adds none of its
-            # own, and SQL ``AND`` binds tighter than ``OR``: without the wrapper
-            # the stack-member branch escapes every other predicate (the deleted
-            # filter, the stack-leader collapse, any id or project scope) and
-            # returns each member of a matching stack as its own row. Same trap,
-            # same fix, as ``tags_confidence_above_filter`` in predicate_filter.py.
+            # A derived table, as in `stack_leader_filter`: a FROM subquery is
+            # not correlated, so ``self_match`` and the scope test the member
+            # rows there rather than the candidate leader.
+            matching_members = (
+                select(cls.stack_id.label("stack_id"))
+                .where(cls.stack_id.is_not(None), self_match, *leader_scope)
+                .subquery("comfyui_matching_members")
+            )
             clauses.append(
-                text(
-                    f"(({self_where})"
-                    f" OR (picture.stack_id IS NOT NULL"
-                    f" AND EXISTS ("
-                    f"SELECT 1 FROM picture AS _m"
-                    f" WHERE _m.stack_id = picture.stack_id"
-                    f" AND ({member_where})"
-                    f")))"
-                ).bindparams(**bind_params)
+                or_(
+                    self_match,
+                    and_(
+                        cls.stack_id.is_not(None),
+                        exists(
+                            select(matching_members.c.stack_id).where(
+                                matching_members.c.stack_id == cls.stack_id
+                            )
+                        ),
+                    ),
+                )
             )
         return clauses
 

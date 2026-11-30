@@ -2225,6 +2225,86 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                 f"row set: {r.json()['count']} vs {len(expected)}"
             )
 
+    def test_a_stack_mate_outside_the_token_does_not_match_for_it(self, env):
+        """A leader matches on its stack-mates only where the token covers them.
+
+        The token covers ``quiet_cover``, which was not made with the filtered
+        model or LoRA; its stack-mate ``quiet_member``, outside the token, was.
+        Matching the cover on that member tells the link what a picture it
+        cannot see was made with. A filter the cover itself matches still finds
+        it, so the empty answer is the scope at work, not a refusal.
+        """
+        quiet_cover = env.ids["quiet_cover"]
+        token = mint_read_token(
+            env.owner_client,
+            "quiet cover share",
+            resource_type="picture",
+            resource_id=quiet_cover,
+        )
+        views = (
+            ("/pictures", {"fields": "grid", "limit": 500}),
+            ("/pictures", {"fields": "grid", "character_id": "UNASSIGNED"}),
+            ("/pictures/stream", {"batch_limit": 500, "fields": "grid"}),
+            ("/pictures/stream", {"batch_limit": 500, "stack_leaders_only": "true"}),
+        )
+        for filter_param in self.FILTER_PARAMS:
+            for value, expected in (
+                (self._filter_value(filter_param), set()),
+                (filter_param.replace("comfyui_", "unrelated-"), {quiet_cover}),
+            ):
+                for path, params in views:
+                    returned = self._ids_from(
+                        self._scoped_get(
+                            env.server, token, path, {**params, filter_param: value}
+                        )
+                    )
+                    assert returned == expected, (
+                        f"{path} {params} {filter_param}={value}: "
+                        f"{sorted(returned)}, expected {sorted(expected)}"
+                    )
+                r = self._scoped_get(
+                    env.server,
+                    token,
+                    "/pictures/count",
+                    {"stack_leaders_only": "true", filter_param: value},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["count"] == len(expected), (filter_param, value)
+
+    def test_the_owner_matches_on_stack_mates_inside_the_view_only(self, env):
+        """The stack expansion follows the owner's own narrowing too.
+
+        With both pictures of the quiet stack in an id filter the cover matches
+        on its member; with the cover alone, the member is outside the view and
+        does not count. The No character grid expands as the main grid does.
+        """
+        quiet_cover = env.ids["quiet_cover"]
+        quiet_member = env.ids["quiet_member"]
+        for filter_param in self.FILTER_PARAMS:
+            value = self._filter_value(filter_param)
+            for ids, expected in (
+                ([quiet_cover, quiet_member], {quiet_cover}),
+                ([quiet_cover], set()),
+            ):
+                r = env.owner_client.get(
+                    f"{API}/pictures",
+                    params={"fields": "grid", "id": ids, filter_param: value},
+                )
+                assert self._ids_from(r) == expected, (filter_param, ids)
+            r = env.owner_client.get(
+                f"{API}/pictures",
+                params={
+                    "fields": "grid",
+                    "character_id": "UNASSIGNED",
+                    filter_param: value,
+                },
+            )
+            assert self._ids_from(r) == {
+                env.ids["cover"],
+                quiet_cover,
+                env.ids["lone"],
+            }, filter_param
+
     def test_set_token_cannot_widen_via_comfyui_filter_on_a_late_stack(self):
         """The set-scoped straddle: pictures stacked *after* set membership.
 
