@@ -7832,10 +7832,11 @@ soft-deleted to the Scrapheap.
     cannot affect its order, which is false.
 
   `stack_count` is the field name because it is the **derived, listing-only**
-  value the client re-reads: computed per stack over live members by
-  `_enrich_stack_counts` in the `fields=grid` projection and absent from
-  `GET /pictures/{id}/metadata`, so the SPA's per-card metadata refresh cannot
-  repair a badge. The SPA routes it to a targeted stack read of its own.
+  value the client re-reads: computed per stack over the live members the
+  caller can see by `_enrich_stack_counts` in the `fields=grid` projection and
+  absent from `GET /pictures/{id}/metadata`, so the SPA's per-card metadata
+  refresh cannot repair a badge. The SPA routes it to a targeted stack read of
+  its own.
 
   **The undo and the redo announce it back**, from `operation_log_service._emit`
   (see §21.1): the surviving members carry no facet diff, so they are not in the
