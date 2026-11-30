@@ -29,7 +29,6 @@ with a pre-resolved set via the caller's own ``Picture.id.in_(...)`` clause.
 """
 
 import json
-import os
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Sequence
 
@@ -43,6 +42,10 @@ from pixlstash.db_models.dedup import DedupGroup, DedupGroupMember
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
 from pixlstash.utils.image_processing.colour_shares import SWATCH_NAMES, swatch_index
+from pixlstash.utils.query.folder_match import (
+    directly_in_folder_clause,
+    under_folder_clause,
+)
 from pixlstash.utils.workflow_ids import AUTO_PREFIX, MANUAL_PREFIX
 from pixlstash.utils.service.person_tags import (
     FACE_REQUIRING_TAGS,
@@ -455,7 +458,7 @@ class PredicateFilter(BaseModel):
     # ``find()`` browses a folder and shows direct children only (separator-aware,
     # LIKE-escaped).  The stats sidebar instead aggregates the whole sub-tree under a
     # prefix.  ``True`` selects the children-only behaviour; ``False`` the sub-tree
-    # ``startswith`` behaviour.
+    # behaviour (separator-aware and LIKE-escaped too).
     file_path_prefix_children_only: bool = True
     import_source_folder: Optional[str] = None
     # Added at or after this time (the Inbox's period, see ``inbox_cutoff``).
@@ -517,26 +520,13 @@ class PredicateFilter(BaseModel):
         target = Picture
         if self.file_path_prefix is None:
             return []
+        # Either separator after the folder, compared case-sensitively: the
+        # same rule as the duplicate queue's folder scope (folder_match).
         if not self.file_path_prefix_children_only:
             # Sub-tree match used by the stats sidebar.
-            return [target.file_path.startswith(self.file_path_prefix)]
-        # Normalise to always end with a path separator so that a prefix like
-        # "/ref/photos" does not accidentally match "/ref/photos2/a.jpg".  Support
-        # both Unix ("/") and Windows ("\") separators.
-        if self.file_path_prefix.endswith("/") or self.file_path_prefix.endswith("\\"):
-            prefix = self.file_path_prefix
-        else:
-            prefix = self.file_path_prefix + os.sep
-        # Escape LIKE special characters in the literal prefix.
-        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        # Only show direct children - exclude files that have another path separator
-        # after the prefix (i.e. files in sub-directories).  Check for both "/" and
-        # "\" to handle all platforms.
-        return [
-            target.file_path.like(escaped + "%", escape="\\"),
-            ~target.file_path.like(escaped + "%/%", escape="\\"),
-            ~target.file_path.like(escaped + "%\\\\%", escape="\\"),
-        ]
+            return [under_folder_clause(target.file_path, self.file_path_prefix)]
+        # Only the folder's own files, not those in its sub-folders.
+        return [directly_in_folder_clause(target.file_path, self.file_path_prefix)]
 
     def face_predicates(self) -> list[ColumnElement]:
         """The "has a real face" / "has none" clauses.

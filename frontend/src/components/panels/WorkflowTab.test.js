@@ -2050,8 +2050,9 @@ describe("a VAE or text encoder row (#1596, #1850)", () => {
       [{}, true],
     ]) {
       setWorkflowChanges.mockClear();
+      // In another case: the server names a download by its name in any case.
       useTasksStore().modelDownloads = running
-        ? [{ id: "d1", file: "t5xxl_fp8.safetensors", status: "running" }]
+        ? [{ id: "d1", file: "T5XXL_fp8.safetensors", status: "running" }]
         : [];
       preflightWorkflowRun.mockResolvedValue(
         missing({ file: "t5/t5xxl_fp8.safetensors", folder: "text_encoders", ...extra }),
@@ -2078,6 +2079,34 @@ describe("a VAE or text encoder row (#1596, #1850)", () => {
   });
 
 
+
+  it("is not held off its likely match by another kind's download of the same name", async () => {
+    // #2931: matched by name alone, a checkpoint on its way under the text
+    // encoder's basename (in another case) stopped the automatic fix. The same
+    // download filed as a text encoder still holds it off.
+    readModelSwap.mockReset().mockImplementation(
+      replacementsByKind({
+        text_encoder: [{ id: 5, filename: "t5-xxl_fp8.safetensors", likely: true }],
+      }),
+    );
+    getWorkflowCard.mockResolvedValue(detail({ card: withSupport }));
+    for (const [slot, picked] of [
+      ["checkpoint", true],
+      ["text_encoder", false],
+    ]) {
+      setWorkflowChanges.mockClear();
+      useTasksStore().modelDownloads = [
+        { id: "d1", file: "T5XXL_fp8.safetensors", status: "running", slot },
+      ];
+      preflightWorkflowRun.mockResolvedValue(
+        missing({ file: "t5/t5xxl_fp8.safetensors", folder: "text_encoders" }),
+      );
+      const { wrapper } = await mountWith([KEY], [withSupport]);
+      await settle(wrapper);
+      expect(setWorkflowChanges.mock.calls.length > 0).toBe(picked);
+      wrapper.unmount();
+    }
+  });
 
   it("offers a model still downloading to a missing row of its kind, marked", async () => {
     // Put in before it lands; the run refuses it until then (server side).

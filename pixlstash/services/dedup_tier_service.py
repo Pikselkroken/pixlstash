@@ -122,6 +122,7 @@ from pixlstash.services.set_lock_service import (
     partition_stackable_members,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.query.folder_match import under_folder_clause
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK as ID_CHUNK
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -361,9 +362,6 @@ _NUMERIC_SCOPE_TYPES = frozenset(
 )
 """Scopes whose ``scope_id`` is a row id and must parse as an integer."""
 
-LIKE_ESCAPE_CHAR = "\\"
-"""Escape character for the folder scope's ``LIKE`` prefix match."""
-
 
 @dataclass(frozen=True)
 class DedupScope:
@@ -450,22 +448,14 @@ class DedupScope:
                 select(Face.picture_id).where(Face.character_id == int(self.scope_id))
             )
         # FOLDER: a picture is in the folder when it was imported from it or its
-        # file lives under it. Both are prefix matches on an indexed column.
-        #
-        # The LIKE pattern escapes ``%`` / ``_`` / the escape character itself:
-        # unescaped, a scope_id of "%" would silently mean "everywhere", so a
-        # "Find duplicates in this folder" entry could match far more than the
-        # folder it named. The literal path is still compared exactly on
-        # import_source_folder. ``scope_id`` was already stripped of trailing
-        # separators and rejected if that left it empty (__post_init__).
+        # file lives under it. ``scope_id`` was already stripped of trailing
+        # separators and rejected if that left it empty (__post_init__). The
+        # sub-tree test is folder_match's, shared with the sidebar stats and
+        # the insights widening check: case-sensitive, either separator after
+        # the prefix, so "/a/b" takes neither "/a/bc" nor "/a/B".
         prefix = str(self.scope_id)
-        pattern = (
-            prefix.replace(LIKE_ESCAPE_CHAR, LIKE_ESCAPE_CHAR * 2)
-            .replace("%", f"{LIKE_ESCAPE_CHAR}%")
-            .replace("_", f"{LIKE_ESCAPE_CHAR}_")
-        )
-        return (Picture.import_source_folder == prefix) | (
-            Picture.file_path.like(f"{pattern}%", escape=LIKE_ESCAPE_CHAR)
+        return (Picture.import_source_folder == prefix) | under_folder_clause(
+            Picture.file_path, prefix
         )
 
     def as_dict(self) -> dict[str, Any]:

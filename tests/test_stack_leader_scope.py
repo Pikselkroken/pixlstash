@@ -251,6 +251,28 @@ def test_single_non_cover_member_in_scope_still_renders_one_tile(session):
     assert found[0].stack_id is not None
 
 
+def test_unassigned_grid_keeps_a_stack_whose_cover_is_outside_the_id_filter(
+    session,
+):
+    """The No character grid narrows its leaders by the id filter, as find() does."""
+    stack = _new_stack(session)
+    cover = _add_picture(session, stack_id=stack, stack_position=0)
+    member = _add_picture(session, stack_id=stack, stack_position=1)
+
+    def unassigned_leaders(picture_ids=None) -> set[int]:
+        pictures = Picture.find_unassigned(
+            session,
+            stack_leaders_only=True,
+            unassigned_by="character",
+            picture_ids=picture_ids,
+        )
+        return {pic.id for pic in pictures}
+
+    # The listing route hands the id filter over as a list of ids.
+    assert unassigned_leaders([member.id]) == {member.id}
+    assert unassigned_leaders() == {cover.id}
+
+
 def test_unstacked_pictures_are_never_collapsed(session):
     loose = [_add_picture(session) for _ in range(4)]
     stack = _new_stack(session)

@@ -62,6 +62,19 @@ describe("ModelDownloadButton", () => {
     expect(show).toHaveBeenCalled();
   });
 
+  it("is busy while that file downloads under a name in another case", async () => {
+    // The server names a download by its name in any case.
+    useTasksStore().downloadStarted({
+      id: "d-1",
+      file: "FLUX1-dev.safetensors",
+      status: "running",
+    });
+    const wrapper = mountButton();
+    expect(wrapper.attributes("aria-label")).toBe(
+      "Downloading flux1-dev.safetensors",
+    );
+  });
+
   it("says why when the server refuses", async () => {
     startModelDownload.mockRejectedValue({
       response: { data: { detail: "flux1-dev.safetensors is already there." } },

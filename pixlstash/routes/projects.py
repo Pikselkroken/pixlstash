@@ -1053,12 +1053,17 @@ def create_router(server) -> APIRouter:
                 ),
             )
 
-        def check_project(session: Session, pid: int):
-            if session.get(Project, pid) is None:
+        def project_created_at(session: Session, pid: int):
+            project = session.get(Project, pid)
+            if project is None:
                 raise HTTPException(status_code=404, detail="Project not found")
+            return project.created_at
 
-        server.vault.db.run_task(
-            check_project, project_id, priority=DBPriority.IMMEDIATE
+        # The project's identity, not just its id: the file is written between
+        # this read and the insert, and a project deleted meanwhile can have its
+        # id handed to a new one, which must not receive this upload.
+        created_at = server.vault.db.run_task(
+            project_created_at, project_id, priority=DBPriority.IMMEDIATE
         )
 
         att_dir = _attachments_dir(project_id)
@@ -1077,6 +1082,16 @@ def create_router(server) -> APIRouter:
 
         def insert_record(session: Session):
             nonlocal committed
+            project = session.get(Project, project_id)
+            if project is None or project.created_at != created_at:
+                logger.warning(
+                    "Discarded an upload of %r to project %s: the project was "
+                    "deleted while it was being written%s.",
+                    original_filename,
+                    project_id,
+                    "" if project is None else ", and its id reused",
+                )
+                raise HTTPException(status_code=404, detail="Project not found")
             attachment = ProjectAttachment(
                 project_id=project_id,
                 original_filename=original_filename,

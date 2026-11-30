@@ -36,6 +36,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
@@ -973,6 +974,10 @@ def create_configured_engine(
         echo=echo,
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
     )
+    # A flush whose rows need a server-filled value read back (``library_id``)
+    # goes out as one multi-row INSERT ... RETURNING. SQLAlchemy sizes those
+    # batches for 32766 parameters; older SQLite builds allow 999.
+    engine.dialect.insertmanyvalues_max_parameters = SQLITE_ID_CHUNK
     if wal and foreign_keys:
         event.listen(engine, "connect", init_database)
     else:

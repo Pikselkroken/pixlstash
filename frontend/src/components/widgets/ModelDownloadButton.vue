@@ -42,7 +42,8 @@ const starting = ref(false);
 
 const name = computed(() => modelBaseName(props.file));
 const busy = computed(
-  () => starting.value || tasksStore.runningDownloadFiles.has(name.value),
+  () =>
+    starting.value || Boolean(tasksStore.runningDownload({ file: name.value })),
 );
 
 async function start() {

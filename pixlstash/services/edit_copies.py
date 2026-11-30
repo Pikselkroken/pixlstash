@@ -396,7 +396,15 @@ class _Handler(FileSystemEventHandler):
                 continue
             session = rel.split(os.sep, 1)[0]
             if _is_batch_name(session):
-                self._schedule(session)
+                try:
+                    self._schedule(session)
+                except Exception:
+                    logger.exception(
+                        "Could not schedule a settle check for edit session %s "
+                        "after a change to %s; still watching.",
+                        session,
+                        path,
+                    )
 
 
 class EditCopyWatcher:
@@ -451,13 +459,14 @@ class EditCopyWatcher:
 
     def _schedule(self, session: str) -> None:
         with self._lock:
+            timer = threading.Timer(self._debounce_s, self._run, [session])
+            timer.daemon = True
+            # Start first: a timer that cannot start must not cancel the pending one.
+            timer.start()
             old = self._timers.get(session)
             if old is not None:
                 old.cancel()
-            timer = threading.Timer(self._debounce_s, self._run, [session])
-            timer.daemon = True
             self._timers[session] = timer
-            timer.start()
 
     def _run(self, session: str) -> None:
         with self._lock:

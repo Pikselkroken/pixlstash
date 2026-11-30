@@ -1042,8 +1042,9 @@ describe("Download missing models", () => {
     preflightWorkflowRun
       .mockReset()
       .mockResolvedValue(answer("vae/vae.safetensors"));
+    // In another case: the server names a download by its name in any case.
     useTasksStore().modelDownloads = [
-      { id: "d1", file: "vae.safetensors", status: "running" },
+      { id: "d1", file: "VAE.safetensors", status: "running" },
     ];
     const wrapper = await opened(["a"]);
     const row = rowOf(wrapper);
