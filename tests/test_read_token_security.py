@@ -2299,6 +2299,108 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_remove_look_alike, pic_c)
 
+    def test_a_share_link_counts_only_the_stack_members_it_can_see(self, env):
+        """``stack_count`` under a share link counts only the members in scope."""
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        pic_token = mint_read_token(
+            env.owner_client,
+            "single picture token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+
+        def _counts(token, path, **params):
+            if token:
+                client = TestClient(env.server.api)
+                client.headers["Authorization"] = f"Bearer {token}"
+            else:
+                client = env.owner_client
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path}: {r.status_code} {r.text}"
+            body = r.json()
+            rows = body["pictures"] if isinstance(body, dict) else body
+            return {row["id"]: row.get("stack_count") for row in rows}
+
+        set_path = f"/picture_sets/{env.set_a}"
+        grid = {"fields": "grid", "stack_leaders_only": "true"}
+        assert _counts(None, set_path) == {env.pic_a: 2}
+        assert _counts(None, "/pictures", **grid) == {env.pic_a: 2}
+        assert _counts(env.token_a, set_path) == {env.pic_a: 1}
+        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 1}
+        assert _counts(pic_token, "/pictures", **grid) == {env.pic_a: 1}
+
+        # Positive control: once the sibling joins set A, the link counts it.
+        r = env.owner_client.post(f"{API}/picture_sets/{env.set_a}/members/{env.pic_b}")
+        assert r.status_code in {200, 201, 204}, r.text
+        assert _counts(env.token_a, set_path) == {env.pic_a: 2}
+        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 2}
+
+    def test_character_and_project_links_count_only_the_stack_members_they_see(
+        self, env
+    ):
+        """A character or project link's ``stack_count`` stays inside its grant."""
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+
+        def _add_character(session: Session) -> int:
+            character = Character(name="Stack count")
+            session.add(character)
+            session.commit()
+            session.refresh(character)
+            return character.id
+
+        character_id = env.server.vault.db.run_task(_add_character)
+
+        def _cover(session: Session, picture_id: int):
+            session.add(
+                Face(picture_id=picture_id, face_index=90, character_id=character_id)
+            )
+            session.add(
+                PictureProjectMember(picture_id=picture_id, project_id=env.project)
+            )
+            session.commit()
+
+        def _uncover(session: Session):
+            session.exec(delete(Face).where(Face.character_id == character_id))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        def _counts(token):
+            client = TestClient(env.server.api)
+            client.headers["Authorization"] = f"Bearer {token}"
+            r = client.get(
+                f"{API}/pictures",
+                params={"fields": "grid", "stack_leaders_only": "true"},
+            )
+            assert r.status_code == 200, r.text
+            return {row["id"]: row.get("stack_count") for row in r.json()}
+
+        tokens = {
+            kind: mint_read_token(
+                env.owner_client,
+                f"{kind} token",
+                resource_type=kind,
+                resource_id=resource_id,
+            )
+            for kind, resource_id in (
+                ("character", character_id),
+                ("project", env.project),
+            )
+        }
+        try:
+            env.server.vault.db.run_task(_cover, env.pic_a)
+            for kind, token in tokens.items():
+                assert _counts(token) == {env.pic_a: 1}, kind
+            # Positive control: once the sibling is covered too, both links count it.
+            env.server.vault.db.run_task(_cover, env.pic_b)
+            for kind, token in tokens.items():
+                assert _counts(token) == {env.pic_a: 2}, kind
+        finally:
+            env.server.vault.db.run_task(_uncover)
+
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.
 
