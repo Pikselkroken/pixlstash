@@ -17,7 +17,7 @@ if TYPE_CHECKING:  # annotations only - see the function-local import note below
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, is_device_error
-from pixlstash.utils.model_utils import from_pretrained_local_first
+from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
@@ -728,7 +728,8 @@ class Florence2Service:
         import torch
 
         try:
-            import transformers
+            with locked_ml_import():
+                import transformers
 
             logger.debug("Loading Florence-2 model for captioning...")
             logger.debug("Transformers version: %s", transformers.__version__)
@@ -797,7 +798,11 @@ class Florence2Service:
     def _load_model(self, device: torch.device, dtype) -> None:
         import torch
 
-        from transformers import Florence2Processor, Florence2ForConditionalGeneration
+        with locked_ml_import():
+            from transformers import (
+                Florence2Processor,
+                Florence2ForConditionalGeneration,
+            )
 
         if not isinstance(device, torch.device):
             device = torch.device(device)

@@ -2,10 +2,11 @@
 
 CPython's per-module import locks do not wait out a cycle between two
 threads: one of them is handed the other's half-initialised module.
-``accelerate``'s ``utils`` and ``state`` import each other, and both the first
-search (``sentence_transformers``) and the first embedding pass
-(``open_clip``) import it, so the first search could fail with "cannot import
-name 'AcceleratorState' from partially initialized module".
+``accelerate``'s ``utils`` and ``state`` import each other, and the first
+search (``sentence_transformers``), the first embedding pass (``open_clip``)
+and the first caption pass (``from transformers import <ModelClass>``) all
+import it, so the first search could fail with "cannot import name
+'AcceleratorState' from partially initialized module".
 
 The stand-in packages below have that shape. The driver holds the search
 thread inside ``fakeaccel.utils`` until the second thread is either inside
@@ -55,7 +56,64 @@ _FAKE_PACKAGES = {
             def __init__(self, *args, **kwargs):
                 pass
     """,
-    "transformers/__init__.py": "",
+    # Lazy like the real package: the first lookup of a model class imports
+    # the model's code, and accelerate with it, from state.
+    "transformers/__init__.py": """
+        import importlib
+
+        __version__ = "0"
+        _MODEL_CLASSES = {
+            "AutoProcessor",
+            "BitsAndBytesConfig",
+            "Florence2ForConditionalGeneration",
+            "Florence2Processor",
+            "LlavaForConditionalGeneration",
+        }
+
+
+        def __getattr__(name):
+            if name not in _MODEL_CLASSES:
+                raise AttributeError(name)
+            return getattr(importlib.import_module("transformers.models"), name)
+    """,
+    "transformers/models.py": """
+        import fakeaccel.state  # noqa: F401
+
+
+        class _Model:
+            def tie_weights(self):
+                pass
+
+            def eval(self):
+                return self
+
+
+        class _Pretrained:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                return _Model()
+
+
+        class AutoProcessor(_Pretrained):
+            pass
+
+
+        class Florence2Processor(_Pretrained):
+            pass
+
+
+        class Florence2ForConditionalGeneration(_Pretrained):
+            pass
+
+
+        class LlavaForConditionalGeneration(_Pretrained):
+            pass
+
+
+        class BitsAndBytesConfig:
+            def __init__(self, **kwargs):
+                pass
+    """,
     "transformers/logging.py": """
         def get_verbosity():
             return 30
@@ -196,6 +254,21 @@ _DRIVER = """
         model_utils.load_sentence_transformer("example-model")
 
 
+    def florence2():
+        from pixlstash.tagger_plugins.florence2 import Florence2Service
+
+        service = Florence2Service("cpu")
+        service.ensure_ready()
+        if not service.is_loaded():
+            raise RuntimeError("Florence-2 did not load; its error is logged above")
+
+
+    def joycaption():
+        from pixlstash.tagger_plugins.joycaption import JoyCaptionService
+
+        JoyCaptionService("cpu", precision="bf16").ensure_ready()
+
+
     def tagger_plugin():
         manager = TaggerPluginManager(
             user_dir=None, first_party=[("fakeplugin", "FakePlugin")]
@@ -210,6 +283,8 @@ _DRIVER = """
         "clip-first-resize": lambda: ClipService("cpu").reduce_for_preprocess(
             [Image.new("RGB", (8, 8))]
         ),
+        "florence2": florence2,
+        "joycaption": joycaption,
         "tagger-plugin": tagger_plugin,
     }
 
@@ -236,7 +311,10 @@ _DRIVER = """
 """
 
 
-@pytest.mark.parametrize("case", ["clip-load", "clip-first-resize", "tagger-plugin"])
+@pytest.mark.parametrize(
+    "case",
+    ["clip-load", "clip-first-resize", "florence2", "joycaption", "tagger-plugin"],
+)
 def test_two_first_imports_at_once_both_get_whole_modules(case, tmp_path):
     pkgroot = tmp_path / "pkgs"
     for rel, body in _FAKE_PACKAGES.items():
