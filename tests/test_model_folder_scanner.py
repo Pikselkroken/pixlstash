@@ -19,6 +19,7 @@ about the claims the rest of the feature is built on:
 
 import hashlib
 import json
+import logging
 import os
 import struct
 import time
@@ -991,6 +992,27 @@ class TestLinkedFiles:
 
         assert located(hub)["linked.safetensors"]["state"] == STATE_UNREACHABLE
         assert (result.missing, result.unreachable) == (0, 1)
+
+    def test_a_skipped_link_is_logged_once_not_on_every_scan(
+        self, hub, scanner, tmp_path, monkeypatch, caplog
+    ):
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
+        monkeypatch.setattr(
+            scanner_module, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+        )
+        folder_id = register_folder(hub, folder)
+
+        with caplog.at_level(logging.WARNING, logger=scanner_module.__name__):
+            scanner.scan_folder(folder_id, str(folder), "user")
+            scanner.scan_folder(folder_id, str(folder), "user")
+
+        skips = [r for r in caplog.records if "linked.safetensors" in r.getMessage()]
+        assert len(skips) == 1, [r.getMessage() for r in skips]
 
 
 class TestUnreadableFiles:

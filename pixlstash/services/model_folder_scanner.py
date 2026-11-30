@@ -154,6 +154,8 @@ _LINK_BLOCKLIST = (
 # under ``user/<uid>``.
 _RUN_DIR = "/run"
 _USER_MOUNT_UNDER_RUN = re.compile(r"(media|user/\d+/(gvfs|doc))(/|$)")
+# (link, target) pairs already warned about, so a rescan does not repeat it.
+_LOGGED_LINK_SKIPS: set[tuple[str, str]] = set()
 
 # Above this, a file is hashed later by MissingCheckpointHashFinder instead of
 # during the scan.
@@ -643,7 +645,8 @@ class ModelFolderScanner:
         Symlinks are not followed (``os.walk`` default), so a folder that links
         back into itself or into another registered folder cannot make the scan
         loop or double-count. A file that is a link is listed, unless its
-        target is in a system directory (``_in_system_directory``).
+        target is in a system directory (``_in_system_directory``); that skip
+        is logged once per link and target in a process.
 
         A directory that cannot be listed, and a link skipped for its target,
         is collected into *blocked* rather than discarded. ``os.walk`` swallows
@@ -671,14 +674,16 @@ class ModelFolderScanner:
                     os.path.realpath(abs_path) if os.path.islink(abs_path) else None
                 )
                 if target and _in_system_directory(target):
-                    logger.warning(
-                        "Model scan of %s skips %s: its target %s is in a "
-                        "restricted system directory. It stays unreachable "
-                        "rather than being reported missing.",
-                        root,
-                        abs_path,
-                        target,
-                    )
+                    if (abs_path, target) not in _LOGGED_LINK_SKIPS:
+                        _LOGGED_LINK_SKIPS.add((abs_path, target))
+                        logger.warning(
+                            "Model scan of %s skips %s: its target %s is in a "
+                            "restricted system directory. It stays unreachable "
+                            "rather than being reported missing.",
+                            root,
+                            abs_path,
+                            target,
+                        )
                     blocked.add(os.path.relpath(abs_path, root))
                     continue
                 yield abs_path, os.path.relpath(abs_path, root)
