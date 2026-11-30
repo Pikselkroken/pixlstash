@@ -7,22 +7,35 @@ the log as well: ``docker logs`` and the desktop app's server log read stdout.
 import logging
 
 import pytest
+import uvicorn
 
 from pixlstash import app
+from pixlstash.pixl_logging import uvicorn_log_config
+
+
+async def _no_app(scope, receive, send):
+    """Stand-in ASGI app: building a uvicorn.Config never calls it."""
 
 
 @pytest.fixture
 def root_logging():
+    """Restore the root logger and the loggers uvicorn's config replaces."""
+    saved = [
+        (logger, list(logger.handlers), logger.level, logger.propagate)
+        for logger in [logging.getLogger()]
+        + [logging.getLogger(name) for name in uvicorn_log_config["loggers"]]
+    ]
     root = logging.getLogger()
-    handlers, level = list(root.handlers), root.level
     try:
         yield root
     finally:
         for handler in root.handlers:
-            if handler not in handlers:
+            if handler not in saved[0][1]:
                 handler.close()
-        root.handlers = handlers
-        root.setLevel(level)
+        for logger, handlers, level, propagate in saved:
+            logger.handlers = handlers
+            logger.setLevel(level)
+            logger.propagate = propagate
 
 
 @pytest.mark.parametrize("level", ["info", "debug"])
@@ -38,5 +51,25 @@ def test_the_log_file_and_the_console_both_get_the_log(
     assert f"example-line-{level}" in log_file.read_text(encoding="utf-8")
     console = capsys.readouterr()
     assert f"example-line-{level}" in console.out + console.err, (
+        "the console lost the log"
+    )
+
+
+@pytest.mark.parametrize("level", ["info", "debug"])
+def test_the_log_file_and_level_hold_once_the_server_starts(
+    tmp_path, root_logging, capsys, level
+):
+    """Building a listener applies ``uvicorn_log_config``, as ``Server.run``
+    does, and the log file and the configured level must outlast it."""
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": level, "log_file": str(log_file)})
+    uvicorn.Config(_no_app, log_config=uvicorn_log_config)
+    logging.getLogger("pixlstash.example").log(
+        getattr(logging, level.upper()), "after-start-%s", level
+    )
+
+    assert f"after-start-{level}" in log_file.read_text(encoding="utf-8")
+    console = capsys.readouterr()
+    assert f"after-start-{level}" in console.out + console.err, (
         "the console lost the log"
     )
