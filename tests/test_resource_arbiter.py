@@ -619,9 +619,10 @@ def test_a_release_grants_the_next_waiter_without_waiting_out_the_poll():
     read_by_pass = threading.Event()
 
     def devices(*args, **kwargs):
+        reading = real(*args, **kwargs)
         if threading.current_thread().name == "vram-arbiter":
             read_by_pass.set()
-        return real(*args, **kwargs)
+        return reading
 
     fake.devices = devices
     holder = arb.request(Tenant.AITOOLKIT, "holder", device=CARD, need_mb=16000)
