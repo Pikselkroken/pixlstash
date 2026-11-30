@@ -558,7 +558,8 @@ function buildQueryParams() {
 // answer and the panel shows its tiles and "Failed to load stats" at once.
 let statsReadSeq = 0;
 
-// Resolves when the read fails too, leaving `stats` null and `error` set.
+// Resolves to whether this read's answer is the one on the panel: false when
+// it failed, or when a newer read superseded it and the panel is not its own.
 async function fetchStats() {
   const seq = ++statsReadSeq;
   const qs = buildQueryParams();
@@ -567,12 +568,14 @@ async function fetchStats() {
   error.value = null;
   try {
     const body = await getPictureStats(qs);
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     stats.value = { ...body, regular_tags: prevRegularTags };
+    return true;
   } catch {
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     error.value = "Failed to load stats";
     stats.value = null;
+    return false;
   } finally {
     if (seq === statsReadSeq) loading.value = false;
   }
@@ -651,8 +654,8 @@ watch(
     confLoaded.value = false;
     picStatsLoaded.value = false;
     picStats.value = null;
-    fetchStats().then(() => {
-      if (!stats.value) return;
+    fetchStats().then((shown) => {
+      if (!shown) return;
       if (coocOpen.value) fetchCooc();
       if (confHistOpen.value) fetchConf();
       if (activeTab.value === "pictures") fetchPicStats();
@@ -687,8 +690,8 @@ onMounted(() => {
 // Read the view's stats again, then every section that is showing: after a
 // tag change, and from the head's refresh button.
 function refreshStats() {
-  fetchStats().then(() => {
-    if (!stats.value) return;
+  fetchStats().then((shown) => {
+    if (!shown) return;
     if (coocOpen.value) fetchCooc();
     if (confHistOpen.value) fetchConf();
     if (activeTab.value === "pictures") fetchPicStats();

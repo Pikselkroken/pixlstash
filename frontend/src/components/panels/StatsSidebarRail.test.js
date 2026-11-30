@@ -273,6 +273,39 @@ describe("the rail's head row", () => {
     ]);
   });
 
+  it("reads the open sections once when a view change supersedes a refresh", async () => {
+    const wrapper = mountRail();
+    await flush();
+    await wrapper
+      .findAll(".inspector-tab")
+      .find((tab) => tab.text() === "Pictures")
+      .trigger("click");
+    await flush();
+    const statsAnswers = [];
+    const answer = await getPictureStats.getMockImplementation()();
+    getPictureStats
+      .mockClear()
+      .mockImplementation((qs, options) =>
+        options
+          ? Promise.resolve({})
+          : new Promise((resolve) => statsAnswers.push(resolve)),
+      );
+    await wrapper.find(".rail-refresh").trigger("click");
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    // The refresh's read answers after the view's has begun, while the panel
+    // still shows the earlier stats: the view's read owns what comes next.
+    statsAnswers[0](answer);
+    await flush();
+    statsAnswers[1](answer);
+    await flush();
+    expect(getPictureStats.mock.calls.map(([, options]) => options)).toEqual([
+      undefined,
+      undefined,
+      { include: "picture" },
+    ]);
+  });
+
   it("closes the rail, keeps the selection and focuses the grid's toggle", async () => {
     // The lightbox's toggle comes first, so a first-match query would win it.
     document.body.innerHTML = `
