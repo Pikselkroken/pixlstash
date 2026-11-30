@@ -364,12 +364,16 @@ const picStatsLoaded = ref(false);
 const picStatsLoading = ref(false);
 
 async function fetchPicStats() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   picStatsLoading.value = true;
   try {
-    picStats.value = await getPictureStats(qs, { include: "picture" });
+    const body = await getPictureStats(qs, { include: "picture" });
+    if (seq !== statsReadSeq) return;
+    picStats.value = body;
     picStatsLoaded.value = true;
   } catch {
+    if (seq !== statsReadSeq) return;
     picStats.value = null;
   } finally {
     picStatsLoading.value = false;
@@ -388,14 +392,18 @@ const confTagData = ref(null);
 const confTagLoading = ref(false);
 
 async function fetchTagConfidence(tag) {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   confTagLoading.value = true;
   try {
-    confTagData.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       include: "conf",
       confidence_tag: tag,
     });
+    if (seq !== statsReadSeq) return;
+    confTagData.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     confTagData.value = null;
   } finally {
     confTagLoading.value = false;
@@ -556,6 +564,7 @@ function buildQueryParams() {
 // Reads overlap (a view change, a tag-change refetch) and answer in any order:
 // only the newest writes the panel, or an older failure lands beside a newer
 // answer and the panel shows its tiles and "Failed to load stats" at once.
+// A section's read drops its answer too once a newer stats read has begun.
 let statsReadSeq = 0;
 
 // Resolves to whether this read's answer is the one on the panel: false when
@@ -596,9 +605,11 @@ const statsPenalisedBoth = ref(null);
 const loadingPenalisedBoth = ref(false);
 
 async function fetchCooc() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "cooc" });
+    if (seq !== statsReadSeq) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -613,9 +624,11 @@ async function fetchCooc() {
 }
 
 async function fetchConf() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "conf" });
+    if (seq !== statsReadSeq) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -788,14 +801,18 @@ const hasPenalisedTags = computed(
 );
 
 async function fetchStatsPenalised() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   loadingPenalised.value = true;
   try {
-    statsPenalised.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: 1,
       include: "cooc",
     });
+    if (seq !== statsReadSeq) return;
+    statsPenalised.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     statsPenalised.value = null;
   } finally {
     loadingPenalised.value = false;
@@ -803,14 +820,18 @@ async function fetchStatsPenalised() {
 }
 
 async function fetchStatsPenalisedBoth() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   loadingPenalisedBoth.value = true;
   try {
-    statsPenalisedBoth.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: "both",
       include: "cooc",
     });
+    if (seq !== statsReadSeq) return;
+    statsPenalisedBoth.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     statsPenalisedBoth.value = null;
   } finally {
     loadingPenalisedBoth.value = false;

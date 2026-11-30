@@ -394,6 +394,46 @@ describe("the view's stats", () => {
   });
 });
 
+describe("a refresh's section read", () => {
+  const coocSection = () =>
+    useSectionCollapse("cooccurrences", { scope: "rail" });
+  beforeEach(() => {
+    coocSection().value = false;
+  });
+  afterEach(() => {
+    coocSection().value = true;
+  });
+
+  it("is dropped when it answers after a newer view's", async () => {
+    const statsRead = getPictureStats.getMockImplementation();
+    const coocAnswers = [];
+    getPictureStats.mockImplementation((qs, options) =>
+      options
+        ? new Promise((resolve) => coocAnswers.push(resolve))
+        : statsRead(),
+    );
+    const pairs = (a, b) => ({
+      top_cooccurrences: [{ tags: [a, b], count: 2 }],
+    });
+    const wrapper = mountRail();
+    await flush();
+    coocAnswers[0](pairs("hat", "coat"));
+    await flush();
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    expect(coocAnswers).toHaveLength(3);
+    coocAnswers[2](pairs("new", "view"));
+    await flush();
+    coocAnswers[1](pairs("old", "view"));
+    await flush();
+    expect(wrapper.findAll(".cooc-tags").map((t) => t.text())).toEqual([
+      "new + view",
+    ]);
+  });
+});
+
 describe("a chosen confidence tag", () => {
   const confSection = () =>
     useSectionCollapse("tagConfidence", { scope: "rail" });
