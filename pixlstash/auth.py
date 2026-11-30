@@ -723,6 +723,9 @@ class AuthService:
         # Token-derived cookie sessions keep the token's library pin. Password
         # and ordinary browser/desktop sessions are absent and follow switches.
         self._library_uuid_by_session: dict[str, str] = {}
+        # Token-derived sessions also keep the token's expiry, so the session
+        # ends when its credential would have. See _session_user_id.
+        self._expires_at_by_session: dict[str, datetime] = {}
         self._session_lock = threading.Lock()
         # The pre-authenticated Electron desktop owner session, if seeded (see
         # seed_desktop_session). It grants full owner access and is therefore
@@ -1109,6 +1112,7 @@ class AuthService:
         user_id: int,
         token_public_id: Optional[str] = None,
         token_library_uuid: Optional[str] = None,
+        token_expires_at: Optional[datetime] = None,
     ) -> None:
         """Record an authenticated session and the token that created it.
 
@@ -1132,6 +1136,35 @@ class AuthService:
                 self._token_public_id_by_session[session_id] = token_public_id
                 if token_library_uuid is not None:
                     self._library_uuid_by_session[session_id] = token_library_uuid
+                if token_expires_at is not None:
+                    self._expires_at_by_session[session_id] = token_expires_at
+
+    def _session_user_id(self, session_id: Optional[str]) -> Optional[int]:
+        """The user a session cookie authenticates, or None.
+
+        The one read of the session table for authentication: HTTP, the
+        WebSocket handshake and check-session all ask it, so a session made
+        from an expiring token stops working everywhere at once. An expired
+        session is forgotten here, which also closes any socket it opened that
+        its expiry timer has not.
+        """
+        if not session_id:
+            return None
+        with self._session_lock:
+            user_id = self.active_session_ids.get(session_id)
+            expires_at = self._expires_at_by_session.get(session_id)
+            token_public_id = self._token_public_id_by_session.get(session_id)
+        if user_id is None or expires_at is None:
+            return user_id
+        if expires_at > datetime.now(timezone.utc):
+            return user_id
+        self._logger.info(
+            "Session from token %s ended: the token expired at %s.",
+            token_public_id,
+            expires_at,
+        )
+        self._forget_session(session_id)
+        return None
 
     def _forget_session(self, session_id: str) -> None:
         """Forget a single session and its token link (used by logout)."""
@@ -1139,6 +1172,7 @@ class AuthService:
             ended = self.active_session_ids.pop(session_id, None) is not None
             token_public_id = self._token_public_id_by_session.pop(session_id, None)
             self._library_uuid_by_session.pop(session_id, None)
+            self._expires_at_by_session.pop(session_id, None)
             if token_public_id is not None:
                 sessions = self._sessions_by_token_public_id.get(token_public_id)
                 if sessions is not None:
@@ -1164,6 +1198,7 @@ class AuthService:
                 ):
                     self._token_public_id_by_session.pop(session_id, None)
                     self._library_uuid_by_session.pop(session_id, None)
+                    self._expires_at_by_session.pop(session_id, None)
                     if self.active_session_ids.pop(session_id, None) is not None:
                         dropped += 1
         self._close_websockets_of_ended_credentials()
@@ -1240,6 +1275,7 @@ class AuthService:
             self._sessions_by_token_public_id = {}
             self._token_public_id_by_session = {}
             self._library_uuid_by_session = {}
+            self._expires_at_by_session = {}
         self._close_websockets_of_ended_credentials()
 
     def reset_after_restore(self) -> None:
@@ -2003,7 +2039,7 @@ class AuthService:
             return user_id
         session_id = request.cookies.get("session_id")
         if session_id:
-            return self.active_session_ids.get(session_id)
+            return self._session_user_id(session_id)
         return self._user_id_from_bearer(request)
 
     def require_user_id(
@@ -2014,7 +2050,7 @@ class AuthService:
             return user_id
         session_id = request.cookies.get("session_id")
         if session_id:
-            user_id = self.active_session_ids.get(session_id)
+            user_id = self._session_user_id(session_id)
             if user_id is not None:
                 return user_id
         user_id = self._user_id_from_bearer(request)
@@ -2094,7 +2130,7 @@ class AuthService:
         # handshake, same-origin).
         session_id = websocket.cookies.get("session_id")
         if session_id:
-            user_id = self.active_session_ids.get(session_id)
+            user_id = self._session_user_id(session_id)
             # Mirror the HTTP path's fail-closed backstop: the seeded desktop
             # owner session is loopback-only and must never authenticate a
             # WebSocket arriving on the optional external listener. Without this,
@@ -2114,11 +2150,16 @@ class AuthService:
                 library_uuid = self._library_uuid_by_session.get(session_id)
                 if library_uuid not in (None, self.active_library_uuid()):
                     return None
+                # A session made from an expiring token closes its socket
+                # when the token expires, as the token's own socket does.
+                with self._session_lock:
+                    expires_at = self._expires_at_by_session.get(session_id)
                 return WebSocketAuth(
                     user_id=user_id,
                     is_owner=True,
                     library_uuid=library_uuid,
                     session_id=session_id,
+                    expires_at=expires_at,
                 )
 
         matched: Optional[UserToken] = None
@@ -2831,7 +2872,7 @@ class AuthService:
 
     def check_session(self, request: Request) -> JSONResponse:
         session_id = request.cookies.get("session_id")
-        if session_id and session_id in self.active_session_ids:
+        if self._session_user_id(session_id) is not None:
             return JSONResponse(content={"status": "success"})
         raise HTTPException(status_code=401, detail="Invalid session")
 
@@ -2879,6 +2920,7 @@ class AuthService:
 
         session_token_public_id: Optional[str] = None
         session_library_uuid: Optional[str] = None
+        session_expires_at: Optional[datetime] = None
         if request.token:
             user = self.get_user()
             if not user:
@@ -2941,6 +2983,7 @@ class AuthService:
                 )
                 raise HTTPException(status_code=401, detail="Invalid token")
             session_token_public_id = matched_token.public_id
+            session_expires_at = matched_token.expires_at
             if not token_covers_library(matched_token, self.active_library_uuid()):
                 raise HTTPException(
                     status_code=403,
@@ -3037,6 +3080,7 @@ class AuthService:
             user.id,
             token_public_id=session_token_public_id,
             token_library_uuid=session_library_uuid,
+            token_expires_at=session_expires_at,
         )
         if session_token_public_id is not None:
             self._confirm_session_token_still_exists(
@@ -3145,7 +3189,7 @@ class AuthService:
                 return await call_next(request)
 
             session_id = request.cookies.get("session_id")
-            user_id = self.active_session_ids.get(session_id) if session_id else None
+            user_id = self._session_user_id(session_id)
 
             # The seeded Electron desktop owner session is loopback-only: the
             # window talks to the backend over 127.0.0.1, so this high-privilege

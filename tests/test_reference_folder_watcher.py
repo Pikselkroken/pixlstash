@@ -12,7 +12,11 @@ with the old code and finishes with the new.
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
+
+import pytest
 
 from pixlstash.utils import reference_folder_watcher as module
 from pixlstash.utils.reference_folder_watcher import ReferenceFolderWatcher
@@ -197,3 +201,59 @@ def test_reading_a_file_is_not_a_change_and_the_suffixes_are_the_callers(tmp_pat
     handler.dispatch(event(EVENT_TYPE_CREATED))
     handler.dispatch(event(EVENT_TYPE_CLOSED))
     assert seen == [3, 3]
+
+
+def test_a_change_that_cannot_be_handled_leaves_the_folder_watched(tmp_path, caplog):
+    """watchdog runs every handler on the observer's one dispatch thread, and an
+    exception ends that thread: every folder the watcher holds would then go
+    unwatched for the session. The first change fails the way a debounce timer
+    that cannot start a thread does; the next one must still arrive."""
+    changed = threading.Event()
+    watcher = ReferenceFolderWatcher(
+        on_folder_changed=lambda folder_id: changed.set(), debounce_s=0.05
+    )
+    schedule = watcher._schedule_rescan
+    calls: list = []
+
+    def fail_once(folder_id):
+        calls.append(folder_id)
+        if len(calls) == 1:
+            raise RuntimeError("can't start new thread")
+        schedule(folder_id)
+
+    watcher._schedule_rescan = fail_once
+    watcher.start()
+    try:
+        watcher.watch_folder(5, str(tmp_path))
+        with caplog.at_level(logging.ERROR, logger=module.logger.name):
+            (tmp_path / "first.png").write_bytes(b"x")
+            deadline = time.monotonic() + 5
+            while not calls and time.monotonic() < deadline:
+                time.sleep(0.02)
+            (tmp_path / "second.png").write_bytes(b"x")
+            assert changed.wait(timeout=5), "one failed change ended the watch"
+    finally:
+        watcher.stop()
+    (record,) = [r for r in caplog.records if r.exc_info]
+    assert "first.png" in record.getMessage()
+    assert record.exc_info[0] is RuntimeError
+
+
+class _TimerThatCannotStart(threading.Timer):
+    """A debounce timer that cannot start its thread, as when none are left."""
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+
+def test_a_timer_that_cannot_start_leaves_the_pending_rescan():
+    changed = threading.Event()
+    watcher = ReferenceFolderWatcher(
+        on_folder_changed=lambda folder_id: changed.set(), debounce_s=0.2
+    )
+    watcher._schedule_rescan(5)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(threading, "Timer", _TimerThatCannotStart)
+        with pytest.raises(RuntimeError):
+            watcher._schedule_rescan(5)
+    assert changed.wait(timeout=5), "the pending rescan was cancelled"

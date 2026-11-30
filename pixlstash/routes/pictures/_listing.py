@@ -1255,12 +1255,13 @@ def select_pictures_for_listing(
         if only_deleted:
             pics = _enrich_scrapheap_retention(server, pics)
         return pics
-    if character_id == "UNASSIGNED":
-        # Token scope enforcement (BOLA): this branch bypasses the set/character/
-        # picture scope filters applied to the main query path, so constrain it
-        # explicitly.  fetch_scope_allowed_picture_ids returns None for an
-        # owner/unscoped token and the allowed id set otherwise; fail closed when
-        # nothing is in scope rather than falling through to an unfiltered query.
+    if character_id == "UNASSIGNED" or only_deleted:
+        # Token scope enforcement (BOLA): the UNASSIGNED and Scrapheap branches
+        # below bypass the set/character/project scope filters applied to the
+        # main query path, so constrain them explicitly.
+        # fetch_scope_allowed_picture_ids returns None for an owner/unscoped
+        # token and the allowed id set otherwise; fail closed when nothing is
+        # in scope rather than falling through to an unfiltered query.
         scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed_ids is not None:
             requested = query_params.get("id")
@@ -1280,6 +1281,7 @@ def select_pictures_for_listing(
             if not allowed:
                 return _empty_result()
             query_params["id"] = allowed
+    if character_id == "UNASSIGNED":
         unassigned_project_id = None
         unassigned_project_only = False
         if project_id_raw == "UNASSIGNED":

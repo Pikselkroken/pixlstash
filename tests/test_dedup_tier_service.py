@@ -57,6 +57,8 @@ from pixlstash.tasks.dedup_scan_task import DedupScanTask
 from pixlstash.tasks.dedup_scan_finder import DedupScanFinder
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.task_runner import TaskRunner
+from pixlstash.utils.query.folder_match import path_under_folder
+from pixlstash.utils.query.predicate_filter import PredicateFilter
 
 _BASE_TIME = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -1757,6 +1759,75 @@ def test_a_windows_folder_scope_stops_at_a_backslash(server):
         ).all(),
     )
     assert matched == [inside]
+
+
+def test_a_folder_scope_is_case_sensitive_in_the_queue_the_stats_and_insights(
+    server,
+):
+    """#2931: SQLite's LIKE folded case, so the queue and the sidebar stats took
+    ``/library/Photos`` for ``/library/photos`` while the insights widening
+    check, comparing in Python, did not. All three now share one rule:
+    case-sensitive, either separator, and a GLOB wildcard in a folder's own
+    name is literal."""
+    ids = _seed(
+        server,
+        [
+            {"file_path": "/library/photos/a.png"},
+            {"file_path": "/library/photos\\b.png"},
+            {"file_path": "/library/photos/sub/c.png"},
+            {"file_path": "/library/Photos/d.png"},
+            {"file_path": "/library/PHOTOS/e.png"},
+            {"file_path": "/library/photos2/f.png"},
+            {"file_path": "/library/[x]*/g.png"},
+            {"file_path": "/library/x?/h.png"},
+        ],
+    )
+    a, b, c, _d, _e, _f, g, _h = ids
+
+    def matching(predicates):
+        return set(
+            _run(
+                server,
+                lambda session: session.exec(
+                    select(Picture.id).where(Picture.id.in_(ids)).where(*predicates)
+                ).all(),
+            )
+        )
+
+    def queue(folder):
+        return matching(
+            [
+                DedupScope(
+                    scope_type=ScopeType.FOLDER, scope_id=folder
+                ).picture_predicate()
+            ]
+        )
+
+    def stats(folder, children_only=False):
+        return matching(
+            PredicateFilter(
+                file_path_prefix=folder,
+                file_path_prefix_children_only=children_only,
+            ).file_path_prefix_predicates()
+        )
+
+    assert queue("/library/photos") == {a, b, c}
+    assert stats("/library/photos") == {a, b, c}
+    assert stats("/library/photos/", children_only=True) == {a, b}
+    assert queue("/library/[x]*") == stats("/library/[x]*") == {g}
+    # The widening check's Python half agrees, path by path.
+    paths = dict(
+        zip(
+            ids,
+            _run(
+                server,
+                lambda session: [session.get(Picture, i).file_path for i in ids],
+            ),
+        )
+    )
+    assert {
+        i for i, path in paths.items() if path_under_folder(path, "/library/photos")
+    } == {a, b, c}
 
 
 # ── stack units: the deck's depth is the STACK's, not the group's ─────────────
