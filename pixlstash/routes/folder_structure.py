@@ -34,7 +34,9 @@ from pixlstash.services.folder_structure_service import (
     load_existing_entities,
 )
 from pixlstash.utils.path_utils import resolve_path_within
-from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
+from pixlstash.utils.reference_folder_validator import (
+    resolve_and_validate_folder_path,
+)
 
 logger = get_logger(__name__)
 
@@ -236,13 +238,12 @@ def create_router(server) -> APIRouter:
                 status_code=403,
                 detail="The folder-structure read is not available in Docker mode.",
             )
-        # Before resolving: it refuses a relative path and a NUL (on which
-        # realpath raises), and it resolves for itself before the blocklist, so
-        # a symlink into a restricted directory is still caught.
-        error = validate_reference_folder_path(path)
+        # Resolved once, and the blocklist re-run on what it resolved to: a
+        # symlink is exactly how a restricted directory reaches a route that
+        # only checked the raw string.
+        resolved, error = resolve_and_validate_folder_path(path)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        resolved = os.path.realpath(os.path.normpath(path))
 
         roots = [
             r
@@ -942,8 +943,8 @@ def create_router(server) -> APIRouter:
             )
         root_path = result["root"]["path"]
         # A caller can hand the read's result back, root included, so it is
-        # validated like any path sent in; realpath below raises on a NUL.
-        error = validate_reference_folder_path(root_path)
+        # validated like any path sent in.
+        resolved_root, error = resolve_and_validate_folder_path(root_path)
         if error:
             raise HTTPException(status_code=400, detail=error)
         expected_pictures = result["picture_count"]
@@ -956,8 +957,7 @@ def create_router(server) -> APIRouter:
         # it here, where every client meets it, rather than in the wizard.
         if payload.mode == "reference":
             image_root = os.path.realpath(server.vault.image_root)
-            resolved = os.path.realpath(root_path)
-            if resolved == image_root or _within(image_root, resolved):
+            if resolved_root == image_root or _within(image_root, resolved_root):
                 raise HTTPException(
                     status_code=400,
                     detail=(

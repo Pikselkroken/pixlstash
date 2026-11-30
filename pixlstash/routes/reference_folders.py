@@ -47,6 +47,7 @@ from pixlstash.utils.library_layout import (
 )
 from pixlstash.utils.reference_folder_validator import (
     validate_reference_folder_conflicts,
+    resolve_and_validate_folder_path,
     validate_reference_folder_path,
     validate_reference_folder_accessible,
 )
@@ -494,12 +495,9 @@ def create_router(server) -> APIRouter:
                 status_code=400,
                 detail="Reference folder relocation is not available in Docker mode.",
             )
-        # Validated first: it refuses a NUL, on which realpath raises, and
-        # resolves for itself before the blocklist.
-        error = validate_reference_folder_path(destination_folder)
+        new_root, error = resolve_and_validate_folder_path(destination_folder)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        new_root = os.path.realpath(os.path.normpath(destination_folder))
         if new_root == old_root:
             raise HTTPException(
                 status_code=400,

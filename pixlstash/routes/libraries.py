@@ -55,13 +55,14 @@ from pixlstash.hub.registry import (
     LibraryOverlapError,
     NotAVaultError,
     UntrustedVaultError,
-    resolve_path,
     validate_vault_folder,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.utils.media_files import count_media_files, has_media_files
-from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
+from pixlstash.utils.reference_folder_validator import (
+    resolve_and_validate_folder_path,
+)
 
 logger = get_logger(__name__)
 
@@ -416,12 +417,11 @@ def create_router(server) -> APIRouter:
         expanded = os.path.expanduser(candidate)
         if not os.path.isabs(expanded):
             raise HTTPException(status_code=400, detail="Path must be absolute.")
-        # Before resolving: realpath raises on a NUL, which the validator
-        # refuses, and it resolves for itself before the blocklist.
-        error = validate_reference_folder_path(expanded)
+        # Resolved once and validated as resolved. For an absolute path this
+        # is the registry's own ``resolve_path`` (abspath is normpath there).
+        resolved, error = resolve_and_validate_folder_path(expanded)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        resolved = resolve_path(expanded)
 
         roots = [
             os.path.realpath(root)
