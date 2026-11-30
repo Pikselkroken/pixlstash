@@ -76,6 +76,7 @@ from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
     Picture,
+    PictureLikeness,
     PictureSetMember,
     PictureStack,
     Tag,
@@ -1787,6 +1788,115 @@ class TestResourceScopedReadTokenIsolation:
         assert r.status_code in {403, 404}, (
             f"pic_a token learned pic_b's stack, got {r.status_code}: {r.text}"
         )
+
+    @staticmethod
+    def _stack_after_membership(server, picture_ids):
+        """Stack *picture_ids* in the DB, leaving set membership as it is.
+
+        The stack API unions the members' sets, so it cannot straddle a set; an
+        auto-stack pass over an already-shared set can, and this is its shape.
+        """
+
+        def _stack(session: Session):
+            stack = PictureStack()
+            session.add(stack)
+            session.commit()
+            session.refresh(stack)
+            for position, picture_id in enumerate(picture_ids):
+                pic = session.get(Picture, picture_id)
+                pic.stack_id = stack.id
+                pic.stack_position = position
+                session.add(pic)
+            session.commit()
+
+        server.vault.db.run_task(_stack)
+
+    def test_set_routes_cannot_widen_a_set_token_through_a_stack(self, env):
+        """The set routes that expand stacks keep an out-of-set sibling back."""
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+        members = f"{API}/picture_sets/{env.set_a}/members"
+        detail = f"{API}/picture_sets/{env.set_a}"
+        membership = f"{API}/picture_sets/membership"
+        expand = {"expand_stacks": "true"}
+
+        # The owner still gets the whole stack from each route.
+        r = env.owner_client.get(members, params=expand)
+        assert r.status_code == 200, r.text
+        assert set(r.json()["picture_ids"]) == {env.pic_a, env.pic_b}
+        r = env.owner_client.get(detail, params=expand)
+        assert r.status_code == 200, r.text
+        assert {p["id"] for p in r.json()["pictures"]} == {env.pic_a, env.pic_b}
+        r = env.owner_client.post(membership, json={"picture_ids": [env.pic_a]})
+        assert r.status_code == 200, r.text
+        assert r.json() == {str(env.set_a): [env.pic_a], str(env.set_b): [env.pic_b]}
+
+        r = client.get(members, params=expand, headers=hdr)
+        assert r.status_code == 200, r.text
+        assert r.json()["picture_ids"] == [env.pic_a], "members leaked the sibling"
+        r = client.get(detail, params=expand, headers=hdr)
+        assert r.status_code == 200, r.text
+        assert [p["id"] for p in r.json()["pictures"]] == [env.pic_a], (
+            "set detail leaked the sibling"
+        )
+        r = client.get(detail, params={"info": "true"}, headers=hdr)
+        assert r.status_code == 200, r.text
+        assert r.json()["picture_count"] == 1, "set count included the sibling"
+        r = client.post(membership, json={"picture_ids": [env.pic_a]}, headers=hdr)
+        assert r.status_code == 200, r.text
+        assert r.json() == {str(env.set_a): [env.pic_a]}, (
+            "membership leaked the sibling and its set"
+        )
+
+    def test_likeness_groups_cannot_widen_a_set_token_through_a_stack(self, env):
+        """A look-alike group expands its stacks only as far as the token's set."""
+
+        def _add_look_alike(session: Session) -> int:
+            pic = Picture(file_path="/home/me/pictures/look-alike.png")
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=pic.id))
+            session.add(
+                PictureLikeness(
+                    picture_id_a=env.pic_a,
+                    picture_id_b=pic.id,
+                    likeness=0.9,
+                    metric="test",
+                )
+            )
+            session.commit()
+            return pic.id
+
+        def _remove_look_alike(session: Session, picture_id: int):
+            session.exec(delete(PictureLikeness))
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id == picture_id
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id == picture_id))
+            session.commit()
+
+        pic_c = env.server.vault.db.run_task(_add_look_alike)
+        try:
+            self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+            path = f"{API}/pictures/likeness-groups"
+
+            r = env.owner_client.get(path)
+            assert r.status_code == 200, r.text
+            assert {p["id"] for p in r.json()} == {env.pic_a, env.pic_b, pic_c}
+
+            r = TestClient(env.server.api).get(
+                path, headers={"Authorization": f"Bearer {env.token_a}"}
+            )
+            assert r.status_code == 200, r.text
+            assert {p["id"] for p in r.json()} == {env.pic_a, pic_c}, (
+                "likeness groups leaked the out-of-set stack sibling"
+            )
+        finally:
+            env.server.vault.db.run_task(_remove_look_alike, pic_c)
 
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.

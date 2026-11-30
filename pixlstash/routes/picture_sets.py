@@ -1066,6 +1066,8 @@ def create_router(server) -> APIRouter:
                     extra_q = extra_q.where(Picture.deleted.is_(False))
                 extra = session.exec(extra_q).all()
                 expanded_ids |= {e for e in extra if e is not None}
+                if scope_allowed is not None:
+                    expanded_ids &= scope_allowed
 
             # Find all set memberships for the expanded id set.
             filters = [PictureSetMember.picture_id.in_(expanded_ids)]
@@ -1440,6 +1442,9 @@ def create_router(server) -> APIRouter:
         # The legacy fields=grid query param also triggers deduplication.
         deduplicate_stacks = not expand_stacks and fields != "full"
 
+        # A stack sibling can fall outside a share token's grant.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+
         # If any picture in the set belongs to a stack, treat the entire stack
         # as part of the set - mirroring how stacks work in the regular view.
         def expand_with_stack_members(session, ids):
@@ -1462,6 +1467,8 @@ def create_router(server) -> APIRouter:
             if project_filter is not None:
                 extra_query = extra_query.where(project_filter)
             extra = session.exec(extra_query).all()
+            if scope_allowed is not None:
+                extra = [e for e in extra if e in scope_allowed]
             return list(set(ids) | set(extra))
 
         picture_ids = server.vault.db.run_immediate_read_task(
@@ -1852,6 +1859,9 @@ def create_router(server) -> APIRouter:
         include_deleted: bool = Query(False),
         expand_stacks: bool = Query(False),
     ):
+        # A stack sibling can fall outside a share token's grant.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+
         def fetch_members(session, id, include_deleted, expand_stacks):
             picture_set = session.get(PictureSet, id)
             if not picture_set:
@@ -1892,6 +1902,8 @@ def create_router(server) -> APIRouter:
                 if not include_deleted:
                     extra_query = extra_query.where(Picture.deleted.is_(False))
                 extra = session.exec(extra_query).all()
+                if scope_allowed is not None:
+                    extra = [e for e in extra if e in scope_allowed]
                 picture_ids = list(
                     set(picture_ids) | {e for e in extra if e is not None}
                 )
