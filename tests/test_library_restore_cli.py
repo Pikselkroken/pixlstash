@@ -21,13 +21,21 @@ import os
 import sqlite3
 import stat
 import tarfile
+import logging
 import tempfile
+from datetime import datetime, timezone
 
 import pytest
 
+from sqlmodel import select
+
+from pixlstash.auth import AuthService
 from pixlstash.cli import main
+from pixlstash.db_models.user_token import UserToken
+from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
+from pixlstash.server_config_io import SHARE_LINK_RESET_KEY
 from pixlstash.services.library_restore_service import SERVER_CONFIG_FILENAME
 
 _VAULT_SCHEMA = (
@@ -201,6 +209,74 @@ def test_restore_round_trip_publishes_library_and_preserves_the_old_pair(
         config = json.load(handle)
     assert config["image_root"] == destination
     assert config["port"] == 9999
+
+
+def _share_a_set(hub_path: str, library_uuid: str) -> None:
+    """Store a set share link in the hub, as a build before the reset made it."""
+    engine = HubEngine(hub_path)
+    try:
+        user = AuthService(engine, {}, None, logging.getLogger("test")).ensure_user()
+
+        def add(session):
+            session.add(
+                UserToken(
+                    user_id=user.id,
+                    library_uuid=library_uuid,
+                    token_hash="example-not-a-real-hash",
+                    token_prefix="example-",
+                    description="old set link",
+                    scope="READ",
+                    resource_type="picture_set",
+                    resource_id=1,
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+            session.commit()
+
+        engine.run_task(add)
+    finally:
+        engine.close()
+
+
+def test_a_restored_hub_runs_the_set_and_person_link_reset_again(temp_root, capsys):
+    """The config marker vouches for the hub it was written beside. A restore
+    brings an older hub back, possibly with set links from before the reset,
+    while carrying the config forward: the marker goes, and the next open
+    revokes the old link."""
+    source = _install(temp_root, "reset marker", pictures=1)
+    library_uuid = _active_library(source["hub_path"]).uuid
+    _share_a_set(source["hub_path"], library_uuid)
+    config_path = os.path.join(source["config_dir"], SERVER_CONFIG_FILENAME)
+    with open(config_path) as handle:
+        config = json.load(handle)
+    config[SHARE_LINK_RESET_KEY] = [library_uuid]
+    with open(config_path, "w") as handle:
+        json.dump(config, handle)
+    archive = os.path.join(temp_root, "reset-marker.tar.zst")
+    assert _backup(source, archive) == 0
+    assert _restore(source, archive, os.path.join(temp_root, "reset-restored")) == 0
+    capsys.readouterr()
+
+    with open(config_path) as handle:
+        restored_config = json.load(handle)
+    assert SHARE_LINK_RESET_KEY not in restored_config
+    assert restored_config["port"] == 9999, "the machine's settings are kept"
+
+    restored_uuid = _active_library(source["hub_path"]).uuid
+    engine = HubEngine(source["hub_path"])
+    try:
+        auth = AuthService(
+            engine, restored_config, config_path, logging.getLogger("test")
+        )
+        assert auth.revoke_set_and_person_links_once(restored_uuid) == 1
+        left = engine.run_task(
+            lambda session: session.exec(
+                select(UserToken).where(UserToken.description == "old set link")
+            ).all()
+        )
+        assert left == []
+    finally:
+        engine.close()
 
 
 class _FakeTerminal(io.StringIO):

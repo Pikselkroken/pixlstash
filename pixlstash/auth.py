@@ -32,7 +32,7 @@ from pixlstash.db_models import (
     User,
     UserToken,
 )
-from pixlstash.server_config_io import persist_server_config
+from pixlstash.server_config_io import SHARE_LINK_RESET_KEY, persist_server_config
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.utils.system_utils import default_max_vram_gb
 
@@ -662,11 +662,6 @@ def _as_utc(value: datetime) -> datetime:
     timestamp here is written (``Project.created_at`` reads back naive)."""
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
-
-# ``server-config.json`` key listing the libraries whose set and person share
-# links have had their one-time reset; see
-# ``AuthService.revoke_set_and_person_links_once``.
-SHARE_LINK_RESET_KEY = "set_and_person_share_links_reset"
 
 # Each share-link resource type: its model, and the column saying when its row
 # was created, or None where the model records none.
