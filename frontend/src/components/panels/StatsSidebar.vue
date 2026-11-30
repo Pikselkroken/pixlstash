@@ -1407,7 +1407,12 @@ function handleResolutionBarClick(label) {
       <v-progress-circular indeterminate size="24" width="2" color="primary" />
     </div>
 
-    <div v-else-if="error" class="stats-error">{{ error }}</div>
+    <div v-else-if="error" class="stats-error">
+      <span class="stats-error__message">{{ error }}</span>
+      <AppButton variant="ghost" size="sm" @click="refreshStats">
+        Look again
+      </AppButton>
+    </div>
 
     <template v-else-if="stats && activeTab === 'tags'">
       <!-- Overview section -->
@@ -2034,9 +2039,16 @@ function handleResolutionBarClick(label) {
 }
 
 .stats-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+}
+
+.stats-error__message {
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-surface-error), 1);
-  padding: var(--space-3) 0;
 }
 
 /* Three tiles across the rail (#2161): pictures, tags, tags per picture. */

@@ -1,2 +1,3 @@
-- The stats rail has a *Look again* button in its header, so the view's stats
-  can be read again after a read fails, without changing the view.
+- The stats rail can read the view's stats again without changing the view:
+  *Look again* in its header, and beside "Failed to load stats" when a read
+  fails.

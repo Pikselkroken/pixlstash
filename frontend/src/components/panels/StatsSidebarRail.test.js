@@ -242,7 +242,9 @@ describe("the rail's head row", () => {
     );
     const wrapper = mountRail();
     await flush();
-    expect(wrapper.find(".stats-error").text()).toBe("Failed to load stats");
+    expect(wrapper.find(".stats-error__message").text()).toBe(
+      "Failed to load stats",
+    );
     await wrapper.find(".rail-refresh").trigger("click");
     await flush();
     expect(wrapper.find(".stats-error").exists()).toBe(false);
@@ -251,6 +253,18 @@ describe("the rail's head row", () => {
       "1,987Tags",
       "17.9Tags / picture",
     ]);
+  });
+
+  it("reads the view's stats again from the failed read's own Look again", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail();
+    await flush();
+    await wrapper.find(".stats-error button").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(false);
+    expect(wrapper.findAll(".stats-tile")).toHaveLength(3);
   });
 
   it("reads no open section when the refresh button's stats read fails", async () => {
