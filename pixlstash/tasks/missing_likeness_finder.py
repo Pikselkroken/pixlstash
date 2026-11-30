@@ -25,11 +25,20 @@ class MissingLikenessFinder(BaseTaskFinder):
         self._db = database
         self._bulk_cache: BulkCandidateArrays | None = None
         self._seeded = False
+        self._engine = None
 
     def finder_name(self) -> str:
         return "MissingLikenessFinder"
 
     def find_task(self):
+        # A full restore swaps the database file under this finder and builds
+        # a new engine for it (FullRestoreMixin._swap_database). The cache and
+        # the seeded flag describe the old file, so a new engine starts over.
+        if self._db._engine is not self._engine:
+            self._engine = self._db._engine
+            self._bulk_cache = None
+            self._seeded = False
+
         # Block pairs until *all* findable parameter work is done.
         has_pending = self._db.run_immediate_read_task(
             LikenessParameterUtils.has_pending_work
@@ -55,9 +64,7 @@ class MissingLikenessFinder(BaseTaskFinder):
         # every planning cycle whenever newly-enqueued pictures lack the other
         # two fields (build_bulk_arrays returns None → cache stays None → loop).
         # No pairs stands for "never swept", but a sweep can also find none:
-        # start one sweep per stretch without pairs, not one per turn. A
-        # restore swaps in a snapshot whose pairs were stripped, which starts a
-        # new stretch.
+        # start one sweep per stretch without pairs, not one per turn.
         if int(pair_count or 0) > 0:
             self._seeded = False
         has_work = int(candidate_count or 0) > 0 and (
