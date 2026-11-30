@@ -349,7 +349,7 @@ make ffmpeg fetch a URL or follow a playlist to other files.
 | [pixlstash/worker_config.py](../pixlstash/worker_config.py) | Global constants — `NUM_WORKERS`, per-task `*_MAX_INFLIGHT`, batch sizes. |
 | [pixlstash/startup_checks.py](../pixlstash/startup_checks.py) | Preflight: disk space, VRAM, CUDA, SSL. May force CPU mode. |
 | [pixlstash/event_types.py](../pixlstash/event_types.py) | `EventType` enum used by WebSocket event bus. |
-| [pixlstash/pixl_logging.py](../pixlstash/pixl_logging.py) | Uvicorn log config + coloured formatter. The log always goes to stdout; a configured `log_file` gets the same records too, at every level. |
+| [pixlstash/pixl_logging.py](../pixlstash/pixl_logging.py) | Uvicorn log config + coloured formatter. The log always goes to stdout; a configured `log_file` gets the same records too, at every level. A log file that cannot be opened (an unwritable path, a directory) leaves the console only, with a warning, rather than stopping start-up. |
 | [pixlstash/stacking.py](../pixlstash/stacking.py) | Picture stacking (duplicates / variants). |
 | [pixlstash/image_loading_dataset_prepper.py](../pixlstash/image_loading_dataset_prepper.py) | Dataset preparation utilities for offline training scripts. |
 | [pixlstash/cli.py](../pixlstash/cli.py) | CLI entry point (`pixlstash-cli`). Two verb groups: `libraries` (list/create/attach/detach/relocate/activate/backup/restore/prepare-legacy-identity/rename) and `plugins` (install/test/list/remove). Only the `libraries` group opens the hub — see §8.1. |
@@ -12028,6 +12028,18 @@ names, after the only other copy was removed.
   already carried, and the control's tooltip explains it — an ordinary `user`
   folder is forgettable without being relocatable, so a guard written only for
   Move left exactly those rows clickable and failing.
+- **The unlink removes only the file that was copied, and says when it did
+  not** (#2932). `unlink_source` renames the source to a private
+  `<name>.<hex>.pixlstash-removing` in the same directory, checks the identity
+  there, and only then unlinks it, so a file written at the source name between
+  the check and the removal keeps that name; a file that fails the check is
+  linked back under its own name if that is still free. It never raises: a
+  source that changed, or that could not be renamed (Windows refuses to rename
+  a model ComfyUI holds open), is reported `source_kept`, which the move
+  receipt counts as landed and names separately, because the copy is
+  registered and the original is still on disk. A writer that already holds
+  the source open and writes after the check is out of reach: the name is the
+  only handle the mover has on it.
 
 ### 25.10 The Downloads folder and the default folder
 
