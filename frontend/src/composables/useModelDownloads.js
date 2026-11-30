@@ -93,7 +93,8 @@ export async function downloadableInWorkflows(cards) {
 }
 
 /**
- * Start downloading *files*, once each by name, skipping any already running.
+ * Start downloading *files*, once each by name in any case, skipping any
+ * already running.
  *
  * @param {string[]} files - names as the workflows' loaders spell them.
  * @returns {Promise<number>} how many downloads started.
@@ -101,18 +102,19 @@ export async function downloadableInWorkflows(cards) {
 export async function downloadModels(files) {
   const tasksStore = useTasksStore();
   const notices = useNoticeStore();
-  // By basename: a download's `file` is the name it lands under, never the
-  // loader's subfolder spelling.
+  // By basename in any case, as the server names a download: its `file` is
+  // the name it lands under, never the loader's subfolder spelling.
   const byName = new Map();
   let running = 0;
   for (const file of files) {
     const name = modelBaseName(file);
-    if (byName.has(name)) continue;
-    if (tasksStore.runningDownloadFiles.has(name)) running += 1;
-    else byName.set(name, file);
+    const key = name.toLowerCase();
+    if (byName.has(key)) continue;
+    if (tasksStore.runningDownload({ file: name })) running += 1;
+    else byName.set(key, { name, file });
   }
   const started = [];
-  for (const [name, file] of byName) {
+  for (const { name, file } of byName.values()) {
     try {
       tasksStore.downloadStarted(await startModelDownload(file));
       started.push(name);

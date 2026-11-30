@@ -3667,6 +3667,37 @@ def test_the_home_folder_from_comfyui_is_never_put_on_the_shelf(
     assert set(after) == before, after
 
 
+def test_a_comfyui_root_that_is_not_a_directory_is_skipped_and_the_rest_added(
+    shelf_env, tmp_path, monkeypatch
+):
+    """ComfyUI's answer is an outside party's: a root with a NUL byte in it
+    names no directory and sorts ahead of the real models root here."""
+    models = tmp_path / "ComfyUI" / "models"
+    for category in ("checkpoints", "loras"):
+        (models / category).mkdir(parents=True)
+    fake = _FolderPaths(
+        {
+            "checkpoints": [str(models / "checkpoints")],
+            "loras": [str(models / "loras")],
+            "vae": [f"{tmp_path}{os.sep}0\x00vae"],
+        }
+    )
+    monkeypatch.setattr(comfyui_service.requests, "get", fake)
+    root = os.path.realpath(str(models))
+    try:
+        added = model_folders_routes.register_comfyui_model_folders(
+            shelf_env.server, "http://127.0.0.1:18188"
+        )
+    finally:
+        folders = {
+            row["path"]: row["id"]
+            for row in shelf_env.owner.get(f"{API}/model-folders").json()["folders"]
+        }
+        if root in folders:
+            shelf_env.owner.delete(f"{API}/model-folders/{folders[root]}")
+    assert added == [folders[root]]
+
+
 def test_the_vault_data_folder_is_refused(shelf_env):
     image_root = shelf_env.server.vault.image_root
     r = shelf_env.owner.post(f"{API}/model-folders", json={"path": image_root})
@@ -8860,6 +8891,13 @@ def test_a_file_that_is_not_a_model_is_refused_before_anything_is_copied(
     assert r.status_code == 404, r.text
     assert list(loose_file.store.iterdir()) == []
 
+    # No file name holds a NUL byte, so that path names no file either.
+    r = shelf_env.owner.post(
+        f"{API}/model-files", json={"path": f"{loose_file.source}\x00"}
+    )
+    assert r.status_code == 404, r.text
+    assert list(loose_file.store.iterdir()) == []
+
 
 def test_adding_the_same_name_twice_is_refused_rather_than_overwritten(
     shelf_env, loose_file, tmp_path
@@ -12388,8 +12426,8 @@ def test_comfyui_reads_match_each_category_to_a_registered_folder(
 ):
     """A category path inside the folder reads from that subdirectory, mixed case
     and nested kept as the disk spells them; one around the folder reads it whole.
-    A category outside every folder, and one the shelf has no Type for, are left
-    out."""
+    A category outside every folder, one the shelf has no Type for, and a path
+    no disk can hold (a NUL byte) are left out."""
     install = tmp_path / "ComfyUI"
     models = install / "models"
     for sub in ("Lora", "StableDiffusion/SDXL", "custom_nodes"):
@@ -12401,6 +12439,7 @@ def test_comfyui_reads_match_each_category_to_a_registered_folder(
             "checkpoints": [str(models / "StableDiffusion" / "SDXL")],
             "diffusion_models": [str(install)],
             "vae": [str(tmp_path / "elsewhere" / "vae")],
+            "upscale_models": [str(models / "Lora") + "\x00"],
             "custom_nodes": [str(models / "custom_nodes")],
             "clip": "not a list",
         }
