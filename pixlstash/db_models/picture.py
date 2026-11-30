@@ -1201,7 +1201,18 @@ class Picture(SQLModel, table=True):
             # applies, so each is compiled from the same source.
             if id_scope:
                 # An id filter (a picture set, a share token's scope, a split).
-                leader_scope.append(cls.id.in_(id_scope))
+                # Read from a temp table: the leader and ComfyUI member tests
+                # each repeat the scope, and bound inline every repeat would
+                # bind every id again.
+                from pixlstash.utils.service.scope_table import scope_id_subquery
+
+                leader_scope.append(
+                    cls.id.in_(
+                        scope_id_subquery(
+                            session, id_scope, name="_pixlstash_leader_scope_ids"
+                        )
+                    )
+                )
             if project_scope is not _NO_PROJECT_SCOPE and not isinstance(
                 project_scope, (list, tuple)
             ):
@@ -1509,7 +1520,16 @@ class Picture(SQLModel, table=True):
             # `stack_leader_filter`. This branch used to be a fourth private
             # copy of it, and the copy was the slow shape.
             if picture_ids is not None:
-                leader_scope.append(cls.id.in_(picture_ids))
+                # A temp table, as in `find`.
+                from pixlstash.utils.service.scope_table import scope_id_subquery
+
+                leader_scope.append(
+                    cls.id.in_(
+                        scope_id_subquery(
+                            session, picture_ids, name="_pixlstash_leader_scope_ids"
+                        )
+                    )
+                )
             if project_id is not None or only_unassigned_project:
                 project_members = select(PictureProjectMember.picture_id).where(
                     PictureProjectMember.picture_id == cls.id
