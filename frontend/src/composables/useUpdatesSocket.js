@@ -44,16 +44,26 @@ const GRID_WS_COALESCE_MS = 200;
 const LIBRARY_SWITCH_CLOSE_REASON = "Library switched";
 const FULL_RESTORE_CLOSE_REASON = "Database restore in progress";
 
+/** The reasons the server gives when it closes a socket for its credential. */
+const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
+
 /**
  * Apply the server's WebSocket close contract.
  *
  * Code 1012 with the switch reason is not a transient disconnect: every id and
  * store value in this SPA belongs to the retired library. Reload the document
  * instead of reconnecting the socket underneath stale client state.
+ *
+ * Code 1008 with one of the credential reasons means the session or token
+ * that opened the socket no longer admits it, so a reconnect would only be
+ * refused.
  */
 export function handleUpdatesSocketClose(event, { reload, reconnect }) {
   if (event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON) {
     reload();
+    return;
+  }
+  if (event?.code === 1008 && CREDENTIAL_CLOSE_REASONS.has(event?.reason)) {
     return;
   }
   reconnect();

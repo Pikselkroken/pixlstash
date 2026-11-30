@@ -300,6 +300,18 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     vi.useRealTimers();
   });
 
+  it.each(["Credential ended", "Token expired"])(
+    "does not reconnect once the socket's credential is gone (%s)",
+    async (reason) => {
+      vi.useFakeTimers();
+      connect();
+      socket.onclose({ code: 1008, reason });
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(socketCount).toBe(1);
+      vi.useRealTimers();
+    },
+  );
+
   it("hard reloads a non-initiating tab from the pre-drain restore event", async () => {
     vi.useFakeTimers();
     connect();

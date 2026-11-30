@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import functools
 import hashlib
 import ipaddress
 import os
@@ -21,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_
 from sqlmodel import Session, select
 from starlette.routing import compile_path
+from starlette.websockets import WebSocketState
 
 from pixlstash.database import DBPriority, VaultDatabase
 from pixlstash.db_models import Character, PictureSet, Project, User, UserToken
@@ -656,11 +658,18 @@ class WebSocketAuth:
             resource restriction; False for a resource-scoped / READ token,
             which authenticates the connection but is not entitled to the
             owner-level global event stream.
+        library_uuid: The library the credential is pinned to, if any.
+        session_id: The cookie session that opened the socket, if it was one.
+        token_public_id: The token that opened the socket, if it was one.
+        expires_at: When that token expires, if it does.
     """
 
     user_id: int
     is_owner: bool
     library_uuid: Optional[str] = None
+    session_id: Optional[str] = None
+    token_public_id: Optional[str] = None
+    expires_at: Optional[datetime] = None
 
 
 class AuthService:
@@ -743,6 +752,11 @@ class AuthService:
         # and only reopens it after reset_after_restore() succeeds.
         self._restore_admission_condition = threading.Condition()
         self._restore_auth_gate_closed = False
+        # Counts the gate's closes and the credential ends that close sockets.
+        # A WebSocket's credential check runs outside the condition, so a whole
+        # restore, or a sign-out, can land while it runs; registration compares
+        # against the count sampled before it.
+        self._admission_generation = 0
         self._restore_admission_serial = 0
         self._active_restore_http_leases: set[int] = set()
         self._active_restore_websockets: dict[int, tuple] = {}
@@ -787,31 +801,148 @@ class AuthService:
             self._active_restore_http_leases.discard(lease)
             self._restore_admission_condition.notify_all()
 
-    def register_authenticated_websocket(self, websocket) -> Optional[int]:
+    def admission_generation(self) -> int:
+        """The count a WebSocket samples before its credential check."""
+        with self._restore_admission_condition:
+            return self._admission_generation
+
+    def register_authenticated_websocket(
+        self, websocket, auth: WebSocketAuth, generation: int
+    ) -> Optional[int]:
         """Register an authenticated WebSocket for its entire handler lifetime.
 
         Authentication and registration are deliberately separate: token
         verification may touch the database and must not hold the admission
         condition. Registration is the final, atomic admission check before
         ``accept()``; a restore that closed the barrier in the meantime wins.
+
+        A socket opened with a token that expires is closed when it does.
+
+        Args:
+            websocket: The handshake's ``WebSocket``.
+            auth: What the credential check admitted, which the sockets of an
+                ended credential are found by.
+            generation: ``admission_generation()`` as sampled before the
+                credential check. A different count means a restore or a
+                credential end landed since, so the check may have read state
+                that no longer holds, and the socket is refused even if the
+                gate reopened.
         """
         loop = asyncio.get_running_loop()
         task = asyncio.current_task()
         with self._restore_admission_condition:
-            if self._restore_auth_gate_closed:
+            if (
+                self._restore_auth_gate_closed
+                or generation != self._admission_generation
+            ):
                 return None
             lease = self._next_restore_admission_id()
-            self._active_restore_websockets[lease] = (websocket, loop, task)
+            expiry = None
+            if auth.expires_at is not None:
+                remaining = auth.expires_at - datetime.now(timezone.utc)
+                expiry = loop.call_later(
+                    max(0.0, remaining.total_seconds()),
+                    functools.partial(
+                        self._schedule_websocket_termination,
+                        websocket,
+                        loop,
+                        task,
+                        code=1008,
+                        reason="Token expired",
+                    ),
+                )
+            self._active_restore_websockets[lease] = (
+                websocket,
+                loop,
+                task,
+                auth,
+                expiry,
+            )
             return lease
 
     def unregister_authenticated_websocket(self, lease: Optional[int]) -> None:
         if lease is None:
             return
         with self._restore_admission_condition:
-            self._active_restore_websockets.pop(lease, None)
+            entry = self._active_restore_websockets.pop(lease, None)
             self._restore_admission_condition.notify_all()
+        if entry is not None:
+            _websocket, _loop, _task, _auth, expiry = entry
+            if expiry is not None:
+                expiry.cancel()
 
-    async def _terminate_authenticated_websocket(self, websocket, handler_task) -> None:
+    def _close_websockets_of_ended_credentials(
+        self, token_public_ids: Iterable[str] = ()
+    ) -> None:
+        """Close the sockets whose session has ended or whose token is removed.
+
+        Call after the credential change, and for a token after the token
+        cache is flushed. A handshake whose check read the old state either
+        registered before the count moves here, and is found and closed, or
+        registers after and is refused for its stale sample. One that samples
+        after reads the new state.
+
+        Args:
+            token_public_ids: Removed tokens, whose own sockets close too.
+        """
+        removed = set(token_public_ids)
+        with self._restore_admission_condition:
+            self._admission_generation += 1
+            ended = [
+                (websocket, loop, task)
+                for websocket, loop, task, auth, _expiry in (
+                    self._active_restore_websockets.values()
+                )
+                if (
+                    auth.session_id is not None
+                    and auth.session_id not in self.active_session_ids
+                )
+                or auth.token_public_id in removed
+            ]
+        for websocket, loop, task in ended:
+            self._schedule_websocket_termination(
+                websocket, loop, task, code=1008, reason="Credential ended"
+            )
+
+    def _schedule_websocket_termination(
+        self, websocket, loop, handler_task, *, code: int, reason: str
+    ) -> None:
+        """Run :meth:`_terminate_authenticated_websocket` on the socket's loop."""
+        termination = self._terminate_authenticated_websocket(
+            websocket, handler_task, code=code, reason=reason
+        )
+        try:
+            future = asyncio.run_coroutine_threadsafe(termination, loop)
+        except Exception as exc:
+            termination.close()
+            self._logger.error(
+                "Could not schedule closing a WebSocket (%s): %s", reason, exc
+            )
+            return
+        future.add_done_callback(
+            lambda done: self._log_termination_failure(done, code=code, reason=reason)
+        )
+
+    def _log_termination_failure(self, future, *, code: int, reason: str) -> None:
+        """Log what a scheduled close raised, since nothing reads its future.
+
+        A close cancelled with its loop, as at shutdown, is not a failure.
+        """
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            self._logger.error(
+                "Closing a WebSocket (%s, code %d) failed: %s",
+                reason,
+                code,
+                exc,
+                exc_info=exc,
+            )
+
+    async def _terminate_authenticated_websocket(
+        self, websocket, handler_task, *, code: int, reason: str
+    ) -> None:
         """Close one established socket and let its handler end by itself.
 
         A handler still running after ``_RESTORE_SOCKET_EXIT_SECONDS`` is
@@ -820,11 +951,14 @@ class AuthService:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._RESTORE_SOCKET_EXIT_SECONDS
         try:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    websocket.close(code=1012, reason="Database restore in progress"),
-                    timeout=self._RESTORE_SOCKET_EXIT_SECONDS,
-                )
+            # A restore, an expiry and more than one credential end can each
+            # reach one socket, and a second close raises.
+            if websocket.application_state is not WebSocketState.DISCONNECTED:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        websocket.close(code=code, reason=reason),
+                        timeout=self._RESTORE_SOCKET_EXIT_SECONDS,
+                    )
         finally:
             current = asyncio.current_task()
             if handler_task is not None and handler_task is not current:
@@ -852,26 +986,23 @@ class AuthService:
         deadline = time.monotonic() + self._RESTORE_DRAIN_TIMEOUT_SECONDS
         with self._restore_admission_condition:
             self._restore_auth_gate_closed = True
+            self._admission_generation += 1
             if restore_request_lease is not None:
                 self._active_restore_http_leases.discard(restore_request_lease)
             sockets = list(self._active_restore_websockets.items())
             self._restore_admission_condition.notify_all()
 
-        for lease, (websocket, loop, handler_task) in sockets:
+        for lease, (websocket, loop, handler_task, _auth, _expiry) in sockets:
             if loop.is_closed() or not loop.is_running():
                 self.unregister_authenticated_websocket(lease)
                 continue
-            termination = self._terminate_authenticated_websocket(
-                websocket, handler_task
+            self._schedule_websocket_termination(
+                websocket,
+                loop,
+                handler_task,
+                code=1012,
+                reason="Database restore in progress",
             )
-            try:
-                asyncio.run_coroutine_threadsafe(termination, loop)
-            except Exception as exc:
-                termination.close()
-                self._logger.error(
-                    "Could not schedule WebSocket termination for restore: %s",
-                    exc,
-                )
 
         with self._restore_admission_condition:
             while self._active_restore_http_leases or self._active_restore_websockets:
@@ -998,7 +1129,7 @@ class AuthService:
     def _forget_session(self, session_id: str) -> None:
         """Forget a single session and its token link (used by logout)."""
         with self._session_lock:
-            self.active_session_ids.pop(session_id, None)
+            ended = self.active_session_ids.pop(session_id, None) is not None
             token_public_id = self._token_public_id_by_session.pop(session_id, None)
             self._library_uuid_by_session.pop(session_id, None)
             if token_public_id is not None:
@@ -1007,6 +1138,10 @@ class AuthService:
                     sessions.discard(session_id)
                     if not sessions:
                         del self._sessions_by_token_public_id[token_public_id]
+        # Logout is public and takes any cookie; a sweep for one that named no
+        # session would refuse every handshake in flight for nothing.
+        if ended:
+            self._close_websockets_of_ended_credentials()
 
     def _drop_sessions_for_tokens(self, token_public_ids: Iterable[str]) -> int:
         """End every session created from one of *token_public_ids*.
@@ -1024,6 +1159,7 @@ class AuthService:
                     self._library_uuid_by_session.pop(session_id, None)
                     if self.active_session_ids.pop(session_id, None) is not None:
                         dropped += 1
+        self._close_websockets_of_ended_credentials()
         return dropped
 
     def _confirm_session_token_still_exists(
@@ -1097,6 +1233,7 @@ class AuthService:
             self._sessions_by_token_public_id = {}
             self._token_public_id_by_session = {}
             self._library_uuid_by_session = {}
+        self._close_websockets_of_ended_credentials()
 
     def reset_after_restore(self) -> None:
         """Drop every piece of in-memory authentication state after a restore.
@@ -1936,9 +2073,9 @@ class AuthService:
             websocket: The incoming Starlette/FastAPI ``WebSocket``.
 
         Returns:
-            A ``WebSocketAuth(user_id, is_owner)`` - ``is_owner`` is True for a
-            cookie session or an ALL-scope token with no resource restriction -
-            or ``None`` if the connection is unauthenticated.
+            A ``WebSocketAuth`` - ``is_owner`` is True for a cookie session or
+            an ALL-scope token with no resource restriction - or ``None`` if
+            the connection is unauthenticated.
         """
         # WebSocket handshakes bypass HTTP middleware. Keep them behind the
         # same restore gate so a pre-swap cookie or cached bearer token cannot
@@ -1971,7 +2108,10 @@ class AuthService:
                 if library_uuid not in (None, self.active_library_uuid()):
                     return None
                 return WebSocketAuth(
-                    user_id=user_id, is_owner=True, library_uuid=library_uuid
+                    user_id=user_id,
+                    is_owner=True,
+                    library_uuid=library_uuid,
+                    session_id=session_id,
                 )
 
         matched: Optional[UserToken] = None
@@ -2016,6 +2156,8 @@ class AuthService:
                     user_id=user.id,
                     is_owner=is_unscoped_owner_token(matched),
                     library_uuid=getattr(matched, "library_uuid", None),
+                    token_public_id=matched.public_id,
+                    expires_at=matched.expires_at,
                 )
         return None
 
@@ -2452,6 +2594,8 @@ class AuthService:
         # above (run_task is synchronous), so every subsequent lookup re-reads
         # the database and 401s.
         self._flush_token_cache()
+        if removed_public_id is not None:
+            self._close_websockets_of_ended_credentials((removed_public_id,))
         return {"status": "success", "deleted_id": token_id}
 
     def update_token(self, request: Request, token_id: int, watermark: bool):
@@ -2610,6 +2754,7 @@ class AuthService:
                 resource_id,
             )
         self._flush_token_cache()
+        self._close_websockets_of_ended_credentials(deleted_public_ids)
         return {"status": "success", "deleted_count": deleted_count}
 
     def get_shared_resource_ids(self, request: Request, resource_type: str):
