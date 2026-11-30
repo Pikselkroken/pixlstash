@@ -350,10 +350,7 @@ class LibrarySwitchService:
             if commit and commit.get("status") in ("queued", "running"):
                 return "a folder mapping is still being organised"
         for task in list(getattr(self._server, "import_tasks", {}).values()):
-            if isinstance(task, dict) and task.get("status") in (
-                "queued",
-                "running",
-            ):
+            if isinstance(task, dict) and task.get("status") == "in_progress":
                 return "an import is still running"
         return None
 
