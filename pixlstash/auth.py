@@ -716,6 +716,13 @@ class WebSocketAuth:
 # the threads that serve sync routes.
 _TOKEN_CHECK_THREADS = 4
 _token_check_limiter: RunVar[anyio.CapacityLimiter] = RunVar("_token_check_limiter")
+# WebSocket handshakes are checked this many at once. A handshake takes its slot
+# before its library read lease, which a library switch waits to drain, so one
+# waiting for a slot holds no lease.
+_WEBSOCKET_CHECK_SLOTS = 2
+_websocket_check_limiter: RunVar[anyio.CapacityLimiter] = RunVar(
+    "_websocket_check_limiter"
+)
 
 
 def _loop_limiter(
@@ -2240,6 +2247,14 @@ class AuthService:
     # (CSWSH), which the auth check alone cannot stop because the browser
     # auto-attaches the victim's session cookie to a cross-site handshake.
     # ------------------------------------------------------------------
+
+    def websocket_check_slot(self) -> anyio.CapacityLimiter:
+        """The running loop's limit on WebSocket handshakes being checked.
+
+        A handshake holds a slot from before it takes its library read lease
+        until it is admitted or refused.
+        """
+        return _loop_limiter(_websocket_check_limiter, _WEBSOCKET_CHECK_SLOTS)
 
     def authenticate_websocket(self, websocket) -> "Optional[WebSocketAuth]":
         """Authenticate a WebSocket handshake. Call BEFORE ``accept()``.

@@ -470,8 +470,11 @@ class WsBroadcasterMixin:
 
         @self.api.websocket(f"{API_V1_PREFIX}/ws/updates")
         async def websocket_updates(websocket: WebSocket):
+            check_slot = self.auth.websocket_check_slot()
+            await check_slot.acquire()
             lease = self.library_coordinator.acquire_read()
             if lease is None:
+                check_slot.release()
                 await websocket.close(code=1013, reason="Library unavailable")
                 return
             client = None
@@ -527,6 +530,7 @@ class WsBroadcasterMixin:
                 # acceptance and tracked registration.  Every exit (including
                 # injected accept/lock failures) releases exactly once.
                 self.library_coordinator.release_read(lease)
+                check_slot.release()
                 if client is None:
                     # Admission can be granted before a later step in the
                     # leased block returns or raises - ``accept`` raises when
