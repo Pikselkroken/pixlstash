@@ -2,19 +2,22 @@ import concurrent.futures
 import os
 import re
 import uuid
-from collections import Counter
 
 from fastapi import (
     HTTPException,
     Request,
 )
 from sqlalchemy import (
+    exists,
+    false,
     func,
 )
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    Face,
     Picture,
+    PictureSetMember,
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
@@ -24,7 +27,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
-from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.service.filter_helpers import project_membership_exists_clause
 
 
 logger = get_logger(__name__)
@@ -363,6 +366,34 @@ def _enrich_scrapheap_retention(server, pics: list[dict]) -> list[dict]:
     return pics
 
 
+def _token_scope_clause(request: Request):
+    """Return the SQL test for a picture inside the request's token scope.
+
+    The same rule as ``fetch_scope_allowed_picture_ids``, as a clause a query
+    can filter on instead of an id set loaded first. ``None`` for an owner or
+    unscoped token.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    if token_scope is None or token_scope.resource_type is None:
+        return None
+    resource_id = token_scope.resource_id
+    if token_scope.resource_type == "picture_set":
+        return exists().where(
+            PictureSetMember.picture_id == Picture.id,
+            PictureSetMember.set_id == resource_id,
+        )
+    if token_scope.resource_type == "character":
+        return exists().where(
+            Face.picture_id == Picture.id,
+            Face.character_id == resource_id,
+        )
+    if token_scope.resource_type == "project":
+        return project_membership_exists_clause(resource_id, Picture)
+    if token_scope.resource_type == "picture":
+        return Picture.id == int(resource_id)
+    return false()
+
+
 def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dict]:
     """Add stack_count field to each dict in pics by querying the DB.
 
@@ -385,6 +416,7 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
     ]
     if not picture_ids:
         return pics
+    scope_clause = _token_scope_clause(request)
 
     def fetch_stack_info(session: Session, ids: list[int]):
         id_stack_rows = session.exec(
@@ -402,28 +434,29 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
         )
         if not stack_ids:
             return id_stack_rows, []
-        member_rows = session.exec(
-            select(Picture.stack_id, Picture.id).where(
+        count_query = (
+            select(Picture.stack_id, func.count(Picture.id))
+            .where(
                 Picture.stack_id.in_(stack_ids),
                 Picture.deleted.is_(False),
             )
-        ).all()
-        return id_stack_rows, member_rows
+            .group_by(Picture.stack_id)
+        )
+        if scope_clause is not None:
+            count_query = count_query.where(scope_clause)
+        return id_stack_rows, session.exec(count_query).all()
 
-    id_stack_rows, member_rows = server.vault.db.run_immediate_read_task(
+    id_stack_rows, stack_count_rows = server.vault.db.run_immediate_read_task(
         fetch_stack_info, picture_ids
-    )
-    scope_allowed_ids = (
-        fetch_scope_allowed_picture_ids(server, request) if member_rows else None
     )
     stack_id_by_picture_id = {
         int(pic_id): stack_id for pic_id, stack_id in id_stack_rows
     }
-    stack_count_by_stack_id = Counter(
-        int(stack_id)
-        for stack_id, member_id in member_rows
-        if scope_allowed_ids is None or member_id in scope_allowed_ids
-    )
+    stack_count_by_stack_id = {
+        int(stack_id): int(count)
+        for stack_id, count in stack_count_rows
+        if stack_id is not None
+    }
     enriched: list[dict] = []
     for pic in pics:
         if not isinstance(pic, dict):
