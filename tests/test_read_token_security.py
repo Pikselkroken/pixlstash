@@ -1664,6 +1664,71 @@ class TestResourceScopedReadTokenIsolation:
             f"{sorted(listed)}"
         )
 
+    def test_scrapheap_listing_cannot_leak_out_of_scope_pictures(self, env):
+        """The Scrapheap view must honour token scope. Regression: the
+        ``only_deleted`` branch of the listing applied no set, character or
+        project scope, so a share token listed every trashed picture."""
+        owner = env.owner_client
+        r = owner.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [env.pic_a], "project_id": env.project},
+        )
+        assert r.status_code == 200, r.text
+        project_token = mint_read_token(
+            owner, "project token", resource_type="project", resource_id=env.project
+        )
+        try:
+            for pid in (env.pic_a, env.pic_b):
+                r = owner.delete(f"{API}/pictures/{pid}")
+                assert r.status_code == 200, r.text
+            r = owner.get(f"{API}/pictures", params={"only_deleted": "true"})
+            assert r.status_code == 200, r.text
+            assert {p["id"] for p in r.json()} == {env.pic_a, env.pic_b}
+
+            client = TestClient(env.server.api)
+            for name, token in (("set A", env.token_a), ("project", project_token)):
+                hdr = {"Authorization": f"Bearer {token}"}
+                for path, params, expected in (
+                    ("/pictures", {"only_deleted": "true"}, {env.pic_a}),
+                    (
+                        "/pictures",
+                        {"only_deleted": "true", "fields": "grid"},
+                        {env.pic_a},
+                    ),
+                    ("/pictures", {"character_id": "SCRAPHEAP"}, {env.pic_a}),
+                    ("/pictures", {"only_deleted": "true", "id": env.pic_b}, set()),
+                    ("/pictures/stream", {"only_deleted": "true"}, {env.pic_a}),
+                ):
+                    r = client.get(f"{API}{path}", headers=hdr, params=params)
+                    assert r.status_code == 200, r.text
+                    body = r.json()
+                    rows = body["pictures"] if isinstance(body, dict) else body
+                    ids = {p["id"] for p in rows}
+                    assert ids == expected, (
+                        f"{name} token saw Scrapheap ids {sorted(ids)} via "
+                        f"{path} {params}; its grant holds only {env.pic_a}"
+                    )
+                r = client.get(
+                    f"{API}/pictures/count",
+                    headers=hdr,
+                    params={"only_deleted": "true"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json().get("count") == 1, (
+                    f"{name} token counted the whole Scrapheap: {r.json()}"
+                )
+        finally:
+            r = owner.post(
+                f"{API}/pictures/scrapheap/restore",
+                json={"picture_ids": [env.pic_a, env.pic_b]},
+            )
+            assert r.status_code == 200, r.text
+            r = owner.patch(
+                f"{API}/pictures/project",
+                json={"picture_ids": [env.pic_a], "project_id": None},
+            )
+            assert r.status_code == 200, r.text
+
     def test_scoped_token_cannot_read_other_picture_fields(self, env):
         """GET /pictures/{id}/{field} must enforce scope. Regression: it sat
         unguarded between get_picture and get_picture_metadata."""
