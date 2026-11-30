@@ -42,10 +42,10 @@ let modelDropSeq = 0;
 /**
  * Import what is dropped or pasted anywhere in the window.
  *
- * The grid and Project Files take their own drops, so picture drops that land
- * on them are left alone; this is the catch-all for everywhere else. Listeners
- * are registered in the capture phase so a drop is claimed before the browser
- * navigates to the file.
+ * The grid and the elements marked `data-owns-file-drop` take their own drops,
+ * so picture drops that land on them are left alone; this is the catch-all for
+ * everywhere else. Listeners are registered in the capture phase so a drop is
+ * claimed before the browser navigates to the file.
  *
  * A `.safetensors` is the exception that IS claimed here wherever it lands,
  * grid included: it is not a picture on any screen, and it has its own

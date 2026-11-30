@@ -1,0 +1,99 @@
+// Import photos: a file dropped on the Local import drop area is imported by
+// the dialog, into the project it names. The window's capture handler
+// (useWindowFileImport) sees the drop first and must leave it to the dialog.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { defineComponent, h, ref } from "vue";
+
+vi.mock("../../api/projects.js", () => ({
+  listProjects: vi.fn().mockResolvedValue([]),
+}));
+
+import PhotosImportDialog from "./PhotosImportDialog.vue";
+import { useWindowFileImport } from "../../composables/useWindowFileImport";
+import { useNoticeStore } from "../../stores/useNoticeStore";
+
+enableAutoUnmount(afterEach);
+
+const startLocalImport = vi.fn();
+const onLocalImport = vi.fn();
+
+const Host = defineComponent({
+  setup() {
+    useWindowFileImport({
+      sidebarRef: ref({ startLocalImport, currentProjectId: null }),
+    });
+    return () => h(PhotosImportDialog, { open: true, onLocalImport });
+  },
+});
+
+const Slot = { template: "<div><slot /></div>" };
+
+function fileDrop(name, type) {
+  const file = new File(["x"], name, { type });
+  const entry = {
+    isFile: true,
+    isDirectory: false,
+    name: file.name,
+    fullPath: `/${file.name}`,
+    file: (ok) => ok(file),
+  };
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  event.dataTransfer = {
+    types: ["Files"],
+    files: [file],
+    items: [
+      { kind: "file", webkitGetAsEntry: () => entry, getAsFile: () => file },
+    ],
+    getData: () => "",
+  };
+  return { event, file };
+}
+
+async function dropOnDropzone(name, type) {
+  setActivePinia(createPinia());
+  startLocalImport.mockClear();
+  onLocalImport.mockClear();
+  const wrapper = mount(Host, {
+    attachTo: document.body,
+    global: {
+      stubs: {
+        AppDialog: Slot,
+        AppButton: Slot,
+        ProjectEditor: true,
+        "v-select": true,
+        "v-tabs": true,
+        "v-tab": true,
+        "v-window": Slot,
+        "v-window-item": Slot,
+      },
+    },
+  });
+  const { event, file } = fileDrop(name, type);
+  wrapper.find(".local-import-dropzone").element.dispatchEvent(event);
+  // Both handlers await the DataTransfer walk before importing.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await flushPromises();
+  return file;
+}
+
+describe("a file dropped on the Local import drop area", () => {
+  it("is imported once, by the dialog", async () => {
+    const file = await dropOnDropzone("scan.jpg", "image/jpeg");
+
+    expect(onLocalImport).toHaveBeenCalledTimes(1);
+    expect(onLocalImport.mock.calls[0][0].files).toEqual([file]);
+    expect(startLocalImport).not.toHaveBeenCalled();
+  });
+
+  it("that cannot be imported is reported", async () => {
+    await dropOnDropzone("notes.docx", "application/octet-stream");
+
+    expect(onLocalImport).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "None of those files are a supported image, video or archive.",
+    ]);
+  });
+});

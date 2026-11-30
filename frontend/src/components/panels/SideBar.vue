@@ -3992,6 +3992,16 @@ function handleSetThumbnailError(setId) {
 }
 
 
+/** A file drop on a set or character row with nothing importable in it. The
+ * row says so itself: the window's importer leaves a drop on an element
+ * marked `data-owns-file-drop` to that element. */
+function warnNothingImportable() {
+  noticeStore.warning(
+    "None of those files are a supported image, video or archive.",
+    { key: "import-unsupported-files" },
+  );
+}
+
 async function handleDropOnSet(setId, event) {
   dragOverSet.value = null;
   // An internal grid drag skips the file-import path: browsers also populate
@@ -4005,7 +4015,10 @@ async function handleDropOnSet(setId, event) {
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
     );
-    if (!files.length) return;
+    if (!files.length) {
+      warnNothingImportable();
+      return;
+    }
     // Thread the drop target into the staging session so the backend associates
     // every imported picture with this set on commit (no client-side results[]).
     const targetSet = pictureSets.value.find((s) => s.id === setId);
@@ -4126,7 +4139,10 @@ async function onCharacterDrop(characterId, event) {
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
     );
-    if (!files.length) return;
+    if (!files.length) {
+      warnNothingImportable();
+      return;
+    }
     // Thread the drop target into the staging session so the backend associates
     // every imported picture with this character on commit (no client results[]).
     const options = { characterId };
@@ -5481,6 +5497,7 @@ defineExpose({
                         },
                       ]"
                       :ref="(el) => registerCharacterRef(char.id, el)"
+                      data-owns-file-drop
                       :data-tour-row="`character:${char.id}`"
                       role="button"
                       tabindex="0"
@@ -5635,6 +5652,7 @@ defineExpose({
                         '--tree-spacer': treeSpacerWidth(row.level),
                       }"
                       :ref="(el) => registerSetRef(row.set.id, el)"
+                      data-owns-file-drop
                       role="button"
                       tabindex="0"
                       :aria-pressed="
@@ -5903,6 +5921,7 @@ defineExpose({
                         '--tree-spacer': treeSpacerWidth(row.level),
                       }"
                       :ref="(el) => registerSetRef(row.set.id, el)"
+                      data-owns-file-drop
                       role="button"
                       tabindex="0"
                       :aria-pressed="
@@ -6118,6 +6137,9 @@ defineExpose({
               role="button"
               tabindex="0"
               :data-testid="`sidebar-folder-${row.kind}`"
+              :data-owns-file-drop="
+                row.kind === 'character' || row.kind === 'set' ? '' : undefined
+              "
               :aria-expanded="row.childCount ? String(row.open) : undefined"
               :aria-current="folderRowActive(row) ? 'page' : undefined"
               @click="openFolderRow(row, $event)"

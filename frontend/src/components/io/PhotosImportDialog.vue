@@ -9,6 +9,7 @@ import { listProjects } from "../../api/projects.js";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 import { API_BASE_URL } from "../../utils/apiClient";
 const props = defineProps({
@@ -18,6 +19,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(["update:open", "local-import", "project-created"]);
+const noticeStore = useNoticeStore();
 
 const dialogOpen = computed({
   get: () => props.open,
@@ -156,7 +158,14 @@ async function handleLocalDrop(event) {
   event?.stopPropagation?.();
   dragActive.value = false;
   const files = await getSupportedFilesFromDataTransfer(event?.dataTransfer);
-  if (!files.length) return;
+  if (!files.length) {
+    // Said here: the window's importer leaves this drop to the dropzone.
+    noticeStore.warning(
+      "None of those files are a supported image, video or archive.",
+      { key: "import-unsupported-files" },
+    );
+    return;
+  }
   triggerLocalImport(files);
 }
 
@@ -209,6 +218,7 @@ watch(dialogOpen, (isOpen) => {
           </p>
           <div
             class="local-import-dropzone"
+            data-owns-file-drop
             :class="{ 'is-dragging': dragActive }"
             @dragenter.stop.prevent="handleLocalDragEnter"
             @dragover.stop.prevent="handleLocalDragOver"
