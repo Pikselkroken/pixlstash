@@ -178,7 +178,7 @@ def changed_file(path: str, seen_sha: str | None) -> tuple[bytes, str, str] | No
     sha = ImageUtils.calculate_full_hash_from_bytes(data)
     # A session from an older build holds the sampled hash instead, and an
     # unchanged copy in it must still read as unchanged.
-    if seen_sha in (sha, ImageUtils.calculate_hash_from_bytes(data)):
+    if seen_sha == sha or seen_sha == ImageUtils.calculate_hash_from_bytes(data):
         return None
     try:
         # load(), not verify(): verify() reads headers and trailers only, and a
