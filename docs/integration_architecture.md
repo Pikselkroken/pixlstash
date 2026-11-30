@@ -2236,7 +2236,7 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend uses these to scope which events the client receives.
+2. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
 3. The server pushes JSON events as state changes occur.
 4. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).
 
@@ -2305,7 +2305,7 @@ Per-type payload specifics (all carry the envelope fields above):
 5. Mutating in-request emits must pass `source`/`origin_client_id` (and `change_kind`) into the event `data` dict — see §8.1.
 6. Handle it via `useGridRealtimeSync` (picture events) or the remaining `App.vue` branches (tags/descriptions/characters/plugin).
 
-**Backend filtering**: the server uses the client's last `set_filters` to decide whether to push an event. Events outside the client's current view are dropped server-side to reduce noise. The stream is **owner-only** — scoped/READ tokens may connect but receive nothing.
+**Backend filtering**: by event type only. The server keeps the client's last `set_filters`, but every owner socket receives every event type the broadcaster forwards, whatever view it is showing; the SPA decides what an event means for its view (§8.2). The stream is **owner-only** — scoped/READ tokens may connect but receive nothing.
 
 ### 8.1 Client id & origin attribution
 
@@ -2813,7 +2813,7 @@ sequenceDiagram
     par Background pipeline
         V->>DB: write Picture, Quality, Tags, Embeddings
         V-->>API: emit events (snake_case type)
-        API-->>WS: filter by client's set_filters
+        API-->>WS: push to every owner socket
         WS-->>SPA: { type: pictures_changed, picture_ids: [...] }
         SPA->>SPA: refresh grid / sidebar
     end

@@ -4545,7 +4545,7 @@ A close with code 1012 (Service Restart) reloads the tab only when its reason sa
 | `plugin_progress` | Sets `wsPluginProgress`. For a ComfyUI run (`completed` or `failed`) `App.vue` asks the tasks store for a poll at once (`nudge`), so the run's row goes then and not at the next tick; it records every `failed` event on the workflow it names (`runDialogStore.runEvent`) and raises it as a notice keyed by its message, an error unless the run was `stopped`, whatever view is up. |
 | `vram_oom` | Pushes a notice keyed `vram-oom` (`vramOomNotice`) naming the attempt and pointing at the likely cause (another program holding the card) — warning while retrying or on give-up, success once a retry lands. A give-up short of `max_attempts` is worded as an early stop and promises no later retry. Keyed so the sequence is one card, with an explicit timeout that outlives the backend's pause between attempts (the 6 s warning default does not). Guarded by `!isReadOnly.value` like the snapshot/restore branches. |
 
-After connecting, and after any filter change, `App.vue` sends a `set_filters` message (carrying the tab's `client_id`) so the backend can scope `pictures_changed` events to the current view.
+After connecting, and after any filter change, `App.vue` sends a `set_filters` message (carrying the tab's `client_id`). The backend stores it but does not scope events by it: every owner socket receives every `pictures_changed` event, and the decision table below decides what it means for the current view.
 
 ### `useGridRealtimeSync` — the picture-event decision table
 
