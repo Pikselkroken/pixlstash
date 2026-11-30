@@ -39,6 +39,7 @@ from ._models import (
     MissingDependenciesError,
     RestoreInProgressError,
     RestoreReport,
+    ReusedIdError,
     _SUPPORTED_RESOURCE_TYPES,
 )
 from .schema_upgrade import snapshot_engine
@@ -50,6 +51,121 @@ logger = get_logger(__name__)
 # exists only so the join rows travel with the parent from the snapshot session
 # to the live one (issue #125).
 _PROJECT_IDS_KEY = "__project_ids"
+
+# What tells a snapshot row from a different live row that took its id (SQLite
+# reuses a deleted row's id), first field both sides carry wins. Only projects
+# and pictures record when their row was created; sets and people record
+# nothing that survives a rename, so they are handled by
+# ``_live_sets_and_people_to_unshare`` instead of being refused.
+_IDENTITY_FIELDS = {
+    Project: ("created_at",),
+    Picture: ("imported_at", "pixel_sha"),
+}
+
+
+def _comparable(value):
+    """A timestamp as naive UTC (one side may read back naive), else as is."""
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _find_reused_ids(
+    session: Session, snap_rows: dict, candidate_parents: dict[str, list[dict]]
+) -> dict[str, list[int]]:
+    """Project and picture ids the restore would write that a different live
+    object now holds: the root, every picture, and every project they are
+    filed under."""
+    project_rows: dict[int, dict] = {
+        int(p["id"]): p for p in candidate_parents.get("projects", [])
+    }
+    root = snap_rows.get("project")
+    if root is not None:
+        project_rows[int(root.id)] = {"created_at": root.created_at}
+    picture_rows = {
+        int(pic.id): {f: getattr(pic, f) for f in _IDENTITY_FIELDS[Picture]}
+        for pic in snap_rows.get("pictures", [])
+    }
+
+    reused: dict[str, list[int]] = {}
+    for plural, model, rows in (
+        ("projects", Project, project_rows),
+        ("pictures", Picture, picture_rows),
+    ):
+        if not rows:
+            continue
+        fields = _IDENTITY_FIELDS[model]
+        for live in session.execute(
+            sa_select(model.id, *(getattr(model, f) for f in fields)).where(
+                model.id.in_(sorted(rows))
+            )
+        ).all():
+            snap = rows[int(live[0])]
+            for field, live_value in zip(fields, live[1:]):
+                snap_value = snap.get(field)
+                if snap_value is None or live_value is None:
+                    continue
+                if _comparable(snap_value) != _comparable(live_value):
+                    reused.setdefault(plural, []).append(int(live[0]))
+                break
+    return {plural: sorted(ids) for plural, ids in reused.items()}
+
+
+def _live_sets_and_people_to_unshare(
+    session: Session, snap_rows: dict, valid_picture_ids: list[int]
+) -> dict[str, set[int]]:
+    """Live sets and people whose share links the restore must end.
+
+    Neither records anything that tells a newer object holding a reused id from
+    the one in the snapshot, so a restore that writes over one, or files
+    pictures into one they are not in now, may be handing a stranger's link
+    the restored content. Read before the upsert. Returns ``{resource_type:
+    ids}`` keyed the way share tokens name them.
+    """
+    targets: dict[str, set[int]] = {"picture_set": set(), "character": set()}
+    for key, model in (("picture_set", PictureSet), ("character", Character)):
+        root = snap_rows.get(key)
+        if root is not None and session.get(model, root.id) is not None:
+            targets[key].add(int(root.id))
+    if not valid_picture_ids:
+        return targets
+    live_filings = set(
+        session.execute(
+            sa_select(PictureSetMember.set_id, PictureSetMember.picture_id).where(
+                PictureSetMember.picture_id.in_(valid_picture_ids)
+            )
+        ).all()
+    )
+    live_faces = set(
+        session.execute(
+            sa_select(Face.character_id, Face.picture_id).where(
+                Face.picture_id.in_(valid_picture_ids)
+            )
+        ).all()
+    )
+    new_sets = {
+        int(m.set_id)
+        for m in snap_rows.get("picture_set_members", [])
+        if (m.set_id, m.picture_id) not in live_filings
+    }
+    new_people = {
+        int(f.character_id)
+        for f in snap_rows.get("faces", [])
+        if f.character_id is not None
+        and (f.character_id, f.picture_id) not in live_faces
+    }
+    for key, model, ids in (
+        ("picture_set", PictureSet, new_sets),
+        ("character", Character, new_people),
+    ):
+        if ids:
+            targets[key].update(
+                int(i)
+                for i in session.execute(
+                    sa_select(model.id).where(model.id.in_(sorted(ids)))
+                ).scalars()
+            )
+    return targets
 
 
 class ResourceRestoreMixin:
@@ -443,14 +559,33 @@ class ResourceRestoreMixin:
         # mid-flight failure rolls back both the parent inserts and the
         # subsequent upsert.
         def _check_deps_and_upsert(session):
+            # Before anything is written: a different object holding one of
+            # the ids would be overwritten, and its share links would open
+            # what is restored.
+            reused = _find_reused_ids(session, snap_rows, candidate_parents)
+            if reused:
+                logger.warning(
+                    "RestoreService: refusing to restore %s %s from snapshot "
+                    "%s - its ids now belong to different live objects: %s",
+                    resource_type,
+                    resource_id,
+                    snapshot_id,
+                    reused,
+                )
+                raise ReusedIdError(reused)
+            unshare = _live_sets_and_people_to_unshare(
+                session, snap_rows, valid_picture_ids
+            )
             missing = self._find_missing_parent_ids(session, candidate_parents)
             if missing:
                 if not confirm_restore_dependencies:
                     raise MissingDependenciesError(missing)
                 self._restore_parent_rows(session, candidate_parents, missing)
-            return self._upsert_rows(session, snap_rows, valid_picture_ids)
+            return self._upsert_rows(session, snap_rows, valid_picture_ids), unshare
 
-        upserted = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
+        upserted, unshare = self._vault.db.run_task(_check_deps_and_upsert, priority=0)
+        for share_type, ids in unshare.items():
+            self._vault.revoke_share_links(share_type, ids)
         report.upserted_count = upserted
         return report
 
