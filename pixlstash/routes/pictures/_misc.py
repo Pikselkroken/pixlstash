@@ -52,6 +52,7 @@ from pixlstash.utils.service.picture_stats import (
 )
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
     fetch_set_candidate_ids,
     narrow_picture_project_ids,
@@ -557,6 +558,9 @@ def register_routes(router, server):
             )
         elif character_id is not None:
             if character_id == "UNASSIGNED":
+                assignment_scope = fetch_assignment_scope(
+                    server, request, scope_allowed
+                )
 
                 def fetch_unassigned_ids(session):
                     query = select(Picture.id)
@@ -578,7 +582,7 @@ def register_routes(router, server):
                         assignment_unassigned_project=assignment_unassigned_project,
                         unassigned_by=unassigned_by,
                         session=session,
-                        stack_mate_ids=scope_allowed,
+                        assignment_scope=assignment_scope,
                     )
                     query = query.where(
                         *unassigned_conditions,
@@ -1298,6 +1302,11 @@ def register_routes(router, server):
         # that stats are restricted to the authorised resource only.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         scoped_picture_ids = list(scope_allowed) if scope_allowed is not None else None
+        assignment_scope = (
+            fetch_assignment_scope(server, request, scope_allowed)
+            if character_id_raw == "UNASSIGNED"
+            else None
+        )
 
         params = PictureStatsParams(
             only_deleted=only_deleted,
@@ -1331,5 +1340,6 @@ def register_routes(router, server):
             penalised_tag_set=penalised_tag_set,
             penalised_cooc_both=penalised_cooc_both,
             scoped_picture_ids=scoped_picture_ids,
+            assignment_scope=assignment_scope,
         )
         return get_cached_picture_stats(server.vault, params, cache_key)

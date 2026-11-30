@@ -20,6 +20,7 @@ from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
     fetch_set_candidate_ids,
     narrow_picture_project_ids,
@@ -174,6 +175,9 @@ def register_routes(router, server):
             )
         elif character_id is not None:
             if character_id == "UNASSIGNED":
+                assignment_scope = fetch_assignment_scope(
+                    server, request, scope_allowed
+                )
 
                 def fetch_unassigned_ids(session):
                     assignment_project_id = None
@@ -194,7 +198,7 @@ def register_routes(router, server):
                         assignment_unassigned_project=assignment_unassigned_project,
                         unassigned_by=unassigned_by,
                         session=session,
-                        stack_mate_ids=scope_allowed,
+                        assignment_scope=assignment_scope,
                     )
                     query_stmt = select(Picture.id).where(
                         *unassigned_conditions,

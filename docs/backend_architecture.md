@@ -6114,6 +6114,14 @@ Design notes, each of which is a trap someone will otherwise re-open:
 - **Closed during #721: `faces` no longer serves the face embedding.** It is a denied relationship name on both by-name readers and is served instead by the two projected routes above, which withhold `features` and `model_pack`.
 - **Owner:** backend (`senior-backend-developer`), tracked on issue #721.
 
+### 16.7 Unassigned views count only the assignments a token can see
+
+No character, In no set and the Inbox (`character_id=UNASSIGNED`, `unassigned_by`, `inbox`) all come from `Picture.build_unassigned_conditions`: a picture is assigned when it has a named face (the character half) or a set membership (the set half), and with the **stack rule** (`enforce_stack_assignment=True`, which every reader uses) when *any* live member of its stack does, so a whole stack leaves the view together. Its readers are the listing, stream and count (`Picture.find_unassigned`), the CHARACTER_LIKENESS candidates, `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats`; `/characters/UNASSIGNED/summary` and the insights service read it too but are owner-only.
+
+**For a resource-scoped token each of those facts counts only when the token can see it.** The readers pass an `AssignmentScope` (`fetch_assignment_scope` in `utils/service/filter_helpers.py`): the token's pictures (`fetch_scope_allowed_picture_ids`), the sets it can see (`fetch_scope_allowed_set_ids`) and the characters it can see (`fetch_scope_allowed_character_ids`). A face named as another character, a membership of another set, and a stack mate outside the token's pictures make nothing assigned. Otherwise the view is an oracle: a picture token sees no set, yet `?character_id=UNASSIGNED&unassigned_by=set` answered `[]` while its picture was in some set and `[pic]` once the owner removed it (#2952 review); a stack mate outside the scope did the same for the stack rule (#2951). An empty visible set means the picture is in no set *for that token*. The listing forces a project token's `project_id`, which already narrowed it to the project's sets and characters; search, likeness groups and stats force no project, so they needed the scope as well, and now agree with the listing. The ids go into temp tables (`scope_id_subquery`), never bound lists. The owner and a whole-library token pass `None` and get the unrestricted rule, unchanged SQL included.
+
+A token cannot move the rule either: `project_id` also chooses which project's sets and characters count, and `enforce_project_filter_scope` (§16.6) already refuses any project a token cannot see, pinned by `test_a_scoped_token_cannot_move_the_assignment_project` in `tests/test_read_token_security.py` beside the tests for both halves and every reader.
+
 ---
 
 ## 17. Data Flow Pipeline
