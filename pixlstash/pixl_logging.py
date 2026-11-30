@@ -1,4 +1,5 @@
 import logging as logging_
+import os
 import re
 import sys
 import threading
@@ -82,20 +83,32 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
     """
     root = logging_.getLogger()
     handlers = [PixlStashColourisedHandler(sys.stdout)]
+    file_error = None
     if log_file:
-        # Force UTF-8: on Windows FileHandler would otherwise open with the
-        # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
-        # non-ASCII glyphs we log (arrows, box drawing, etc.).
-        file_handler = RotatingFileHandler(
-            log_file,
-            maxBytes=LOG_FILE_MAX_BYTES,
-            backupCount=LOG_FILE_BACKUP_COUNT,
-            encoding="utf-8",
-        )
-        file_handler.setFormatter(
-            logging_.Formatter(fmt="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        )
-        handlers.append(file_handler)
+        try:
+            log_dir = os.path.dirname(log_file)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
+            # Force UTF-8: on Windows FileHandler would otherwise open with the
+            # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
+            # non-ASCII glyphs we log (arrows, box drawing, etc.).
+            file_handler = RotatingFileHandler(
+                log_file,
+                maxBytes=LOG_FILE_MAX_BYTES,
+                backupCount=LOG_FILE_BACKUP_COUNT,
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            # An unwritable path, or one naming a directory, must not stop the
+            # server: the console still has the log (#2932).
+            file_error = exc
+        else:
+            file_handler.setFormatter(
+                logging_.Formatter(
+                    fmt="%(asctime)s %(levelname)s %(name)s: %(message)s"
+                )
+            )
+            handlers.append(file_handler)
     root.handlers = handlers  # Replaces any default handlers
     root.setLevel(log_level)
     # Suppress noisy alembic plugin/migration INFO messages
@@ -103,6 +116,14 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
     logging_.getLogger("alembic.runtime.migration").setLevel(logging_.WARNING)
     # Suppress repetitive uvicorn lifecycle/connection messages
     logging_.getLogger("uvicorn.error").addFilter(_SuppressFilter())
+    if file_error is not None:
+        root.warning(
+            "Could not open the log file %s (%s); logging to the console only. "
+            "Set log_file in the server config to a writable file to keep a "
+            "log on disk.",
+            log_file,
+            file_error,
+        )
 
 
 class _HoldingHandler(logging_.Handler):
