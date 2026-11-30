@@ -8825,6 +8825,26 @@ def test_a_file_already_inside_a_registered_folder_is_refused_not_duplicated(
     ]
 
 
+def test_a_file_inside_a_folder_registered_in_another_case_is_refused(
+    shelf_env, loose_file, monkeypatch
+):
+    """Windows spells one folder in any case: a folder registered as
+    ``C:\\Models`` holds ``c:\\models\\x``. Simulated here with Windows'
+    ``normcase``; wrong if the file is copied in a second time."""
+    inside = loose_file.store / "already-there.safetensors"
+    write_adapter(inside)
+    with shelf_env.server.hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model_folder SET path = ? WHERE id = ?",
+            (str(loose_file.store).upper(), loose_file.store_id),
+        )
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+
+    r = shelf_env.owner.post(f"{API}/model-files", json={"path": str(inside)})
+    assert r.status_code == 409, r.text
+    assert "scans by itself" in r.text
+
+
 def test_add_file_lands_in_the_folder_marked_default(shelf_env, loose_file, tmp_path):
     """With a folder marked default it is the destination; unmarked, the
     managed store is again, and the list says so on exactly one row."""
