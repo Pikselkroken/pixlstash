@@ -45,6 +45,7 @@ from pixlstash.services.model_mover import (
     ModelMover,
     MoveRefused,
 )
+from tests.utils import named_pipe
 
 
 class Crash(BaseException):
@@ -1905,6 +1906,23 @@ def test_a_copy_that_does_not_verify_is_discarded_and_the_source_kept(
     assert not list(dir_tree["destination_dir"].iterdir())
     assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
     assert locations(dir_tree["hub"]).keys() == before.keys()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_the_directory_fails_the_copy_and_keeps_the_source(
+    dir_tree, dir_cross_device
+):
+    """Opening a named pipe to read waits for a writer, which would hold the
+    copy, and its cancel, for good."""
+    pipe = dir_tree["source_dir"] / "sdxl" / "pipe.safetensors"
+    with named_pipe(str(pipe)) as freed:
+        _, outcome = _move_sdxl(dir_tree)
+        # Inside the block: a move that went through takes the pipe with it.
+        assert outcome.status == STATUS_FAILED, outcome.detail
+    assert freed == [], "the copy opened the named pipe"
+    assert "not a regular file" in outcome.detail
+    assert not list(dir_tree["destination_dir"].iterdir())
+    assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
 
 
 def test_a_failed_repoint_renames_the_directory_back(dir_tree, monkeypatch):

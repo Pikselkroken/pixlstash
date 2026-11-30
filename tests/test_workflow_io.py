@@ -65,6 +65,7 @@ from pixlstash.utils.comfyui_utilities import (
     rewritten_prompt_input,
 )
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY, stamp_workflow_id
+from tests.utils import named_pipe
 
 BUILT_IN = (
     pathlib.Path(comfyui_module.__file__).parent.parent
@@ -586,6 +587,21 @@ def test_a_file_that_could_not_be_written_is_retried_and_nothing_else(
     assert workflow_bindings.BINDINGS_KEY in _load(tmp_path / "locked.json")
     assert workflow_bindings.BINDINGS_KEY not in _load(tmp_path / "new.json")
     assert _load(tmp_path / workflow_bindings.MIGRATION_MARKER) == {"retry": []}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_the_migration_does_not_read_a_named_pipe(tmp_path):
+    """Opening a named pipe to read waits for a writer, which would hold
+    start-up for good."""
+    graph = _t2i_graph()
+    graph["2"]["inputs"]["text"] = "{{caption}}"
+    (tmp_path / "fine.json").write_text(json.dumps(graph), encoding="utf-8")
+
+    with named_pipe(str(tmp_path / "pipe.json")) as freed:
+        rewritten = workflow_bindings.migrate_workflow_folder(str(tmp_path))
+
+    assert freed == [], "the migration opened the named pipe"
+    assert rewritten == 1
 
 
 def test_server_start_up_runs_the_migration_on_the_user_folder(tmp_path, monkeypatch):
@@ -1656,6 +1672,21 @@ def test_a_broken_inbox_file_is_left_and_the_rest_imported(import_route, caplog)
     assert [name for name, _o, _d in _manual(hub).values()] == ["fine"]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_the_inbox_is_not_read(import_route):
+    """Opening a named pipe to read waits for a writer, and the inbox lock is
+    held while it reads."""
+    call, _user_dir, _built_in, _hub = import_route
+    call.inbox.mkdir()
+    (call.inbox / "fine.json").write_text(json.dumps(_t2i_graph()), encoding="utf-8")
+
+    with named_pipe(str(call.inbox / "pipe.json")) as freed:
+        imported = workflow_inbox.reconcile(str(call.inbox), call.store)
+
+    assert freed == [], "the inbox opened the named pipe"
+    assert imported == 1
+
+
 def test_deleting_a_workflow_trashes_it_by_way_of_the_inbox(import_route):
     call, _user_dir, _built_in, hub = import_route
     graph = _t2i_graph()
@@ -2137,6 +2168,24 @@ def test_the_list_says_which_workflows_the_selection_pill_may_offer(
         "t2i.json": False,
         # A loader detection misses keeps its binding.
         "custom.json": True,
+    }
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_the_list_does_not_read_a_named_pipe(tmp_path, monkeypatch):
+    """Opening a named pipe to read waits for a writer, which would hold the
+    request for good."""
+    (tmp_path / "t2i.json").write_text(json.dumps(_t2i_graph()), encoding="utf-8")
+    monkeypatch.setattr(comfyui_module, "_workflow_dirs", lambda: [("user", tmp_path)])
+    comfyui_module._describe_workflow.cache_clear()
+
+    with named_pipe(str(tmp_path / "pipe.json")) as freed:
+        workflows = _list_endpoint()()["workflows"]
+
+    assert freed == [], "the list opened the named pipe"
+    assert {item["name"]: item["valid"] for item in workflows} == {
+        "t2i.json": True,
+        "pipe.json": False,
     }
 
 

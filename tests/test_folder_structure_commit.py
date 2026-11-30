@@ -19,6 +19,7 @@ import time
 import pytest
 
 from pixlstash.server import Server
+from tests.utils import named_pipe
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 
 API = "/api/v1"
@@ -624,6 +625,23 @@ def test_local_import_wakes_the_planner_as_each_chunk_lands(
         r.getMessage() for r in caplog.records if "[IMPORT_PASS]" in r.getMessage()
     ]
     assert summary and "pictures=2 reused=0" in summary[-1], summary
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_local_import_does_not_read_a_named_pipe(owner_env):
+    """Opening a named pipe to read waits for a writer, so one named like a
+    picture would hold the import at its hash."""
+    from pixlstash.services import folder_structure_commit_service as commit_service
+
+    server = owner_env["server"]
+    root = os.path.join(server.vault.image_root, "local-import-pipe")
+    _make_tree(root, {"": ["a.jpg"]})
+
+    with named_pipe(os.path.join(root, "pipe.jpg")) as freed:
+        ids = commit_service.local_import_pictures(server, root, expected_pictures=1)
+
+    assert freed == [], "the import opened the named pipe"
+    assert len(ids) == 1
 
 
 def test_local_import_skips_dot_folders(owner_env):
