@@ -42,7 +42,6 @@ from sqlmodel import Session, SQLModel, create_engine, exists, insert, select
 
 # Importing the models registers them on SQLModel.metadata.
 from pixlstash.db_models import Picture, PictureStack, SortMechanism
-from pixlstash.utils.service.scope_table import scope_id_subquery
 
 _file_names = itertools.count()
 
@@ -269,8 +268,8 @@ def test_unassigned_grid_keeps_a_stack_whose_cover_is_outside_the_id_filter(
         )
         return {pic.id for pic in pictures}
 
-    # The route hands the id filter over as a temp-table select.
-    assert unassigned_leaders(scope_id_subquery(session, [member.id])) == {member.id}
+    # The listing route hands the id filter over as a list of ids.
+    assert unassigned_leaders([member.id]) == {member.id}
     assert unassigned_leaders() == {cover.id}
 
 
