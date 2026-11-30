@@ -46,11 +46,12 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
     matches ``ix_model_hash_queue`` exactly and cannot silently strand a row.
 
     A row the task could not hash - an unreadable file, a path that has moved,
-    a file changed since the scan recorded its size and mtime - is *deferred* (:class:`BaseDeferringFinder`). A re-scan is what re-queues
-    it, because a re-scan is what proves the file is back. A cancelled task
-    never ran, so its rows stay eligible: deferring them would strand
-    checkpoints over a plain planner stop or a queue drain (every restore does
-    both).
+    a file changed since the scan recorded its size and mtime - is *deferred*
+    (:class:`BaseDeferringFinder`). A re-scan that records a different size or
+    mtime for it re-queues it, because that re-scan has seen a different file
+    under the same id. A cancelled task never ran, so its rows stay eligible:
+    deferring them would strand checkpoints over a plain planner stop or a
+    queue drain (every restore does both).
     """
 
     _IDS_PARAM = "checkpoint_ids"
@@ -65,6 +66,8 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
         """
         super().__init__()
         self._hub = hub
+        # ``(file_size, file_mtime)`` each id was last handed out with.
+        self._handed_out_with: dict[int, tuple[int, int]] = {}
 
     def finder_name(self) -> str:
         return "MissingCheckpointHashFinder"
@@ -105,30 +108,36 @@ class MissingCheckpointHashFinder(BaseDeferringFinder):
         # GROUP BY, because a model legitimately has several locations and the
         # unit of work is one file read, not one path. The size and mtime go
         # with the path, so the task reads only the file the scan recorded.
-        batch = self._take(
-            lambda limit: [
-                (
-                    row["id"],
-                    os.path.join(row["folder_path"], row["relpath"]),
-                    row["file_size"],
-                    row["file_mtime"],
-                )
-                for row in self._hub.fetchall(
-                    "SELECT m.id AS id, f.path AS folder_path, mf.relpath AS relpath, "
-                    "m.file_size AS file_size, mf.file_mtime AS file_mtime "
-                    "FROM model m "
-                    "JOIN model_file mf ON mf.model_id = m.id "
-                    "JOIN model_folder f ON f.id = mf.model_folder_id "
-                    "WHERE m.sha256 IS NULL AND m.file_kind <> 'engine' "
-                    "AND mf.state = 'present' "
-                    f"AND NOT {UNHASHED_FOLDER_SQL} "
-                    "GROUP BY m.id ORDER BY m.id LIMIT ?",
-                    (limit,),
-                )
-            ],
-            CheckpointHashTask.BATCH_SIZE,
-            key=lambda item: item[0],
+        size = CheckpointHashTask.BATCH_SIZE
+        rows = [
+            (
+                row["id"],
+                os.path.join(row["folder_path"], row["relpath"]),
+                row["file_size"],
+                row["file_mtime"],
+            )
+            for row in self._hub.fetchall(
+                "SELECT m.id AS id, f.path AS folder_path, mf.relpath AS relpath, "
+                "m.file_size AS file_size, mf.file_mtime AS file_mtime "
+                "FROM model m "
+                "JOIN model_file mf ON mf.model_id = m.id "
+                "JOIN model_folder f ON f.id = mf.model_folder_id "
+                "WHERE m.sha256 IS NULL AND m.file_kind <> 'engine' "
+                "AND mf.state = 'present' "
+                f"AND NOT {UNHASHED_FOLDER_SQL} "
+                "GROUP BY m.id ORDER BY m.id LIMIT ?",
+                (size + len(self._deferred | self._handed_out),),
+            )
+        ]
+        # A rescan keeps the id of a file rewritten in place, so a deferral
+        # lasts only while the row records the size and mtime that failed.
+        self._deferred.difference_update(
+            item[0]
+            for item in rows
+            if self._handed_out_with.get(item[0], item[2:]) != item[2:]
         )
+        batch = self._take(lambda limit: rows[:limit], size, key=lambda item: item[0])
+        self._handed_out_with.update((item[0], item[2:]) for item in batch)
         if not batch:
             return None
         return CheckpointHashTask(hub=self._hub, checkpoints=batch)
