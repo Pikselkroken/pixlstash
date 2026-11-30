@@ -274,9 +274,11 @@ def _import_output_images(
         [(sha, size) for sha, size, _full in fingerprints],
         False,
     )
+    learned: import_dedup_service.LearnedShas = {}
     existing_map, _scrapheaped = import_dedup_service.partition_confirmed_matches(
-        candidates, fingerprints, server.vault.image_root
+        candidates, fingerprints, server.vault.image_root, learned
     )
+    import_dedup_service.save_full_shas(server.vault.db, learned)
 
     # Byte-identical outputs of one run become one picture, which every source
     # then links to, as it would to a match already in the library.
@@ -292,7 +294,8 @@ def _import_output_images(
     ]
 
     new_pictures = []
-    for orig_idx, (img_bytes, ext), (sha, _size, _full) in new_entries:
+    for orig_idx, (img_bytes, ext), fingerprint in new_entries:
+        sha, _size, _full = fingerprint
         out_dir = output_dirs[orig_idx] if output_dirs else None
         ref_id = reference_folder_ids[orig_idx] if reference_folder_ids else None
         source_stem = source_file_names[orig_idx] if source_file_names else None
@@ -315,6 +318,9 @@ def _import_output_images(
                 # from the source picture file it one debounce later.
                 subfolder=resolve_placement(server.vault.db, out_dir),
             )
+        )
+        import_dedup_service.stamp_full_sha(
+            new_pictures[-1], fingerprint, server.vault.image_root
         )
 
     def persist(session: Session):

@@ -522,6 +522,56 @@ def test_identical_outputs_of_one_run_are_stored_once():
             assert sorted(stored) == sorted([source_id, new_ids[0]])
 
 
+def test_a_plugin_import_stores_the_full_hashes_it_knows():
+    """A new output stores its full hash, and a confirm that had to read a
+    library file stores the hash it read, so neither file is read again."""
+    from sqlalchemy import update
+
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((200, 40, 90))
+    expected = ImageUtils.calculate_full_hash_from_bytes(output)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            def stored_full_sha(picture_id: int):
+                return server.vault.db.run_task(
+                    lambda session: session.get(Picture, picture_id).full_sha
+                )
+
+            (output_id,), _, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert stored_full_sha(output_id) == expected
+
+            def forget(session: Session) -> None:
+                session.exec(update(Picture).values(full_sha=None, full_sha_stat=None))
+                session.commit()
+
+            server.vault.db.run_task(forget)
+            _, duplicate_ids, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert duplicate_ids == [output_id]
+            assert stored_full_sha(output_id) == expected
+
+
 def test_encoded_plugin_output_is_returned_untouched():
     """Video sources and pre-encoded bytes must not be re-muxed for metadata."""
     from pixlstash.image_plugins.service import _save_output_images
