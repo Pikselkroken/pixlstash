@@ -216,10 +216,7 @@ import AppBarButton from "../widgets/AppBarButton.vue";
 import ComfyuiIcon from "../widgets/ComfyuiIcon.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { useComfyuiOpen } from "../../composables/useComfyuiOpen";
-import {
-  downloadableInWorkflows,
-  modelBaseName,
-} from "../../composables/useModelDownloads";
+import { downloadableInWorkflows } from "../../composables/useModelDownloads";
 import { isReadOnly } from "../../utils/apiClient";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
@@ -715,7 +712,7 @@ watch(
 const toDownload = computed(
   () =>
     missing.value?.files.filter(
-      (file) => !tasksStore.runningDownloadFiles.has(modelBaseName(file)),
+      (file) => !tasksStore.runningDownload({ file }),
     ) ?? null,
 );
 const downloadTitle = computed(() => {

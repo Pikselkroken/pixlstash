@@ -2050,8 +2050,9 @@ describe("a VAE or text encoder row (#1596, #1850)", () => {
       [{}, true],
     ]) {
       setWorkflowChanges.mockClear();
+      // In another case: the server names a download by its name in any case.
       useTasksStore().modelDownloads = running
-        ? [{ id: "d1", file: "t5xxl_fp8.safetensors", status: "running" }]
+        ? [{ id: "d1", file: "T5XXL_fp8.safetensors", status: "running" }]
         : [];
       preflightWorkflowRun.mockResolvedValue(
         missing({ file: "t5/t5xxl_fp8.safetensors", folder: "text_encoders", ...extra }),

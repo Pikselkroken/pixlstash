@@ -3305,7 +3305,7 @@ own row.
     `likely` one), never remembered, so it survives a reload; any other pick
     is *Edited*. Save uses it, and a reset keeps it taken back until the card
     is selected again. The pick is not made for a missing file that is
-    `downloadable` or downloading (`useTasksStore.runningDownloadFiles`) when
+    `downloadable` or downloading (`useTasksStore.runningDownload`) when
     the card is selected: the download is the owner's fix. When a download
     lands, a row still holding the automatic pick for that file drops it
     (while the changes can be edited), so the workflow loads the file it

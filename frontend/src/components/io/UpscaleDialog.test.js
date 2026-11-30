@@ -204,6 +204,20 @@ describe("UpscaleDialog", () => {
     expect(store.model.sha256).toBe(esrgan);
   });
 
+  it("says RealESRGAN is downloading under a name in another case", async () => {
+    // The server names a download by its name in any case.
+    useTasksStore().downloadStarted({
+      id: "d1",
+      file: "realesrgan_x4plus.safetensors",
+      status: "running",
+    });
+    preflightUpscale.mockResolvedValue({ pictures: [picture(7)] });
+    const { wrapper } = await open([7]);
+    expect(wrapper.find("[data-testid=upscale-get-model]").text()).toBe(
+      "Downloading RealESRGAN: the Tasks list in the title bar shows how far.",
+    );
+  });
+
   it("does not offer RealESRGAN to a shelf that has it", async () => {
     listAdapters.mockResolvedValue([
       { sha256: UPSCALER, filename: "RealESRGAN_x2.pth" },
