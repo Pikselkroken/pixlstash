@@ -95,11 +95,16 @@ def _find_reused_ids(
         if not rows:
             continue
         fields = _IDENTITY_FIELDS[model]
-        for live in session.execute(
-            sa_select(model.id, *(getattr(model, f) for f in fields)).where(
-                model.id.in_(sorted(rows))
-            )
-        ).all():
+        live_rows = [
+            live
+            for chunk in chunked(sorted(rows))
+            for live in session.execute(
+                sa_select(model.id, *(getattr(model, f) for f in fields)).where(
+                    model.id.in_(chunk)
+                )
+            ).all()
+        ]
+        for live in live_rows:
             snap = rows[int(live[0])]
             for field, live_value in zip(fields, live[1:]):
                 snap_value = snap.get(field)
@@ -129,20 +134,24 @@ def _live_sets_and_people_to_unshare(
             targets[key].add(int(root.id))
     if not valid_picture_ids:
         return targets
-    live_filings = set(
-        session.execute(
+    live_filings = {
+        row
+        for chunk in chunked(valid_picture_ids)
+        for row in session.execute(
             sa_select(PictureSetMember.set_id, PictureSetMember.picture_id).where(
-                PictureSetMember.picture_id.in_(valid_picture_ids)
+                PictureSetMember.picture_id.in_(chunk)
             )
         ).all()
-    )
-    live_faces = set(
-        session.execute(
+    }
+    live_faces = {
+        row
+        for chunk in chunked(valid_picture_ids)
+        for row in session.execute(
             sa_select(Face.character_id, Face.picture_id).where(
-                Face.picture_id.in_(valid_picture_ids)
+                Face.picture_id.in_(chunk)
             )
         ).all()
-    )
+    }
     new_sets = {
         int(m.set_id)
         for m in snap_rows.get("picture_set_members", [])
@@ -161,8 +170,9 @@ def _live_sets_and_people_to_unshare(
         if ids:
             targets[key].update(
                 int(i)
+                for chunk in chunked(sorted(ids))
                 for i in session.execute(
-                    sa_select(model.id).where(model.id.in_(sorted(ids)))
+                    sa_select(model.id).where(model.id.in_(chunk))
                 ).scalars()
             )
     return targets
