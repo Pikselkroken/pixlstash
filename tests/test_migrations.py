@@ -2462,20 +2462,35 @@ def _rowid_tables_without_autoincrement(conn):
 def test_the_models_declare_autoincrement_on_every_rowid_table():
     """The baseline's ``create_all()`` is a fresh vault's only definition of a
     table, so the models themselves must carry ``AUTOINCREMENT``; 0156 only
-    rebuilds the tables it names."""
-    import pixlstash.db_models  # noqa: F401
-    from sqlalchemy import create_engine
-    from sqlmodel import SQLModel
+    rebuilds the tables it names.
 
-    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
-        SQLModel.metadata.create_all(create_engine("sqlite://", creator=lambda: conn))
-        assert _rowid_tables_without_autoincrement(conn) == []
-        assert (
-            conn.execute(
-                "SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%AUTOINCREMENT%'"
-            ).fetchone()[0]
-            > 30
+    Built in a fresh interpreter, as the baseline is: in the test process other
+    modules add scratch tables of their own to ``SQLModel.metadata``.
+    """
+    script = (
+        "import sys, pixlstash.db_models\n"
+        "from sqlalchemy import create_engine\n"
+        "from sqlmodel import SQLModel\n"
+        "SQLModel.metadata.create_all(create_engine('sqlite:///' + sys.argv[1]))\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "models.db")
+        result = subprocess.run(
+            [sys.executable, "-c", script, db_path],
+            cwd=_PROJECT_ROOT,
+            env={**os.environ, "PYTHONPATH": _PROJECT_ROOT},
+            capture_output=True,
+            text=True,
         )
+        assert result.returncode == 0, result.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert _rowid_tables_without_autoincrement(conn) == []
+            assert {"picture", "project", "pictureset", "character", "tag"} <= {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE sql LIKE '%AUTOINCREMENT%'"
+                )
+            }
 
 
 def _schema_and_rows(conn):
