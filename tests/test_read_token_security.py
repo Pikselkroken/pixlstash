@@ -81,6 +81,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    PictureSetProjectMember,
     PictureStack,
     Project,
     Tag,
@@ -1917,6 +1918,94 @@ class TestResourceScopedReadTokenIsolation:
         assert r.json() == {str(env.set_a): [env.pic_a]}, (
             "membership leaked the sibling and its set"
         )
+
+    def test_membership_names_only_the_sets_a_token_can_see(self, env):
+        """A picture in a private set too does not name that set to a token."""
+
+        def _add_to_set_b(session: Session):
+            session.add(PictureSetMember(set_id=env.set_b, picture_id=env.pic_a))
+            session.commit()
+
+        env.server.vault.db.run_task(_add_to_set_b)
+        path = f"{API}/picture_sets/membership"
+        body = {"picture_ids": [env.pic_a]}
+
+        r = env.owner_client.post(path, json=body)
+        assert r.status_code == 200, r.text
+        assert r.json() == {str(env.set_a): [env.pic_a], str(env.set_b): [env.pic_a]}
+
+        client = TestClient(env.server.api)
+        r = client.post(
+            path, json=body, headers={"Authorization": f"Bearer {env.token_a}"}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json() == {str(env.set_a): [env.pic_a]}, (
+            "membership named a set outside the token"
+        )
+
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        r = client.post(
+            path, json=body, headers={"Authorization": f"Bearer {pic_token}"}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json() == {}, "membership named a set to a picture token"
+
+    def test_a_project_token_expands_a_stack_inside_its_project(self, env):
+        """A stack mate in the project but outside the set still expands."""
+
+        def _share_with_project(session: Session):
+            session.add(
+                PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+            )
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    PictureProjectMember(picture_id=picture_id, project_id=env.project)
+                )
+            session.commit()
+
+        def _unshare(session: Session):
+            session.exec(
+                delete(PictureSetProjectMember).where(
+                    PictureSetProjectMember.project_id == env.project
+                )
+            )
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_share_with_project)
+        try:
+            self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+            token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            client = TestClient(env.server.api)
+            hdr = {"Authorization": f"Bearer {token}"}
+            expand = {"expand_stacks": "true"}
+
+            r = client.get(
+                f"{API}/picture_sets/{env.set_a}/members", params=expand, headers=hdr
+            )
+            assert r.status_code == 200, r.text
+            assert set(r.json()["picture_ids"]) == {env.pic_a, env.pic_b}
+            r = client.get(
+                f"{API}/picture_sets/{env.set_a}", params=expand, headers=hdr
+            )
+            assert r.status_code == 200, r.text
+            assert {p["id"] for p in r.json()["pictures"]} == {env.pic_a, env.pic_b}
+        finally:
+            env.server.vault.db.run_task(_unshare)
 
     def test_likeness_groups_cannot_widen_a_set_token_through_a_stack(self, env):
         """A look-alike group expands its stacks only as far as the token's set."""

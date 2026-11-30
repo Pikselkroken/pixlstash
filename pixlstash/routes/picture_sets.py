@@ -47,6 +47,7 @@ from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     filter_visible_project_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
@@ -247,6 +248,41 @@ def _building_run_keys(building) -> list[str]:
         if isinstance(keys, list)
         else []
     )
+
+
+def _in_scope_stack_mates(
+    session: Session,
+    ids: list[int],
+    scope_allowed: set[int] | None,
+    *,
+    include_deleted: bool = False,
+    member_filter=None,
+) -> set[int]:
+    """The members of the stacks that the live pictures in *ids* belong to.
+
+    A member outside *scope_allowed*, the token's picture scope (``None`` for
+    the owner), is left out, so a stack cannot widen a share link past its
+    grant. *member_filter*, when given, narrows both *ids* and the members.
+    """
+    seed_query = select(Picture.stack_id).where(
+        Picture.id.in_(ids),
+        Picture.deleted.is_(False),
+        Picture.stack_id.is_not(None),
+    )
+    if member_filter is not None:
+        seed_query = seed_query.where(member_filter)
+    stack_ids = list(set(session.exec(seed_query).all()))
+    if not stack_ids:
+        return set()
+    member_query = select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+    if not include_deleted:
+        member_query = member_query.where(Picture.deleted.is_(False))
+    if member_filter is not None:
+        member_query = member_query.where(member_filter)
+    members = set(session.exec(member_query).all())
+    if scope_allowed is not None:
+        members &= scope_allowed
+    return members
 
 
 def create_router(server) -> APIRouter:
@@ -953,7 +989,8 @@ def create_router(server) -> APIRouter:
         summary="Batch set membership lookup",
         description=(
             "Given a list of picture IDs, returns a map of set_id → [picture_ids] "
-            "for every set that contains at least one of the requested pictures. "
+            "for every set the caller can see that contains at least one of the "
+            "requested pictures. "
             "Also expands stack siblings so all stack members are considered. "
             "Used by the AddToSet menu to load membership in a single request."
         ),
@@ -974,25 +1011,13 @@ def create_router(server) -> APIRouter:
             picture_ids = [pid for pid in picture_ids if pid in scope_allowed]
             if not picture_ids:
                 return {}
+        visible_set_ids = fetch_scope_allowed_set_ids(server, request)
 
         def fetch_membership(session, ids: list[int], include_deleted: bool):
             # Expand stacks: include all stack siblings of requested pictures.
-            id_stack_rows = session.exec(
-                select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
-                    Picture.deleted.is_(False),
-                )
-            ).all()
-            stack_ids = [int(sid) for _pid, sid in id_stack_rows if sid is not None]
-            expanded_ids = set(ids)
-            if stack_ids:
-                extra_q = select(Picture.id).where(Picture.stack_id.in_(stack_ids))
-                if not include_deleted:
-                    extra_q = extra_q.where(Picture.deleted.is_(False))
-                extra = session.exec(extra_q).all()
-                expanded_ids |= {e for e in extra if e is not None}
-                if scope_allowed is not None:
-                    expanded_ids &= scope_allowed
+            expanded_ids = set(ids) | _in_scope_stack_mates(
+                session, ids, scope_allowed, include_deleted=include_deleted
+            )
 
             # Find all set memberships for the expanded id set.
             filters = [PictureSetMember.picture_id.in_(expanded_ids)]
@@ -1006,6 +1031,8 @@ def create_router(server) -> APIRouter:
 
             result: dict[int, list[int]] = {}
             for set_id, pid in rows:
+                if visible_set_ids is not None and int(set_id) not in visible_set_ids:
+                    continue
                 result.setdefault(int(set_id), []).append(int(pid))
             return result
 
@@ -1375,26 +1402,10 @@ def create_router(server) -> APIRouter:
         def expand_with_stack_members(session, ids):
             if not ids:
                 return ids
-            base_query = select(Picture.id, Picture.stack_id).where(
-                Picture.id.in_(ids),
-                Picture.deleted.is_(False),
+            mates = _in_scope_stack_mates(
+                session, ids, scope_allowed, member_filter=project_filter
             )
-            if project_filter is not None:
-                base_query = base_query.where(project_filter)
-            rows = session.exec(base_query).all()
-            stack_ids = [int(stack_id) for _, stack_id in rows if stack_id is not None]
-            if not stack_ids:
-                return ids
-            extra_query = select(Picture.id).where(
-                Picture.stack_id.in_(stack_ids),
-                Picture.deleted.is_(False),
-            )
-            if project_filter is not None:
-                extra_query = extra_query.where(project_filter)
-            extra = session.exec(extra_query).all()
-            if scope_allowed is not None:
-                extra = [e for e in extra if e in scope_allowed]
-            return list(set(ids) | set(extra))
+            return list(set(ids) | mates) if mates else ids
 
         picture_ids = server.vault.db.run_immediate_read_task(
             expand_with_stack_members, picture_ids
@@ -1807,33 +1818,14 @@ def create_router(server) -> APIRouter:
                 return picture_ids
 
             # Expand stacks: if any member of a stack is in the set, include
-            # all other non-deleted members of that stack so the stack leader
-            # is recognised as a set member in the frontend.
-            id_stack_rows = session.exec(
-                select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(picture_ids),
-                    Picture.deleted.is_(False),
+            # the other members of that stack so the stack leader is
+            # recognised as a set member in the frontend.
+            return list(
+                set(picture_ids)
+                | _in_scope_stack_mates(
+                    session, picture_ids, scope_allowed, include_deleted=include_deleted
                 )
-            ).all()
-            stack_ids = [
-                int(stack_id)
-                for _pic_id, stack_id in id_stack_rows
-                if stack_id is not None
-            ]
-            if stack_ids:
-                extra_query = select(Picture.id).where(
-                    Picture.stack_id.in_(stack_ids),
-                )
-                if not include_deleted:
-                    extra_query = extra_query.where(Picture.deleted.is_(False))
-                extra = session.exec(extra_query).all()
-                if scope_allowed is not None:
-                    extra = [e for e in extra if e in scope_allowed]
-                picture_ids = list(
-                    set(picture_ids) | {e for e in extra if e is not None}
-                )
-
-            return picture_ids
+            )
 
         picture_ids = server.vault.db.run_immediate_read_task(
             fetch_members, id, include_deleted, expand_stacks
