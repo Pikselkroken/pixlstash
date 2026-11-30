@@ -871,6 +871,7 @@ class Server(
         # owner session so the local window opens straight into the library.
         # No-op for every other install type (env var unset).
         self.auth.seed_desktop_session()
+        self.auth.log_legacy_tokens()
         self.apply_user_settings_to_vault(self.vault)
         self.reconcile_library_settings(self.vault)
         self.vault.start()

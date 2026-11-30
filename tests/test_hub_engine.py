@@ -10,6 +10,7 @@ import os
 import sqlite3
 import stat
 import threading
+import time
 import types
 
 import pytest
@@ -1306,6 +1307,81 @@ class TestAuthServiceOnTheHub:
         assert resolved is not None
         assert resolved.description == "test token"
         assert auth.token_from_value("not-the-right-token") is None
+
+    def test_a_token_from_before_prefixes_still_works_and_gets_its_prefix(
+        self, auth, engine, library_uuid, monkeypatch
+    ):
+        """A pre-0034 row has no ``token_prefix``. It always authenticates (junk
+        tokens before it cannot lock it out), is given its prefix on that use,
+        and an unknown token costs at most one bcrypt per legacy row, a
+        matched prefix none."""
+        from datetime import datetime, timezone
+
+        import pixlstash.auth as auth_module
+        from passlib.hash import bcrypt
+
+        user = auth.ensure_user()
+        legacy_value = "legacy00" + "a" * 24
+        current_value = "current0" + "b" * 24
+        unknown_value = "unknown0" + "d" * 24
+
+        def add_tokens(session):
+            for value, prefix in (
+                (legacy_value, None),
+                ("legacy11" + "c" * 24, None),  # never used: stays legacy
+                (current_value, current_value[:8]),
+            ):
+                session.add(
+                    UserToken(
+                        user_id=user.id,
+                        library_uuid=library_uuid,
+                        token_hash=bcrypt.hash(value),
+                        token_prefix=prefix,
+                        description=value,
+                        created_at=datetime.now(timezone.utc),
+                        scope="ALL",
+                    )
+                )
+            session.commit()
+
+        engine.run_task(add_tokens)
+        assert auth.log_legacy_tokens() == 2
+
+        verified = []
+        real_verify = auth_module.bcrypt.verify
+        monkeypatch.setattr(
+            auth_module.bcrypt,
+            "verify",
+            lambda value, hashed: verified.append(hashed) or real_verify(value, hashed),
+        )
+        for _ in range(3):
+            verified.clear()
+            assert auth.token_from_value(unknown_value) is None
+            assert len(verified) == 2, "an unknown token checked a legacy row twice"
+        assert auth.token_from_value(legacy_value) is not None, (
+            "unknown tokens just before it locked a real legacy token out"
+        )
+
+        def prefix_of(session):
+            return session.exec(
+                select(UserToken.token_prefix).where(
+                    UserToken.description == legacy_value
+                )
+            ).one()
+
+        deadline = time.monotonic() + 5
+        while engine.run_task(prefix_of) is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert engine.run_task(prefix_of) == legacy_value[:8]
+        assert auth.log_legacy_tokens() == 1
+
+        auth._flush_token_cache()
+        verified.clear()
+        assert auth.token_from_value(current_value) is not None
+        assert len(verified) == 1, "a matched prefix still scanned the legacy rows"
+        verified.clear()
+        assert auth.token_from_value(legacy_value) is not None
+        assert len(verified) == 1, "a prefixed legacy token stayed on the slow path"
 
     def test_a_token_without_a_library_is_rejected_by_the_database(self, auth, engine):
         """There is no such thing as an unpinned token.

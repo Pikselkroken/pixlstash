@@ -19,7 +19,6 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from passlib.hash import bcrypt
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import or_
 from sqlmodel import Session, select
 from starlette.routing import compile_path
 from starlette.websockets import WebSocketState
@@ -634,6 +633,20 @@ def is_token_expired(token: UserToken, now: Optional[datetime] = None) -> bool:
     if token.expires_at is None:
         return False
     return token.expires_at <= (now if now is not None else datetime.now(timezone.utc))
+
+
+def _first_verified(
+    tokens: Iterable[UserToken], token_value: str, now: datetime
+) -> Optional[UserToken]:
+    """The first unexpired token in *tokens* whose hash *token_value* matches."""
+    return next(
+        (
+            t
+            for t in tokens
+            if not is_token_expired(t, now) and bcrypt.verify(token_value, t.token_hash)
+        ),
+        None,
+    )
 
 
 @dataclass
@@ -1816,45 +1829,93 @@ class AuthService:
         def fetch_candidates(session: Session, user_id: int, prefix: str):
             return session.exec(
                 select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    or_(
-                        UserToken.token_prefix == prefix,
-                        UserToken.token_prefix.is_(None),
-                    ),
+                    UserToken.user_id == user_id, UserToken.token_prefix == prefix
                 )
             ).all()
 
         # Read path, not the writer queue - see get_user (issue #651).
         tokens = self._db.run_immediate_read_task(fetch_candidates, user.id, prefix)
         now = datetime.now(timezone.utc)
-        for token in tokens:
-            if is_token_expired(token, now):
-                continue
-            if bcrypt.verify(token_value, token.token_hash):
-                self._record_token_last_used(token.id)
-                # Populate cache so subsequent requests skip bcrypt - but only
-                # if no revocation landed while we were reading/verifying. A
-                # token this lookup saw as live may have been deleted in the
-                # meantime; caching it then would keep a revoked token working
-                # for up to _TOKEN_CACHE_TTL, defeating the synchronous flush
-                # that delete_token/update_token/revoke_tokens_for_resource do.
-                with self._token_cache_lock:
-                    if self._token_cache_epoch == epoch_at_start:
-                        self._token_cache[digest] = (
-                            token,
-                            now_mono + self._TOKEN_CACHE_TTL,
-                        )
-                        # Evict entries beyond a reasonable cap to bound memory use.
-                        if len(self._token_cache) > 1000:
-                            self._token_cache.pop(next(iter(self._token_cache)))
-                    else:
-                        self._logger.info(
-                            "Not caching token id=%s: a token revocation raced "
-                            "this lookup. The next request re-reads the database.",
-                            token.id,
-                        )
-                return token
-        return None
+        token = _first_verified(tokens, token_value, now)
+        legacy = token is None
+        if legacy:
+            token = self._verify_legacy_token(user.id, token_value, now)
+        if token is None:
+            return None
+        # A legacy row gets its prefix, so it leaves the slow path for good.
+        self._record_token_last_used(token.id, prefix if legacy else None)
+        # Populate cache so subsequent requests skip bcrypt - but only
+        # if no revocation landed while we were reading/verifying. A
+        # token this lookup saw as live may have been deleted in the
+        # meantime; caching it then would keep a revoked token working
+        # for up to _TOKEN_CACHE_TTL, defeating the synchronous flush
+        # that delete_token/update_token/revoke_tokens_for_resource do.
+        with self._token_cache_lock:
+            if self._token_cache_epoch == epoch_at_start:
+                self._token_cache[digest] = (
+                    token,
+                    now_mono + self._TOKEN_CACHE_TTL,
+                )
+                # Evict entries beyond a reasonable cap to bound memory use.
+                if len(self._token_cache) > 1000:
+                    self._token_cache.pop(next(iter(self._token_cache)))
+            else:
+                self._logger.info(
+                    "Not caching token id=%s: a token revocation raced "
+                    "this lookup. The next request re-reads the database.",
+                    token.id,
+                )
+        return token
+
+    def _verify_legacy_token(
+        self, user_id: int, token_value: str, now: datetime
+    ) -> Optional[UserToken]:
+        """Match *token_value* against tokens minted before migration 0034.
+
+        Those rows carry no ``token_prefix`` (only the hash is stored, so it
+        cannot be filled in) and each costs a bcrypt call. Asked only when no
+        prefixed token matched, so a current token never pays for them; an
+        unknown token pays one call per legacy row. A legacy token that matches
+        gets its prefix written by the caller and leaves this path for good.
+        Not rate-limited on purpose: a limit junk tokens could exhaust would
+        lock a real legacy token out. ``log_legacy_tokens`` names the cost at
+        start-up.
+        """
+
+        def fetch_legacy(session: Session, uid: int):
+            return session.exec(
+                select(UserToken).where(
+                    UserToken.user_id == uid, UserToken.token_prefix.is_(None)
+                )
+            ).all()
+
+        tokens = self._db.run_immediate_read_task(fetch_legacy, user_id)
+        return _first_verified(tokens, token_value, now)
+
+    def log_legacy_tokens(self) -> int:
+        """Warn about tokens from before prefixes, which slow every unknown token.
+
+        Returns:
+            How many there are.
+        """
+
+        def count(session: Session) -> int:
+            return len(
+                session.exec(
+                    select(UserToken.id).where(UserToken.token_prefix.is_(None))
+                ).all()
+            )
+
+        legacy = self._db.run_immediate_read_task(count)
+        if legacy:
+            self._logger.warning(
+                "%d API token(s) date from before token prefixes: every request "
+                "with an unknown token checks each of them, which is slow. "
+                "Regenerating them (Settings, API tokens) removes that cost; "
+                "using one once also does.",
+                legacy,
+            )
+        return legacy
 
     def _flush_token_cache(self) -> None:
         """Drop every cached token verification and invalidate in-flight lookups.
@@ -1875,7 +1936,9 @@ class AuthService:
             self._token_cache.clear()
             self._token_cache_epoch += 1
 
-    def _record_token_last_used(self, token_id: int) -> None:
+    def _record_token_last_used(
+        self, token_id: int, prefix: Optional[str] = None
+    ) -> None:
         """Queue a token's ``last_used_at`` refresh off the request's critical path.
 
         ``last_used_at`` is a display-only hygiene signal (shown by
@@ -1890,12 +1953,17 @@ class AuthService:
 
         Args:
             token_id: Primary key of the ``UserToken`` that just authenticated.
+            prefix: Its ``token_prefix``, to write on a legacy row that has
+                none. Losing that write costs only speed: the row stays on the
+                slow path until its next use.
         """
 
         def update_last_used(session: Session, tid: int):
             db_token = session.get(UserToken, tid)
             if db_token is not None:
                 db_token.last_used_at = datetime.now(timezone.utc)
+                if prefix is not None and db_token.token_prefix is None:
+                    db_token.token_prefix = prefix
                 session.add(db_token)
                 session.commit()
 
