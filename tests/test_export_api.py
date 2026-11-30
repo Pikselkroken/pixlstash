@@ -319,6 +319,12 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         whole = [("include_stack_members", "true")]
 
         assert _exported_stems(client, []) == ["Bad1", "Reference1"]
+        # Pagination in the URL is not the export's: it exports everything.
+        for offset in ("1", "abc"):
+            assert _exported_stems(client, [("offset", offset), ("limit", "1")]) == [
+                "Bad1",
+                "Reference1",
+            ]
         assert _exported_stems(client, selection) == ["Bad1"]
         assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
         assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]

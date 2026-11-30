@@ -30,6 +30,7 @@ from pixlstash.utils.service.filter_helpers import (
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
 from ._helpers import (
+    SQLITE_INT_MAX,
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
 )
@@ -64,8 +65,8 @@ def register_routes(router, server):
     def search_pictures(
         request: Request,
         query: str,
-        offset: int = Query(0),
-        limit: int = Query(sys.maxsize),
+        offset: int = Query(0, ge=0, le=SQLITE_INT_MAX),
+        limit: int = Query(SQLITE_INT_MAX, ge=0, le=SQLITE_INT_MAX),
         threshold: float = Query(0.5),
         unassigned_by: Literal["character", "set"] | None = Query(None),
     ):

@@ -27,6 +27,12 @@ from pixlstash.utils.service.caption_utils import (
 
 logger = get_logger(__name__)
 
+# The largest integer SQLite binds (a signed 64-bit INTEGER). A larger
+# ``offset``/``limit`` overflows the bind and answers 500, and a negative
+# ``LIMIT`` means "no limit" to SQLite, so the listing routes bound both to
+# ``[0, SQLITE_INT_MAX]``.
+SQLITE_INT_MAX = 2**63 - 1
+
 
 def _score_is_good_anchor(score_value: int | None) -> bool:
     """Return True if score belongs to the good-anchor class used by smart-score seeding."""

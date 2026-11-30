@@ -463,6 +463,28 @@ def test_listing_routes_read_offset_and_limit_as_the_route_types_them():
             resp = client.get(url)
             assert resp.status_code == 422, (url, resp.text)
 
+        # Negative values are refused (SQLite reads ``LIMIT -1`` as "no
+        # limit"), and so is anything past the 64-bit bind, which answered 500.
+        too_big = str(2**63)
+        for route in (
+            "/pictures?fields=grid",
+            "/pictures/stream?batch_limit=3",
+            "/pictures/count?stack_leaders_only=false",
+            "/pictures/search?query=x",
+        ):
+            for param in ("offset", "limit"):
+                for value in ("-1", too_big):
+                    url = f"{route}&{param}={value}"
+                    resp = client.get(url)
+                    assert resp.status_code == 422, (url, resp.text)
+        top = str(2**63 - 1)
+        resp = client.get(f"/pictures?fields=grid&offset=0&limit={top}")
+        assert resp.status_code == 200, resp.text
+        assert {p["id"] for p in resp.json()} == set(ids)
+        resp = client.get(f"/pictures?fields=grid&offset={top}&limit=1")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == []
+
         resp = client.get("/pictures/count?offset=1.0&limit=1.0")
         assert resp.status_code == 200, resp.text
         assert resp.json()["count"] == len(ids)
