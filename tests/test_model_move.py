@@ -359,6 +359,16 @@ def test_a_copy_takes_its_times_and_mode_from_the_file_it_read(tmp_path):
     assert copied.st_mode & 0o777 == 0o644
 
 
+def test_a_source_that_could_not_be_identified_is_not_unlinked(tmp_path):
+    """With no signature from before the copy there is nothing to prove the
+    file at the name is the one copied, so it stays."""
+    link = tmp_path / "alice.safetensors"
+    os.symlink(tmp_path / "missing.safetensors", link)
+
+    assert mover_module.unlink_source(str(link), None) is False
+    assert os.path.islink(link)
+
+
 # ===========================================================================
 # The move itself
 # ===========================================================================

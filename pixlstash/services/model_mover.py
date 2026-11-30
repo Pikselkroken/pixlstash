@@ -422,16 +422,17 @@ def unlink_source(
     """The last step of a move or an import, and only ever the last step.
 
     Removes *source_path* only while it is still the file that was copied:
-    *copied* is its :func:`file_signature` from before the copy. A trainer,
-    ComfyUI or the owner can write or rename another file to that name under
-    no lock of ours, and those bytes are not on the shelf. Answers whether it
-    removed the file.
+    *copied* is its :func:`file_signature` from before the copy, and None
+    (the name could not be read then) proves nothing, so the file stays. A
+    trainer, ComfyUI or the owner can write or rename another file to that
+    name under no lock of ours, and those bytes are not on the shelf. Answers
+    whether it removed the file.
 
     Its own function so the crash-window test has a seam to interrupt exactly
     here - between a durable commit and the removal that commit authorises -
     without patching ``os.unlink`` for the whole process.
     """
-    if file_signature(source_path) != copied:
+    if copied is None or file_signature(source_path) != copied:
         return False
     os.unlink(source_path)
     return True
