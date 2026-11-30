@@ -1239,13 +1239,17 @@ def test_a_sign_out_that_ends_no_session_refuses_no_handshake(
 def test_a_token_socket_closes_when_the_token_expires(
     server, owner_client, monkeypatch, quick_socket_exit
 ):
-    """A socket opened with a token closes (1008) when the token expires. A
-    socket whose token has no expiry is still served."""
+    """A socket opened with a token closes (1008) when the token expires,
+    an ALL token's too, which is served the owner's events. A socket whose
+    token has no expiry is still served."""
     lasting = TestClient(server.api)
-    expiring = TestClient(server.api)
     lasting_token = _read_token(owner_client)
-    soon = datetime.now(timezone.utc) + timedelta(seconds=2.5)
-    expiring_token = _mint(owner_client, scope="READ", expires_at=soon.isoformat())
+    # Two tokens to mint and three handshakes to make before the expiry.
+    soon = datetime.now(timezone.utc) + timedelta(seconds=4)
+    expiring = {
+        scope: _mint(owner_client, scope=scope, expires_at=soon.isoformat())["token"]
+        for scope in ("READ", "ALL")
+    }
 
     with _updates_socket(
         lasting, headers={"Authorization": f"Bearer {lasting_token}"}
@@ -1253,13 +1257,25 @@ def test_a_token_socket_closes_when_the_token_expires(
         lasting_codes = _record_closes(
             monkeypatch, _tracked_socket(server, lasting_ws, "lasting")
         )
-        with _updates_socket(
-            expiring, headers={"Authorization": f"Bearer {expiring_token['token']}"}
-        ) as expiring_ws:
-            by_token = _tracked_socket(server, expiring_ws, "expiring")
-            expiring_codes = _record_closes(monkeypatch, by_token)
+        with (
+            _updates_socket(
+                TestClient(server.api),
+                headers={"Authorization": f"Bearer {expiring['READ']}"},
+            ) as read_ws,
+            _updates_socket(
+                TestClient(server.api),
+                headers={"Authorization": f"Bearer {expiring['ALL']}"},
+            ) as all_ws,
+        ):
+            by_read = _tracked_socket(server, read_ws, "expiring-read")
+            read_codes = _record_closes(monkeypatch, by_read)
+            by_all = _tracked_socket(server, all_ws, "expiring-all")
+            all_codes = _record_closes(monkeypatch, by_all)
+            with server._ws_clients_lock:
+                assert any(c["ws"] is by_all and c["owner"] for c in server._ws_clients)
 
-            assert _closed_once(server, by_token, expiring_codes, "Token expired")
+            assert _closed_once(server, by_read, read_codes, "Token expired")
+            assert _closed_once(server, by_all, all_codes, "Token expired")
         _tracked_socket(server, lasting_ws, "lasting-after")
         assert lasting_codes == []
 
