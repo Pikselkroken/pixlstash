@@ -251,9 +251,9 @@ def test_project_attachment_upload_list_delete():
         gc.collect()
 
 
-def test_deleting_a_project_keeps_the_files_of_a_project_reusing_its_id():
-    """A new project takes the deleted one's id (ids are reused) and uploads
-    before the delete's file cleanup runs: its file stays."""
+def test_deleting_a_project_keeps_the_files_of_a_project_created_meanwhile():
+    """A new project is created and uploads before the delete's file cleanup
+    runs: it gets a fresh id (ids are never reused, #2909) and its file stays."""
     temp_dir, client, server = _setup()
     try:
         old_id = client.post("/projects", json={"name": "Old"}).json()["id"]
@@ -274,7 +274,7 @@ def test_deleting_a_project_keeps_the_files_of_a_project_reusing_its_id():
         finally:
             del server.vault.db.run_task
         ((new_id, att_id),) = reused
-        assert new_id == old_id, "the id was not reused"
+        assert new_id != old_id, "a deleted project's id was reused"
         resp = client.get(f"/projects/{new_id}/attachments/{att_id}")
         assert resp.status_code == 200
         assert resp.content == b"new"
@@ -286,10 +286,10 @@ def test_deleting_a_project_keeps_the_files_of_a_project_reusing_its_id():
         gc.collect()
 
 
-@pytest.mark.parametrize("replaced", [False, True], ids=["deleted", "id-reused"])
+@pytest.mark.parametrize("replaced", [False, True], ids=["deleted", "replaced"])
 def test_an_attachment_whose_project_is_deleted_mid_upload_leaves_no_file(replaced):
     """The project is deleted after the file is written and before its row is
-    inserted, and with *replaced* a new project takes its id meanwhile. The
+    inserted, and with *replaced* a new project is created meanwhile. The
     upload is refused, filed under neither, and its written file goes."""
     temp_dir, client, server = _setup()
     try:
@@ -318,8 +318,9 @@ def test_an_attachment_whose_project_is_deleted_mid_upload_leaves_no_file(replac
             del server.vault.db.run_task
         assert resp.status_code == 404, resp.text
         if replaced:
-            assert replacement == [project_id], "the id was not reused"
-            listed = client.get(f"/projects/{project_id}/attachments")
+            (new_id,) = replacement
+            assert new_id != project_id, "a deleted project's id was reused"
+            listed = client.get(f"/projects/{new_id}/attachments")
             assert listed.status_code == 200
             assert listed.json() == []
         assert not os.path.exists(att_dir) or os.listdir(att_dir) == []
