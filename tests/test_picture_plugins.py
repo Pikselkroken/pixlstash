@@ -433,6 +433,148 @@ def test_plugin_output_invents_no_metadata_when_the_source_has_none():
                 assert not out.getexif()
 
 
+def test_an_output_alike_only_in_the_sampled_hash_windows_is_kept():
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    # 196,662 bytes: the sampled hash reads 8 KiB at 0 and next at 26,924, so
+    # a byte at 8,292 is outside every window it reads.
+    pixels = np.random.default_rng(7).integers(0, 256, (256, 256, 3), np.uint8)
+    buf = BytesIO()
+    Image.fromarray(pixels).save(buf, format="BMP")
+    first = buf.getvalue()
+    changed = bytearray(first)
+    changed[8292] ^= 0xFF
+    second = bytes(changed)
+    assert ImageUtils.calculate_hash_from_bytes(
+        first
+    ) == ImageUtils.calculate_hash_from_bytes(second)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            first_ids, _, _ = import_derived_outputs(
+                server, [source], [(first, ".bmp")], stack=False
+            )
+            new_ids, duplicate_ids, output_ids = import_derived_outputs(
+                server,
+                [source, source],
+                [(second, ".bmp"), (first, ".bmp")],
+                stack=False,
+            )
+
+            assert len(first_ids) == 1
+            assert len(new_ids) == 1
+            assert duplicate_ids == first_ids
+            assert output_ids == [new_ids[0], first_ids[0]]
+
+
+def test_identical_outputs_of_one_run_are_stored_once():
+    """Both sources link to the one picture, as they would to a match already
+    in the library, and no second copy is left unlinked."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((20, 120, 220))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            new_ids, duplicate_ids, output_ids = import_derived_outputs(
+                server,
+                [source, source],
+                [(output, ".png"), (output, ".png")],
+                stack=False,
+            )
+
+            assert len(new_ids) == 1
+            assert duplicate_ids == []
+            assert output_ids == [new_ids[0], new_ids[0]]
+            stored = server.vault.db.run_task(
+                lambda session: session.exec(select(Picture.id)).all()
+            )
+            assert sorted(stored) == sorted([source_id, new_ids[0]])
+
+
+def test_a_plugin_import_stores_the_full_hashes_it_knows():
+    """A new output stores its full hash, and a confirm that had to read a
+    library file stores the hash it read, so neither file is read again."""
+    from sqlalchemy import update
+
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((200, 40, 90))
+    expected = ImageUtils.calculate_full_hash_from_bytes(output)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            def stored_full_sha(picture_id: int):
+                return server.vault.db.run_task(
+                    lambda session: session.get(Picture, picture_id).full_sha
+                )
+
+            (output_id,), _, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert stored_full_sha(output_id) == expected
+
+            def forget(session: Session) -> None:
+                session.exec(update(Picture).values(full_sha=None, full_sha_stat=None))
+                session.commit()
+
+            server.vault.db.run_task(forget)
+            _, duplicate_ids, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert duplicate_ids == [output_id]
+            assert stored_full_sha(output_id) == expected
+
+
 def test_encoded_plugin_output_is_returned_untouched():
     """Video sources and pre-encoded bytes must not be re-muxed for metadata."""
     from pixlstash.image_plugins.service import _save_output_images
