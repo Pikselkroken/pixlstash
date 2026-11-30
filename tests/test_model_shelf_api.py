@@ -9093,7 +9093,7 @@ def test_the_copy_is_hashed_on_its_way_in_and_never_read_again(
     monkeypatch.setattr(
         model_folder_scanner,
         "sha256_file",
-        lambda path: rehashed.append(path) or "0" * 64,
+        lambda path, *_: rehashed.append(path) or "0" * 64,
     )
 
     r = shelf_env.owner.post(
@@ -9204,9 +9204,27 @@ def _file_url(sha256: str) -> str:
 
 
 def _seeded_folder_at(server, path: str) -> None:
-    """Repoint the seeded folder (id 1) at a real directory."""
+    """Repoint the seeded folder (id 1) at a real directory, and record the
+    size and mtime of each of its files there, as a scan would."""
     with server.hub.transaction() as conn:
         conn.execute("UPDATE model_folder SET path = ? WHERE id = 1", (path,))
+        rows = conn.execute(
+            "SELECT model_id, relpath FROM model_file WHERE model_folder_id = 1"
+        ).fetchall()
+        for model_id, relpath in rows:
+            file = os.path.join(path, relpath)
+            if not os.path.isfile(file):
+                continue
+            status = os.stat(file)
+            conn.execute(
+                "UPDATE model SET file_size = ? WHERE id = ?",
+                (status.st_size, model_id),
+            )
+            conn.execute(
+                "UPDATE model_file SET file_mtime = ? "
+                "WHERE model_folder_id = 1 AND relpath = ?",
+                (status.st_mtime_ns, relpath),
+            )
 
 
 def _relpath_of(server, filename: str, relpath: str) -> None:
@@ -9356,6 +9374,29 @@ def test_a_model_symlinked_into_the_folder_is_still_served(shelf_env, tmp_path):
     r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
     assert r.status_code == 200, r.text
     assert r.content == real.read_bytes()
+
+
+def test_a_link_repointed_since_the_scan_is_not_served(shelf_env, tmp_path):
+    """The scan recorded the file the link pointed at then. Pointed at another
+    file since, the copy is refused rather than followed. The positive control
+    first proves the refusal is the check and not the fixture."""
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    write_adapter(elsewhere / "real.safetensors")
+    other = elsewhere / "other.safetensors"
+    other.write_bytes(b"not the file the scan recorded")
+    link = folder / "alice.safetensors"
+    os.symlink(elsewhere / "real.safetensors", link)
+    _seeded_folder_at(shelf_env.server, str(folder))
+    assert shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE)).status_code == 200
+
+    link.unlink()
+    os.symlink(other, link)
+    r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
+    assert r.status_code == 409, r.text
+    assert r.content != other.read_bytes()
 
 
 # ---- authorization: this route is on the §16.3 locality tier ---------------

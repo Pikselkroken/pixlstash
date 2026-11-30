@@ -17,7 +17,9 @@ about the claims the rest of the feature is built on:
 4. **A scan re-derives facts and never overwrites choices.**
 """
 
+import hashlib
 import json
+import logging
 import os
 import struct
 import time
@@ -31,7 +33,6 @@ from pixlstash.services.model_folder_scanner import (
     STATE_REMOVED,
     STATE_UNREACHABLE,
     ModelFolderScanner,
-    sha256_file,
 )
 from pixlstash.hub.schema import _backfill_base_model_canonical
 from pixlstash.services.model_shelf_service import update_models
@@ -139,6 +140,11 @@ def digest_at(hub, relpath):
     return row["sha256"]
 
 
+def on_disk_digest(path):
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 class TestAdapters:
     def test_an_adapter_is_keyed_by_its_full_file_sha256(self, hub, scanner, tmp_path):
         folder = tmp_path / "loras"
@@ -148,7 +154,7 @@ class TestAdapters:
 
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        expected = sha256_file(path)
+        expected = on_disk_digest(path)
         rows = adapters(hub)
         assert set(rows) == {expected}
         assert rows[expected]["file_kind"] == "adapter"
@@ -745,7 +751,7 @@ class TestScanCost:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda path: (calls.append(path), real(path))[1],
+            lambda path, *stamp: (calls.append(path), real(path, *stamp))[1],
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -785,7 +791,7 @@ class TestScanCost:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda p: (calls.append(p), real(p))[1],
+            lambda p, *stamp: (calls.append(p), real(p, *stamp))[1],
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -810,7 +816,7 @@ class TestScanCost:
         assert os.path.getsize(path) == next(iter(models(hub).values()))["file_size"]
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        on_disk = sha256_file(str(path))
+        on_disk = on_disk_digest(path)
         assert on_disk != stale
         assert digest_at(hub, "a.safetensors") == on_disk
 
@@ -844,10 +850,43 @@ class TestScanCost:
 
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        on_disk = sha256_file(str(path))
+        on_disk = on_disk_digest(path)
         assert on_disk != stale
         assert digest_at(hub, "a.safetensors") == on_disk
         assert located(hub)["a.safetensors"]["state"] == STATE_PRESENT
+
+    def test_a_file_rewritten_while_it_is_described_is_registered_by_its_new_bytes(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        # The rewrite lands in the header read, after the stat that recorded the
+        # size and before the read that hashes.
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        path = folder / "a.safetensors"
+        write_adapter(path)
+        size_of = {on_disk_digest(path): os.path.getsize(path)}
+        folder_id = register_folder(hub, folder)
+        real = scanner_module.describe_adapter
+        rewritten = []
+
+        def rewritten_after_the_stat(abs_path):
+            info = real(abs_path)
+            if not rewritten:
+                rewritten.append(write_adapter(path, pad=3))
+            return info
+
+        monkeypatch.setattr(
+            scanner_module, "describe_adapter", rewritten_after_the_stat
+        )
+        scanner.scan_folder(folder_id, str(folder), "user")
+        size_of[on_disk_digest(path)] = os.path.getsize(path)
+
+        recorded = [(row["sha256"], row["file_size"]) for row in models(hub).values()]
+        assert all(size_of[digest] == size for digest, size in recorded), (
+            "a digest was recorded beside the size of other bytes"
+        )
+        scanner.scan_folder(folder_id, str(folder), "user")
+        assert digest_at(hub, "a.safetensors") == on_disk_digest(path)
 
 
 class TestFolderKinds:
@@ -880,6 +919,100 @@ class TestFolderKinds:
         assert len(results) == 2
         assert sum(r.adapters for r in results) == 2
         assert set(located(hub)) == {"a.safetensors", "b.safetensors"}
+
+
+class TestLinkedFiles:
+    def test_a_file_linked_into_a_restricted_system_directory_is_not_listed(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """``system`` stands in for ``/etc``: a file link into it is skipped,
+        and a file link to an ordinary drive is still listed."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        write_adapter(drive / "there.safetensors", name="There")
+        os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
+        os.symlink(drive / "there.safetensors", folder / "external.safetensors")
+        monkeypatch.setattr(
+            scanner_module, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+        )
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"external.safetensors"}
+
+    def test_a_file_linked_onto_a_user_mount_under_run_is_listed(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """``run`` stands in for ``/run``: a drive udisks mounted under
+        ``media`` and a GVFS network share under ``user/<uid>/gvfs`` are
+        listed, and the rest of ``user/<uid>`` is not."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        run = tmp_path / "run"
+        for name, directory in (
+            ("drive.safetensors", run / "media" / "me" / "ssd"),
+            ("share.safetensors", run / "user" / "1000" / "gvfs" / "smb-share"),
+            ("keyring.safetensors", run / "user" / "1000" / "keyring"),
+        ):
+            directory.mkdir(parents=True)
+            write_adapter(directory / name, name=name)
+            os.symlink(directory / name, folder / name)
+        monkeypatch.setattr(scanner_module, "_RUN_DIR", os.path.realpath(run))
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"drive.safetensors", "share.safetensors"}
+
+    @pytest.mark.skipif(not os.path.isfile("/etc/hosts"), reason="no /etc/hosts")
+    def test_a_link_repointed_into_a_restricted_system_directory_is_unreachable(
+        self, hub, scanner, tmp_path
+    ):
+        """A listed link later pointed at ``/etc/hosts`` turns unreachable, as
+        an unlistable directory does, rather than being read."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        write_adapter(drive / "there.safetensors", name="There")
+        link = folder / "linked.safetensors"
+        os.symlink(drive / "there.safetensors", link)
+        folder_id = register_folder(hub, folder)
+        scanner.scan_folder(folder_id, str(folder), "user")
+        link.unlink()
+        os.symlink("/etc/hosts", link)
+
+        result = scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert located(hub)["linked.safetensors"]["state"] == STATE_UNREACHABLE
+        assert (result.missing, result.unreachable) == (0, 1)
+
+    def test_a_skipped_link_is_logged_once_not_on_every_scan(
+        self, hub, scanner, tmp_path, monkeypatch, caplog
+    ):
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
+        monkeypatch.setattr(
+            scanner_module, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+        )
+        folder_id = register_folder(hub, folder)
+
+        with caplog.at_level(logging.WARNING, logger=scanner_module.__name__):
+            scanner.scan_folder(folder_id, str(folder), "user")
+            scanner.scan_folder(folder_id, str(folder), "user")
+
+        skips = [r for r in caplog.records if "linked.safetensors" in r.getMessage()]
+        assert len(skips) == 1, [r.getMessage() for r in skips]
 
 
 class TestUnreadableFiles:
@@ -1075,7 +1208,7 @@ class TestHeaderFacts:
                 "UPDATE model SET family = NULL, quant = NULL, weights_id = NULL"
             )
 
-        def no_hash(path):
+        def no_hash(path, *_):
             raise AssertionError(f"an unchanged file was re-hashed: {path}")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1203,7 +1336,7 @@ class TestFilesWithNoReadableHeader:
         folder_id = register_folder(hub, folder)
         monkeypatch.setattr(scanner_module, "_DEFER_HASH_BYTES", 1)
 
-        def no_hash(path):
+        def no_hash(path, *_):
             raise AssertionError(f"a large file was hashed inline: {path}")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1248,7 +1381,7 @@ class TestFilesWithNoReadableHeader:
         path = self._gguf(folder / "flux1-dev-Q4_K_M.gguf")
         folder_id = register_folder(hub, folder)
 
-        def no_hash(_path):
+        def no_hash(*_):
             raise AssertionError("re-read a file the caller had already hashed")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1567,7 +1700,7 @@ class TestScansThatRunByThemselves:
             "fresh.safetensors",
             "short.safetensors",
         }
-        assert digest_at(hub, "fresh.safetensors") == sha256_file(sibling)
+        assert digest_at(hub, "fresh.safetensors") == on_disk_digest(sibling)
 
     def test_a_listed_file_with_a_sibling_is_not_swept_to_missing(
         self, hub, scanner, tmp_path
