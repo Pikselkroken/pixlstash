@@ -825,6 +825,8 @@ def register_routes(router, server):
             for pic_id, stack_id in stack_member_rows:
                 if not stack_id:
                     continue
+                if scope_allowed is not None and pic_id not in scope_allowed:
+                    continue
                 stack_members_map.setdefault(stack_id, set()).add(pic_id)
 
             group_index = 0
