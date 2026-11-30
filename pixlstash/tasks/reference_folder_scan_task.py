@@ -165,6 +165,8 @@ class ReferenceFolderScanTask(BaseTask):
         # The folder's layout, loaded at the start of _run_task(); None means
         # "no layout", same as an unset column (v1.11 Phase 5).
         self._layout = None
+        # Ids this scan deleted for good; see ``Vault._on_task_completed``.
+        self.removed_picture_ids: list[int] = []
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -764,6 +766,8 @@ class ReferenceFolderScanTask(BaseTask):
 
             if removed_ids:
                 self._db.run_task(delete_removed, removed_ids, priority=DBPriority.LOW)
+                # Read by the vault when the task ends, to revoke share links.
+                self.removed_picture_ids = removed_ids
                 logger.info(
                     "Reference folder %s: removed %d stale picture records.",
                     self._folder_path,

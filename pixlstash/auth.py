@@ -2763,16 +2763,59 @@ class AuthService:
             )
         self._refuse_bound_token(request, "revoke tokens")
 
-        def _revoke(
-            session: Session, user_id: int, rt: str, rid: int
-        ) -> tuple[int, list[str]]:
-            tokens = session.exec(
-                select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    UserToken.resource_type == rt,
-                    UserToken.resource_id == rid,
-                )
-            ).all()
+        deleted_count = self.revoke_resource_tokens(
+            resource_type,
+            [resource_id],
+            self.active_library_uuid(),
+            user_id=user_id,
+        )
+        return {"status": "success", "deleted_count": deleted_count}
+
+    def revoke_resource_tokens(
+        self,
+        resource_type: str,
+        resource_ids: Iterable[int],
+        library_uuid: Optional[str],
+        user_id: Optional[int] = None,
+    ) -> int:
+        """Delete the tokens scoped to *resource_ids*, and what they opened.
+
+        The one revocation path for resource-scoped tokens: the owner's
+        "stop sharing" and every delete of a shared object come through here.
+        SQLite hands a deleted row's id to the next row created, so a share
+        link left behind by a delete opens whatever object gets that id next;
+        deleting an object must take its links with it.
+
+        Also ends every session these tokens created, flushes the token cache
+        and closes every WebSocket opened with one of them or with one of
+        their sessions, so nothing they authenticated outlives them.
+
+        Args:
+            resource_type: ``"picture"``, ``"picture_set"``, ``"character"``
+                or ``"project"``.
+            resource_ids: Ids of that type whose tokens go.
+            library_uuid: The library the ids belong to. Ids mean nothing
+                across libraries, so only tokens stamped with this one go.
+                ``None`` (no library registry, e.g. a bare test vault) does
+                not filter.
+            user_id: Only this user's tokens, or every user's when ``None``.
+
+        Returns:
+            How many tokens were deleted.
+        """
+        wanted = {int(rid) for rid in resource_ids}
+        if not wanted:
+            return 0
+
+        def _revoke(session: Session) -> tuple[int, list[str]]:
+            query = select(UserToken).where(UserToken.resource_type == resource_type)
+            if library_uuid is not None:
+                query = query.where(UserToken.library_uuid == library_uuid)
+            if user_id is not None:
+                query = query.where(UserToken.user_id == user_id)
+            # Filtered here rather than with an IN clause: share tokens are few,
+            # a purge can name more ids than SQLite takes as parameters.
+            tokens = [t for t in session.exec(query).all() if t.resource_id in wanted]
             # Public ids, collected before the delete - they key the session
             # maps, and the rows are gone once this commits.
             public_ids = [t.public_id for t in tokens if t.public_id is not None]
@@ -2782,21 +2825,25 @@ class AuthService:
             return len(tokens), public_ids
 
         deleted_count, deleted_public_ids = self._db.run_task(
-            _revoke, user_id, resource_type, resource_id, priority=DBPriority.IMMEDIATE
+            _revoke, priority=DBPriority.IMMEDIATE
         )
         # End any session these tokens created (see delete_token). Sessions from
         # other credentials are untouched. Taken outside the token-cache lock.
         dropped = self._drop_sessions_for_tokens(deleted_public_ids)
-        if dropped:
+        if deleted_count or dropped:
             self._logger.info(
-                "Ended %d session(s) created by tokens revoked for %s %s.",
+                "Revoked %d token(s) and ended %d session(s) for %s %s in library %s.",
+                deleted_count,
                 dropped,
                 resource_type,
-                resource_id,
+                sorted(wanted) if len(wanted) <= 20 else f"{len(wanted)} ids",
+                library_uuid,
             )
         self._flush_token_cache()
+        # And every socket opened with one of them (#2907), after the flush so
+        # a handshake racing this cannot re-read the token as live.
         self._close_websockets_of_ended_credentials(deleted_public_ids)
-        return {"status": "success", "deleted_count": deleted_count}
+        return deleted_count
 
     def get_shared_resource_ids(self, request: Request, resource_type: str):
         """Return the set of resource_ids for which the user has active READ tokens."""

@@ -1026,6 +1026,34 @@ class Vault:
         """Which library this vault is, in the hub's registry, or None."""
         return self._library_uuid
 
+    def revoke_share_links(self, resource_type: str, resource_ids) -> None:
+        """Revoke this library's tokens scoped to objects that were just deleted.
+
+        Call after the delete commits, from every path that removes a picture
+        (for good, not to the Scrapheap), a set, a person or a project: SQLite
+        reuses the id, so a link left behind opens the next object to get it.
+
+        Args:
+            resource_type: The token ``resource_type`` of the deleted objects.
+            resource_ids: Their ids.
+        """
+        ids = [int(rid) for rid in resource_ids if rid is not None]
+        if not ids:
+            return
+        auth = self.auth_service
+        if auth is None:
+            logger.warning(
+                "No auth service attached; cannot revoke share links for %d "
+                "deleted %s row(s) %s in library %s. Links to them stay live "
+                "until revoked by hand.",
+                len(ids),
+                resource_type,
+                ids[:20],
+                self._library_uuid,
+            )
+            return
+        auth.revoke_resource_tokens(resource_type, ids, self._library_uuid)
+
     def set_ghost_retention(self, retention: str) -> None:
         """Set the picture-ghost retention position at runtime.
 
@@ -1855,6 +1883,9 @@ class Vault:
         return self._task_runner.submit(task)
 
     def _on_task_completed(self, task, error):
+        # Before the status check: a task that deleted pictures and then
+        # failed has still deleted them.
+        self.revoke_share_links("picture", getattr(task, "removed_picture_ids", ()))
         if error is not None or task.status != TaskStatus.COMPLETED:
             return
 

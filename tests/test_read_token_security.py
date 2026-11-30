@@ -2063,6 +2063,189 @@ class TestResourceScopedReadTokenIsolation:
 
 
 # ---------------------------------------------------------------------------
+# 3a. A share link dies with the object it names
+# ---------------------------------------------------------------------------
+
+
+def _create_via_api(owner_client, resource_type: str, name: str) -> int:
+    """Create a project, set or person through the API and return its id."""
+    path = {
+        "project": "/projects",
+        "picture_set": "/picture_sets",
+        "character": "/characters",
+    }[resource_type]
+    r = owner_client.post(f"{API}{path}", json={"name": name})
+    assert r.status_code in {200, 201}, r.text
+    body = r.json()
+    if resource_type == "project":
+        return body["id"]
+    return body["picture_set" if resource_type == "picture_set" else "character"]["id"]
+
+
+# Owner-side delete and a read a token scoped to the object is entitled to.
+_DELETE_PATH = {
+    "project": "/projects/{id}",
+    "picture_set": "/picture_sets/{id}",
+    "character": "/characters/{id}",
+}
+_SCOPED_READ_PATH = {
+    "project": "/projects/{id}/summary",
+    "picture_set": "/picture_sets/{id}",
+    "character": "/characters/{id}",
+    "picture": "/pictures/{id}/metadata",
+}
+
+
+def _seed_picture(server, *, deleted: bool) -> int:
+    """Insert a bare picture row (no file), optionally already scrapheaped."""
+
+    def _seed(session: Session):
+        pic = Picture(
+            file_path="share-link-reuse/seeded.png",
+            deleted=deleted,
+            deleted_at=datetime.now(timezone.utc) if deleted else None,
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        return pic.id
+
+    return server.vault.db.run_task(_seed)
+
+
+def _drop_picture_row(server, picture_id: int) -> None:
+    def _drop(session: Session):
+        pic = session.get(Picture, picture_id)
+        if pic is not None:
+            session.delete(pic)
+            session.commit()
+
+    server.vault.db.run_task(_drop)
+
+
+class TestShareLinkDiesWithItsObject:
+    """Deleting a shared object revokes its links; a reused id is not reachable.
+
+    SQLite gives a deleted row's id to the next row created, so a share link
+    left behind by a delete would open whatever object takes the id next.
+    Every negative here first proves the id really was reused, or it would pass
+    against an id nobody holds; and the set-A link, for a live object, is the
+    positive control that must keep working through every delete.
+    """
+
+    @pytest.fixture(autouse=True)
+    def env(self, _two_set_env):
+        e = _two_set_env
+        _reset_two_set_library(e)
+        _reset_owner_credentials(e.server, e.owner_client)
+        token_a = mint_read_token(
+            e.owner_client,
+            "set A token",
+            resource_type="picture_set",
+            resource_id=e.set_a,
+        )
+        assert _prove_token_reads(e.server, token_a) == {e.pic_a}
+        return SimpleNamespace(**vars(e), token_a=token_a)
+
+    def _scoped_get(self, env, token: str, resource_type: str, rid: int):
+        return TestClient(env.server.api).get(
+            f"{API}{_SCOPED_READ_PATH[resource_type].format(id=rid)}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    def _assert_link_dead_and_control_alive(self, env, token, resource_type, rid):
+        r = self._scoped_get(env, token, resource_type, rid)
+        assert r.status_code in {401, 403}, (
+            f"a share link for a deleted {resource_type} opened the new "
+            f"{resource_type} that reused id {rid}: {r.status_code} {r.text}"
+        )
+        r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
+        assert r.status_code == 200, (
+            f"deleting another object revoked the live set-A link: {r.text}"
+        )
+
+    @pytest.mark.parametrize("resource_type", ["project", "picture_set", "character"])
+    def test_link_for_a_deleted_object_cannot_open_the_reused_id(
+        self, env, resource_type
+    ):
+        owner = env.owner_client
+        old_id = _create_via_api(owner, resource_type, "shared then deleted")
+        token = mint_read_token(
+            owner, "doomed link", resource_type=resource_type, resource_id=old_id
+        )
+        # Positive control on the link itself, before the delete.
+        r = self._scoped_get(env, token, resource_type, old_id)
+        assert r.status_code == 200, r.text
+
+        new_id = None
+        try:
+            r = owner.delete(f"{API}{_DELETE_PATH[resource_type].format(id=old_id)}")
+            assert r.status_code == 200, r.text
+            new_id = _create_via_api(owner, resource_type, "private newcomer")
+            assert new_id == old_id, (
+                f"precondition: SQLite did not reuse {resource_type} id {old_id} "
+                f"(got {new_id}), so this test would prove nothing"
+            )
+            self._assert_link_dead_and_control_alive(env, token, resource_type, new_id)
+        finally:
+            if new_id is not None:
+                owner.delete(f"{API}{_DELETE_PATH[resource_type].format(id=new_id)}")
+
+    def test_link_for_a_purged_picture_cannot_open_the_reused_id(self, env):
+        owner = env.owner_client
+        old_id = _seed_picture(env.server, deleted=True)
+        new_id = None
+        try:
+            token = mint_read_token(
+                owner, "doomed link", resource_type="picture", resource_id=old_id
+            )
+            r = owner.post(
+                f"{API}/pictures/scrapheap/delete-preview", json={"ids": [old_id]}
+            )
+            assert r.status_code == 200, r.text
+            r = owner.request(
+                "DELETE",
+                f"{API}/pictures/scrapheap",
+                json={
+                    "picture_ids": [old_id],
+                    "confirm_token": r.json()["confirm_token"],
+                },
+            )
+            assert r.status_code == 200 and r.json()["deleted_count"] == 1, r.text
+            new_id = _seed_picture(env.server, deleted=False)
+            assert new_id == old_id, (
+                f"precondition: SQLite did not reuse picture id {old_id} "
+                f"(got {new_id}), so this test would prove nothing"
+            )
+            self._assert_link_dead_and_control_alive(env, token, "picture", new_id)
+        finally:
+            _drop_picture_row(env.server, old_id)
+
+    def test_a_task_that_deleted_pictures_revokes_their_links(self, env):
+        """The background sweeps (missing-file purge, folder scan) hand their
+        deletions to the vault's task-completion hook - even when they fail
+        after the delete committed."""
+        owner = env.owner_client
+        pic_id = _seed_picture(env.server, deleted=False)
+        try:
+            token = mint_read_token(
+                owner, "doomed link", resource_type="picture", resource_id=pic_id
+            )
+            r = self._scoped_get(env, token, "picture", pic_id)
+            assert r.status_code == 200, r.text
+            failed_task = SimpleNamespace(
+                type="MissingFilePurgeTask",
+                status=None,
+                result=None,
+                removed_picture_ids=[pic_id],
+            )
+            env.server.vault._on_task_completed(failed_task, RuntimeError("late"))
+            self._assert_link_dead_and_control_alive(env, token, "picture", pic_id)
+        finally:
+            _drop_picture_row(env.server, pic_id)
+
+
+# ---------------------------------------------------------------------------
 # 3b. The ComfyUI stack filter must not widen a scoped token's grant
 # ---------------------------------------------------------------------------
 

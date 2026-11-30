@@ -1828,6 +1828,7 @@ def create_router(server) -> APIRouter:
         )
         if run_keys is None:
             raise HTTPException(status_code=404, detail="Picture set not found")
+        server.vault.revoke_share_links("picture_set", [id])
         # A training set still being built takes its sheet runs with it. The
         # sheets they already drew stay in the Scrapheap, where they were filed.
         stopped = cancel_runs(run_keys) if run_keys else 0

@@ -646,6 +646,7 @@ def create_router(server) -> APIRouter:
         attachment_paths = server.vault.db.run_task(
             do_delete, project_id, priority=DBPriority.IMMEDIATE
         )
+        server.vault.revoke_share_links("project", [project_id])
 
         # Remove attachment files from disk after the transaction commits.
         for stored_path in attachment_paths:
