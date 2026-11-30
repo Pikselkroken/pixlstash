@@ -2845,10 +2845,13 @@ class AuthService:
             token.public_id,
             "every library" if token.all_libraries else f"library {token.library_uuid}",
         )
-        # A session or socket this token opened holds the reach the token had
-        # then, so end them rather than leave them unlike their credential, and
-        # flush the cache, which still serves the row as it was.
-        self.end_tokens((token.public_id,))
+        # A session this token created holds the reach the token had when it
+        # logged in, so end it rather than leave it wider than its credential.
+        # Then the cache, which still serves the row as it was (see delete_token
+        # for why both, and why in this order).
+        if token.public_id is not None:
+            self._drop_sessions_for_tokens((token.public_id,))
+        self._flush_token_cache()
         return {
             "status": "success",
             "id": token.id,

@@ -1105,12 +1105,12 @@ def test_deleting_a_shared_object_closes_its_links_socket(
         assert owner_codes == []
 
 
-def test_changing_a_tokens_libraries_closes_its_sockets(
+def test_changing_a_tokens_libraries_closes_its_sessions_sockets(
     server, owner_client, monkeypatch, quick_socket_exit
 ):
-    """Changing the libraries a token covers ends the sessions it signed in
-    and every socket it opened, its own included: each was admitted under the
-    reach the token had then. The owner's socket stays."""
+    """Changing the libraries a token covers ends the sessions it signed in,
+    and their sockets. The token itself still covers the open library, so its
+    own socket is still served."""
     minted = _mint(owner_client, scope="ALL")
     bearer = TestClient(server.api)
     token_session = _signed_in(server, token=minted["token"])
@@ -1120,8 +1120,9 @@ def test_changing_a_tokens_libraries_closes_its_sockets(
         ) as bearer_ws,
         _updates_socket(token_session) as session_ws,
     ):
-        by_bearer = _tracked_socket(server, bearer_ws, "bearer")
-        bearer_codes = _record_close_codes(monkeypatch, by_bearer)
+        bearer_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, bearer_ws, "bearer")
+        )
         by_session = _tracked_socket(server, session_ws, "token-session")
         session_codes = _record_close_codes(monkeypatch, by_session)
 
@@ -1132,7 +1133,8 @@ def test_changing_a_tokens_libraries_closes_its_sockets(
         assert r.status_code == 200, r.text
 
         assert _closed_once(server, by_session, session_codes)
-        assert _closed_once(server, by_bearer, bearer_codes)
+        _tracked_socket(server, bearer_ws, "bearer-after")
+        assert bearer_codes == []
 
 
 @pytest.mark.parametrize("change", ["delete", "narrow"])
