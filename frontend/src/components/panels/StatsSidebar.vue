@@ -548,19 +548,27 @@ function buildQueryParams() {
   return params.toString();
 }
 
+// Reads overlap (a view change, a tag-change refetch) and answer in any order:
+// only the newest writes the panel, or an older failure lands beside a newer
+// answer and the panel shows its tiles and "Failed to load stats" at once.
+let statsReadSeq = 0;
+
 async function fetchStats() {
+  const seq = ++statsReadSeq;
   const qs = buildQueryParams();
   const prevRegularTags = stats.value?.regular_tags;
   loading.value = true;
   error.value = null;
   try {
     const body = await getPictureStats(qs);
+    if (seq !== statsReadSeq) return;
     stats.value = { ...body, regular_tags: prevRegularTags };
   } catch {
+    if (seq !== statsReadSeq) return;
     error.value = "Failed to load stats";
     stats.value = null;
   } finally {
-    loading.value = false;
+    if (seq === statsReadSeq) loading.value = false;
   }
 }
 
