@@ -67,7 +67,9 @@ class LikenessParameterUtils:
 
         With all parameters written atomically, ``size_bin_index IS NULL`` is
         the single authoritative indicator.  Pictures without width/height are
-        excluded because they can never receive a ``size_bin_index``.
+        excluded because they can never receive a ``size_bin_index``. So are
+        pictures in the Scrapheap, which the quality stage skips: one binned
+        before its quality score never becomes work for :meth:`find_next_work`.
         """
         result = session.exec(
             select(func.count())
@@ -75,6 +77,7 @@ class LikenessParameterUtils:
             .where(Picture.size_bin_index.is_(None))
             .where(Picture.width.is_not(None))
             .where(Picture.height.is_not(None))
+            .where(Picture.deleted.is_(False))
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]

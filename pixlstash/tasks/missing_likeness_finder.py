@@ -24,11 +24,21 @@ class MissingLikenessFinder(BaseTaskFinder):
         super().__init__()
         self._db = database
         self._bulk_cache: BulkCandidateArrays | None = None
+        self._seeded = False
+        self._engine = None
 
     def finder_name(self) -> str:
         return "MissingLikenessFinder"
 
     def find_task(self):
+        # A full restore swaps the database file under this finder and builds
+        # a new engine for it (FullRestoreMixin._swap_database). The cache and
+        # the seeded flag describe the old file, so a new engine starts over.
+        if self._db._engine is not self._engine:
+            self._engine = self._db._engine
+            self._bulk_cache = None
+            self._seeded = False
+
         # Block pairs until *all* findable parameter work is done.
         has_pending = self._db.run_immediate_read_task(
             LikenessParameterUtils.has_pending_work
@@ -53,8 +63,13 @@ class MissingLikenessFinder(BaseTaskFinder):
         # Without this guard, the finder spams "building bulk candidate cache…"
         # every planning cycle whenever newly-enqueued pictures lack the other
         # two fields (build_bulk_arrays returns None → cache stays None → loop).
+        # No pairs stands for "never swept", but a sweep can also find none:
+        # start one sweep per stretch without pairs, not one per turn.
+        if int(pair_count or 0) > 0:
+            self._seeded = False
         has_work = int(candidate_count or 0) > 0 and (
-            int(queue_count or 0) > 0 or int(pair_count or 0) == 0
+            int(queue_count or 0) > 0
+            or (int(pair_count or 0) == 0 and not self._seeded)
         )
         if not has_work:
             # Sweep done - drop the cache so the next sweep gets fresh data.
@@ -67,6 +82,7 @@ class MissingLikenessFinder(BaseTaskFinder):
             self._db.result_or_throw(
                 self._db.submit_task(LikenessUtils.seed_queue, priority=DBPriority.LOW)
             )
+            self._seeded = True
             logger.info("MissingLikenessFinder: building bulk candidate cache…")
             self._bulk_cache = self._db.run_immediate_read_task(
                 LikenessUtils.build_bulk_arrays
