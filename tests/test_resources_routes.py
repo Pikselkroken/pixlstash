@@ -21,6 +21,7 @@ from pixlstash.routes import config as config_routes
 from pixlstash.resources.arbiter import LeaseKind, Tenant, arbiter
 from pixlstash.server import Server
 from tests.authz_guard import assert_real_route
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 REMOTE = {"X-Forwarded-For": "8.8.8.8"}
@@ -71,6 +72,7 @@ def env():
 def tokens(env):
     """A whole-library READ token and a resource-scoped one, minted per test."""
     minted = {}
+    ensure_share_target(env.server, "picture_set", 1)
     for name, extra in (
         ("unscoped", {}),
         ("scoped", {"resource_type": "picture_set", "resource_id": 1}),

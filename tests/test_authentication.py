@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pixlstash import auth as auth_module
 from pixlstash.server import Server
 from tests.network_vectors import LAN_IPV4, PRIVATE_172_IPV4
-from tests.utils import reset_owner_auth
+from tests.utils import ensure_share_target, reset_owner_auth
 
 API_PREFIX = "/api/v1"
 
@@ -224,6 +224,7 @@ def test_login_refuses_a_resource_scoped_token(server):
     """A token restricted to one resource cannot be exchanged for a session."""
     with TestClient(server.api) as owner:
         _claim_owner(owner)
+        ensure_share_target(server, "picture_set", 1)
         created = _create_token(
             owner,
             description="one set",
@@ -324,6 +325,7 @@ def test_revoking_resource_tokens_leaves_unrelated_sessions_alone(server):
     """Revoking a resource's share tokens does not end other sessions."""
     with TestClient(server.api) as owner:
         _claim_owner(owner)
+        ensure_share_target(server, "picture_set", 7)
         _create_token(
             owner,
             description="shared set",

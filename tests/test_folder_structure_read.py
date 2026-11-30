@@ -55,6 +55,7 @@ from pixlstash.services.folder_structure_service import (
 from pixlstash.utils.library_layout import Facet, _match_key
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 
@@ -975,6 +976,7 @@ def test_a_share_token_is_refused_on_all_three_routes(owner_env):
     from starlette.testclient import TestClient
 
     server, owner = owner_env["server"], owner_env["owner"]
+    ensure_share_target(server, "picture_set", 1)
     minted = owner.post(
         f"{API}/users/me/token",
         json={

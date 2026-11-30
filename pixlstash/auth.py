@@ -2542,6 +2542,26 @@ class AuthService:
         if expires_at is not None and expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
 
+        # A link only for an object that exists: one minted for a missing id
+        # (a tab still showing something deleted) would open whatever object
+        # is created with that id next. Read through the request's lease, as
+        # list_tokens does, so a library switch cannot land in between.
+        lease = getattr(getattr(request, "state", None), "library_lease", None)
+        vault_db = lease.db if lease else self.vault_db
+        if resource_type is not None and vault_db is not None:
+            model = _RESOURCE_BORN_AT[resource_type][0]
+            if (
+                vault_db.run_immediate_read_task(
+                    lambda session: session.get(model, resource_id)
+                )
+                is None
+            ):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No {resource_type.replace('_', ' ')} {resource_id} "
+                    "in this library to share.",
+                )
+
         token_value = secrets.token_urlsafe(32)
         token_hash = bcrypt.hash(token_value)
         token_prefix = token_value[:8]
