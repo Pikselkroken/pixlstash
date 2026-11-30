@@ -75,7 +75,12 @@ import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 // The real ones: the apiClient mock below spreads `importOriginal`, so a test
 // can drive an actual session transition rather than a stand-in for one.
-import { API_BASE_URL, notifySessionReset } from "../utils/apiClient";
+import {
+  API_BASE_URL,
+  apiClient,
+  isAuthenticated,
+  notifySessionReset,
+} from "../utils/apiClient";
 
 describe("updates socket close lifecycle", () => {
   it("reloads a non-initiating client after a library switch", () => {
@@ -301,16 +306,35 @@ describe("useUpdatesSocket: connection lifecycle", () => {
   });
 
   it.each(["Credential ended", "Token expired"])(
-    "does not reconnect once the socket's credential is gone (%s)",
+    "signs the tab out once the socket's credential is gone (%s)",
     async (reason) => {
       vi.useFakeTimers();
+      const sessionCheck = vi
+        .spyOn(apiClient, "get")
+        .mockRejectedValue({ response: { status: 401 } });
+      isAuthenticated.value = true;
       connect();
       socket.onclose({ code: 1008, reason });
       await vi.advanceTimersByTimeAsync(2500);
+      expect(isAuthenticated.value).toBe(false);
       expect(socketCount).toBe(1);
+      sessionCheck.mockRestore();
       vi.useRealTimers();
     },
   );
+
+  it("reconnects when another tab has signed in again", async () => {
+    vi.useFakeTimers();
+    const sessionCheck = vi
+      .spyOn(apiClient, "get")
+      .mockResolvedValue({ data: { status: "success" } });
+    connect();
+    socket.onclose({ code: 1008, reason: "Credential ended" });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(socketCount).toBe(2);
+    sessionCheck.mockRestore();
+    vi.useRealTimers();
+  });
 
   it("hard reloads a non-initiating tab from the pre-drain restore event", async () => {
     vi.useFakeTimers();
