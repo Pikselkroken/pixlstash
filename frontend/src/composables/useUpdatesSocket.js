@@ -2,6 +2,7 @@ import { onUnmounted, watch } from "vue";
 import {
   API_BASE_URL,
   appendShareToken,
+  checkSession,
   isReadOnly,
   toBackendWebSocketUrl,
 } from "../utils/apiClient";
@@ -55,8 +56,10 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * instead of reconnecting the socket underneath stale client state.
  *
  * Code 1008 with one of the credential reasons means the session or token
- * that opened the socket no longer admits it, so a reconnect would only be
- * refused.
+ * that opened the socket no longer admits it. The session check decides what
+ * follows: an ended session signs the tab out (`checkSession` clears
+ * `isAuthenticated`, which shows the sign-in screen), and any other answer
+ * reconnects, since the cookie may be a newer sign-in from another tab.
  */
 export function handleUpdatesSocketClose(event, { reload, reconnect }) {
   if (event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON) {
@@ -64,6 +67,9 @@ export function handleUpdatesSocketClose(event, { reload, reconnect }) {
     return;
   }
   if (event?.code === 1008 && CREDENTIAL_CLOSE_REASONS.has(event?.reason)) {
+    checkSession().then(({ status }) => {
+      if (status !== "invalid") reconnect();
+    });
     return;
   }
   reconnect();
@@ -736,6 +742,9 @@ export function useUpdatesSocket({
       handleUpdatesSocketClose(event, {
         reload: () => window.location.reload(),
         reconnect: () => {
+          // After a credential close this runs once the session check
+          // answers, and the tab may have been torn down by then.
+          if (!reconnectEnabled) return;
           updatesReconnectTimer = setTimeout(() => {
             updatesReconnectTimer = null;
             connectUpdatesSocket();
