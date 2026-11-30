@@ -553,6 +553,11 @@ const runReason = computed(() => {
   // not a refusal. Every payload the app produces carries it; a caller that
   // does not is not told its picture is broken.
   if (props.recipe.available === false) {
+    // A read-only session's recipe read never asks ComfyUI, so this reason
+    // there is the session's limit, not a ComfyUI for the reader to start.
+    if (isReadOnly.value && props.recipe.reason === "comfyui_unreachable") {
+      return READ_ONLY_REASON;
+    }
     return (
       RUN_REASONS[props.recipe.reason] ||
       "This picture's recipe cannot be run again."

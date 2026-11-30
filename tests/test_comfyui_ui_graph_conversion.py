@@ -838,7 +838,7 @@ class TestItRefusesRatherThanGuesses:
         """ComfyUI unreachable is a refusal, not a licence to guess the order."""
         prompt, problems = convert_ui_graph_to_api(_graph([], []), None)
         assert prompt is None
-        assert problems == ["PixlStash could not ask ComfyUI which nodes it has"]
+        assert problems == ["PixlStash does not know which nodes ComfyUI has"]
 
     def test_an_api_graph_is_not_an_editor_graph(self):
         prompt, problems = convert_ui_graph_to_api(

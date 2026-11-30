@@ -263,7 +263,7 @@ _MAX_LINK_DEPTH = 64
 # the only one that goes away by itself. Named so a caller can rank it: "start
 # ComfyUI" and "this workflow cannot be rebuilt" send a reader to different
 # places, and reporting the second for the first reads as permanent.
-NO_OBJECT_INFO = "PixlStash could not ask ComfyUI which nodes it has"
+NO_OBJECT_INFO = "PixlStash does not know which nodes ComfyUI has"
 
 
 def is_ui_graph(workflow) -> bool:

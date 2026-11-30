@@ -3911,7 +3911,10 @@ def create_router(server) -> APIRouter:
             '`available: false` with `reason: "no_prompt_chunk"` is the normal '
             "answer for imported photos and stripped files, not an "
             "error. A `preflight` with `checked: false` means ComfyUI could not "
-            "be reached, not that the recipe passed."
+            "be reached, not that the recipe passed. A token that is not the "
+            "owner's is answered from the file alone: ComfyUI is not asked, "
+            "`preflight.checked` is false, and an editor-graph picture answers "
+            '`reason: "comfyui_unreachable"`.'
         ),
         response_model=ComfyUIPictureRecipeResponse,
     )
@@ -3939,6 +3942,17 @@ def create_router(server) -> APIRouter:
         prompt_graph = find_comfy_api_prompt(embedded_metadata)
         user = server.auth.get_user_for_request(request)
         comfyui_url = _comfyui_url(user)
+        owner = server.auth.is_unscoped_owner_request(request)
+
+        def read_object_info(cached: bool = False) -> tuple[dict | None, str | None]:
+            # What the owner's ComfyUI lists says which of the graph's nodes
+            # and models it lacks, and its failure names its address; a share
+            # link reading this route is told neither, so only the owner's
+            # read asks it.
+            if not owner:
+                return None, "ComfyUI is asked only for the library's owner"
+            return _read_object_info(comfyui_url, cached=cached)
+
         object_info: dict | None = None
         object_info_error: str | None = None
         editor_graph = None
@@ -3957,9 +3971,7 @@ def create_router(server) -> APIRouter:
             # arrow key.
             editor_graph = find_comfy_workflow(embedded_metadata)
             if is_ui_graph(editor_graph):
-                object_info, object_info_error = _read_object_info(
-                    comfyui_url, cached=True
-                )
+                object_info, object_info_error = read_object_info(cached=True)
                 prompt_graph, conversion_problems = convert_ui_graph_to_api(
                     editor_graph, object_info
                 )
@@ -3999,7 +4011,7 @@ def create_router(server) -> APIRouter:
         stats = summarize_comfy_workflow(graph)
         if not from_editor_graph:
             object_info, object_info_error = (
-                _read_object_info(comfyui_url)
+                read_object_info()
                 if preflight
                 else (None, "the pre-flight was not asked for")
             )
@@ -4031,7 +4043,6 @@ def create_router(server) -> APIRouter:
         # scoped reader is told every id is unchecked, and cannot run it anyway.
         as_run = json.loads(json.dumps(graph))
         swap_pixlstash_savers(as_run)
-        owner = server.auth.is_unscoped_owner_request(request)
         refused_nodes = pixlstash_node_refusals(
             as_run,
             library_ids=(
