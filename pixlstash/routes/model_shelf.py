@@ -2037,7 +2037,7 @@ def _present_copy(locations: list[dict]) -> Optional[str]:
             continue
         restricted = validate_reference_folder_path(path)
         if restricted:
-            logger.error("Refusing to serve %s: %s", path, restricted)
+            logger.warning("Refusing to serve %s: %s", path, restricted)
             continue
         if os.path.isfile(path):
             return path
