@@ -117,12 +117,20 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
     # Suppress repetitive uvicorn lifecycle/connection messages
     logging_.getLogger("uvicorn.error").addFilter(_SuppressFilter())
     if file_error is not None:
-        root.warning(
-            "Could not open the log file %s (%s); logging to the console only. "
-            "Set log_file in the server config to a writable file to keep a "
-            "log on disk.",
-            log_file,
-            file_error,
+        # ``handle`` rather than ``warning``: a configured level above WARNING
+        # must not drop the one line saying why there is no log file.
+        root.handle(
+            root.makeRecord(
+                root.name,
+                logging_.WARNING,
+                __file__,
+                0,
+                "Could not open the log file %s (%s); logging to the console "
+                "only. Set log_file in the server config to a writable file to "
+                "keep a log on disk.",
+                (log_file, file_error),
+                None,
+            )
         )
 
 
