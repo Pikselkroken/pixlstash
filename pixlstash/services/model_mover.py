@@ -104,6 +104,7 @@ import os
 import posixpath
 import shutil
 import sqlite3
+import stat
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -369,15 +370,29 @@ def copy_and_digest(
     *on_bytes*, when given, is called with each chunk's length as it is written,
     so a caller can show a single large file filling rather than sitting at
     ``0 / 1`` for the minute it takes.
+
+    *source_path* is the resolved file, not a link to it. It is read only if
+    the opened handle is the file ``os.lstat`` found at that name: a link put
+    there after the caller's check would otherwise be read through, bringing a
+    file from anywhere onto the shelf.
     """
+    checked = os.lstat(source_path)
     digest = hashlib.sha256()
-    with open(source_path, "rb") as source, open(destination_path, "wb") as destination:
-        while chunk := source.read(_COPY_CHUNK_BYTES):
-            digest.update(chunk)
-            destination.write(chunk)
-            if on_bytes is not None:
-                on_bytes(len(chunk))
-    shutil.copystat(source_path, destination_path)
+    with open(source_path, "rb") as source:
+        opened = os.fstat(source.fileno())
+        if not os.path.samestat(opened, checked):
+            raise OSError(
+                f"{source_path} changed after it was checked, so it was not copied."
+            )
+        with open(destination_path, "wb") as destination:
+            while chunk := source.read(_COPY_CHUNK_BYTES):
+                digest.update(chunk)
+                destination.write(chunk)
+                if on_bytes is not None:
+                    on_bytes(len(chunk))
+    # From the handle that was read: by now the name may hold another file.
+    os.utime(destination_path, ns=(opened.st_atime_ns, opened.st_mtime_ns))
+    os.chmod(destination_path, stat.S_IMODE(opened.st_mode))
     return digest.hexdigest()
 
 
@@ -392,14 +407,35 @@ def file_digest(path: str, on_bytes: Optional[Callable[[int], None]] = None) -> 
     return digest.hexdigest()
 
 
-def unlink_source(source_path: str) -> None:
+def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
+    """Which file stands at *path*: device, inode, size and mtime, or None."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def unlink_source(
+    source_path: str, copied: Optional[tuple[int, int, int, int]]
+) -> bool:
     """The last step of a move or an import, and only ever the last step.
+
+    Removes *source_path* only while it is still the file that was copied:
+    *copied* is its :func:`file_signature` from before the copy, and None
+    (the name could not be read then) proves nothing, so the file stays. A
+    trainer, ComfyUI or the owner can write or rename another file to that
+    name under no lock of ours, and those bytes are not on the shelf. Answers
+    whether it removed the file.
 
     Its own function so the crash-window test has a seam to interrupt exactly
     here - between a durable commit and the removal that commit authorises -
     without patching ``os.unlink`` for the whole process.
     """
+    if copied is None or file_signature(source_path) != copied:
+        return False
     os.unlink(source_path)
+    return True
 
 
 def discard_partial(partial: str) -> None:
@@ -1359,6 +1395,7 @@ class ModelMover:
     ) -> MoveOutcome:
         """The invariant, in the only order that has no dangling-row window."""
         partial = move.destination_path + PARTIAL_SUFFIX
+        copied = file_signature(move.source_path)
         try:
             written = copy_and_digest(move.source_path, partial, on_bytes=on_bytes)
             # Read the destination back. The source digest above proves what left;
@@ -1429,7 +1466,13 @@ class ModelMover:
             return MoveOutcome(
                 move.source_folder_id, move.source_relpath, STATUS_COPIED, detail
             )
-        unlink_source(move.source_path)
+        if not unlink_source(move.source_path, copied):
+            logger.warning(
+                "%s changed while it was being moved to %s; it is kept, and the "
+                "copy is the one registered.",
+                move.source_path,
+                move.destination_path,
+            )
         return MoveOutcome(
             move.source_folder_id, move.source_relpath, STATUS_MOVED, detail
         )

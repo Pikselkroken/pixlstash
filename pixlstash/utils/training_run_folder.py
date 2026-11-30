@@ -35,6 +35,7 @@ import re
 from dataclasses import dataclass, field
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -155,6 +156,18 @@ def _read_checkpoints(run_dir: str, run_name: str) -> list[Checkpoint]:
     for entry in os.scandir(run_dir):
         if not entry.is_file() or not entry.name.endswith(CHECKPOINT_SUFFIX):
             continue
+        if entry.is_symlink():
+            # An import copies what is listed, so a link to a file outside the
+            # run would bring that file onto the shelf under the run's name.
+            try:
+                resolve_path_within(run_dir, entry.name)
+            except ValueError:
+                logger.warning(
+                    "Leaving out checkpoint %s: it links to %s, outside the run.",
+                    entry.path,
+                    os.path.realpath(entry.path),
+                )
+                continue
         stem = entry.name[: -len(CHECKPOINT_SUFFIX)]
         step = _split_step(stem, run_name)
         found.append(Checkpoint(path=entry.path, filename=entry.name, step=step))

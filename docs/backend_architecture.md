@@ -12079,8 +12079,9 @@ folder scan and a model download announce the same event without it).
   an unplugged drive delays the move and never strands the file. A refused row
   undoes the move first: the same-drive file is put back in Downloads, the
   cross-drive copy is discarded.
-- **A cross-drive original is unlinked only if it did not change during the
-  copy** (size and mtime before against after). A download that a tool resumed
+- **A cross-drive original is unlinked only if it is still the file that was
+  copied** (device, inode, size and mtime before against after; `unlink_source`
+  checks the same for every move and import). A download that a tool resumed
   under the same name (`curl -C`) grew past the bytes copied, so both copies are
   kept and the warning says so.
 - **The limit, stated with its consequence:** a `.gguf` has no length to check,

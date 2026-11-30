@@ -253,9 +253,9 @@ def test_the_steps_happen_in_the_only_safe_order(
         events.append("commit")
         return original_repoint(self, *args, **kwargs)
 
-    def traced_unlink(path):
+    def traced_unlink(path, copied):
         events.append("unlink")
-        return original_unlink(path)
+        return original_unlink(path, copied)
 
     monkeypatch.setattr(mover_module, "copy_and_digest", traced_copy)
     monkeypatch.setattr(mover_module, "file_digest", traced_digest)
@@ -269,6 +269,105 @@ def test_the_steps_happen_in_the_only_safe_order(
     mover.execute(plan)
 
     assert events == ["copy", "verify", "commit", "unlink"], events
+
+
+def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
+    two_folders, cross_device, monkeypatch
+):
+    """ComfyUI or the owner can put another file at the name mid-move. Only the
+    file that was copied is removed, even when the new one matches its size and
+    mtime."""
+    copy = mover_module.copy_and_digest
+
+    def replaced_after_the_copy(source, destination, **kwargs):
+        digest = copy(source, destination, **kwargs)
+        before = os.stat(source)
+        replacement = source + ".new"
+        with open(replacement, "wb") as handle:
+            handle.write(b"x" * before.st_size)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, source)
+        return digest
+
+    monkeypatch.setattr(mover_module, "copy_and_digest", replaced_after_the_copy)
+    mover = ModelMover(two_folders["hub"])
+    plan = mover.plan(
+        [(two_folders["source_id"], "alice.safetensors")], two_folders["destination_id"]
+    )
+    mover.execute(plan)
+
+    with open(two_folders["source_path"], "rb") as handle:
+        assert set(handle.read()) == {ord("x")}
+    assert os.path.exists(two_folders["destination_path"])
+
+
+def test_a_source_swapped_for_a_link_at_its_copy_is_not_read(
+    two_folders, cross_device, hub, tmp_path, monkeypatch
+):
+    """The move is planned in the POST and copied later on the worker: a link
+    put at the source name by the open must not bring its target onto the
+    shelf. An unhashed checkpoint has no recorded hash that would refuse it."""
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET sha256 = NULL, file_kind = 'checkpoint'")
+    secret = tmp_path / "private.safetensors"
+    secret.write_bytes(b"secret" * 512)
+    source = two_folders["source_path"]
+
+    def swapped_at_the_open(path, *args, **kwargs):
+        if path == source and not os.path.islink(source):
+            os.unlink(source)
+            os.symlink(secret, source)
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "open", swapped_at_the_open, raising=False)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.islink(source)
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert not os.path.exists(two_folders["destination_path"])
+    assert not os.path.exists(two_folders["destination_path"] + PARTIAL_SUFFIX)
+
+
+def test_a_copy_takes_its_times_and_mode_from_the_file_it_read(tmp_path):
+    """Another file can take the source name while the copy runs. The copy
+    carries the mtime and mode of the bytes it holds, not of that file."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 4096)
+    os.chmod(source, 0o644)
+    os.utime(source, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+    stranger = tmp_path / "stranger.safetensors"
+    stranger.write_bytes(b"b" * 4096)
+    os.chmod(stranger, 0o600)
+    os.utime(stranger, ns=(2_000_000_000_000_000_000, 2_000_000_000_000_000_000))
+    destination = tmp_path / "copy.safetensors"
+
+    def renamed_over_mid_copy(_length):
+        if stranger.exists():
+            os.replace(stranger, source)
+
+    mover_module.copy_and_digest(
+        str(source), str(destination), on_bytes=renamed_over_mid_copy
+    )
+
+    copied = os.stat(destination)
+    assert copied.st_mtime_ns == 1_000_000_000_000_000_000
+    assert copied.st_mode & 0o777 == 0o644
+
+
+def test_a_source_that_could_not_be_identified_is_not_unlinked(tmp_path):
+    """With no signature from before the copy there is nothing to prove the
+    file at the name is the one copied, so it stays."""
+    link = tmp_path / "alice.safetensors"
+    os.symlink(tmp_path / "missing.safetensors", link)
+
+    assert mover_module.unlink_source(str(link), None) is False
+    assert os.path.islink(link)
 
 
 # ===========================================================================
