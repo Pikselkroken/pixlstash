@@ -168,6 +168,11 @@ describe("WorkflowTemplatesPanel card menu", () => {
       title: "D",
       files: [file("on-shelf.safetensors", { present: true, downloadable: true })],
     },
+    {
+      key: "default/e",
+      title: "E",
+      files: [file("Shared.safetensors", { downloadable: true })],
+    },
   ];
 
   let store;
@@ -238,6 +243,14 @@ describe("WorkflowTemplatesPanel card menu", () => {
       "shared.safetensors",
       "only-a.safetensors",
     ]);
+  });
+
+  it("counts a file two templates spell in different cases once", async () => {
+    const wrapper = await mounted(["default/a", "default/e"]);
+    await row(wrapper, "default/a").trigger("contextmenu");
+    expect(menuRow(wrapper, "download-missing").text()).toBe(
+      "Download 2 missing models",
+    );
   });
 
   it.each([
