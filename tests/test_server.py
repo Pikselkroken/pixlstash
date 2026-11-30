@@ -80,7 +80,6 @@ from pixlstash.server import Server
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from tests.utils import (
     bearer_client,
-    mint_read_token,
     seed_likeness_stable,
     upload_pictures_and_wait,
     wait_for_faces,
@@ -1790,24 +1789,37 @@ def test_the_likeness_sort_narrows_a_person_to_the_id_scope(server, client):
         session.commit()
 
     server.vault.db.run_task(create_faces)
-    mint_read_token(
-        client, "likeness scope", resource_type="picture", resource_id=shared
+    minted = client.post(
+        "/users/me/token",
+        json={
+            "description": "likeness scope",
+            "scope": "READ",
+            "resource_type": "picture",
+            "resource_id": shared,
+        },
     )
+    assert minted.status_code == 200, minted.text
     view = {
         "sort": "CHARACTER_LIKENESS",
         "character_id": person,
         "reference_character_id": person,
     }
-    listed = client.get("/pictures", params=view)
-    assert sorted(p["id"] for p in listed.json()) == sorted([shared, other])
+    try:
+        listed = client.get("/pictures", params=view)
+        assert sorted(p["id"] for p in listed.json()) == sorted([shared, other])
 
-    shared_only = {**view, "shared_only": "true"}
-    assert [p["id"] for p in client.get("/pictures", params=shared_only).json()] == [
-        shared
-    ]
-    assert client.get("/pictures/count", params=shared_only).json() == {"count": 1}
-    named = client.get("/pictures", params={**view, "id": other})
-    assert [p["id"] for p in named.json()] == [other]
+        shared_only = {**view, "shared_only": "true"}
+        assert [
+            p["id"] for p in client.get("/pictures", params=shared_only).json()
+        ] == [shared]
+        assert client.get("/pictures/count", params=shared_only).json() == {"count": 1}
+        named = client.get("/pictures", params={**view, "id": other})
+        assert [p["id"] for p in named.json()] == [other]
+    finally:
+        # The module's server keeps tokens between tests, and a later test's
+        # picture can reuse this picture's id.
+        revoked = client.delete(f"/users/me/token/{minted.json()['token_id']}")
+        assert revoked.status_code == 200, revoked.text
 
 
 def test_import_sidecar_txt_tags_for_matching_image(client):
