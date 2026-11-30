@@ -190,7 +190,7 @@ from pixlstash.tasks import TaskType
 from pixlstash.utils.accelerator import VALID_DEVICE_SETTINGS
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.path_mapper import PathMapper
-from pixlstash.utils.library_layout import is_windows_reserved_name
+from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
@@ -202,6 +202,20 @@ from pixlstash.services.edit_copies import (
     reconcile_all as reconcile_edit_copies,
     sweep_edit_sessions,
 )
+
+
+class BuildAssets(StaticFiles):
+    """The build's ``/assets`` folder, never resolving a Windows device name.
+
+    ``StaticFiles.lookup_path`` resolves and stats the request path, and on
+    Windows a device name in it (``COM1.js``, ``nul:``) opens the device. No
+    build asset is named that way, so such a path is simply not found.
+    """
+
+    def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
+        if names_windows_device(path):
+            return "", None
+        return super().lookup_path(path)
 
 
 # Logging will be set up after config is loaded
@@ -1898,7 +1912,7 @@ class Server(
             if os.path.isdir(assets_dir):
                 self.api.mount(
                     "/assets",
-                    StaticFiles(directory=assets_dir),
+                    BuildAssets(directory=assets_dir),
                     name="frontend-assets",
                 )
 
@@ -2373,10 +2387,7 @@ class Server(
             # device name in any component (NUL, COM1.js) opens the device,
             # whatever folder it is under, as does a colon form (nul:, C:NUL,
             # a drive-relative path). None names a file in the build.
-            if "\x00" not in safe_path and not any(
-                ":" in part or is_windows_reserved_name(part)
-                for part in safe_path.replace("\\", "/").split("/")
-            ):
+            if "\x00" not in safe_path and not names_windows_device(safe_path):
                 # Both resolved: a link inside the build must not lead the read
                 # out of it, and a build reached through a link still serves.
                 dist_root = os.path.realpath(dist_dir)

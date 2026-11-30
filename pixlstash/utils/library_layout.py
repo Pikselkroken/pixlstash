@@ -59,6 +59,19 @@ def is_windows_reserved_name(name: str) -> bool:
     return name.split(".")[0].strip(" ").lower() in _WINDOWS_RESERVED
 
 
+def names_windows_device(path: str) -> bool:
+    """Whether resolving request *path* on Windows could open a device.
+
+    True when any component is a reserved name or holds a colon (``nul:``,
+    ``C:NUL``, ``file:stream``). No file a build serves is named either way,
+    so a caller refuses such a path instead of resolving it.
+    """
+    return any(
+        ":" in part or is_windows_reserved_name(part)
+        for part in path.replace("\\", "/").split("/")
+    )
+
+
 # What a name collapses to when sanitising leaves nothing of it at all.
 _EMPTY_FOLDER_NAME = "_unnamed"
 
