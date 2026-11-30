@@ -212,6 +212,41 @@ def test_a_download_lands_in_the_marked_folder_and_is_registered(
     assert row is not None and arrived == [row["model_id"]] == [done["model_id"]]
 
 
+def test_a_symlink_planted_at_the_partial_name_is_not_written_through(
+    hub, target, adapter_bytes, linked, tmp_path
+):
+    """Wrong if the outside file changes: the download must replace the link,
+    never follow it."""
+    chosen, _ = target
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"keep me")
+    partial = chosen / "loras" / ("Planted.safetensors" + PARTIAL_SUFFIX)
+    try:
+        os.symlink(outside, partial)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _wait(start_download(hub, "Planted.safetensors")["id"])
+    assert outside.read_bytes() == b"keep me"
+    assert done["status"] == STATUS_DONE, done
+    assert (chosen / "loras" / "Planted.safetensors").read_bytes() == adapter_bytes
+
+
+def test_a_partial_file_left_by_a_killed_download_does_not_block_the_next(
+    hub, target, adapter_bytes, linked
+):
+    chosen, _ = target
+    leftover = chosen / "loras" / ("Leftover.safetensors" + PARTIAL_SUFFIX)
+    leftover.write_bytes(b"half a file from before a restart")
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _wait(start_download(hub, "Leftover.safetensors")["id"])
+    assert done["status"] == STATUS_DONE, done
+    assert (chosen / "loras" / "Leftover.safetensors").read_bytes() == adapter_bytes
+    assert not leftover.exists()
+
+
 def test_a_download_that_is_not_the_listed_file_is_refused(
     hub, target, adapter_bytes, linked
 ):
