@@ -1183,7 +1183,7 @@ def select_pictures_for_listing(
         if return_ids_only:
             return [pic.get("id") for pic in pics if pic.get("id") is not None]
         if stack_leaders_only:
-            pics = _enrich_stack_counts(server, pics)
+            pics = _enrich_stack_counts(server, request, pics)
         if only_deleted:
             pics = _enrich_scrapheap_retention(server, pics)
         return pics
@@ -1651,7 +1651,7 @@ def select_pictures_for_listing(
             ts = d.get("text_score")
             d["text_score"] = round(ts, 3) if ts is not None and ts >= 0 else None
     if stack_leaders_only:
-        result = _enrich_stack_counts(server, result)
+        result = _enrich_stack_counts(server, request, result)
     if only_deleted:
         # Scrapheap view: hand the client a server-computed deadline and the
         # protected-exempt flag so the countdown and the badge never re-derive

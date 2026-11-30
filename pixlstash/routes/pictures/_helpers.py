@@ -2,6 +2,7 @@ import concurrent.futures
 import os
 import re
 import uuid
+from collections import Counter
 
 from fastapi import (
     HTTPException,
@@ -23,6 +24,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
+from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
 
 
 logger = get_logger(__name__)
@@ -361,11 +363,14 @@ def _enrich_scrapheap_retention(server, pics: list[dict]) -> list[dict]:
     return pics
 
 
-def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
+def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dict]:
     """Add stack_count field to each dict in pics by querying the DB.
+
+    A resource-scoped token counts only the stack members inside its scope.
 
     Args:
         server: The application server with vault.db access.
+        request: The current request, whose token scope bounds the count.
         pics: List of picture dicts to enrich.
 
     Returns:
@@ -397,27 +402,28 @@ def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
         )
         if not stack_ids:
             return id_stack_rows, []
-        stack_count_rows = session.exec(
-            select(Picture.stack_id, func.count(Picture.id))
-            .where(
+        member_rows = session.exec(
+            select(Picture.stack_id, Picture.id).where(
                 Picture.stack_id.in_(stack_ids),
                 Picture.deleted.is_(False),
             )
-            .group_by(Picture.stack_id)
         ).all()
-        return id_stack_rows, stack_count_rows
+        return id_stack_rows, member_rows
 
-    id_stack_rows, stack_count_rows = server.vault.db.run_immediate_read_task(
+    id_stack_rows, member_rows = server.vault.db.run_immediate_read_task(
         fetch_stack_info, picture_ids
+    )
+    scope_allowed_ids = (
+        fetch_scope_allowed_picture_ids(server, request) if member_rows else None
     )
     stack_id_by_picture_id = {
         int(pic_id): stack_id for pic_id, stack_id in id_stack_rows
     }
-    stack_count_by_stack_id = {
-        int(stack_id): int(count)
-        for stack_id, count in stack_count_rows
-        if stack_id is not None
-    }
+    stack_count_by_stack_id = Counter(
+        int(stack_id)
+        for stack_id, member_id in member_rows
+        if scope_allowed_ids is None or member_id in scope_allowed_ids
+    )
     enriched: list[dict] = []
     for pic in pics:
         if not isinstance(pic, dict):

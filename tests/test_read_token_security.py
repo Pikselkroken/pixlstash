@@ -1898,6 +1898,42 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_remove_look_alike, pic_c)
 
+    def test_a_share_link_counts_only_the_stack_members_it_can_see(self, env):
+        """``stack_count`` under a share link counts only the members in scope."""
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        pic_token = mint_read_token(
+            env.owner_client,
+            "single picture token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+
+        def _counts(token, path, **params):
+            if token:
+                client = TestClient(env.server.api)
+                client.headers["Authorization"] = f"Bearer {token}"
+            else:
+                client = env.owner_client
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path}: {r.status_code} {r.text}"
+            body = r.json()
+            rows = body["pictures"] if isinstance(body, dict) else body
+            return {row["id"]: row.get("stack_count") for row in rows}
+
+        set_path = f"/picture_sets/{env.set_a}"
+        grid = {"fields": "grid", "stack_leaders_only": "true"}
+        assert _counts(None, set_path) == {env.pic_a: 2}
+        assert _counts(None, "/pictures", **grid) == {env.pic_a: 2}
+        assert _counts(env.token_a, set_path) == {env.pic_a: 1}
+        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 1}
+        assert _counts(pic_token, "/pictures", **grid) == {env.pic_a: 1}
+
+        # Positive control: once the sibling joins set A, the link counts it.
+        r = env.owner_client.post(f"{API}/picture_sets/{env.set_a}/members/{env.pic_b}")
+        assert r.status_code in {200, 201, 204}, r.text
+        assert _counts(env.token_a, set_path) == {env.pic_a: 2}
+        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 2}
+
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.
 
