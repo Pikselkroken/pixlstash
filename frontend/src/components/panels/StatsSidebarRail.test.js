@@ -49,6 +49,8 @@ import { SCRAPHEAP_PICTURES_ID } from "../../stores/useViewStore";
 import { useSelectionTags } from "../../composables/useSelectionTags";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
+import { useWsStore } from "../../stores/useWsStore";
+import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
 import {
@@ -376,6 +378,97 @@ describe("the view's stats", () => {
       "1,987Tags",
       "17.9Tags / picture",
     ]);
+  });
+});
+
+describe("a chosen confidence tag", () => {
+  const confSection = () =>
+    useSectionCollapse("tagConfidence", { scope: "rail" });
+  const HAT = [{ label: "80%", count: 4 }];
+  const confHistogram = (wrapper) =>
+    wrapper
+      .findAllComponents({ name: "StatsHistogram" })
+      .find((h) => h.props("ariaLabel") === "Tag confidence distribution")
+      .props("buckets");
+  let statsRead;
+  // The stats read answers through `stats`; the section reads at once.
+  function answerReads(stats) {
+    getPictureStats.mockImplementation((qs, options) => {
+      if (!options) return stats();
+      if (options.confidence_tag === "hat") {
+        return Promise.resolve({ confidence_histogram: HAT });
+      }
+      if (options.include === "conf") {
+        return Promise.resolve({
+          confidence_histogram: [],
+          regular_tags: ["hat"],
+        });
+      }
+      return Promise.resolve({});
+    });
+  }
+
+  // The tag select is the activator of its Tooltip.
+  const TOOLTIP_WITH_ACTIVATOR = {
+    props: ["text"],
+    template: '<span><slot name="activator" :props="{}" /></span>',
+  };
+
+  async function mountWithHatChosen() {
+    const wrapper = mountRail(
+      {},
+      { global: { stubs: { ...STUBS, Tooltip: TOOLTIP_WITH_ACTIVATOR } } },
+    );
+    await flush();
+    await wrapper.find(".conf-tag-select").setValue("hat");
+    await flush();
+    expect(confHistogram(wrapper)).toEqual(HAT);
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    confSection().value = false;
+    statsRead = getPictureStats.getMockImplementation();
+    answerReads(statsRead);
+  });
+  afterEach(() => {
+    confSection().value = true;
+  });
+
+  it("is read again by Look again after the view's read failed", async () => {
+    const wrapper = await mountWithHatChosen();
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    await wrapper.find(".stats-error button").trigger("click");
+    await flush();
+    expect(wrapper.find(".conf-tag-select").element.value).toBe("hat");
+    expect(confHistogram(wrapper)).toEqual(HAT);
+  });
+
+  it("is read again when a tag change's refresh supersedes the view's read", async () => {
+    const wrapper = await mountWithHatChosen();
+    const answer = await statsRead();
+    const statsAnswers = [];
+    answerReads(() => new Promise((resolve) => statsAnswers.push(resolve)));
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    vi.useFakeTimers();
+    try {
+      useWsStore().wsTagUpdate = { key: 1, pictureIds: [7] };
+      await vi.advanceTimersByTimeAsync(2000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(statsAnswers).toHaveLength(2);
+    statsAnswers[0](answer);
+    await flush();
+    statsAnswers[1](answer);
+    await flush();
+    expect(wrapper.find(".conf-tag-select").element.value).toBe("hat");
+    expect(confHistogram(wrapper)).toEqual(HAT);
   });
 });
 

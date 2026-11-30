@@ -655,25 +655,8 @@ watch(
     picStatsLoaded.value = false;
     picStats.value = null;
     fetchStats().then((shown) => {
-      if (!shown) return;
-      if (coocOpen.value) fetchCooc();
-      if (confHistOpen.value) fetchConf();
-      if (activeTab.value === "pictures") fetchPicStats();
-      if (selectedConfTag.value) {
-        const allAvailable = new Set([
-          ...anomalyTagOptions.value,
-          ...regularTags.value,
-        ]);
-        if (!allAvailable.has(selectedConfTag.value)) {
-          selectedConfTag.value = null;
-        } else {
-          fetchTagConfidence(selectedConfTag.value);
-        }
-      }
+      if (shown) readShownSections();
     });
-    if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-      fetchStatsPenalised();
-    if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
   },
   { immediate: true },
 );
@@ -687,17 +670,32 @@ onMounted(() => {
   }
 });
 
+// Read every section that is showing, once the stats read before it is the
+// one on the panel: after a view change, a tag change, or a look again.
+function readShownSections() {
+  if (coocOpen.value) fetchCooc();
+  if (confHistOpen.value) fetchConf();
+  if (activeTab.value === "pictures") fetchPicStats();
+  if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
+    fetchStatsPenalised();
+  if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
+  const tag = selectedConfTag.value;
+  if (!tag) return;
+  // After a failed read the regular tags are unknown until the confidence
+  // read answers, so the chosen tag is dropped only when a known list lacks it.
+  const known = stats.value?.regular_tags;
+  if (known && !anomalyTagOptions.value.includes(tag) && !known.includes(tag)) {
+    selectedConfTag.value = null;
+  } else {
+    fetchTagConfidence(tag);
+  }
+}
+
 // Read the view's stats again, then every section that is showing: after a
 // tag change, and from the head's refresh button.
 function refreshStats() {
   fetchStats().then((shown) => {
-    if (!shown) return;
-    if (coocOpen.value) fetchCooc();
-    if (confHistOpen.value) fetchConf();
-    if (activeTab.value === "pictures") fetchPicStats();
-    if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-      fetchStatsPenalised();
-    if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
+    if (shown) readShownSections();
   });
 }
 
