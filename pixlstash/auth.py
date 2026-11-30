@@ -33,6 +33,7 @@ from pixlstash.db_models import (
     UserToken,
 )
 from pixlstash.server_config_io import persist_server_config
+from pixlstash.utils.sql_chunking import chunked
 from pixlstash.utils.system_utils import default_max_vram_gb
 
 
@@ -3000,8 +3001,9 @@ class AuthService:
                 column = born_at if born_at is not None else model.id
                 return {
                     int(oid): born
+                    for chunk in chunked(sorted(ids))
                     for oid, born in session.exec(
-                        select(model.id, column).where(model.id.in_(sorted(ids)))
+                        select(model.id, column).where(model.id.in_(chunk))
                     ).all()
                 }
 

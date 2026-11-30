@@ -1033,6 +1033,11 @@ class Vault:
         (for good, not to the Scrapheap), a set, a person or a project: SQLite
         reuses the id, so a link left behind opens the next object to get it.
 
+        Never raises: the delete has already happened, and failing the request
+        or the task over the revoke would only hide that. A failure is logged
+        with the ids; the open-time sweep
+        (``AuthService.revoke_stale_resource_tokens``) retries what it can.
+
         Args:
             resource_type: The token ``resource_type`` of the deleted objects.
             resource_ids: Their ids.
@@ -1052,7 +1057,18 @@ class Vault:
                 self._library_uuid,
             )
             return
-        auth.revoke_resource_tokens(resource_type, ids, self._library_uuid)
+        try:
+            auth.revoke_resource_tokens(resource_type, ids, self._library_uuid)
+        except Exception:
+            logger.exception(
+                "Could not revoke share links for %d deleted %s row(s) %s in "
+                "library %s. They stay live until the library is next opened "
+                "or they are revoked by hand.",
+                len(ids),
+                resource_type,
+                ids[:20],
+                self._library_uuid,
+            )
 
     def set_ghost_retention(self, retention: str) -> None:
         """Set the picture-ghost retention position at runtime.

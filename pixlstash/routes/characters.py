@@ -1197,6 +1197,9 @@ def create_router(server) -> APIRouter:
     )
     def delete_character(id: int, request: Request):
         origin_client_id = getattr(request.state, "origin_client_id", None)
+        # What has been deleted so far, so the links go even if a later step
+        # raises: the person is committed before the reference set is touched.
+        deleted: dict[str, list[int]] = {"character": [], "picture_set": []}
         try:
 
             def clear_character_and_nullify_faces(session: Session, character_id: int):
@@ -1237,9 +1240,10 @@ def create_router(server) -> APIRouter:
                 session.commit()
                 session.delete(character)
                 session.commit()
+                deleted["character"].append(character_id)
 
                 if reference_set_id is None:
-                    return None
+                    return
 
                 members = session.exec(
                     select(PictureSetMember).where(
@@ -1254,15 +1258,17 @@ def create_router(server) -> APIRouter:
                     lift_children(session, set_id=reference_set_id)
                     session.delete(reference_set)
                 session.commit()
-                return reference_set_id
+                deleted["picture_set"].append(reference_set_id)
 
-            reference_set_id = server.vault.db.run_task(
-                clear_character_and_nullify_faces,
-                id,
-                priority=DBPriority.IMMEDIATE,
-            )
-            server.vault.revoke_share_links("character", [id])
-            server.vault.revoke_share_links("picture_set", [reference_set_id])
+            try:
+                server.vault.db.run_task(
+                    clear_character_and_nullify_faces,
+                    id,
+                    priority=DBPriority.IMMEDIATE,
+                )
+            finally:
+                for resource_type, ids in deleted.items():
+                    server.vault.revoke_share_links(resource_type, ids)
             server.vault.notify(
                 EventType.CHANGED_CHARACTERS,
                 {"origin_client_id": origin_client_id},
