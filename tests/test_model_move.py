@@ -42,6 +42,7 @@ from pixlstash.services.model_mover import (
     STATUS_FAILED,
     STATUS_MOVED,
     STATUS_SKIPPED,
+    STATUS_SOURCE_KEPT,
     ModelMover,
     MoveRefused,
 )
@@ -294,11 +295,65 @@ def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
     plan = mover.plan(
         [(two_folders["source_id"], "alice.safetensors")], two_folders["destination_id"]
     )
-    mover.execute(plan)
+    report = mover.execute(plan)
 
     with open(two_folders["source_path"], "rb") as handle:
         assert set(handle.read()) == {ord("x")}
     assert os.path.exists(two_folders["destination_path"])
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert not _taken_aside(two_folders["source_path"])
+
+
+def _taken_aside(source_path: str) -> list[str]:
+    folder = os.path.dirname(source_path)
+    return [name for name in os.listdir(folder) if name.endswith(".pixlstash-removing")]
+
+
+def test_a_file_written_at_the_source_name_after_the_check_is_not_unlinked(
+    tmp_path, monkeypatch
+):
+    """The identity check and the removal are one step (#2932): a file that
+    lands at the name once the copied file has been checked is not removed."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+
+    def written_again_after_the_check(path):
+        signature = real_signature(path)
+        source.write_bytes(b"new")  # a new file at the name, after the check
+        return signature
+
+    monkeypatch.setattr(mover_module, "file_signature", written_again_after_the_check)
+
+    assert mover_module.unlink_source(str(source), copied) is True
+    assert source.read_bytes() == b"new"
+    assert not _taken_aside(str(source))
+
+
+def test_a_source_that_cannot_be_removed_is_reported_as_kept(
+    two_folders, cross_device, monkeypatch
+):
+    """Windows refuses to rename a model ComfyUI holds open. The copy is already
+    registered, so the move is not a failure, and not a clean move either."""
+
+    def held_open(source, destination):
+        raise PermissionError(13, "in use", source)
+
+    monkeypatch.setattr(mover_module.os, "rename", held_open)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert os.path.exists(two_folders["source_path"])
+    assert os.path.exists(two_folders["destination_path"])
+    rows = locations(two_folders["hub"])
+    assert set(rows) == {(two_folders["destination_id"], "alice.safetensors")}
 
 
 def test_a_source_swapped_for_a_link_at_its_copy_is_not_read(
