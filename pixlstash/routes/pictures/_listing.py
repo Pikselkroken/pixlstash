@@ -974,6 +974,7 @@ def select_pictures_for_listing(
         impossible_sources_value: list[str] | None = None,
         import_source_folder_value: str | None = None,
         imported_since_value: datetime | None = None,
+        stack_mate_ids_value: set[int] | None = None,
     ):
         if deleted_only:
             query = select(Picture.id).where(
@@ -997,6 +998,8 @@ def select_pictures_for_listing(
                 assignment_project_id=assignment_project_id,
                 assignment_unassigned_project=assignment_unassigned_project,
                 unassigned_by=unassigned_by,
+                session=session,
+                stack_mate_ids=stack_mate_ids_value,
             )
             query = select(Picture.id).where(
                 *unassigned_conditions,
@@ -1127,6 +1130,11 @@ def select_pictures_for_listing(
             impossible_sources_value=impossible_sources,
             import_source_folder_value=query_params.get("import_source_folder"),
             imported_since_value=imported_since,
+            stack_mate_ids_value=(
+                fetch_scope_allowed_picture_ids(server, request)
+                if character_id == "UNASSIGNED"
+                else None
+            ),
         )
         if set_filter_ids:
             set_candidate_ids = server.vault.db.run_immediate_read_task(
@@ -1265,6 +1273,7 @@ def select_pictures_for_listing(
                     if query_params.get("id")
                     else None
                 ),
+                stack_mate_ids=scope_allowed_ids,
             )
         pics = server.vault.db.run_immediate_read_task(
             Picture.find_unassigned,
@@ -1308,6 +1317,7 @@ def select_pictures_for_listing(
                 if query_params.get("id")
                 else None
             ),
+            stack_mate_ids=scope_allowed_ids,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
         )

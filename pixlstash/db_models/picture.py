@@ -20,7 +20,7 @@ from sqlmodel import (
     Session,
     UTCDateTime,
 )
-from typing import ClassVar, Optional, List, Union, TYPE_CHECKING
+from typing import ClassVar, Iterable, Optional, List, Union, TYPE_CHECKING
 
 from .character import Character
 from .entity_project import (
@@ -1442,6 +1442,7 @@ class Picture(SQLModel, table=True):
         comfyui_loras_filter: Optional[List[str]] = None,
         workflow_structural_hashes: Optional[List[str]] = None,
         picture_ids: Optional[List[int]] = None,
+        stack_mate_ids: Optional[Iterable[int]] = None,
         guest_session_id: Optional[str] = None,
         guest_token_public_id: Optional[str] = None,
         count_only: bool = False,
@@ -1455,6 +1456,8 @@ class Picture(SQLModel, table=True):
             assignment_project_id=project_id,
             assignment_unassigned_project=only_unassigned_project,
             unassigned_by=unassigned_by,
+            session=session,
+            stack_mate_ids=stack_mate_ids,
         )
         query = query.where(
             *unassigned_conditions,
@@ -1791,6 +1794,8 @@ class Picture(SQLModel, table=True):
         assignment_project_id: Optional[int] = None,
         assignment_unassigned_project: bool = False,
         unassigned_by: Optional[str] = None,
+        session: Optional[Session] = None,
+        stack_mate_ids: Optional[Iterable[int]] = None,
     ) -> list:
         """Build SQL predicates for pictures that should count as unassigned.
 
@@ -1802,6 +1807,12 @@ class Picture(SQLModel, table=True):
         live assigned member (character face or set membership) is treated as
         assigned, so all pictures in that stack are excluded from unassigned
         queries.
+
+        ``stack_mate_ids`` is a scoped token's pictures (``None`` for the
+        owner): only those stack members can make a stack assigned, so a
+        token cannot learn that a picture outside its scope is named or in a
+        set. The ids go into a temp table on ``session`` rather than bound
+        parameters, so a scope of any size stays under SQLite's limit.
 
         When assignment project scope is provided, assignment is evaluated only
         against characters/sets in that same project scope. Since issue #125 a
@@ -1882,6 +1893,19 @@ class Picture(SQLModel, table=True):
                 PictureSet,
                 PictureSet.id == PictureSetMember.set_id,
             ).where(set_scope)
+        if stack_mate_ids is not None:
+            # Imported lazily: the service package imports db_models.
+            from pixlstash.utils.service.scope_table import scope_id_subquery
+
+            mates = scope_id_subquery(
+                session, stack_mate_ids, name="_pixlstash_stack_mate_ids"
+            )
+            stack_assigned_face_query = stack_assigned_face_query.where(
+                stack_picture.id.in_(mates)
+            )
+            stack_assigned_set_query = stack_assigned_set_query.where(
+                stack_picture.id.in_(mates)
+            )
 
         if check_faces:
             conditions.append(~exists(stack_assigned_face_query))
