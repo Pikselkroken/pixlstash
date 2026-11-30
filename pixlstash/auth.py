@@ -958,13 +958,7 @@ class AuthService:
         """Run :meth:`_terminate_authenticated_websocket` on the socket's loop.
 
         A failure is logged with the socket's peer and its token's public id.
-        A session is named only as one, since its id is the cookie value.
         """
-        peer = self._get_real_client_ip_ws(websocket)
-        if auth.token_public_id is not None:
-            who = f"{peer}, token {auth.token_public_id}"
-        else:
-            who = f"{peer}, a session"
         termination = self._terminate_authenticated_websocket(
             websocket, handler_task, code=code, reason=reason
         )
@@ -974,19 +968,29 @@ class AuthService:
             termination.close()
             self._logger.error(
                 "Could not schedule closing a WebSocket (%s; %s): %s",
-                who,
+                self._websocket_log_label(websocket, auth),
                 reason,
                 exc,
             )
             return
         future.add_done_callback(
             lambda done: self._log_termination_failure(
-                done, who=who, code=code, reason=reason
+                done, websocket, auth, code=code, reason=reason
             )
         )
 
+    def _websocket_log_label(self, websocket, auth: WebSocketAuth) -> str:
+        """Name a socket for a log line by its peer and its token's public id.
+
+        A session is named only as one, since its id is the cookie value.
+        """
+        peer = self._get_real_client_ip_ws(websocket)
+        if auth.token_public_id is not None:
+            return f"{peer}, token {auth.token_public_id}"
+        return f"{peer}, a session"
+
     def _log_termination_failure(
-        self, future, *, who: str, code: int, reason: str
+        self, future, websocket, auth: WebSocketAuth, *, code: int, reason: str
     ) -> None:
         """Log what a scheduled close raised, since nothing reads its future.
 
@@ -998,7 +1002,7 @@ class AuthService:
         if exc is not None:
             self._logger.error(
                 "Closing a WebSocket (%s; %s, code %d) failed: %s",
-                who,
+                self._websocket_log_label(websocket, auth),
                 reason,
                 code,
                 exc,
