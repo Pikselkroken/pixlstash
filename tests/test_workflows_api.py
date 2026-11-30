@@ -3723,6 +3723,76 @@ def test_reannounce_until_told_tries_again_until_comfyui_answers(monkeypatch):
     assert slept == [7, 7]
 
 
+def test_reannounce_until_told_survives_a_failed_record_write(
+    monkeypatch, tmp_path, caplog
+):
+    """A record that cannot be saved is logged, and the next pass still tells
+    the ComfyUI the failing pass never reached."""
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61002")
+    monkeypatch.setattr(comfyui_link_service, "_told_this_session", set())
+
+    def record(url: str, pixlstash_url: str) -> dict:
+        return {
+            "token_public_id": f"example-{url[-6:-1]}",
+            "comfyui_url": url,
+            "pixlstash_url": pixlstash_url,
+            "where": "this_computer",
+        }
+
+    server = SimpleNamespace(
+        _server_config={
+            comfyui_link_service.LINKS_CONFIG_KEY: {
+                # Names an old port, so telling it saves the record.
+                "a": record("http://127.0.0.1:8188/", "http://127.0.0.1:61001"),
+                "b": record("http://127.0.0.1:8189/", "http://127.0.0.1:61002"),
+            }
+        },
+        # The config folder is gone, so the save raises OSError.
+        _server_config_path=str(tmp_path / "gone" / "server-config.json"),
+    )
+    writes = []
+
+    def fake_post(url, json=None, **_kwargs):
+        writes.append(url)
+        return _http_answer(200, None)
+
+    monkeypatch.setattr(comfyui_link_service.requests, "post", fake_post)
+    slept = []
+    monkeypatch.setattr(comfyui_link_service.time, "sleep", slept.append)
+    with caplog.at_level(logging.ERROR, logger=comfyui_link_service.logger.name):
+        comfyui_link_service.reannounce_until_told(server, interval=7)
+    assert writes == [
+        "http://127.0.0.1:8188/settings",
+        "http://127.0.0.1:8189/settings",
+    ]
+    assert slept == [7]
+    (failure,) = [r for r in caplog.records if r.exc_info]
+    assert isinstance(failure.exc_info[1], OSError)
+
+
+def test_reannounce_until_told_traces_a_persistent_failure_once(monkeypatch, caplog):
+    """A run of failed passes logs its traceback on its first pass and one
+    line, naming the error, on each pass after it. A pass that runs clean but
+    leaves a ComfyUI untold ends the run."""
+    failure = OSError("config folder is gone")
+    passes = iter([failure, failure, False, failure, failure, True])
+
+    def reannounce(server, quiet=False):
+        answer = next(passes)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(comfyui_link_service, "reannounce", reannounce)
+    monkeypatch.setattr(comfyui_link_service.time, "sleep", lambda _s: None)
+    with caplog.at_level(logging.ERROR, logger=comfyui_link_service.logger.name):
+        comfyui_link_service.reannounce_until_told(SimpleNamespace(), interval=7)
+    failures = [r for r in caplog.records if r.name == comfyui_link_service.logger.name]
+    assert [bool(r.exc_info) for r in failures] == [True, False, True, False]
+    assert all("config folder is gone" in r.getMessage() for r in failures)
+
+
 # ===========================================================================
 # A link key per connection (#2194)
 # ===========================================================================
