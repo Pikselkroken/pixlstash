@@ -1,0 +1,1 @@
+- Fixed: a model file dropped on the grid inside a folder, or with a file PixlStash does not read, went to the model shelf but was also reported as not supported.

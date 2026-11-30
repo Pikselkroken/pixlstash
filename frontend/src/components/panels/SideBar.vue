@@ -71,7 +71,9 @@ import {
   extractSupportedImportFilesFromDataTransfer,
   isFaceDrag,
   isFileDrag,
+  isImportOrModelFile,
   isInternalImageDrag,
+  isModelFile,
   isPictureDrag,
   readInternalDragPayload,
   UNSUPPORTED_FILES_NOTICE,
@@ -4017,17 +4019,21 @@ async function handleDropOnSet(setId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
+      { accept: isImportOrModelFile },
     );
     if (!files.length) {
       warnNothingImportable();
       return;
     }
+    // The window's handler puts the model files on the shelf.
+    const pictures = files.filter((file) => !isModelFile(file));
+    if (!pictures.length) return;
     // Thread the drop target into the staging session so the backend associates
     // every imported picture with this set on commit (no client-side results[]).
     const targetSet = pictureSets.value.find((s) => s.id === setId);
     const options = { setId };
     if (targetSet?.project_id != null) options.projectId = targetSet.project_id;
-    imageImporterRef.value?.startImport(files, options);
+    imageImporterRef.value?.startImport(pictures, options);
     return;
   }
   // Get the dragged image IDs from the drag event. A face drag is not a
@@ -4143,17 +4149,21 @@ async function onCharacterDrop(characterId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
+      { accept: isImportOrModelFile },
     );
     if (!files.length) {
       warnNothingImportable();
       return;
     }
+    // The window's handler puts the model files on the shelf.
+    const pictures = files.filter((file) => !isModelFile(file));
+    if (!pictures.length) return;
     // Thread the drop target into the staging session so the backend associates
     // every imported picture with this character on commit (no client results[]).
     const options = { characterId };
     if (selectedProjectId.value != null)
       options.projectId = selectedProjectId.value;
-    imageImporterRef.value?.startImport(files, options);
+    imageImporterRef.value?.startImport(pictures, options);
     return;
   }
   // Accept faceIds or imageIds from drag event

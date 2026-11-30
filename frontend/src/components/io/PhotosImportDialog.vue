@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from "vue";
 import {
   extractSupportedImportFilesFromDataTransfer,
+  isImportOrModelFile,
+  isModelFile,
   isSupportedImportFile,
   IMPORT_FILE_ACCEPT,
   UNSUPPORTED_FILES_NOTICE,
@@ -98,11 +100,6 @@ function getSupportedFiles(fileList) {
   return Array.from(fileList || []).filter(isSupportedImportFile);
 }
 
-async function getSupportedFilesFromDataTransfer(dataTransfer) {
-  if (!dataTransfer) return [];
-  return extractSupportedImportFilesFromDataTransfer(dataTransfer);
-}
-
 function openLocalPicker() {
   if (localInputRef.value) {
     localInputRef.value.click();
@@ -161,7 +158,10 @@ async function handleLocalDrop(event) {
   dragActive.value = false;
   // Our own drag-out dropped back: the window-level handler says so.
   if (isOwnShareCopyDrop(event?.dataTransfer)) return;
-  const files = await getSupportedFilesFromDataTransfer(event?.dataTransfer);
+  const files = await extractSupportedImportFilesFromDataTransfer(
+    event?.dataTransfer,
+    { accept: isImportOrModelFile },
+  );
   if (!files.length) {
     // Said here: the window's importer leaves this drop to the dropzone.
     noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
@@ -169,7 +169,9 @@ async function handleLocalDrop(event) {
     });
     return;
   }
-  triggerLocalImport(files);
+  // The window's handler puts the model files on the shelf.
+  const pictures = files.filter((file) => !isModelFile(file));
+  if (pictures.length) triggerLocalImport(pictures);
 }
 
 watch(dialogOpen, (isOpen) => {

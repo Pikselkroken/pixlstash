@@ -182,6 +182,14 @@ export function isSupportedImportFile(file) {
   );
 }
 
+/**
+ * What a file drop counts as found: a file to import, or a model file, which
+ * the window's handler puts on the model shelf wherever it is dropped.
+ */
+export function isImportOrModelFile(file) {
+  return isSupportedImportFile(file) || isModelFile(file);
+}
+
 function _fileDedupKey(file) {
   const name = file?.name || "";
   const size = Number.isFinite(file?.size) ? file.size : 0;

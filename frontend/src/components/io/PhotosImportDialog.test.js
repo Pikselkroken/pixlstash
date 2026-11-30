@@ -36,7 +36,8 @@ const Host = defineComponent({
 
 const Slot = { template: "<div><slot /></div>" };
 
-function fileDrop(name, type) {
+/** A drop of the file `name`, and of `more` beside it. */
+function fileDrop(name, type, more = []) {
   const file = new File(["x"], name, { type });
   const entry = {
     isFile: true,
@@ -48,16 +49,17 @@ function fileDrop(name, type) {
   const event = new Event("drop", { bubbles: true, cancelable: true });
   event.dataTransfer = {
     types: ["Files"],
-    files: [file],
+    files: [file, ...more],
     items: [
       { kind: "file", webkitGetAsEntry: () => entry, getAsFile: () => file },
+      ...more.map((extra) => ({ kind: "file", getAsFile: () => extra })),
     ],
     getData: () => "",
   };
   return { event, file };
 }
 
-async function dropOnDropzone(name, type) {
+async function dropOnDropzone(name, type, more) {
   setActivePinia(createPinia());
   startLocalImport.mockClear();
   onLocalImport.mockClear();
@@ -76,7 +78,7 @@ async function dropOnDropzone(name, type) {
       },
     },
   });
-  const { event, file } = fileDrop(name, type);
+  const { event, file } = fileDrop(name, type, more);
   wrapper.find(".local-import-dropzone").element.dispatchEvent(event);
   // Both handlers await the DataTransfer walk before importing.
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -99,6 +101,18 @@ describe("a file dropped on the Local import drop area", () => {
     expect(onLocalImport).not.toHaveBeenCalled();
     expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
       "None of those files are a supported image, video or archive.",
+    ]);
+  });
+
+  it("that is a model file is left to the model shelf", async () => {
+    await dropOnDropzone("lora.safetensors", "", [
+      new File(["{}"], "config.json", { type: "application/json" }),
+    ]);
+
+    expect(onLocalImport).not.toHaveBeenCalled();
+    // In a browser tab the shelf can only say where to add it from.
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      expect.stringMatching(/^A model file has to be added/),
     ]);
   });
 

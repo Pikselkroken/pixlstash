@@ -3,6 +3,7 @@ import {
   extractSupportedImportFilesFromDataTransfer,
   isFileDrag,
   isInternalImageDrag,
+  isImportOrModelFile,
   isModelFile,
   isSupportedImportFile,
   isWorkflowFile,
@@ -119,9 +120,7 @@ export function useWindowFileImport({ sidebarRef }) {
   async function partitionDrop(dataTransfer) {
     const all = await extractSupportedImportFilesFromDataTransfer(
       dataTransfer,
-      {
-        accept: (file) => isSupportedImportFile(file) || isModelFile(file),
-      },
+      { accept: isImportOrModelFile },
     );
     return {
       modelFiles: all.filter(isModelFile),
@@ -331,8 +330,8 @@ export function useWindowFileImport({ sidebarRef }) {
     // Decided synchronously, from the flat list, because `stopPropagation` only
     // counts while the event is still being dispatched - which is now, before
     // the walk below can tell us what a dropped folder holds. A drop of model
-    // files ALONE is claimed outright, grid included, or the grid's own handler
-    // would report it as unsupported while the shelf was busy accepting it.
+    // files ALONE is claimed outright, grid included: it holds nothing for the
+    // grid's own handler to import.
     // Anything else is left to propagate: inside the grid its handler threads
     // the selected character into the picture import, and this one cannot.
     const dropped = Array.from(event.dataTransfer?.files || []);

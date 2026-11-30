@@ -4157,8 +4157,9 @@ anything outside the file can reach them.
 | `isSupportedArchiveFile(file)` | *(module-local)* Predicate by extension. |
 | `isImportableMediaFile(file)` | *(module-local)* Extension is in `IMPORT_MEDIA_EXTENSIONS` — the import test, not the display one. |
 | `isSupportedCaptionFile(file)` | *(module-local)* `.txt` extension. |
-| `isSupportedImportFile(file)` | Importable media OR archive OR caption. Every import entry point filters through this one: the window-wide drop (`useWindowFileImport`), the grid's drop target, the sidebar set/character drops, and the Import panel. The window-wide drop leaves a drop on the grid, or on an element marked `data-owns-file-drop` (Project Files' two drop targets, which attach the files; the sidebar's set and character rows and the import dialog's dropzone, which import them with their own destination), to that element's own handler. |
+| `isSupportedImportFile(file)` | Importable media OR archive OR caption. Every import entry point imports only what this one takes: the window-wide drop (`useWindowFileImport`), the grid's drop target, the sidebar set/character drops, and the Import panel. The window-wide drop leaves a drop on the grid, or on an element marked `data-owns-file-drop` (Project Files' two drop targets, which attach the files; the sidebar's set and character rows and the import dialog's dropzone, which import them with their own destination), to that element's own handler. |
 | `isModelFile(file)` | `.safetensors` — what the model shelf catalogues, not something the picture importer ever takes. |
+| `isImportOrModelFile(file)` | `isSupportedImportFile` OR `isModelFile`: what a drop counts as found. The drop targets walk with it and import only the pictures, since the window's handler puts the model files on the shelf wherever they are dropped; a drop with nothing else in it is not reported as unsupported. |
 | `extractSupportedImportFilesFromDataTransfer(dataTransfer, { accept })` | Async; recursively resolves `FileSystemEntry` trees via WebKit directory API, keeps what `accept` allows (default `isSupportedImportFile`), deduplicates by `name::size::lastModified`. Call it ONCE per drop: Safari empties the DataTransfer on the first `await`, so a caller wanting two kinds out of one drop widens `accept` and splits the result. |
 
 ---
@@ -7054,8 +7055,8 @@ model and pictures is split: the model goes to the shelf, and the pictures go to
 whichever importer owns the spot they landed on — dropped on the grid they are
 left to propagate to the grid's own handler, which threads the selected
 character into the import where the window-level one cannot. Only a drop of
-model files ALONE is stopped outright, because the grid would otherwise report
-it as unsupported while the shelf was busy accepting it.
+model files ALONE is stopped outright, since it holds nothing for the grid's
+handler to import.
 
 **Where it lands is read off the drop target** (`composables/useModelDropTarget.js`).
 The window handler claims the drop in the capture phase, before any component's

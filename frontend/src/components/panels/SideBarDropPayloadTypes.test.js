@@ -539,6 +539,38 @@ describe("a picture file dropped on a set or person row", () => {
   it.each([
     ["a set row", `${SET.name} (`],
     ["a person row", `${ADA.name} (`],
+  ])("of a model file on %s leaves it to the model shelf", async (_, title) => {
+    mounted.push(mount(WindowImport));
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    const files = [
+      new File(["x"], "lora.safetensors"),
+      new File(["{}"], "config.json", { type: "application/json" }),
+    ];
+    const dataTransfer = {
+      types: ["Files"],
+      files,
+      items: files.map((file) => ({ kind: "file", getAsFile: () => file })),
+      getData: () => "",
+    };
+
+    await fire(rowByTitle(wrapper, title), "drop", dataTransfer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+
+    expect(startImport).not.toHaveBeenCalled();
+    // In a browser tab the shelf can only say where to add it from.
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      expect.stringMatching(/^A model file has to be added/),
+    ]);
+  });
+
+  it.each([
+    ["a set row", `${SET.name} (`],
+    ["a person row", `${ADA.name} (`],
   ])("of earlier drag-out copies on %s is reported once", async (_, title) => {
     await handedOutEarlier("/share-copies/0123abcd/101.png");
     mounted.push(mount(WindowImport));
