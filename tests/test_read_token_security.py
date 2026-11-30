@@ -1420,6 +1420,14 @@ class TestResourceScopedReadTokenIsolation:
         assert _prove_token_reads(env.server, env.token_a, set_id=env.set_a) == {
             env.pic_a
         }, "a set token can no longer filter by its own set"
+        # The stats positives beside the stats negatives: the picture token's
+        # unfiltered stats, and a set token's stats filtered by its own set.
+        assert self._read_views(
+            env, pic_token, (("stats", "/pictures/stats", {}),)
+        ) == {"stats": 1}, "a picture token's stats no longer count its picture"
+        assert self._read_views(
+            env, env.token_a, (("stats", "/pictures/stats", {"set_ids": env.set_a}),)
+        ) == {"stats": 1}, "a set token can no longer filter its stats by its set"
 
     def test_project_token_filters_only_by_its_project_sets(self, env):
         """A project token may filter by a set filed under its project only.
@@ -1468,6 +1476,11 @@ class TestResourceScopedReadTokenIsolation:
         env.server.vault.db.run_task(_file_set_a)
         assert _prove_token_reads(env.server, token, set_id=env.set_a) == {env.pic_a}, (
             "a project token can no longer filter by a set in its project"
+        )
+        assert self._read_views(
+            env, token, (("stats", "/pictures/stats", {"set_id": env.set_a}),)
+        ) == {"stats": 1}, (
+            "a project token can no longer filter its stats by a set in its project"
         )
 
     def test_project_token_reads_no_set_member_outside_its_project(self, env):
@@ -1874,6 +1887,10 @@ class TestResourceScopedReadTokenIsolation:
             assert r.status_code == 403, (
                 f"{path} with {params} was not refused: {r.status_code} {r.text}"
             )
+        # The positive control: the set token's stats by its own set answer.
+        assert self._read_views(
+            env, env.token_a, (("stats", "/pictures/stats", {"set_id": env.set_a}),)
+        ) == {"stats": 1}, "a set token can no longer filter its stats by its set"
 
     def test_project_token_set_filter_is_checked_off_the_event_loop(
         self, env, monkeypatch

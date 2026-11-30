@@ -1529,6 +1529,14 @@ def test_scoped_token_filter_cannot_widen_to_other_set():
             headers=headers,
         )
         assert resp.status_code == 403, resp.text
+        # Its own set still filters: Set A's one suggestion, on pic_a.
+        resp = bearer.get(
+            f"{API}/tag_suggestions",
+            params={"set_id": set_a},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+        assert [r["picture_id"] for r in resp.json()] == [pic_a]
     finally:
         server.close()
         temp_dir.cleanup()
