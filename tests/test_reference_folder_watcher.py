@@ -16,6 +16,8 @@ import logging
 import threading
 import time
 
+import pytest
+
 from pixlstash.utils import reference_folder_watcher as module
 from pixlstash.utils.reference_folder_watcher import ReferenceFolderWatcher
 
@@ -235,3 +237,23 @@ def test_a_change_that_cannot_be_handled_leaves_the_folder_watched(tmp_path, cap
     (record,) = [r for r in caplog.records if r.exc_info]
     assert "first.png" in record.getMessage()
     assert record.exc_info[0] is RuntimeError
+
+
+class _TimerThatCannotStart(threading.Timer):
+    """A debounce timer that cannot start its thread, as when none are left."""
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+
+def test_a_timer_that_cannot_start_leaves_the_pending_rescan():
+    changed = threading.Event()
+    watcher = ReferenceFolderWatcher(
+        on_folder_changed=lambda folder_id: changed.set(), debounce_s=0.2
+    )
+    watcher._schedule_rescan(5)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(threading, "Timer", _TimerThatCannotStart)
+        with pytest.raises(RuntimeError):
+            watcher._schedule_rescan(5)
+    assert changed.wait(timeout=5), "the pending rescan was cancelled"

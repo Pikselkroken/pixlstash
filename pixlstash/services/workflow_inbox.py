@@ -264,11 +264,14 @@ class WorkflowInboxWatcher:
 
     def _schedule(self) -> None:
         with self._lock:
+            timer = threading.Timer(_DEBOUNCE_S, self._run)
+            timer.daemon = True
+            # Start first: a timer that cannot start must not cancel the pending
+            # one, nor be left where stop() would join it.
+            timer.start()
             if self._timer is not None:
                 self._timer.cancel()
-            self._timer = threading.Timer(_DEBOUNCE_S, self._run)
-            self._timer.daemon = True
-            self._timer.start()
+            self._timer = timer
 
     def _run(self) -> None:
         try:

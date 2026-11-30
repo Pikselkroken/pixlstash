@@ -183,15 +183,16 @@ class ReferenceFolderWatcher:
     def _schedule_rescan(self, folder_id: int | None) -> None:
         """Debounce a rescan notification for *folder_id*."""
         with self._lock:
-            existing = self._timers.pop(folder_id, None)
-            if existing:
-                existing.cancel()
             timer = threading.Timer(
                 self._debounce_s, self._trigger_rescan, args=(folder_id,)
             )
             timer.daemon = True
-            self._timers[folder_id] = timer
+            # Start first: a timer that cannot start must not cancel the pending one.
             timer.start()
+            existing = self._timers.pop(folder_id, None)
+            if existing:
+                existing.cancel()
+            self._timers[folder_id] = timer
 
     def _trigger_rescan(self, folder_id: int | None) -> None:
         """Invoke the caller's callback after the debounce window has elapsed."""
