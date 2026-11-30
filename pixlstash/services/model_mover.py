@@ -527,9 +527,8 @@ def unlink_source(
         os.rename(aside, source_path)
     except OSError:
         logger.error(
-            "%s was kept but could not go back to %s, which may have been "
-            "written again in the meantime; it is at %s.",
-            source_path,
+            "Kept %s, but could not put it back under its own name, which may "
+            "have been written again in the meantime; it is now at %s.",
             source_path,
             aside,
             exc_info=True,
