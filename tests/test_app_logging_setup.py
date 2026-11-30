@@ -1,0 +1,93 @@
+"""A configured log file and the console both receive the log.
+
+Every install's server-config carries ``log_file``, and the console must keep
+the log as well: ``docker logs`` and the desktop app's server log read stdout.
+"""
+
+import logging
+
+import pytest
+import uvicorn
+
+from pixlstash import app
+from pixlstash.pixl_logging import uvicorn_log_config
+
+
+async def _no_app(scope, receive, send):
+    """Stand-in ASGI app: building a uvicorn.Config never calls it."""
+
+
+@pytest.fixture
+def root_logging():
+    """Restore the root logger and the loggers uvicorn's config replaces."""
+    saved = [
+        (logger, list(logger.handlers), logger.level, logger.propagate)
+        for logger in [logging.getLogger()]
+        + [logging.getLogger(name) for name in uvicorn_log_config["loggers"]]
+    ]
+    root = logging.getLogger()
+    try:
+        yield root
+    finally:
+        for logger, handlers, level, propagate in saved:
+            for handler in logger.handlers:
+                if handler not in handlers:
+                    handler.close()
+            logger.handlers = handlers
+            logger.setLevel(level)
+            logger.propagate = propagate
+
+
+@pytest.mark.parametrize("level", ["info", "debug"])
+def test_the_log_file_and_the_console_both_get_the_log(
+    tmp_path, root_logging, capsys, level
+):
+    log_file = tmp_path / "logs" / "server.log"
+    app._configure_logging({"log_level": level, "log_file": str(log_file)})
+    logging.getLogger("pixlstash.example").warning("example-line-%s", level)
+    for handler in root_logging.handlers:
+        handler.flush()
+
+    assert f"example-line-{level}" in log_file.read_text(encoding="utf-8")
+    console = capsys.readouterr()
+    assert f"example-line-{level}" in console.out + console.err, (
+        "the console lost the log"
+    )
+
+
+@pytest.mark.parametrize("level", ["info", "debug"])
+def test_the_log_file_and_level_hold_once_the_server_starts(
+    tmp_path, root_logging, capsys, level
+):
+    """Building a listener applies ``uvicorn_log_config``, as ``Server.run``
+    does, and the log file and the configured level must outlast it."""
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": level, "log_file": str(log_file)})
+    uvicorn.Config(_no_app, log_config=uvicorn_log_config)
+    logging.getLogger("pixlstash.example").log(
+        getattr(logging, level.upper()), "after-start-%s", level
+    )
+
+    assert f"after-start-{level}" in log_file.read_text(encoding="utf-8")
+    console = capsys.readouterr()
+    assert f"after-start-{level}" in console.out + console.err, (
+        "the console lost the log"
+    )
+
+
+def test_the_log_file_rolls_over_and_keeps_a_bounded_number(
+    tmp_path, root_logging, monkeypatch
+):
+    monkeypatch.setattr("pixlstash.pixl_logging.LOG_FILE_MAX_BYTES", 1024)
+    monkeypatch.setattr("pixlstash.pixl_logging.LOG_FILE_BACKUP_COUNT", 2)
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": "info", "log_file": str(log_file)})
+    for n in range(100):
+        logging.getLogger("pixlstash.example").info("rotation-line-%03d", n)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "server.log",
+        "server.log.1",
+        "server.log.2",
+    ]
+    assert "rotation-line-099" in log_file.read_text(encoding="utf-8")
