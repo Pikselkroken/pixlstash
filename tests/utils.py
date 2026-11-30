@@ -1,5 +1,6 @@
 import contextlib
 import os
+import stat
 import sys
 import threading
 import time
@@ -450,7 +451,10 @@ def named_pipe(path):
                 fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
             except OSError:
                 continue
-            freed.append(path)
+            # A file the code under test put in the pipe's place opens at once
+            # and is no read of the pipe.
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                freed.append(path)
             os.close(fd)
 
     thread = threading.Thread(target=free_readers, daemon=True)
@@ -462,7 +466,9 @@ def named_pipe(path):
         thread.join()
         # A server's background tasks walk the same folder and would wait on a
         # pipe left behind. Opening it both ways never waits and frees a reader
-        # caught opening it; then the name goes.
-        fd = os.open(path, os.O_RDWR)
-        os.unlink(path)
-        os.close(fd)
+        # caught opening it; then the name goes. A file that replaced the pipe
+        # is the code under test's result and stays.
+        if stat.S_ISFIFO(os.lstat(path).st_mode):
+            fd = os.open(path, os.O_RDWR)
+            os.unlink(path)
+            os.close(fd)
