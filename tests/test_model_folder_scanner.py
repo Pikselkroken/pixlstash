@@ -914,6 +914,35 @@ class TestLinkedFiles:
 
         assert set(located(hub)) == {"external.safetensors"}
 
+    def test_a_file_linked_onto_a_removable_drive_under_run_media_is_listed(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """``system`` stands in for ``/run``, and ``system/media`` for
+        ``/run/media``, where udisks mounts an external drive."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        drive = system / "media" / "me" / "ssd"
+        drive.mkdir(parents=True)
+        write_adapter(drive / "there.safetensors", name="There")
+        os.symlink(drive / "there.safetensors", folder / "external.safetensors")
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(system)}),
+        )
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        monkeypatch.setattr(
+            scanner_module, "_REMOVABLE_MEDIA_ROOT", str(system / "media")
+        )
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"external.safetensors"}
+
 
 class TestUnreadableFiles:
     def test_a_file_with_no_readable_header_is_left_unregistered(
