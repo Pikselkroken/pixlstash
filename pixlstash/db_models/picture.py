@@ -6,7 +6,7 @@ import numpy as np
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
-from sqlalchemy import Float, Index, String, and_, desc, func, or_, text
+from sqlalchemy import Float, Index, String, desc, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
 from sqlalchemy.types import LargeBinary
 from sqlmodel import (
@@ -1652,27 +1652,15 @@ class Picture(SQLModel, table=True):
             if not stack_leaders_only:
                 clauses.append(self_match)
                 continue
-            # A derived table, as in `stack_leader_filter`: a FROM subquery is
-            # not correlated, so ``self_match`` and the scope test the member
-            # rows there rather than the candidate leader.
-            matching_members = (
-                select(cls.stack_id.label("stack_id"))
+            # Uncorrelated, so SQLite lists the matching stacks once rather
+            # than probing the scope again for every candidate row; inside it,
+            # ``self_match`` and the scope test the member rows, not the leader.
+            matching_stacks = (
+                select(cls.stack_id)
                 .where(cls.stack_id.is_not(None), self_match, *leader_scope)
-                .subquery("comfyui_matching_members")
+                .correlate(None)
             )
-            clauses.append(
-                or_(
-                    self_match,
-                    and_(
-                        cls.stack_id.is_not(None),
-                        exists(
-                            select(matching_members.c.stack_id).where(
-                                matching_members.c.stack_id == cls.stack_id
-                            )
-                        ),
-                    ),
-                )
-            )
+            clauses.append(or_(self_match, cls.stack_id.in_(matching_stacks)))
         return clauses
 
     @classmethod
