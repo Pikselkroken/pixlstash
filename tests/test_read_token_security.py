@@ -75,9 +75,13 @@ import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    Face,
     Picture,
+    PictureProjectMember,
+    PictureSet,
     PictureSetMember,
     PictureStack,
+    Project,
     Tag,
     UserToken,
 )
@@ -2290,6 +2294,86 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                 f"row set: {r.json()['count']} vs {len(expected)}"
             )
 
+    def test_a_stack_mate_outside_the_token_does_not_match_for_it(self, env):
+        """A leader matches on its stack-mates only where the token covers them.
+
+        The token covers ``quiet_cover``, which was not made with the filtered
+        model or LoRA; its stack-mate ``quiet_member``, outside the token, was.
+        Matching the cover on that member tells the link what a picture it
+        cannot see was made with. A filter the cover itself matches still finds
+        it, so the empty answer is the scope at work, not a refusal.
+        """
+        quiet_cover = env.ids["quiet_cover"]
+        token = mint_read_token(
+            env.owner_client,
+            "quiet cover share",
+            resource_type="picture",
+            resource_id=quiet_cover,
+        )
+        views = (
+            ("/pictures", {"fields": "grid", "limit": 500}),
+            ("/pictures", {"fields": "grid", "character_id": "UNASSIGNED"}),
+            ("/pictures/stream", {"batch_limit": 500, "fields": "grid"}),
+            ("/pictures/stream", {"batch_limit": 500, "stack_leaders_only": "true"}),
+        )
+        for filter_param in self.FILTER_PARAMS:
+            for value, expected in (
+                (self._filter_value(filter_param), set()),
+                (filter_param.replace("comfyui_", "unrelated-"), {quiet_cover}),
+            ):
+                for path, params in views:
+                    returned = self._ids_from(
+                        self._scoped_get(
+                            env.server, token, path, {**params, filter_param: value}
+                        )
+                    )
+                    assert returned == expected, (
+                        f"{path} {params} {filter_param}={value}: "
+                        f"{sorted(returned)}, expected {sorted(expected)}"
+                    )
+                r = self._scoped_get(
+                    env.server,
+                    token,
+                    "/pictures/count",
+                    {"stack_leaders_only": "true", filter_param: value},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["count"] == len(expected), (filter_param, value)
+
+    def test_the_owner_matches_on_stack_mates_inside_the_view_only(self, env):
+        """The stack expansion follows the owner's own narrowing too.
+
+        With both pictures of the quiet stack in an id filter the cover matches
+        on its member; with the cover alone, the member is outside the view and
+        does not count. The No character grid expands as the main grid does.
+        """
+        quiet_cover = env.ids["quiet_cover"]
+        quiet_member = env.ids["quiet_member"]
+        for filter_param in self.FILTER_PARAMS:
+            value = self._filter_value(filter_param)
+            for ids, expected in (
+                ([quiet_cover, quiet_member], {quiet_cover}),
+                ([quiet_cover], set()),
+            ):
+                r = env.owner_client.get(
+                    f"{API}/pictures",
+                    params={"fields": "grid", "id": ids, filter_param: value},
+                )
+                assert self._ids_from(r) == expected, (filter_param, ids)
+            r = env.owner_client.get(
+                f"{API}/pictures",
+                params={
+                    "fields": "grid",
+                    "character_id": "UNASSIGNED",
+                    filter_param: value,
+                },
+            )
+            assert self._ids_from(r) == {
+                env.ids["cover"],
+                quiet_cover,
+                env.ids["lone"],
+            }, filter_param
+
     def test_set_token_cannot_widen_via_comfyui_filter_on_a_late_stack(self):
         """The set-scoped straddle: pictures stacked *after* set membership.
 
@@ -2389,6 +2473,112 @@ class TestComfyuiFilterCannotEscapeTokenScope:
                         f"Set token widened /pictures/count for {filter_param}: "
                         f"{r.json()['count']}"
                     )
+            finally:
+                server.__exit__(None, None, None)
+
+    def test_set_character_and_project_tokens_match_on_stack_mates_inside_them(
+        self,
+    ):
+        """Every kind of token narrows the stack expansion to its own pictures.
+
+        A set and a character reach the grid as an id list, a project as a
+        predicate of its own. For each kind, one token covers ``quiet_cover``
+        alone and another covers it with ``quiet_member``, the one of the two
+        made with the filtered model and LoRA. The cover matches on its member
+        for the second token only.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Server(f"{tmp}/server-config.json")
+            server.__enter__()
+            try:
+                owner_client = TestClient(server.api, raise_server_exceptions=True)
+                r = owner_client.post(
+                    f"{API}/login",
+                    json={"username": "owner", "password": "example-owner-password"},
+                )
+                assert r.status_code == 200, r.text
+                ids = _seed_stack_pictures(server)
+                _form_stacks(server, ids)
+                _stop_planner_and_settle(server)
+                quiet_cover = ids["quiet_cover"]
+
+                def _grant(session, label, members, face_index):
+                    picture_set = PictureSet(name=f"set {label}")
+                    character = Character(name=f"character {label}")
+                    project = Project(name=f"project {label}")
+                    session.add_all([picture_set, character, project])
+                    session.flush()
+                    for picture_id in members:
+                        session.add_all(
+                            [
+                                PictureSetMember(
+                                    set_id=picture_set.id, picture_id=picture_id
+                                ),
+                                Face(
+                                    picture_id=picture_id,
+                                    face_index=face_index,
+                                    character_id=character.id,
+                                ),
+                                PictureProjectMember(
+                                    picture_id=picture_id, project_id=project.id
+                                ),
+                            ]
+                        )
+                    session.commit()
+                    return {
+                        "picture_set": picture_set.id,
+                        "character": character.id,
+                        "project": project.id,
+                    }
+
+                for face_index, (label, members, expected) in enumerate(
+                    (
+                        ("cover", [quiet_cover], set()),
+                        ("both", [quiet_cover, ids["quiet_member"]], {quiet_cover}),
+                    )
+                ):
+                    grants = server.vault.db.run_task(
+                        _grant, label, members, face_index
+                    )
+                    for kind, resource_id in grants.items():
+                        token = mint_read_token(
+                            owner_client,
+                            f"{kind} {label}",
+                            resource_type=kind,
+                            resource_id=resource_id,
+                        )
+                        # The token reads its scope, so an empty answer below
+                        # is the filter, not a refusal.
+                        assert _prove_token_reads(
+                            server, token, fields="grid", limit=500
+                        ) == {quiet_cover}, (kind, label)
+                        for filter_param in self.FILTER_PARAMS:
+                            value = self._filter_value(filter_param)
+                            returned = self._ids_from(
+                                self._scoped_get(
+                                    server,
+                                    token,
+                                    "/pictures",
+                                    {
+                                        "fields": "grid",
+                                        "limit": 500,
+                                        filter_param: value,
+                                    },
+                                )
+                            )
+                            assert returned == expected, (kind, label, filter_param)
+                            r = self._scoped_get(
+                                server,
+                                token,
+                                "/pictures/count",
+                                {"stack_leaders_only": "true", filter_param: value},
+                            )
+                            assert r.status_code == 200, r.text
+                            assert r.json()["count"] == len(expected), (
+                                kind,
+                                label,
+                                filter_param,
+                            )
             finally:
                 server.__exit__(None, None, None)
 
