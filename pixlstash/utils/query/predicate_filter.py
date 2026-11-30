@@ -29,7 +29,6 @@ with a pre-resolved set via the caller's own ``Picture.id.in_(...)`` clause.
 """
 
 import json
-import os
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Sequence
 
@@ -42,6 +41,10 @@ from sqlmodel import select
 from pixlstash.db_models.dedup import DedupGroup, DedupGroupMember
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
+from pixlstash.utils.query.folder_match import (
+    directly_in_folder_clause,
+    under_folder_clause,
+)
 from pixlstash.utils.workflow_ids import AUTO_PREFIX, MANUAL_PREFIX
 from pixlstash.utils.service.person_tags import (
     FACE_REQUIRING_TAGS,
@@ -295,30 +298,20 @@ def _tag_in_exists(prefix: str, tags_lower: list[str]) -> tuple[str, dict]:
 def comfyui_leaf_parts(
     models_filter: Optional[List[str]],
     loras_filter: Optional[List[str]],
-) -> tuple[list[str], list[str], dict]:
+) -> tuple[list[str], dict]:
     """Build the leaf ``json_each EXISTS`` SQL fragments for ComfyUI membership.
 
-    Two parallel fragment lists are returned plus a shared bind-param dict:
-
-    * ``self_parts``   – fragments testing the picture row itself.
-    * ``member_parts`` – equivalent fragments testing an aliased stack-member row
-      (``_m``), used by :meth:`Picture.find` for stack-leader expansion.
-
-    Both lists use the same bind-param names so the dict applies to either.  This is
-    the single definition of the ComfyUI leaf snippet; callers decide how to combine
-    the fragments (``AND`` of separate clauses vs. ``OR`` within one clause, with or
-    without stack expansion).
+    Returns the fragments, each testing the ``picture`` row, plus their
+    bind-param dict.  This is the single definition of the ComfyUI leaf
+    snippet; callers decide how to combine the fragments (``AND`` of separate
+    clauses vs. ``OR`` within one clause, with or without stack expansion).
     """
     self_parts: list[str] = []
-    member_parts: list[str] = []
     bind_params: dict = {}
     if models_filter:
         for i, m in enumerate(models_filter):
             self_parts.append(
                 f"EXISTS (SELECT 1 FROM json_each(picture.comfyui_models) WHERE value = :cmf_{i})"
-            )
-            member_parts.append(
-                f"EXISTS (SELECT 1 FROM json_each(_m.comfyui_models) WHERE value = :cmf_{i})"
             )
             bind_params[f"cmf_{i}"] = m
     if loras_filter:
@@ -326,11 +319,8 @@ def comfyui_leaf_parts(
             self_parts.append(
                 f"EXISTS (SELECT 1 FROM json_each(picture.comfyui_loras) WHERE value = :clf_{i})"
             )
-            member_parts.append(
-                f"EXISTS (SELECT 1 FROM json_each(_m.comfyui_loras) WHERE value = :clf_{i})"
-            )
             bind_params[f"clf_{i}"] = m
-    return self_parts, member_parts, bind_params
+    return self_parts, bind_params
 
 
 class PredicateFilter(BaseModel):
@@ -450,26 +440,13 @@ class PredicateFilter(BaseModel):
         target = Picture
         if self.file_path_prefix is None:
             return []
-        # Normalise to always end with a path separator so that a prefix like
-        # "/ref/photos" does not accidentally match "/ref/photos2/a.jpg".  Support
-        # both Unix ("/") and Windows ("\") separators.
-        if self.file_path_prefix.endswith("/") or self.file_path_prefix.endswith("\\"):
-            prefix = self.file_path_prefix
-        else:
-            prefix = self.file_path_prefix + os.sep
-        # Escape LIKE special characters in the literal prefix.
-        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        # Either separator after the folder, compared case-sensitively: the
+        # same rule as the duplicate queue's folder scope (folder_match).
         if not self.file_path_prefix_children_only:
             # Sub-tree match used by the stats sidebar.
-            return [target.file_path.like(escaped + "%", escape="\\")]
-        # Only show direct children - exclude files that have another path separator
-        # after the prefix (i.e. files in sub-directories).  Check for both "/" and
-        # "\" to handle all platforms.
-        return [
-            target.file_path.like(escaped + "%", escape="\\"),
-            ~target.file_path.like(escaped + "%/%", escape="\\"),
-            ~target.file_path.like(escaped + "%\\\\%", escape="\\"),
-        ]
+            return [under_folder_clause(target.file_path, self.file_path_prefix)]
+        # Only the folder's own files, not those in its sub-folders.
+        return [directly_in_folder_clause(target.file_path, self.file_path_prefix)]
 
     def face_predicates(self) -> list[ColumnElement]:
         """The "has a real face" / "has none" clauses.

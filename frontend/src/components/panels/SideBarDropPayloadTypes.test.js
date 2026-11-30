@@ -16,7 +16,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
-import { ref } from "vue";
+import { defineComponent, ref } from "vue";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -70,6 +70,8 @@ import {
   resetShareDragForTests,
   runShareDrag,
 } from "../../utils/shareDrag.js";
+import { useWindowFileImport } from "../../composables/useWindowFileImport";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import SideBar from "./SideBar.vue";
 
 /**
@@ -97,11 +99,13 @@ function respond(url) {
   return { data: [] };
 }
 
-async function mountSidebar() {
+async function mountSidebar({ attachTo, stubs } = {}) {
   const wrapper = mount(SideBar, {
     shallow: true,
+    attachTo,
     props: { backendUrl: "/api/v1" },
     global: {
+      stubs,
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
@@ -387,5 +391,212 @@ describe("sidebar rows take a desktop drag-out", () => {
 
     expect(wrapper.emitted("images-moved")).toBeUndefined();
     wrapper.unmount();
+  });
+});
+
+// A picture file dropped on a set or person row is imported into that set or
+// person by the row. The window's capture-phase importer sees the drop first
+// and must leave it to the row, or a second import starts beside it.
+describe("a picture file dropped on a set or person row", () => {
+  const startImport = vi.fn();
+  const startLocalImport = vi.fn();
+  const ImporterStub = defineComponent({
+    setup(_props, { expose }) {
+      expose({ startImport });
+      return () => null;
+    },
+  });
+  const WindowImport = defineComponent({
+    setup() {
+      useWindowFileImport({
+        sidebarRef: ref({ startLocalImport, currentProjectId: null }),
+      });
+      return () => null;
+    },
+  });
+  // A set filed under Ada, drawn inside her row once it is open.
+  const ADAS_SET = { id: 12, name: "Sketches", image_count: 1, parent_character_id: ADA.id };
+  // GET /library/folders: Ada's folder, filed under the project, and her set's.
+  const FOLDERS = [
+    { path: "Book", name: "Book", kind: "project", entity_id: PROJECT.id, project_id: PROJECT.id, count: 3 },
+    { path: "Book/Ada", name: "Ada", kind: "character", entity_id: ADA.id, project_id: PROJECT.id, count: 3 },
+    { path: "Book/Ada/Sketches", name: "Sketches", kind: "set", entity_id: ADAS_SET.id, project_id: PROJECT.id, count: 1 },
+  ];
+  const mounted = [];
+
+  beforeEach(() => {
+    startImport.mockClear();
+    startLocalImport.mockClear();
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/library/folders"))
+        return Promise.resolve({ data: { folders: FOLDERS } });
+      if (u.includes("/picture_sets"))
+        return Promise.resolve({ data: [SET, ADAS_SET] });
+      return Promise.resolve(respond(url));
+    });
+  });
+  afterEach(() => {
+    for (const wrapper of mounted.splice(0)) wrapper.unmount();
+    resetShareDragForTests();
+    delete window.pixlstashDesktop;
+  });
+
+  /** A file an earlier drag-out handed out, that drag since ended. */
+  async function handedOutEarlier(path) {
+    window.pixlstashDesktop = {
+      startShareDrag: async () => ({}),
+      getDroppedFilePath: () => path,
+    };
+    await runShareDrag(PICTURES.imageIds, [path]);
+    // A startDrag that returned at once ends at the next pointer press.
+    window.dispatchEvent(new Event("pointerdown"));
+  }
+
+  function fileDrop(name = "scan.jpg", type = "image/jpeg") {
+    const file = new File(["x"], name, { type });
+    const entry = {
+      isFile: true,
+      isDirectory: false,
+      name: file.name,
+      fullPath: `/${file.name}`,
+      file: (ok) => ok(file),
+    };
+    return {
+      file,
+      dataTransfer: {
+        types: ["Files"],
+        files: [file],
+        items: [
+          { kind: "file", webkitGetAsEntry: () => entry, getAsFile: () => file },
+        ],
+        getData: () => "",
+      },
+    };
+  }
+
+  async function folderRow(wrapper) {
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book"]);
+    await flushPromises();
+    return wrapper.find('[data-testid="sidebar-folder-character"]');
+  }
+
+  async function folderSetRow(wrapper) {
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    return wrapper.find('[data-testid="sidebar-folder-set"]');
+  }
+
+  async function nestedSetRow(wrapper) {
+    wrapper.vm.expandTreeKeys([`c:${ADA.id}`]);
+    await flushPromises();
+    return rowByTitle(wrapper, `${ADAS_SET.name} (`);
+  }
+
+  it.each([
+    ["a set row", (w) => rowByTitle(w, `${SET.name} (`), { setId: SET.id }],
+    ["a set inside a person row", nestedSetRow, { setId: ADAS_SET.id }],
+    ["a person row", (w) => rowByTitle(w, `${ADA.name} (`), { characterId: ADA.id }],
+    ["a person in the Folders tree", folderRow, { characterId: ADA.id }],
+    ["a set in the Folders tree", folderSetRow, { setId: ADAS_SET.id }],
+  ])("on %s imports once, into it", async (_, findRow, options) => {
+    mounted.push(mount(WindowImport));
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    const row = await findRow(wrapper);
+    const { file, dataTransfer } = fileDrop();
+
+    await fire(row, "drop", dataTransfer);
+    // The window handler awaits the DataTransfer walk before importing.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+
+    expect(startImport).toHaveBeenCalledTimes(1);
+    expect(startImport.mock.calls[0][0]).toEqual([file]);
+    expect(startImport.mock.calls[0][1]).toMatchObject(options);
+    expect(startLocalImport).not.toHaveBeenCalled();
+    wrapper.vm.setTreeMode("library");
+  });
+
+  it.each([
+    ["a set row", `${SET.name} (`],
+    ["a person row", `${ADA.name} (`],
+  ])("of nothing importable on %s says so", async (_, title) => {
+    mounted.push(mount(WindowImport));
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    const { dataTransfer } = fileDrop("notes.docx", "application/octet-stream");
+
+    await fire(rowByTitle(wrapper, title), "drop", dataTransfer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+
+    expect(startImport).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "None of those files are a supported image, video or archive.",
+    ]);
+  });
+
+  it.each([
+    ["a set row", `${SET.name} (`],
+    ["a person row", `${ADA.name} (`],
+  ])("of a model file on %s leaves it to the model shelf", async (_, title) => {
+    mounted.push(mount(WindowImport));
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    const files = [
+      new File(["x"], "lora.safetensors"),
+      new File(["{}"], "config.json", { type: "application/json" }),
+    ];
+    const dataTransfer = {
+      types: ["Files"],
+      files,
+      items: files.map((file) => ({ kind: "file", getAsFile: () => file })),
+      getData: () => "",
+    };
+
+    await fire(rowByTitle(wrapper, title), "drop", dataTransfer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+
+    expect(startImport).not.toHaveBeenCalled();
+    // In a browser tab the shelf can only say where to add it from.
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      expect.stringMatching(/^A model file has to be added/),
+    ]);
+  });
+
+  it.each([
+    ["a set row", `${SET.name} (`],
+    ["a person row", `${ADA.name} (`],
+  ])("of earlier drag-out copies on %s is reported once", async (_, title) => {
+    await handedOutEarlier("/share-copies/0123abcd/101.png");
+    mounted.push(mount(WindowImport));
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    const { dataTransfer } = fileDrop("101.png", "image/png");
+
+    await fire(rowByTitle(wrapper, title), "drop", dataTransfer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+
+    expect(startImport).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "Those are copies of pictures already in your library, so nothing was imported.",
+    ]);
   });
 });

@@ -56,6 +56,7 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.query.folder_match import path_under_folder
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pixlstash.vault import Vault
@@ -419,7 +420,7 @@ def _duplicate_scope(facts: "_LibraryFacts", left: str, right: str) -> Optional[
       unscoped queue is the honest thing to open.
 
     Relative paths are refused outright: the queue's folder predicate is
-    ``file_path LIKE '<prefix>/%'`` against absolute stored paths, so a relative
+    a case-sensitive match below ``<prefix>/`` against absolute stored paths, so a relative
     ancestor matches nothing and the queue would be silently empty.
     """
     if not (os.path.isabs(left) and os.path.isabs(right)):
@@ -441,7 +442,7 @@ def _duplicate_scope(facts: "_LibraryFacts", left: str, right: str) -> Optional[
     under = sum(
         len(ids)
         for folder, ids in facts.by_folder.items()
-        if folder == common or folder.startswith((common + "/", common + "\\"))
+        if folder == common or path_under_folder(folder, common)
     )
     return common if pair and under <= pair * SCOPE_MAX_WIDENING else None
 

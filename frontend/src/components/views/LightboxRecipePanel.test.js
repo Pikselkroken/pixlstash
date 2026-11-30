@@ -785,7 +785,7 @@ describe("LightboxRecipePanel", () => {
   const UNASKED = {
     ...EDITOR_REFUSAL,
     reason: "comfyui_unreachable",
-    conversionProblems: ["PixlStash could not ask ComfyUI which nodes it has"],
+    conversionProblems: ["PixlStash does not know which nodes ComfyUI has"],
   };
 
   it("asks the owner to start a ComfyUI it could not reach", () => {

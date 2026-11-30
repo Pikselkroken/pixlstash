@@ -77,7 +77,12 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.server import Server
-from tests.utils import seed_likeness_stable, upload_pictures_and_wait, wait_for_faces
+from tests.utils import (
+    bearer_client,
+    seed_likeness_stable,
+    upload_pictures_and_wait,
+    wait_for_faces,
+)
 
 logger = get_logger(__name__)
 
@@ -799,6 +804,137 @@ def test_unassigned_by_splits_no_character_from_no_set(server, client):
         "/pictures", params={"character_id": "UNASSIGNED", "unassigned_by": "both"}
     )
     assert bad.status_code == 422
+
+
+def test_unassigned_ignores_a_stack_sibling_in_the_scrapheap(server, client):
+    """A Scrapheap picture keeps its stack, face and set, but does not assign
+    its live sibling. ``named`` has a named face and is stacked with ``loose``,
+    both in one set. Once ``named`` is in the Scrapheap and ``loose`` has left
+    the set (which leaves a Scrapheap member alone), ``loose`` is in neither."""
+    ids = {}
+    for index, name in enumerate(("named", "loose")):
+        imported = upload_pictures_and_wait(
+            client,
+            [
+                (
+                    "file",
+                    (
+                        f"unassigned-binned-{name}.png",
+                        random_images[index],
+                        "image/png",
+                    ),
+                )
+            ],
+        )
+        ids[name] = imported["results"][0]["picture_id"]
+
+    character_resp = client.post("/characters", json={"name": "Binned Sibling"})
+    assert character_resp.status_code == 200
+    character_id = character_resp.json()["character"]["id"]
+
+    def create_face(session):
+        session.add(
+            Face(
+                picture_id=ids["named"],
+                frame_index=0,
+                face_index=0,
+                character_id=character_id,
+                bbox=[0, 0, 16, 16],
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(create_face)
+    stack_resp = client.post("/stacks", json={"picture_ids": list(ids.values())})
+    assert stack_resp.status_code == 200
+    set_resp = client.post("/picture_sets", json={"name": "Binned Sibling Set"})
+    assert set_resp.status_code == 200
+    set_id = set_resp.json()["picture_set"]["id"]
+    # Adding one stack member adds the whole stack.
+    member_resp = client.post(f"/picture_sets/{set_id}/members/{ids['named']}")
+    assert member_resp.status_code == 200
+
+    def unassigned(unassigned_by: str) -> set[int]:
+        params = {"character_id": "UNASSIGNED", "unassigned_by": unassigned_by}
+        listed = client.get("/pictures", params=params)
+        assert listed.status_code == 200
+        found = {item["id"] for item in listed.json()} & set(ids.values())
+        counted = client.get("/pictures/count", params=params)
+        assert counted.status_code == 200
+        assert counted.json()["count"] == len(found), params
+        return found
+
+    assert unassigned("character") == set()
+    assert unassigned("set") == set()
+
+    assert client.delete(f"/pictures/{ids['named']}").status_code == 200
+    removed = client.delete(f"/picture_sets/{set_id}/members/{ids['loose']}")
+    assert removed.status_code == 200
+
+    assert unassigned("character") == {ids["loose"]}
+    assert unassigned("set") == {ids["loose"]}
+
+
+def test_unassigned_lists_the_stack_member_a_picture_link_shares(server, client):
+    """A link to one stack member shows that member on the No character and No
+    set grids although the stack's cover is outside the link; the owner sees
+    the cover."""
+    ids = []
+    for index in range(2):
+        imported = upload_pictures_and_wait(
+            client,
+            [
+                (
+                    "file",
+                    (
+                        f"unassigned-shared-member-{index}.png",
+                        random_images[index],
+                        "image/png",
+                    ),
+                )
+            ],
+        )
+        ids.append(imported["results"][0]["picture_id"])
+    assert client.post("/stacks", json={"picture_ids": ids}).status_code == 200
+
+    def stack_positions(session):
+        rows = session.exec(
+            select(Picture.stack_position, Picture.id).where(Picture.id.in_(ids))
+        ).all()
+        return dict(rows)
+
+    positions = server.vault.db.run_task(stack_positions)
+    cover, member = positions[0], positions[1]
+
+    minted = client.post(
+        "/users/me/token",
+        json={
+            "description": "one stack member",
+            "scope": "READ",
+            "resource_type": "picture",
+            "resource_id": member,
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    shared = bearer_client(server, minted.json()["token"])
+    try:
+        for unassigned_by in ("character", "set"):
+            params = {
+                "character_id": "UNASSIGNED",
+                "unassigned_by": unassigned_by,
+                "fields": "grid",
+            }
+
+            def listed(reader) -> set[int]:
+                response = reader.get("/pictures", params=params)
+                assert response.status_code == 200, response.text
+                return {item["id"] for item in response.json()} & set(ids)
+
+            assert listed(client) == {cover}, unassigned_by
+            assert listed(shared) == {member}, unassigned_by
+    finally:
+        revoked = client.delete(f"/users/me/token/{minted.json()['token_id']}")
+        assert revoked.status_code == 200, revoked.text
 
 
 def test_stacking_unions_project_membership_across_members(client):

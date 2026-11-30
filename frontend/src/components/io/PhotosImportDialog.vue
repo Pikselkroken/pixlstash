@@ -2,13 +2,18 @@
 import { computed, nextTick, ref, watch } from "vue";
 import {
   extractSupportedImportFilesFromDataTransfer,
+  isImportOrModelFile,
+  isModelFile,
   isSupportedImportFile,
   IMPORT_FILE_ACCEPT,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media.js";
+import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { listProjects } from "../../api/projects.js";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 import { API_BASE_URL } from "../../utils/apiClient";
 const props = defineProps({
@@ -18,6 +23,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(["update:open", "local-import", "project-created"]);
+const noticeStore = useNoticeStore();
 
 const dialogOpen = computed({
   get: () => props.open,
@@ -94,11 +100,6 @@ function getSupportedFiles(fileList) {
   return Array.from(fileList || []).filter(isSupportedImportFile);
 }
 
-async function getSupportedFilesFromDataTransfer(dataTransfer) {
-  if (!dataTransfer) return [];
-  return extractSupportedImportFilesFromDataTransfer(dataTransfer);
-}
-
 function openLocalPicker() {
   if (localInputRef.value) {
     localInputRef.value.click();
@@ -155,9 +156,22 @@ async function handleLocalDrop(event) {
   event?.preventDefault?.();
   event?.stopPropagation?.();
   dragActive.value = false;
-  const files = await getSupportedFilesFromDataTransfer(event?.dataTransfer);
-  if (!files.length) return;
-  triggerLocalImport(files);
+  // Our own drag-out dropped back: the window-level handler says so.
+  if (isOwnShareCopyDrop(event?.dataTransfer)) return;
+  const files = await extractSupportedImportFilesFromDataTransfer(
+    event?.dataTransfer,
+    { accept: isImportOrModelFile },
+  );
+  if (!files.length) {
+    // Said here: the window's importer leaves this drop to the dropzone.
+    noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
+      key: "import-unsupported-files",
+    });
+    return;
+  }
+  // The window's handler puts the model files on the shelf.
+  const pictures = files.filter((file) => !isModelFile(file));
+  if (pictures.length) triggerLocalImport(pictures);
 }
 
 watch(dialogOpen, (isOpen) => {
@@ -209,6 +223,7 @@ watch(dialogOpen, (isOpen) => {
           </p>
           <div
             class="local-import-dropzone"
+            data-owns-file-drop
             :class="{ 'is-dragging': dragActive }"
             @dragenter.stop.prevent="handleLocalDragEnter"
             @dragover.stop.prevent="handleLocalDragOver"

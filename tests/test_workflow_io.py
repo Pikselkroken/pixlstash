@@ -10,6 +10,7 @@ import os
 import pathlib
 import shutil
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -1994,6 +1995,32 @@ def test_the_watcher_imports_a_file_put_in_the_inbox(import_route, monkeypatch):
     finally:
         watcher.stop()
     assert list(_manual(_hub).values()) == [("dropped", "inbox", _t2i_graph())]
+
+
+class _TimerThatCannotStart(threading.Timer):
+    """A debounce timer that cannot start its thread, as when none are left."""
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+
+def test_a_timer_that_cannot_start_leaves_the_pending_reconcile(tmp_path, monkeypatch):
+    reconciled = threading.Event()
+    monkeypatch.setattr(workflow_inbox, "_DEBOUNCE_S", 0.2)
+    monkeypatch.setattr(
+        workflow_inbox, "reconcile", lambda folder, store: reconciled.set()
+    )
+    watcher = workflow_inbox.WorkflowInboxWatcher(str(tmp_path), store=None)
+    watcher.start()
+    try:
+        watcher._schedule()
+        with monkeypatch.context() as patch:
+            patch.setattr(threading, "Timer", _TimerThatCannotStart)
+            with pytest.raises(RuntimeError):
+                watcher._schedule()
+        assert reconciled.wait(timeout=5), "the pending reconcile was cancelled"
+    finally:
+        watcher.stop()
 
 
 # ---------------------------------------------------------------------------
