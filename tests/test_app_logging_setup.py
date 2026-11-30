@@ -73,3 +73,21 @@ def test_the_log_file_and_level_hold_once_the_server_starts(
     assert f"after-start-{level}" in console.out + console.err, (
         "the console lost the log"
     )
+
+
+def test_the_log_file_rolls_over_and_keeps_a_bounded_number(
+    tmp_path, root_logging, monkeypatch
+):
+    monkeypatch.setattr("pixlstash.pixl_logging.LOG_FILE_MAX_BYTES", 1024)
+    monkeypatch.setattr("pixlstash.pixl_logging.LOG_FILE_BACKUP_COUNT", 2)
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": "info", "log_file": str(log_file)})
+    for n in range(100):
+        logging.getLogger("pixlstash.example").info("rotation-line-%03d", n)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "server.log",
+        "server.log.1",
+        "server.log.2",
+    ]
+    assert "rotation-line-099" in log_file.read_text(encoding="utf-8")

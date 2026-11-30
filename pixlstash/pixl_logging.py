@@ -3,12 +3,17 @@ import re
 import sys
 import threading
 from contextlib import contextmanager
+from logging.handlers import RotatingFileHandler
 from urllib.parse import unquote_plus
 
 from uvicorn.logging import ColourizedFormatter as ColourisedFormatter
 
 LOG_FORMAT = "%(asctime)s %(levelprefix)s %(name)s: %(message)s"
 LOG_LEVEL = logging_.INFO
+# The log file rolls over at this size, keeping this many older files beside it
+# (server.log.1 the newest), so it takes at most (1 + count) times the size.
+LOG_FILE_MAX_BYTES = 10 * 1024 * 1024
+LOG_FILE_BACKUP_COUNT = 3
 
 _UVICORN_NOISE_PREFIXES = (
     "Started server process",
@@ -81,7 +86,12 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
         # Force UTF-8: on Windows FileHandler would otherwise open with the
         # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
         # non-ASCII glyphs we log (arrows, box drawing, etc.).
-        file_handler = logging_.FileHandler(log_file, encoding="utf-8")
+        file_handler = RotatingFileHandler(
+            log_file,
+            maxBytes=LOG_FILE_MAX_BYTES,
+            backupCount=LOG_FILE_BACKUP_COUNT,
+            encoding="utf-8",
+        )
         file_handler.setFormatter(
             logging_.Formatter(fmt="%(asctime)s %(levelname)s %(name)s: %(message)s")
         )
