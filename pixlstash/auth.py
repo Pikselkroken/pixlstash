@@ -3039,16 +3039,20 @@ class AuthService:
         if getattr(request.state, "token_scope", None) is not None:
             raise HTTPException(status_code=403, detail="Not allowed for scoped tokens")
         self._refuse_bound_token(request, "list shared resources")
+        # The active library's links only, as "stop sharing" revokes only those:
+        # the same id names a different object in another library.
+        library_uuid = self.active_library_uuid()
 
         def _fetch(session: Session, user_id: int, rt: str) -> list[int]:
             now = datetime.now(timezone.utc)
-            tokens = session.exec(
-                select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    UserToken.resource_type == rt,
-                    UserToken.scope == "READ",
-                )
-            ).all()
+            query = select(UserToken).where(
+                UserToken.user_id == user_id,
+                UserToken.resource_type == rt,
+                UserToken.scope == "READ",
+            )
+            if library_uuid is not None:
+                query = query.where(UserToken.library_uuid == library_uuid)
+            tokens = session.exec(query).all()
             return [
                 t.resource_id
                 for t in tokens
@@ -3072,18 +3076,21 @@ class AuthService:
 
         if not picture_ids:
             return {"shared_ids": []}
+        # As in get_shared_resource_ids: the active library's links only.
+        library_uuid = self.active_library_uuid()
 
         def _fetch(session: Session, user_id: int, ids: list[int]) -> list[int]:
             now = datetime.now(timezone.utc)
             id_set = set(ids)
-            tokens = session.exec(
-                select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    UserToken.resource_type == "picture",
-                    UserToken.scope == "READ",
-                    UserToken.resource_id.in_(list(id_set)),
-                )
-            ).all()
+            query = select(UserToken).where(
+                UserToken.user_id == user_id,
+                UserToken.resource_type == "picture",
+                UserToken.scope == "READ",
+                UserToken.resource_id.in_(list(id_set)),
+            )
+            if library_uuid is not None:
+                query = query.where(UserToken.library_uuid == library_uuid)
+            tokens = session.exec(query).all()
             return [
                 t.resource_id
                 for t in tokens
