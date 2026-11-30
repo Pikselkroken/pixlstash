@@ -183,15 +183,16 @@ class ReferenceFolderWatcher:
     def _schedule_rescan(self, folder_id: int | None) -> None:
         """Debounce a rescan notification for *folder_id*."""
         with self._lock:
-            existing = self._timers.pop(folder_id, None)
-            if existing:
-                existing.cancel()
             timer = threading.Timer(
                 self._debounce_s, self._trigger_rescan, args=(folder_id,)
             )
             timer.daemon = True
-            self._timers[folder_id] = timer
+            # Start first: a timer that cannot start must not cancel the pending one.
             timer.start()
+            existing = self._timers.pop(folder_id, None)
+            if existing:
+                existing.cancel()
+            self._timers[folder_id] = timer
 
     def _trigger_rescan(self, folder_id: int | None) -> None:
         """Invoke the caller's callback after the debounce window has elapsed."""
@@ -247,6 +248,16 @@ class _ChangeHandler(FileSystemEventHandler):
         # For move events watchdog exposes `dest_path`; use that so a file
         # moved *into* the watched directory also triggers a rescan.
         path: str = getattr(event, "dest_path", None) or event.src_path
-        ext = os.path.splitext(path)[1].lower()
-        if ext in self._extensions and not self._is_internal(path):
-            self._callback(self._folder_id)
+        # watchdog ends the observer's dispatch thread on an exception, and
+        # with it every folder this observer watches.
+        try:
+            ext = os.path.splitext(path)[1].lower()
+            if ext in self._extensions and not self._is_internal(path):
+                self._callback(self._folder_id)
+        except Exception:
+            logger.exception(
+                "ReferenceFolderWatcher: could not handle a change to %s in folder "
+                "%s; still watching.",
+                path,
+                self._folder_id,
+            )
