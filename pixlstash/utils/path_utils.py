@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import stat
+from typing import BinaryIO
 
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
@@ -158,3 +159,19 @@ def require_regular_file(path: str) -> None:
     """
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise shutil.SpecialFileError(f"{path} is not a regular file")
+
+
+def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
+    """Open *path* to read, if it still has the size and mtime recorded for it.
+
+    Compared on the open descriptor rather than the name, so a link repointed
+    after the comparison cannot swap in another file: what is read is what was
+    compared. A changed file raises ``OSError``, as an unreadable one does.
+    """
+    require_regular_file(path)
+    handle = open(path, "rb")
+    status = os.fstat(handle.fileno())
+    if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+        handle.close()
+        raise OSError(f"{path} has changed since it was recorded")
+    return handle
