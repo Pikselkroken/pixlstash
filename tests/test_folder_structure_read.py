@@ -813,6 +813,27 @@ def test_a_relative_path_is_refused_before_anything_is_walked(owner_env):
     assert r.status_code == 400, r.text
 
 
+@pytest.mark.parametrize(
+    "method, path, field",
+    [
+        ("post", f"{API}/model-folders", "path"),
+        ("post", f"{API}/reference-folders", "folder"),
+        ("post", _READ, "path"),
+        ("get", f"{API}/filesystem/browse", "path"),
+    ],
+)
+def test_a_nul_byte_in_a_path_is_a_400_not_a_500(owner_env, method, path, field):
+    """No file name holds a NUL, and ``realpath`` raises on one: wrong if any
+    route answers 500 (raised here) instead of refusing the path."""
+    owner = owner_env["owner"]
+    value = os.path.join(owner_env["tmp"], "a\x00b")
+    if method == "get":
+        r = owner.get(path, params={field: value})
+    else:
+        r = owner.post(path, json={field: value})
+    assert r.status_code == 400, r.text
+
+
 def test_an_unknown_task_id_is_a_404_on_status_and_cancel(owner_env):
     owner = owner_env["owner"]
     assert owner.get(_STATUS, params={"task_id": "nope"}).status_code == 404

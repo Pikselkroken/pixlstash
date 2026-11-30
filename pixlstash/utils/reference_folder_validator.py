@@ -96,6 +96,10 @@ def validate_reference_folder_path(path: str) -> str | None:
         An error message string if the path is invalid, or ``None`` if it
         passes all Phase-1 checks (absolute + not on the blocklist).
     """
+    # Before anything touches the filesystem: `realpath` raises on a NUL, and
+    # no file name holds one, so the route would answer 500 for a bad request.
+    if "\x00" in path:
+        return "Path must not contain a NUL character."
     if not os.path.isabs(path):
         return "Path must be absolute."
 
