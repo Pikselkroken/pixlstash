@@ -661,8 +661,10 @@ def _fetch(
                     raise ValueError("The link sent more than the size it gave.")
                 out.write(chunk)
                 sha.update(chunk)
-    # A body cut short of its Content-Length is raised by urllib3 itself
-    # (`enforce_content_length`), so it never reaches here as complete.
+        # urllib3 holds only an unchunked body to its Content-Length; a chunked
+        # one that ends early reads as complete.
+        if entry["received"] < total:
+            raise ValueError("The link sent less than the size it gave.")
     return sha.hexdigest()
 
 

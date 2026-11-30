@@ -403,6 +403,23 @@ def test_a_chunked_body_longer_than_its_size_is_not_saved(
     assert os.listdir(chosen) == ["loras"]
 
 
+def test_a_chunked_body_shorter_than_its_size_is_not_saved(
+    hub, target, adapter_bytes, linked
+):
+    """urllib3 holds only an unchunked body to its Content-Length, so a chunked
+    one that ends a byte early arrives as a complete read."""
+    chosen, _ = target
+    short = adapter_bytes[:-1]
+    chunked = b"%x\r\n%s\r\n0\r\n\r\n" % (len(short), short)
+    with serve_bytes(
+        chunked, length=len(adapter_bytes), headers={"Transfer-Encoding": "chunked"}
+    ) as url:
+        linked(url, None)
+        done = _wait(start_download(hub, "short.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert os.listdir(chosen) == ["loras"]
+
+
 def test_a_web_page_is_not_saved_as_a_model(hub, target, linked):
     chosen, _ = target
     with serve_bytes(b"<html>sign in</html>", content_type="text/html") as url:
