@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -42,6 +43,7 @@ from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
+from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
@@ -95,6 +97,13 @@ def clean_db(server):
     if os.path.isdir(cp_dir):
         shutil.rmtree(cp_dir)
     yield
+    # A full restore that fails after closing authentication leaves it closed
+    # on purpose; production recovers by restarting. On this module-shared
+    # server that would turn one failed restore into a 503 in every later test
+    # that signs in, so recover here the way a restart would.
+    if server.auth.is_auth_closed_for_restore():
+        server.auth.reset_after_restore()
+        server.auth.reopen_auth_after_restore()
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +291,165 @@ def test_the_location_guard_is_released_before_the_restore_swap(server, monkeypa
         "an open location-guard fd survived to os.replace; "
         "that is WinError 5 on Windows"
     )
+
+
+# ---------------------------------------------------------------------------
+# The swap closes every handle on the live file before touching it
+# ---------------------------------------------------------------------------
+
+
+def _live_picture_paths(server) -> set:
+    return set(
+        server.vault.db.run_immediate_read_task(
+            lambda s: s.exec(select(Picture.file_path)).all()
+        )
+    )
+
+
+def _snapshot_then_add_a_later_picture(server, stem: str):
+    """Snapshot one picture, then add a second the snapshot does not hold.
+
+    The later picture is the witness: it is gone exactly when the swap ran.
+    """
+    _create_file(server, f"{stem}_kept.jpg")
+    _add_picture(server, filename=f"{stem}_kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _create_file(server, f"{stem}_later.jpg")
+    _add_picture(server, filename=f"{stem}_later.jpg")
+    return cp, f"{stem}_later.jpg"
+
+
+def _sharing_violation(path: str) -> PermissionError:
+    """The PermissionError Windows raises deleting a file another handle holds."""
+    exc = PermissionError(
+        13,
+        "The process cannot access the file because it is being used by "
+        "another process",
+        path,
+    )
+    exc.winerror = 32
+    return exc
+
+
+@pytest.mark.parametrize(
+    "holder_kind, refusal",
+    [
+        ("checked_out_pool_connection", "still checked out"),
+        ("foreign_read_transaction", "another connection is still reading"),
+        ("foreign_idle_connection", "still present|still held open"),
+    ],
+)
+def test_full_restore_refuses_to_swap_under_an_open_connection(
+    server, monkeypatch, holder_kind, refusal
+):
+    """No connection to the live database may outlive the swap's close.
+
+    ``engine.dispose()`` closes only pooled connections. One that is still
+    checked out, or another connection on the file, keeps ``vault.db-wal``
+    open: Windows then refuses its delete (WinError 32, the intermittent CI
+    failure), and POSIX deletes it under the connection. Either way the swap
+    must refuse before touching the file, leave the live database as it was,
+    and work again once the connection is gone.
+    """
+    cp, later = _snapshot_then_add_a_later_picture(server, holder_kind)
+    live_db = server.vault.db._db_path
+    monkeypatch.setattr(full_restore_module, "_SWAP_CHECKPOINT_BUSY_TIMEOUT_MS", 50)
+    monkeypatch.setattr(full_restore_module, "_SIDECAR_REMOVE_RETRY_DELAYS_S", (0.0,))
+
+    if holder_kind == "checked_out_pool_connection":
+        holder = server.vault.db._engine.connect()
+        holder.exec_driver_sql("SELECT count(*) FROM picture").one()
+    else:
+        holder = sqlite3.connect(live_db, timeout=1)
+        if holder_kind == "foreign_read_transaction":
+            holder.execute("BEGIN")
+        holder.execute("SELECT count(*) FROM picture").fetchall()
+    try:
+        with pytest.raises(RuntimeError, match=refusal):
+            server.vault.restore_service.restore_full(cp.id)
+        assert server.auth.is_auth_closed_for_restore(), (
+            "a failed swap must leave authentication closed (fail-closed)"
+        )
+    finally:
+        holder.close()
+        server.auth.reset_after_restore()
+        server.auth.reopen_auth_after_restore()
+
+    assert later in _live_picture_paths(server), (
+        "the swap replaced the live database although it refused"
+    )
+
+    report = server.vault.restore_service.restore_full(cp.id)
+    assert not report.errors, f"Restore errors: {report.errors}"
+    assert later not in _live_picture_paths(server)
+
+
+@pytest.mark.parametrize("handle_goes_away", [True, False])
+def test_full_restore_waits_out_a_windows_sharing_violation_on_the_wal(
+    server, monkeypatch, caplog, handle_goes_away
+):
+    """A handle that blocks deleting the old WAL is waited out, not fatal.
+
+    Windows refuses to delete a file any handle holds (WinError 32), and some
+    of those handles are not SQLite's and close by themselves. The swap
+    retries for a bounded time, logs every retry, and proceeds once the
+    handle is gone; one that never goes away refuses the swap with the live
+    database untouched. Simulated here: a second connection keeps the WAL
+    beside the file, and ``os.remove`` raises the Windows error until that
+    connection is closed.
+    """
+    cp, later = _snapshot_then_add_a_later_picture(
+        server, f"sharing_{handle_goes_away}"
+    )
+    live_wal = server.vault.db._db_path + "-wal"
+    monkeypatch.setattr(full_restore_module, "_SHARING_VIOLATION_BLOCKS_DELETE", True)
+    monkeypatch.setattr(
+        full_restore_module, "_SIDECAR_REMOVE_RETRY_DELAYS_S", (0.0, 0.0, 0.0)
+    )
+
+    # Closed from the writer thread mid-swap, where the handle "goes away".
+    holder = sqlite3.connect(
+        server.vault.db._db_path, timeout=1, check_same_thread=False
+    )
+    holder.execute("SELECT count(*) FROM picture").fetchall()
+    attempts = []
+    real_remove = os.remove
+
+    def remove_blocked_while_held(path, *args, **kwargs):
+        if str(path) == live_wal:
+            attempts.append(path)
+            if not handle_goes_away or len(attempts) < 2:
+                raise _sharing_violation(live_wal)
+            if len(attempts) == 2:
+                holder.close()
+                raise _sharing_violation(live_wal)
+        return real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", remove_blocked_while_held)
+    try:
+        with caplog.at_level(logging.WARNING, logger=full_restore_module.__name__):
+            if handle_goes_away:
+                report = server.vault.restore_service.restore_full(cp.id)
+            else:
+                with pytest.raises(RuntimeError, match="still held open"):
+                    server.vault.restore_service.restore_full(cp.id)
+    finally:
+        holder.close()
+        server.auth.reset_after_restore()
+        server.auth.reopen_auth_after_restore()
+
+    retries = [r for r in caplog.records if "; retrying in" in r.getMessage()]
+    if handle_goes_away:
+        assert not report.errors, f"Restore errors: {report.errors}"
+        assert len(attempts) == 3, attempts
+        assert len(retries) == 2, [r.getMessage() for r in retries]
+        assert later not in _live_picture_paths(server)
+    else:
+        assert len(attempts) == 4, attempts
+        assert len(retries) == 3, [r.getMessage() for r in retries]
+        assert later in _live_picture_paths(server), (
+            "the swap replaced the live database although the WAL stayed held"
+        )
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
