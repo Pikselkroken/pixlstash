@@ -474,13 +474,19 @@ class PredicateFilter(BaseModel):
         """
         return [Picture.favourite.is_(True)] if self.favourite_only else []
 
-    def predicates(self) -> list[ColumnElement]:
+    def predicates(
+        self, stack_scope: ColumnElement | None = None
+    ) -> list[ColumnElement]:
         """Compile this filter to a list of SQLAlchemy WHERE clauses.
 
         The clauses are intended to be ANDed together (``stmt.where(*predicates)``).
         ComfyUI membership is emitted as one clause per model/LoRA (AND semantics);
         ``Picture.find`` deliberately keeps its own OR + stack-expansion variant and
         therefore leaves ``comfyui_*_filter`` unset here.
+
+        ``stack_scope`` is a share link's scope clause; ``stack_state`` then
+        counts only the stack members inside it (see ``in_a_live_stack``). It is
+        an argument, not a field, because a clause does not serialise.
         """
         preds: list[ColumnElement] = []
 
@@ -648,7 +654,7 @@ class PredicateFilter(BaseModel):
             # `db_models.picture` sits between this module and that one.
             from pixlstash.services.stack_membership import in_a_live_stack
 
-            live_stack = in_a_live_stack()
+            live_stack = in_a_live_stack(stack_scope)
             preds.append(live_stack if self.stack_state == "stacked" else ~live_stack)
         elif self.stack_state == "unresolved":
             # A picture the duplicate detector grouped with others and nobody has
@@ -702,9 +708,9 @@ class PredicateFilter(BaseModel):
 
         return preds
 
-    def apply(self, stmt):
+    def apply(self, stmt, stack_scope: ColumnElement | None = None):
         """Apply every compiled predicate to ``stmt`` and return the new statement."""
-        for clause in self.predicates():
+        for clause in self.predicates(stack_scope):
             stmt = stmt.where(clause)
         return stmt
 

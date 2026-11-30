@@ -8,6 +8,7 @@ from datetime import datetime
 from enum import Enum, auto, IntEnum
 from sqlalchemy import Float, Index, String, desc, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import LargeBinary
 from sqlmodel import (
     Boolean,
@@ -771,6 +772,7 @@ class Picture(SQLModel, table=True):
         tags_filter: Optional[List[str]] = None,
         tags_rejected_filter: Optional[List[str]] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
     ) -> List["Picture"]:
         """
         Hybrid semantic search: combines fuzzy tag search (levenshtein SQL function) and embedding similarity (cosine_similarity SQL function).
@@ -937,7 +939,7 @@ class Picture(SQLModel, table=True):
             only_deleted=only_deleted,
             include_deleted=include_deleted,
             include_unimported=include_unimported,
-        ).apply(stmt)
+        ).apply(stmt, stack_scope)
 
         results = session.exec(stmt).all()
 
@@ -1066,6 +1068,7 @@ class Picture(SQLModel, table=True):
         hidden_tags_filter: Optional[List[str]] = None,
         face_filter: Optional[str] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
         impossible_sources: Optional[List[str]] = None,
         min_score: Optional[int] = None,
         max_score: Optional[int] = None,
@@ -1173,7 +1176,7 @@ class Picture(SQLModel, table=True):
             include_deleted=include_deleted,
             include_unimported=include_unimported,
         )
-        query = predicate_filter.apply(query)
+        query = predicate_filter.apply(query, stack_scope)
 
         # A stack leader is either an unstacked picture or the picture with
         # stack_position == 0 in its stack.  This inline condition replaces the
@@ -1434,6 +1437,7 @@ class Picture(SQLModel, table=True):
         hidden_tags_filter: Optional[List[str]] = None,
         face_filter: Optional[str] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
         impossible_sources: Optional[List[str]] = None,
         file_path_prefix: Optional[str] = None,
         import_source_folder: Optional[str] = None,
@@ -1515,7 +1519,7 @@ class Picture(SQLModel, table=True):
             imported_since=imported_since,
             workflow_structural_hashes=workflow_structural_hashes,
             apply_deleted_filter=False,
-        ).apply(query)
+        ).apply(query, stack_scope)
 
         leader_scope: list = []
         if stack_leaders_only:

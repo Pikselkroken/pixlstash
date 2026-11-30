@@ -34,6 +34,7 @@ from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
     _narrow_stack_fields,
+    _token_scope_clause,
 )
 
 
@@ -160,6 +161,7 @@ def register_routes(router, server):
                 raise HTTPException(status_code=400, detail=str(ve))
 
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        stack_scope = _token_scope_clause(request)
         if set_filter_ids:
             candidate_ids = server.vault.db.run_immediate_read_task(
                 fetch_set_candidate_ids,
@@ -458,6 +460,7 @@ def register_routes(router, server):
                 tags_filter=tags_filter or None,
                 tags_rejected_filter=tags_rejected_filter or None,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
             )
 
             log_semantic_results("base", results)
@@ -493,6 +496,7 @@ def register_routes(router, server):
                 tags_filter=tags_filter or None,
                 tags_rejected_filter=tags_rejected_filter or None,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
             )
             sorted_results = [(pic, score_map.get(pic.id, 0.0)) for pic in sorted_pics]
             log_semantic_results(f"sorted_{sort_mech.key.name}", sorted_results)

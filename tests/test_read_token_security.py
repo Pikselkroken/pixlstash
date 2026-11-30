@@ -2558,6 +2558,111 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_remove_third, pic_c)
 
+    def test_a_share_link_filters_stacks_by_the_members_it_sees(self, env):
+        """``stack_state`` under a share link counts only the stack members in scope.
+
+        Pic A is stacked with pic B, which a set-A or pic-A link cannot see, so
+        to the link pic A is unstacked; so is a scrapheaped set-A member of the
+        same stack. The likeness sort is stubbed to echo its candidates.
+        """
+
+        def _add_scrapheaped(session: Session) -> int:
+            pic = Picture(file_path="/home/me/pictures/gone.png", deleted=True)
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=pic.id))
+            session.commit()
+            return pic.id
+
+        def _remove(session: Session, picture_id: int):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id == picture_id
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id == picture_id))
+            session.commit()
+
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": r.json()["character"]["id"],
+        }
+        unassigned = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+        # Tagged so that a text search finds both by tag, whatever the
+        # embeddings left by earlier tests.
+        for pic in (env.pic_a, env.pic_b):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic}/tags", json={"tag": "picture"}
+            )
+            assert r.status_code == 200, r.text
+        search = {"query": "picture", "threshold": 0}
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        clients = {"owner": env.owner_client}
+        for name, token in (("set token", env.token_a), ("picture token", pic_token)):
+            clients[name] = TestClient(env.server.api)
+            clients[name].headers["Authorization"] = f"Bearer {token}"
+
+        def size(client, path, params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path} {params}: {r.text}"
+            body = r.json()
+            if path == "/pictures/stats":
+                return body["total"]
+            return body["count"] if path == "/pictures/count" else len(body)
+
+        def assert_filters(reads, expected):
+            for name, client in clients.items():
+                seen = {
+                    f"{path} {params}": tuple(
+                        size(client, path, {**params, "stack_state": state})
+                        for state in ("stacked", "unstacked")
+                    )
+                    for path, params in reads
+                }
+                assert seen == dict.fromkeys(seen, expected[name]), name
+
+        echo = lambda *_a, candidate_ids=None, **_kw: [  # noqa: E731
+            {"id": i} for i in candidate_ids
+        ]
+        gone = env.server.vault.db.run_task(_add_scrapheaped)
+        try:
+            self._stack_after_membership(env.server, [env.pic_a, env.pic_b, gone])
+            with patch.object(
+                listing_module, "find_pictures_by_character_likeness_sql", echo
+            ):
+                assert_filters(
+                    [
+                        (path, params)
+                        for path in ("/pictures", "/pictures/count")
+                        # A client cannot pass the scope itself.
+                        for params in ({}, unassigned, {"stack_scope": "1"})
+                    ]
+                    + [
+                        ("/pictures", likeness),
+                        ("/pictures/stats", {}),
+                        ("/pictures/search", search),
+                        ("/pictures/search", {**search, "sort": "DATE"}),
+                    ],
+                    {"owner": (2, 0), "set token": (0, 1), "picture token": (0, 1)},
+                )
+            assert_filters(
+                [
+                    (path, {"only_deleted": "true"})
+                    for path in ("/pictures", "/pictures/count")
+                ],
+                {"owner": (1, 0), "set token": (0, 1), "picture token": (0, 0)},
+            )
+        finally:
+            env.server.vault.db.run_task(_remove, gone)
+
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.
 
