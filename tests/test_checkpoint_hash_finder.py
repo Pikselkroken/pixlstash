@@ -123,6 +123,10 @@ class TestHashing:
             "_get_blocklist",
             lambda: frozenset({os.path.realpath(system)}),
         )
+        # macOS temp folders resolve under an alias the validator passes unchecked.
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
 
         result = CheckpointHashTask(
             hub, [(linked_id, str(linked)), (real_id, str(real))]

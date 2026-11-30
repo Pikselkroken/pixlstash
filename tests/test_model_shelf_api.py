@@ -9380,6 +9380,8 @@ def test_a_model_linked_into_a_restricted_system_directory_is_not_served(
         "_get_blocklist",
         lambda: frozenset({os.path.realpath(system)}),
     )
+    # macOS temp folders resolve under an alias the validator passes unchecked.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
     r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
     assert r.status_code == 409, r.text
     assert r.content != real.read_bytes()

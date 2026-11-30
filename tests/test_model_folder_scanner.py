@@ -904,6 +904,10 @@ class TestLinkedFiles:
             "_get_blocklist",
             lambda: frozenset({os.path.realpath(system)}),
         )
+        # macOS temp folders resolve under an alias the validator passes unchecked.
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
         folder_id = register_folder(hub, folder)
 
         scanner.scan_folder(folder_id, str(folder), "user")
