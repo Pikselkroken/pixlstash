@@ -2850,13 +2850,10 @@ class AuthService:
             token.public_id,
             "every library" if token.all_libraries else f"library {token.library_uuid}",
         )
-        # A session this token created holds the reach the token had when it
-        # logged in, so end it rather than leave it wider than its credential.
-        # Then the cache, which still serves the row as it was (see delete_token
-        # for why both, and why in this order).
-        if token.public_id is not None:
-            self._drop_sessions_for_tokens((token.public_id,))
-        self._flush_token_cache()
+        # A session or socket this token opened holds the reach the token had
+        # then, so end them rather than leave them unlike their credential, and
+        # flush the cache, which still serves the row as it was.
+        self.end_tokens((token.public_id,))
         return {
             "status": "success",
             "id": token.id,
@@ -2958,9 +2955,7 @@ class AuthService:
         deleted_count, deleted_public_ids = self._db.run_task(
             _revoke, priority=DBPriority.IMMEDIATE
         )
-        # End any session these tokens created (see delete_token). Sessions from
-        # other credentials are untouched. Taken outside the token-cache lock.
-        dropped = self._drop_sessions_for_tokens(deleted_public_ids)
+        dropped = self.end_tokens(deleted_public_ids)
         if deleted_count or dropped:
             self._logger.info(
                 "Revoked %d token(s) and ended %d session(s) for %s %s in library %s.",
@@ -2970,11 +2965,29 @@ class AuthService:
                 sorted(wanted) if len(wanted) <= 20 else f"{len(wanted)} ids",
                 library_uuid,
             )
-        self._flush_token_cache()
-        # And every socket opened with one of them (#2907), after the flush so
-        # a handshake racing this cannot re-read the token as live.
-        self._close_websockets_of_ended_credentials(deleted_public_ids)
         return deleted_count
+
+    def end_tokens(self, token_public_ids: Iterable[str]) -> int:
+        """End what removed or narrowed tokens had opened.
+
+        Their sessions, their cached verifications and every WebSocket opened
+        with one of them or with one of their sessions (#2907), in that order:
+        sessions outside the token-cache lock, sockets after the flush so a
+        handshake racing this cannot read a token as it was. Call after the
+        row change has committed.
+
+        Args:
+            token_public_ids: The ``public_id`` of each token removed or
+                changed.
+
+        Returns:
+            How many sessions ended.
+        """
+        ids = [public_id for public_id in token_public_ids if public_id]
+        dropped = self._drop_sessions_for_tokens(ids)
+        self._flush_token_cache()
+        self._close_websockets_of_ended_credentials(ids)
+        return dropped
 
     def revoke_stale_resource_tokens(
         self, vault_db: VaultDatabase, library_uuid: Optional[str]
