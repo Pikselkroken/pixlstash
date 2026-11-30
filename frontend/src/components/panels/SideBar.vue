@@ -568,8 +568,8 @@ const searchStore = useSearchStore();
 //      with no folder id - it stays absolute, since nothing else names it.
 //      `selectedFolderSubPath` is the sidebar's copy of what it last wrote.
 //   4. Grid filter  `selectedFolderFilter.pathPrefix`, which reaches the
-//      listing as `file_path_prefix`: a literal LIKE against the stored
-//      `file_path`, so it MUST be in the server's spelling.
+//      listing as `file_path_prefix`: a literal, case-sensitive match against
+//      the stored `file_path`, so it MUST be in the server's spelling.
 //   5. Tree path    `entry.path` from the browse listing. Server spelling.
 //
 // Five crossings are legitimate, and each has one owner:
@@ -697,8 +697,8 @@ function _isAbsolutePath(p) {
  *
  * **The path handed back is re-spelled in `root`'s own separator, not the
  * URL's.** It becomes `selectedFolderFilter.pathPrefix` and travels to the
- * listing API as `file_path_prefix`, which is a literal `LIKE` against the
- * stored `file_path` (`utils/query/predicate_filter.py`) - it does not
+ * listing API as `file_path_prefix`, which is a literal, case-sensitive match
+ * against the stored `file_path` (`utils/query/folder_match.py`) - it does not
  * normalise anything. So on a Windows library a slash-spelled link would
  * select the right row and return an EMPTY grid, and the tree row's own key
  * (built from the browse listing's spelling) would not match the highlight
