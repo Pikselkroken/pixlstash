@@ -15,6 +15,8 @@ moment the second one is hashed. Two rules under test throughout:
 
 import hashlib
 import os
+import shutil
+import threading
 
 import pytest
 
@@ -27,6 +29,7 @@ from pixlstash.services.model_workflow_sets import (
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
+from pixlstash.utils.path_utils import open_unchanged
 from pixlstash.work_planner import WorkPlanner
 from tests.utils import named_pipe
 
@@ -151,7 +154,29 @@ class TestHashing:
         assert rows(hub)[0]["sha256"] is None
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
-    def test_a_named_pipe_swapped_in_is_deferred_unopened(self, hub, tmp_path):
+    def test_a_named_pipe_is_refused_without_waiting_for_a_writer(self, tmp_path):
+        pipe = tmp_path / "swapped.safetensors"
+        os.mkfifo(pipe)
+        raised = []
+
+        def read():
+            try:
+                open_unchanged(str(pipe), 0, 0)
+            except OSError as exc:
+                raised.append(exc)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(5)
+        if reader.is_alive():
+            # Play the writer, so the waiting open returns and the test ends.
+            os.close(os.open(pipe, os.O_RDWR))
+            reader.join()
+            pytest.fail("open_unchanged waited for a writer on a named pipe")
+        assert isinstance(raised[0], shutil.SpecialFileError)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+    def test_a_named_pipe_swapped_in_is_deferred_unread(self, hub, tmp_path):
         """Opening a named pipe to read waits for a writer, so one swapped in
         for a registered checkpoint would hold the task for good."""
         real = write_model(tmp_path / "real.safetensors")
@@ -160,12 +185,11 @@ class TestHashing:
         swapped_id = register(hub, write_model(swapped, b"another model"))
         os.remove(swapped)
 
-        with named_pipe(str(swapped)) as freed:
+        with named_pipe(str(swapped)):
             result = CheckpointHashTask(
                 hub, [queued(hub, swapped_id, swapped), queued(hub, real_id, real)]
             ).run()
 
-        assert freed == [], "the task opened the named pipe"
         assert result["deferred"] == [swapped_id]
         assert result["hashed"] == 1
         assert {row["id"]: row["sha256"] for row in rows(hub)} == {

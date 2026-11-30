@@ -161,17 +161,30 @@ def require_regular_file(path: str) -> None:
         raise shutil.SpecialFileError(f"{path} is not a regular file")
 
 
+# Windows has no O_NONBLOCK, and opening a named pipe there does not wait.
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
+
 def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
     """Open *path* to read, if it still has the size and mtime recorded for it.
 
     Compared on the open descriptor rather than the name, so a link repointed
     after the comparison cannot swap in another file: what is read is what was
     compared. A changed file raises ``OSError``, as an unreadable one does.
+    The type is checked on the descriptor too, after an open that does not
+    wait, so a named pipe raises ``shutil.SpecialFileError`` instead of holding
+    the reader for a writer.
     """
-    require_regular_file(path)
-    handle = open(path, "rb")
+    handle = open(
+        path, "rb", opener=lambda name, flags: os.open(name, flags | _NONBLOCK)
+    )
     status = os.fstat(handle.fileno())
+    if not stat.S_ISREG(status.st_mode):
+        handle.close()
+        raise shutil.SpecialFileError(f"{path} is not a regular file")
     if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
         handle.close()
         raise OSError(f"{path} has changed since it was recorded")
+    if _NONBLOCK:
+        os.set_blocking(handle.fileno(), True)
     return handle
