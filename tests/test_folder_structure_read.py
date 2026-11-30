@@ -14,6 +14,7 @@ import os
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -853,6 +854,36 @@ def test_a_read_completes_and_reports_its_result(owner_env):
     # in CI where the face one may not.
     shoot = _rows(body["result"], 2)["shoot"]
     assert shoot["proposal"]["kind"] == "set"
+
+
+def test_a_read_whose_worker_cannot_start_does_not_block_the_next(
+    owner_env, monkeypatch
+):
+    from pixlstash.routes import folder_structure as folder_routes
+
+    class _Unstartable:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "unstartable-read")
+    _make_tree(root, {"": ["a.jpg"]})
+    monkeypatch.setattr(
+        folder_routes, "threading", SimpleNamespace(Thread=_Unstartable)
+    )
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        owner.post(_READ, json={"path": root})
+    task_id = owner_env["server"].folder_structure_read["task_id"]
+    status = owner.get(_STATUS, params={"task_id": task_id})
+    assert status.json()["status"] == "failed", status.json()
+
+    monkeypatch.undo()
+    retried = owner.post(_READ, json={"path": root})
+    assert retried.status_code == 200, retried.text
+    _drain(owner, retried.json()["task_id"])
 
 
 def test_the_read_holds_the_planner_per_batch_and_releases_it(owner_env, monkeypatch):

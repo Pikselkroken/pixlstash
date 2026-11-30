@@ -374,12 +374,25 @@ def create_router(server) -> APIRouter:
                 "started_epoch_s": time.time(),
             }
 
-        threading.Thread(
+        worker = threading.Thread(
             target=_run_read,
             args=(task_id, read),
             daemon=True,
             name="folder-structure-read",
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            logger.error(
+                "Folder-structure read %s could not start its worker: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
+            state = server.folder_structure_read
+            state["status"] = "failed"
+            state["error"] = f"{type(exc).__name__}: {exc}"
+            raise
         logger.info("Folder-structure read started: task_id=%s", task_id)
         return {"task_id": task_id}
 
@@ -1050,7 +1063,7 @@ def create_router(server) -> APIRouter:
             captions=captions,
         )
 
-        threading.Thread(
+        worker = threading.Thread(
             target=_run_commit,
             args=(
                 task_id,
@@ -1063,7 +1076,23 @@ def create_router(server) -> APIRouter:
             ),
             daemon=True,
             name="folder-structure-commit",
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            # The pending record stays, as on every other commit failure: the
+            # next start-up tries again.
+            logger.error(
+                "Folder-structure commit %s could not start its worker: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
+            with server.folder_structure_commit_lock:
+                state = server.folder_structure_commit
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                state["status"] = "failed"
+            raise
         logger.info("Folder-structure commit started: task_id=%s", task_id)
         return {"task_id": task_id}
 
