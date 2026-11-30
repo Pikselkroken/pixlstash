@@ -699,7 +699,8 @@ def no_test_connects_to_comfyui_or_off_this_machine():
     fetches its models before the tests and cuts the network at the runner,
     which this cannot do from inside the process. The allowed addresses are
     reset after every test (``model_host_addresses_do_not_outlive_their_test``)
-    so one test's download does not open them for the rest of the shard.
+    so one test's lookup does not open them for the rest of the shard; one made
+    while a module- or session-scoped fixture is set up stays for that scope.
     """
     from pixlstash.routes import comfyui as comfyui_routes
 

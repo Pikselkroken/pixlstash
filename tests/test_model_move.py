@@ -321,7 +321,8 @@ def test_a_file_written_at_the_source_name_after_the_check_is_not_unlinked(
 
     def written_again_after_the_check(path):
         signature = real_signature(path)
-        source.write_bytes(b"new")  # a new file at the name, after the check
+        if path != str(source):  # the check that decides the removal
+            source.write_bytes(b"new")  # a new file at the name, after it
         return signature
 
     monkeypatch.setattr(mover_module, "file_signature", written_again_after_the_check)
@@ -2232,3 +2233,49 @@ def test_an_empty_folder_made_after_the_final_check_is_left_not_swept(
     assert made.is_dir()
     assert (dir_tree["destination_dir"] / "sdxl" / "alice.safetensors").is_file()
     assert_no_dangling_rows(dir_tree["hub"])
+
+
+def test_a_kept_source_goes_back_by_rename_where_there_are_no_hard_links(
+    tmp_path, monkeypatch
+):
+    """FAT, exFAT and some network mounts have no hard links: a file that fails
+    the check after it was taken aside is renamed back rather than stranded."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+
+    def changed_once_aside(path):
+        found = real_signature(path)
+        return found if path == str(source) else (0, 0, 0, 0)
+
+    def no_hard_links(*args, **kwargs):
+        raise PermissionError(1, "no hard links", args[0])
+
+    monkeypatch.setattr(mover_module, "file_signature", changed_once_aside)
+    monkeypatch.setattr(mover_module.os, "link", no_hard_links)
+
+    assert mover_module.unlink_source(str(source), copied) is False
+    assert source.read_bytes() == b"a" * 1024
+    assert not _taken_aside(str(source))
+
+
+def test_relocating_the_download_folder_never_overwrites_a_registered_copy(
+    tmp_path,
+):
+    """A kept original has the name of its registered copy at the destination:
+    carrying the folder's leftovers across must not move it on top (#2932)."""
+    from pixlstash.routes.model_moves import _move_leftovers
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (old / "alice.safetensors").write_bytes(b"kept original")
+    (new / "alice.safetensors").write_bytes(b"registered copy")
+    (old / "selected_tags.csv").write_text("companion")
+
+    _move_leftovers(str(old), str(new))
+
+    assert (new / "alice.safetensors").read_bytes() == b"registered copy"
+    assert (old / "alice.safetensors").read_bytes() == b"kept original"
+    assert (new / "selected_tags.csv").read_text() == "companion"

@@ -12033,11 +12033,17 @@ names, after the only other copy was removed.
   `<name>.<hex>.pixlstash-removing` in the same directory, checks the identity
   there, and only then unlinks it, so a file written at the source name between
   the check and the removal keeps that name; a file that fails the check is
-  linked back under its own name if that is still free. It never raises: a
+  linked back under its own name if that is still free (renamed back where the
+  volume has no hard links). On Windows the check after the rename compares
+  device, size and mtime only, because FAT and exFAT renumber a renamed file;
+  the full check by name before the rename still covers the inode. It never raises: a
   source that changed, or that could not be renamed (Windows refuses to rename
   a model ComfyUI holds open), is reported `source_kept`, which the move
   receipt counts as landed and names separately, because the copy is
-  registered and the original is still on disk. A writer that already holds
+  registered and the original is still on disk. A folder relocation counts it
+  as landed too, and `_move_leftovers` never moves a leftover onto a name the
+  destination already has, which is where the kept original's registered copy
+  sits. A writer that already holds
   the source open and writes after the check is out of reach: the name is the
   only handle the mover has on it.
 

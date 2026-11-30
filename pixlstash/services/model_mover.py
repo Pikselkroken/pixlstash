@@ -426,6 +426,28 @@ def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+# Not on Windows, where ``os.link`` cannot take the argument at all.
+_NO_FOLLOW_LINK = (
+    {"follow_symlinks": False} if os.link in os.supports_follow_symlinks else {}
+)
+
+
+def _same_file(
+    found: Optional[tuple[int, int, int, int]], copied: tuple[int, int, int, int]
+) -> bool:
+    """Whether the file taken aside is the one that was copied.
+
+    On Windows a FAT or exFAT volume numbers a file by its directory entry, so
+    the rename itself changes ``st_ino``; there the device, size and mtime
+    decide. Everywhere else the inode has to match too.
+    """
+    if found is None:
+        return False
+    if os.name == "nt":
+        return (found[0], found[2], found[3]) == (copied[0], copied[2], copied[3])
+    return found == copied
+
+
 def unlink_source(
     source_path: str, copied: Optional[tuple[int, int, int, int]]
 ) -> bool:
@@ -447,7 +469,10 @@ def unlink_source(
     so what is checked and removed afterwards is what stood at the source name
     at that instant; anything written to the name after it is left alone. A
     file that does not match goes back under its own name if that is still
-    free, and otherwise stays at the private name with an error naming it.
+    free, and otherwise stays at the private name with an error naming it. The
+    identity is checked by name first as well, so on Windows, where the check
+    after the rename cannot use the inode (:func:`_same_file`), a replacement
+    made before the rename is still caught.
     What this cannot see is a writer that already holds the file open and
     writes after the check: the name is the only handle we have on it.
 
@@ -455,7 +480,7 @@ def unlink_source(
     here - between a durable commit and the removal that commit authorises -
     without patching ``os.unlink`` for the whole process.
     """
-    if copied is None:
+    if copied is None or file_signature(source_path) != copied:
         return False
     aside = f"{source_path}.{uuid.uuid4().hex}{_REMOVING_SUFFIX}"
     try:
@@ -469,7 +494,7 @@ def unlink_source(
             exc_info=True,
         )
         return False
-    if file_signature(aside) == copied:
+    if _same_file(file_signature(aside), copied):
         try:
             os.unlink(aside)
             return True
@@ -482,8 +507,24 @@ def unlink_source(
     try:
         # ``os.link`` never replaces a name, so a file written to the source
         # name since the rename keeps it.
-        os.link(aside, source_path, follow_symlinks=False)
+        os.link(aside, source_path, **_NO_FOLLOW_LINK)
         os.unlink(aside)
+        return False
+    except OSError:
+        logger.debug(
+            "Could not link %s back to %s; renaming it back instead.",
+            aside,
+            source_path,
+            exc_info=True,
+        )
+    try:
+        # No hard links here (FAT, exFAT, some network mounts). Windows' rename
+        # refuses a taken name; POSIX's would replace one, so look first.
+        # ponytail: on a POSIX mount without hard links, a file landing at the
+        # name between the look and the rename is replaced. Rare; left.
+        if os.path.lexists(source_path):
+            raise FileExistsError(errno.EEXIST, "taken again", source_path)
+        os.rename(aside, source_path)
     except OSError:
         logger.error(
             "%s was kept but could not go back to %s, which may have been "
