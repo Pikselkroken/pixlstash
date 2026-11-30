@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import ntpath
 import os
 import sqlite3
 import threading
@@ -41,6 +42,7 @@ from pixlstash.services.workflow_run_service import (
     judge,
     missing_digest_models,
 )
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 from tests.test_downloads_intake import _register, write_adapter
 
 
@@ -316,6 +318,42 @@ def test_the_same_file_twice_at_once_is_refused(hub, target, adapter_bytes, link
         assert _wait(first["id"])["status"] == STATUS_DONE
 
 
+_EXTENDED_PREFIX = "\\\\?\\"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the race is in Windows' realpath")
+def test_a_folder_made_mid_resolve_leaves_the_download_inside_its_folder(
+    tmp_path, monkeypatch
+):
+    """CPython strips the prefix only if the plain path fails with the error
+    its first try did. A parent made in between turns 3 (path not found) into
+    2 (file not found) and the prefix stays: a download into a folder another
+    download was creating read as outside its folder."""
+    real_final_path = ntpath._getfinalpathname
+    make_on_next_miss = []
+    own_folder = ntpath.normcase(str(tmp_path))
+
+    def final_path(path):
+        try:
+            return real_final_path(path)
+        except OSError:
+            # Only this test's own misses, so no other thread's can use it up.
+            mine = ntpath.normcase(str(path)).startswith(own_folder)
+            if make_on_next_miss and mine:
+                os.mkdir(make_on_next_miss.pop())
+            raise
+
+    monkeypatch.setattr(ntpath, "_getfinalpathname", final_path)
+    make_on_next_miss.append(tmp_path / "staged")
+    raced = os.path.realpath(tmp_path / "staged" / "x.bin")
+    assert raced.startswith(_EXTENDED_PREFIX), f"the race was not staged: {raced}"
+
+    make_on_next_miss.append(tmp_path / "new")
+    resolved = resolve_path_within(str(tmp_path), "new", "x.bin")
+    assert not make_on_next_miss, "the folder was never made mid-resolve"
+    assert resolved == os.path.join(real_path(tmp_path), "new", "x.bin")
+
+
 def test_a_cancel_stops_it_and_leaves_nothing(hub, target, adapter_bytes, linked):
     chosen, chosen_id = target
     gate = threading.Event()
@@ -343,6 +381,39 @@ def test_a_cancel_stops_it_and_leaves_nothing(hub, target, adapter_bytes, linked
 def test_a_body_cut_short_is_not_saved(hub, target, adapter_bytes, linked):
     chosen, _ = target
     with serve_bytes(adapter_bytes, length=len(adapter_bytes) + 100) as url:
+        linked(url, None)
+        done = _wait(start_download(hub, "short.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert os.listdir(chosen) == ["loras"]
+
+
+def test_a_chunked_body_longer_than_its_size_is_not_saved(
+    hub, target, adapter_bytes, linked
+):
+    """A chunked answer ignores its Content-Length, so the size the space check
+    took holds only if the download stops at it."""
+    chosen, _ = target
+    chunked = b"%x\r\n%s\r\n0\r\n\r\n" % (len(adapter_bytes), adapter_bytes)
+    with serve_bytes(
+        chunked, length=100, headers={"Transfer-Encoding": "chunked"}
+    ) as url:
+        linked(url, None)
+        done = _wait(start_download(hub, "long.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert os.listdir(chosen) == ["loras"]
+
+
+def test_a_chunked_body_shorter_than_its_size_is_not_saved(
+    hub, target, adapter_bytes, linked
+):
+    """urllib3 holds only an unchunked body to its Content-Length, so a chunked
+    one that ends a byte early arrives as a complete read."""
+    chosen, _ = target
+    short = adapter_bytes[:-1]
+    chunked = b"%x\r\n%s\r\n0\r\n\r\n" % (len(short), short)
+    with serve_bytes(
+        chunked, length=len(adapter_bytes), headers={"Transfer-Encoding": "chunked"}
+    ) as url:
         linked(url, None)
         done = _wait(start_download(hub, "short.safetensors")["id"])
     assert done["status"] == STATUS_FAILED, done
