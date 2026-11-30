@@ -1849,6 +1849,42 @@ class TestResourceScopedReadTokenIsolation:
             "membership leaked the sibling and its set"
         )
 
+    def test_membership_names_only_the_sets_a_token_can_see(self, env):
+        """A picture in a private set too does not name that set to a token."""
+
+        def _add_to_set_b(session: Session):
+            session.add(PictureSetMember(set_id=env.set_b, picture_id=env.pic_a))
+            session.commit()
+
+        env.server.vault.db.run_task(_add_to_set_b)
+        path = f"{API}/picture_sets/membership"
+        body = {"picture_ids": [env.pic_a]}
+
+        r = env.owner_client.post(path, json=body)
+        assert r.status_code == 200, r.text
+        assert r.json() == {str(env.set_a): [env.pic_a], str(env.set_b): [env.pic_a]}
+
+        client = TestClient(env.server.api)
+        r = client.post(
+            path, json=body, headers={"Authorization": f"Bearer {env.token_a}"}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json() == {str(env.set_a): [env.pic_a]}, (
+            "membership named a set outside the token"
+        )
+
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        r = client.post(
+            path, json=body, headers={"Authorization": f"Bearer {pic_token}"}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json() == {}, "membership named a set to a picture token"
+
     def test_likeness_groups_cannot_widen_a_set_token_through_a_stack(self, env):
         """A look-alike group expands its stacks only as far as the token's set."""
 

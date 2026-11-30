@@ -46,6 +46,7 @@ from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
     filter_visible_project_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
@@ -1028,7 +1029,8 @@ def create_router(server) -> APIRouter:
         summary="Batch set membership lookup",
         description=(
             "Given a list of picture IDs, returns a map of set_id → [picture_ids] "
-            "for every set that contains at least one of the requested pictures. "
+            "for every set the caller can see that contains at least one of the "
+            "requested pictures. "
             "Also expands stack siblings so all stack members are considered. "
             "Used by the AddToSet menu to load membership in a single request."
         ),
@@ -1049,6 +1051,7 @@ def create_router(server) -> APIRouter:
             picture_ids = [pid for pid in picture_ids if pid in scope_allowed]
             if not picture_ids:
                 return {}
+        visible_set_ids = fetch_scope_allowed_set_ids(server, request)
 
         def fetch_membership(session, ids: list[int], include_deleted: bool):
             # Expand stacks: include all stack siblings of requested pictures.
@@ -1081,6 +1084,8 @@ def create_router(server) -> APIRouter:
 
             result: dict[int, list[int]] = {}
             for set_id, pid in rows:
+                if visible_set_ids is not None and int(set_id) not in visible_set_ids:
+                    continue
                 result.setdefault(int(set_id), []).append(int(pid))
             return result
 
