@@ -1036,10 +1036,11 @@ def reannounce_until_told(server, interval: float = REANNOUNCE_RETRY_SECONDS) ->
         try:
             if reannounce(server, quiet=quiet):
                 return
+            traced = False
         except Exception as exc:
             # The session's only teller: if it ended, a linked ComfyUI would
-            # call an old address until the next start. A failure that
-            # persists gives its traceback once, then a line per pass.
+            # call an old address until the next start. A run of failed passes
+            # gives its traceback once, then a line per pass.
             logger.error(
                 "Could not tell the linked ComfyUIs on this computer where "
                 "PixlStash is; trying again in %s s: %s",

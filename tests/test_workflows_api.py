@@ -3772,9 +3772,11 @@ def test_reannounce_until_told_survives_a_failed_record_write(
 
 
 def test_reannounce_until_told_traces_a_persistent_failure_once(monkeypatch, caplog):
-    """A pass that keeps failing logs its traceback on the first pass and one
-    line, naming the error, on each pass after it."""
-    passes = iter([OSError("config folder is gone")] * 3 + [True])
+    """A run of failed passes logs its traceback on its first pass and one
+    line, naming the error, on each pass after it. A pass that runs clean but
+    leaves a ComfyUI untold ends the run."""
+    failure = OSError("config folder is gone")
+    passes = iter([failure, failure, False, failure, failure, True])
 
     def reannounce(server, quiet=False):
         answer = next(passes)
@@ -3787,7 +3789,7 @@ def test_reannounce_until_told_traces_a_persistent_failure_once(monkeypatch, cap
     with caplog.at_level(logging.ERROR, logger=comfyui_link_service.logger.name):
         comfyui_link_service.reannounce_until_told(SimpleNamespace(), interval=7)
     failures = [r for r in caplog.records if r.name == comfyui_link_service.logger.name]
-    assert [bool(r.exc_info) for r in failures] == [True, False, False]
+    assert [bool(r.exc_info) for r in failures] == [True, False, True, False]
     assert all("config folder is gone" in r.getMessage() for r in failures)
 
 
