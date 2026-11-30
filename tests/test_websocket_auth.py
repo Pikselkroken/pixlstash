@@ -40,7 +40,7 @@ WS_UPDATES = f"{API}/ws/updates"
 # the client observes a cancellation instead of the frame. That is a harness
 # artifact under load: uvicorn writes the close to a real socket and a real
 # client reads the code. Tests therefore tolerate these on the client side and
-# assert the close code where the server issues it (``_record_close_codes``).
+# assert the close code where the server issues it (``_record_closes``).
 _HARNESS_TEARDOWN = (
     concurrent.futures.CancelledError,
     asyncio.CancelledError,
@@ -57,23 +57,25 @@ def _registered_ws(server, *, broadcast: bool):
     return None
 
 
-def _record_close_codes(monkeypatch, websocket) -> list:
-    """Record every close code a server-side ``WebSocket`` is closed with.
+def _record_closes(monkeypatch, websocket) -> list:
+    """Record the code and reason of every close of a server-side ``WebSocket``.
 
     The drains close these sockets on the loop that owns them and their callers
-    wait for that to finish, so the recorded codes are readable as soon as the
+    wait for that to finish, so the recorded closes are readable as soon as the
     triggering call returns. Unlike the client thread's view, this does not race
-    the TestClient portal, so it is what pins the ``1012`` claim.
+    the TestClient portal, so it is what pins the ``1012`` claim. The reason is
+    pinned too: the frontend decides from it whether to reconnect
+    (``useUpdatesSocket.js``).
     """
-    codes: list[int] = []
+    closes: list[tuple[int, str | None]] = []
     original = websocket.close
 
     async def _close(code: int = 1000, reason: str | None = None):
-        codes.append(code)
+        closes.append((code, reason))
         await original(code=code, reason=reason)
 
     monkeypatch.setattr(websocket, "close", _close, raising=False)
-    return codes
+    return closes
 
 
 def _capture_admission_leases(monkeypatch, server) -> list:
@@ -771,7 +773,7 @@ def test_library_switch_terminates_the_updates_socket(
         try:
             updates_ws = _registered_ws(server, broadcast=True)
             assert updates_ws is not None, "the socket did not register for the drain"
-            close_codes = _record_close_codes(monkeypatch, updates_ws)
+            close_codes = _record_closes(monkeypatch, updates_ws)
 
             response = owner_client.post(
                 f"{API}/libraries/active", json={"uuid": target.uuid}
@@ -781,7 +783,7 @@ def test_library_switch_terminates_the_updates_socket(
             # code the socket was closed with is already recorded. The handler's
             # own ``finally`` may close again afterwards; only the first close
             # is the drain's.
-            assert close_codes[:1] == [1012], close_codes
+            assert close_codes[:1] == [(1012, "Library switched")], close_codes
 
             with pytest.raises((WebSocketDisconnect, *_HARNESS_TEARDOWN)) as excinfo:
                 websocket.receive_text()
@@ -812,7 +814,7 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
     try:
         server_socket = _registered_ws(server, broadcast=True)
         assert server_socket, "the socket must be tracked before the barrier"
-        close_codes = _record_close_codes(monkeypatch, server_socket)
+        close_codes = _record_closes(monkeypatch, server_socket)
 
         thread = threading.Thread(target=_close_and_drain, daemon=True)
         thread.start()
@@ -825,7 +827,7 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
         assert "error" not in outcome, outcome.get("error")
         # What the barrier sent, recorded server-side: the client threads may or
         # may not have drained the frame before the portal tore them down.
-        assert close_codes[:1] == [1012], close_codes
+        assert close_codes[:1] == [(1012, "Database restore in progress")], close_codes
         if isinstance(updates_close.value, WebSocketDisconnect):
             assert updates_close.value.code == 1012
         assert not server.auth._active_restore_websockets
@@ -929,12 +931,13 @@ def _served(server, websocket) -> bool:
         return any(client["ws"] is websocket for client in server._ws_clients)
 
 
-def _closed_once(server, websocket, codes) -> bool:
-    """Whether *websocket* was closed with 1008, once, and is no longer served."""
+def _closed_once(server, websocket, codes, reason="Credential ended") -> bool:
+    """Whether *websocket* was closed with 1008 and *reason*, once, and is no
+    longer served."""
     assert _wait_until(lambda: codes and not _served(server, websocket)), (
-        f"the socket outlived its credential (close codes {codes})"
+        f"the socket outlived its credential (closes {codes})"
     )
-    return codes == [1008]
+    return codes == [(1008, reason)]
 
 
 def test_signing_out_closes_the_sessions_socket(
@@ -945,8 +948,8 @@ def test_signing_out_closes_the_sessions_socket(
     other = _signed_in(server)
     with _updates_socket(owner_client) as ended_ws, _updates_socket(other) as kept_ws:
         ended = _tracked_socket(server, ended_ws, "signed-out")
-        ended_codes = _record_close_codes(monkeypatch, ended)
-        kept_codes = _record_close_codes(
+        ended_codes = _record_closes(monkeypatch, ended)
+        kept_codes = _record_closes(
             monkeypatch, _tracked_socket(server, kept_ws, "other-session")
         )
 
@@ -975,10 +978,10 @@ def test_changing_the_password_closes_every_session_socket(
             ) as reader_ws,
         ):
             first = _tracked_socket(server, first_ws, "first-session")
-            first_codes = _record_close_codes(monkeypatch, first)
+            first_codes = _record_closes(monkeypatch, first)
             second_server_ws = _tracked_socket(server, second_ws, "second-session")
-            second_codes = _record_close_codes(monkeypatch, second_server_ws)
-            reader_codes = _record_close_codes(
+            second_codes = _record_closes(monkeypatch, second_server_ws)
+            reader_codes = _record_closes(
                 monkeypatch, _tracked_socket(server, reader_ws, "reader")
             )
 
@@ -1027,13 +1030,13 @@ def test_deleting_a_token_closes_its_sockets(
         ) as bearer_ws,
         _updates_socket(token_session) as session_ws,
     ):
-        owner_codes = _record_close_codes(
+        owner_codes = _record_closes(
             monkeypatch, _tracked_socket(server, owner_ws, "owner")
         )
         by_token = _tracked_socket(server, bearer_ws, "bearer")
-        bearer_codes = _record_close_codes(monkeypatch, by_token)
+        bearer_codes = _record_closes(monkeypatch, by_token)
         by_session = _tracked_socket(server, session_ws, "token-session")
-        session_codes = _record_close_codes(monkeypatch, by_session)
+        session_codes = _record_closes(monkeypatch, by_session)
 
         r = owner_client.delete(f"{API}/users/me/token/{minted['token_id']}")
         assert r.status_code == 200, r.text
@@ -1058,11 +1061,11 @@ def test_revoking_a_share_link_closes_its_socket(
         _updates_socket(owner_client) as owner_ws,
         _updates_socket(viewer, f"{WS_UPDATES}?token={shared['token']}") as link_ws,
     ):
-        owner_codes = _record_close_codes(
+        owner_codes = _record_closes(
             monkeypatch, _tracked_socket(server, owner_ws, "owner")
         )
         by_link = _tracked_socket(server, link_ws, "share-link")
-        link_codes = _record_close_codes(monkeypatch, by_link)
+        link_codes = _record_closes(monkeypatch, by_link)
 
         r = owner_client.delete(
             f"{API}/users/me/tokens/by-resource",
@@ -1092,11 +1095,11 @@ def test_deleting_a_shared_object_closes_its_links_socket(
         _updates_socket(owner_client) as owner_ws,
         _updates_socket(viewer, f"{WS_UPDATES}?token={shared['token']}") as link_ws,
     ):
-        owner_codes = _record_close_codes(
+        owner_codes = _record_closes(
             monkeypatch, _tracked_socket(server, owner_ws, "owner")
         )
         by_link = _tracked_socket(server, link_ws, "deleted-set-link")
-        link_codes = _record_close_codes(monkeypatch, by_link)
+        link_codes = _record_closes(monkeypatch, by_link)
 
         deleted = owner_client.delete(f"{API}/picture_sets/{set_id}")
         assert deleted.status_code == 200, deleted.text
@@ -1121,11 +1124,11 @@ def test_changing_a_tokens_libraries_closes_its_sessions_sockets(
         ) as bearer_ws,
         _updates_socket(token_session) as session_ws,
     ):
-        bearer_codes = _record_close_codes(
+        bearer_codes = _record_closes(
             monkeypatch, _tracked_socket(server, bearer_ws, "bearer")
         )
         by_session = _tracked_socket(server, session_ws, "token-session")
-        session_codes = _record_close_codes(monkeypatch, by_session)
+        session_codes = _record_closes(monkeypatch, by_session)
 
         r = owner_client.put(
             f"{API}/users/me/token/{minted['token_id']}/libraries",
@@ -1160,13 +1163,13 @@ def test_the_comfyui_link_key_paths_close_the_keys_sockets(
             ) as bearer_ws,
             _updates_socket(token_session) as session_ws,
         ):
-            owner_codes = _record_close_codes(
+            owner_codes = _record_closes(
                 monkeypatch, _tracked_socket(server, owner_ws, "owner")
             )
             by_bearer = _tracked_socket(server, bearer_ws, "link-key")
-            bearer_codes = _record_close_codes(monkeypatch, by_bearer)
+            bearer_codes = _record_closes(monkeypatch, by_bearer)
             by_session = _tracked_socket(server, session_ws, "link-key-session")
-            session_codes = _record_close_codes(monkeypatch, by_session)
+            session_codes = _record_closes(monkeypatch, by_session)
 
             if change == "delete":
                 comfyui_link_service._delete_key(server, public_id)
@@ -1247,16 +1250,16 @@ def test_a_token_socket_closes_when_the_token_expires(
     with _updates_socket(
         lasting, headers={"Authorization": f"Bearer {lasting_token}"}
     ) as lasting_ws:
-        lasting_codes = _record_close_codes(
+        lasting_codes = _record_closes(
             monkeypatch, _tracked_socket(server, lasting_ws, "lasting")
         )
         with _updates_socket(
             expiring, headers={"Authorization": f"Bearer {expiring_token['token']}"}
         ) as expiring_ws:
             by_token = _tracked_socket(server, expiring_ws, "expiring")
-            expiring_codes = _record_close_codes(monkeypatch, by_token)
+            expiring_codes = _record_closes(monkeypatch, by_token)
 
-            assert _closed_once(server, by_token, expiring_codes)
+            assert _closed_once(server, by_token, expiring_codes, "Token expired")
         _tracked_socket(server, lasting_ws, "lasting-after")
         assert lasting_codes == []
 
@@ -1281,13 +1284,13 @@ def test_a_session_signed_in_with_an_expiring_token_ends_with_the_token(
         _updates_socket(owner_client) as owner_ws,
         _updates_socket(token_session) as session_ws,
     ):
-        owner_codes = _record_close_codes(
+        owner_codes = _record_closes(
             monkeypatch, _tracked_socket(server, owner_ws, "password-session")
         )
         by_session = _tracked_socket(server, session_ws, "expiring-session")
-        session_codes = _record_close_codes(monkeypatch, by_session)
+        session_codes = _record_closes(monkeypatch, by_session)
 
-        assert _closed_once(server, by_session, session_codes)
+        assert _closed_once(server, by_session, session_codes, "Token expired")
         _tracked_socket(server, owner_ws, "password-session-after")
         assert owner_codes == []
 
