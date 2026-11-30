@@ -291,6 +291,7 @@ function filesChosen(event) {
 
 .library-empty__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 
