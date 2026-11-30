@@ -4969,3 +4969,39 @@ def test_restoring_a_picture_into_a_newer_set_with_its_old_sets_id_ends_its_link
     assert (
         anon.get(f"/api/v1/picture_sets/{home}", headers=home_link).status_code == 200
     )
+
+
+def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_refused(
+    server,
+):
+    """A project records when it was created, so a newer project holding the
+    snapshot's parent project id is told apart: 409 ``id_reused``, and the
+    newcomer's link sees nothing of the picture."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    old_project = owner.post("/api/v1/projects", json={"name": "Old project"})
+    old_project = old_project.json()["id"]
+    pic = _imported_picture(server, "reuse_project_member.jpg")
+    r = owner.patch(
+        "/api/v1/pictures/project",
+        json={"picture_ids": [pic], "project_id": old_project, "mode": "set"},
+    )
+    assert r.status_code == 200, r.text
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    assert owner.delete(f"/api/v1/projects/{old_project}").status_code == 200
+    newer = owner.post("/api/v1/projects", json={"name": "Newer shared project"})
+    newer = newer.json()["id"]
+    assert newer == old_project, "precondition: the id was reused"
+    newer_link = _share(owner, "project", newer)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{pic}", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "id_reused"
+    assert r.json()["detail"]["reused"] == {"projects": [newer]}
+
+    r = TestClient(server.api).get("/api/v1/pictures", headers=newer_link)
+    assert r.status_code == 200, r.text
+    assert [row["id"] for row in r.json()] == [], (
+        "the newer project's link sees a picture the restore filed into it"
+    )
