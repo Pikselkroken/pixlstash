@@ -33,7 +33,6 @@ from pixlstash.services.model_folder_scanner import (
     STATE_UNREACHABLE,
     ModelFolderScanner,
 )
-from pixlstash.utils import reference_folder_validator
 from pixlstash.hub.schema import _backfill_base_model_canonical
 from pixlstash.services.model_shelf_service import update_models
 from tests.utils import named_pipe
@@ -925,7 +924,7 @@ class TestLinkedFiles:
     def test_a_file_linked_into_a_restricted_system_directory_is_not_listed(
         self, hub, scanner, tmp_path, monkeypatch
     ):
-        """``system`` stands in for ``/usr``: a file link into it is skipped,
+        """``system`` stands in for ``/etc``: a file link into it is skipped,
         and a file link to an ordinary drive is still listed."""
         folder = tmp_path / "loras"
         folder.mkdir()
@@ -938,13 +937,7 @@ class TestLinkedFiles:
         os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
         os.symlink(drive / "there.safetensors", folder / "external.safetensors")
         monkeypatch.setattr(
-            reference_folder_validator,
-            "_get_blocklist",
-            lambda: frozenset({os.path.realpath(system)}),
-        )
-        # macOS temp folders resolve under an alias the validator passes unchecked.
-        monkeypatch.setattr(
-            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+            scanner_module, "_LINK_BLOCKLIST", (os.path.realpath(system),)
         )
         folder_id = register_folder(hub, folder)
 
@@ -952,63 +945,47 @@ class TestLinkedFiles:
 
         assert set(located(hub)) == {"external.safetensors"}
 
-    def test_a_file_linked_onto_a_removable_drive_under_run_media_is_listed(
+    def test_a_file_linked_onto_a_user_mount_under_run_is_listed(
         self, hub, scanner, tmp_path, monkeypatch
     ):
-        """``system`` stands in for ``/run``, and ``system/media`` for
-        ``/run/media``, where udisks mounts an external drive."""
+        """``run`` stands in for ``/run``: a drive udisks mounted under
+        ``media`` and a GVFS network share under ``user/<uid>/gvfs`` are
+        listed, and the rest of ``user/<uid>`` is not."""
         folder = tmp_path / "loras"
         folder.mkdir()
-        system = tmp_path / "system"
-        drive = system / "media" / "me" / "ssd"
-        drive.mkdir(parents=True)
-        write_adapter(drive / "there.safetensors", name="There")
-        os.symlink(drive / "there.safetensors", folder / "external.safetensors")
-        monkeypatch.setattr(
-            reference_folder_validator,
-            "_get_blocklist",
-            lambda: frozenset({os.path.realpath(system)}),
-        )
-        monkeypatch.setattr(
-            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
-        )
-        monkeypatch.setattr(
-            scanner_module, "_REMOVABLE_MEDIA_ROOT", str(system / "media")
-        )
+        run = tmp_path / "run"
+        for name, directory in (
+            ("drive.safetensors", run / "media" / "me" / "ssd"),
+            ("share.safetensors", run / "user" / "1000" / "gvfs" / "smb-share"),
+            ("keyring.safetensors", run / "user" / "1000" / "keyring"),
+        ):
+            directory.mkdir(parents=True)
+            write_adapter(directory / name, name=name)
+            os.symlink(directory / name, folder / name)
+        monkeypatch.setattr(scanner_module, "_RUN_DIR", os.path.realpath(run))
         folder_id = register_folder(hub, folder)
 
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        assert set(located(hub)) == {"external.safetensors"}
+        assert set(located(hub)) == {"drive.safetensors", "share.safetensors"}
 
+    @pytest.mark.skipif(not os.path.isfile("/etc/hosts"), reason="no /etc/hosts")
     def test_a_link_repointed_into_a_restricted_system_directory_is_unreachable(
-        self, hub, scanner, tmp_path, monkeypatch
+        self, hub, scanner, tmp_path
     ):
-        """A listed link later pointed at ``system`` (standing in for
-        ``/usr``) turns unreachable, as an unlistable directory does, rather
-        than missing."""
+        """A listed link later pointed at ``/etc/hosts`` turns unreachable, as
+        an unlistable directory does, rather than being read."""
         folder = tmp_path / "loras"
         folder.mkdir()
-        system = tmp_path / "system"
-        system.mkdir()
-        write_adapter(system / "inside.safetensors", name="Inside")
         drive = tmp_path / "drive"
         drive.mkdir()
         write_adapter(drive / "there.safetensors", name="There")
         link = folder / "linked.safetensors"
         os.symlink(drive / "there.safetensors", link)
-        monkeypatch.setattr(
-            reference_folder_validator,
-            "_get_blocklist",
-            lambda: frozenset({os.path.realpath(system)}),
-        )
-        monkeypatch.setattr(
-            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
-        )
         folder_id = register_folder(hub, folder)
         scanner.scan_folder(folder_id, str(folder), "user")
         link.unlink()
-        os.symlink(system / "inside.safetensors", link)
+        os.symlink("/etc/hosts", link)
 
         result = scanner.scan_folder(folder_id, str(folder), "user")
 

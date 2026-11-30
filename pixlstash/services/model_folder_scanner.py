@@ -49,6 +49,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -72,7 +73,6 @@ from pixlstash.utils.path_utils import (
     path_is_within,
     require_regular_file,
 )
-from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
 
@@ -136,9 +136,24 @@ PROVENANCE_EXTERNAL = "external"
 
 _HASH_CHUNK_BYTES = 1024 * 1024
 
-# Where udisks mounts removable drives (Fedora, Arch, GNOME). The blocklist's
-# ``/run`` covers it, and a model on an external drive is often linked in.
-_REMOVABLE_MEDIA_ROOT = "/run/media"
+# Where a file reached through a link is not read: system secrets, and files
+# whose reads hang or never end. Not validate_reference_folder_path's list:
+# models are often linked from /usr/local, /snap or C:\Program Files.
+_LINK_BLOCKLIST = (
+    "/proc",
+    "/sys",
+    "/dev",
+    "/etc",
+    "/boot",
+    "/private/etc",
+    "/System",
+    "C:\\Windows",
+)
+# Runtime state and secrets, blocked for links apart from the user mounts in it:
+# udisks drives under ``media``, and GVFS shares and Flatpak's document portal
+# under ``user/<uid>``.
+_RUN_DIR = "/run"
+_USER_MOUNT_UNDER_RUN = re.compile(r"(media|user/\d+/(gvfs|doc))(/|$)")
 
 # Above this, a file is hashed later by MissingCheckpointHashFinder instead of
 # during the scan.
@@ -329,6 +344,13 @@ def _still_arriving(path: str) -> bool:
             logger.info("Cannot stat %s, leaving it for the next scan: %s", path, exc)
             return True
     return not safetensors_complete(path) and describe_adapter(path) is not None
+
+
+def _in_system_directory(target: str) -> bool:
+    """Whether a link's resolved *target* is somewhere a linked model is not read."""
+    if path_is_within(target, _RUN_DIR):
+        return not _USER_MOUNT_UNDER_RUN.match(os.path.relpath(target, _RUN_DIR))
+    return any(path_is_within(target, root) for root in _LINK_BLOCKLIST)
 
 
 def _utcnow() -> str:
@@ -621,9 +643,7 @@ class ModelFolderScanner:
         Symlinks are not followed (``os.walk`` default), so a folder that links
         back into itself or into another registered folder cannot make the scan
         loop or double-count. A file that is a link is listed, unless its
-        target is in a restricted system directory
-        (``validate_reference_folder_path``, the rule the folder itself was
-        registered under) other than a removable drive under ``/run/media``.
+        target is in a system directory (``_in_system_directory``).
 
         A directory that cannot be listed, and a link skipped for its target,
         is collected into *blocked* rather than discarded. ``os.walk`` swallows
@@ -647,20 +667,17 @@ class ModelFolderScanner:
                 if not name.lower().endswith(SHELF_MODEL_SUFFIXES):
                     continue
                 abs_path = os.path.join(directory, name)
-                if (
-                    os.path.islink(abs_path)
-                    and not path_is_within(
-                        os.path.realpath(abs_path), _REMOVABLE_MEDIA_ROOT
-                    )
-                    and validate_reference_folder_path(abs_path)
-                ):
+                target = (
+                    os.path.realpath(abs_path) if os.path.islink(abs_path) else None
+                )
+                if target and _in_system_directory(target):
                     logger.warning(
                         "Model scan of %s skips %s: its target %s is in a "
                         "restricted system directory. It stays unreachable "
                         "rather than being reported missing.",
                         root,
                         abs_path,
-                        os.path.realpath(abs_path),
+                        target,
                     )
                     blocked.add(os.path.relpath(abs_path, root))
                     continue
