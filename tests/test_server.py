@@ -2142,7 +2142,20 @@ def test_the_page_route_serves_only_files_inside_the_build(
 
 
 @pytest.mark.parametrize(
-    "name", ["COM1.js", "nul", "Con .txt", "aux.min.css", "LPT\u00b9", "CONIN$"]
+    "name",
+    [
+        "COM1.js",
+        "nul",
+        "Con .txt",
+        "aux.min.css",
+        "LPT\u00b9",
+        "CONIN$",
+        "nul:",
+        "con:",
+        "COM1:x",
+        "C:NUL",
+        " nul",
+    ],
 )
 def test_the_page_route_never_resolves_a_windows_device_name(
     server, client, tmp_path, monkeypatch, name

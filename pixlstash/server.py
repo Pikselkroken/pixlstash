@@ -2371,9 +2371,10 @@ class Server(
             safe_path = os.path.normpath(full_path).lstrip(os.sep)
             # Never resolved: realpath raises on a NUL byte, and on Windows a
             # device name in any component (NUL, COM1.js) opens the device,
-            # whatever folder it is under. Neither names a file in the build.
+            # whatever folder it is under, as does a colon form (nul:, C:NUL,
+            # a drive-relative path). None names a file in the build.
             if "\x00" not in safe_path and not any(
-                is_windows_reserved_name(part)
+                ":" in part or is_windows_reserved_name(part)
                 for part in safe_path.replace("\\", "/").split("/")
             ):
                 # Both resolved: a link inside the build must not lead the read

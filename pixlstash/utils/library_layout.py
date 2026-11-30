@@ -55,8 +55,8 @@ _WINDOWS_RESERVED = frozenset(
 
 def is_windows_reserved_name(name: str) -> bool:
     """Whether Windows reads path component *name* as a device (``NUL``,
-    ``COM1.js``, ``con .txt``), whatever its extension and case."""
-    return name.split(".")[0].rstrip(" ").lower() in _WINDOWS_RESERVED
+    ``COM1.js``, ``con .txt``, `` nul``), whatever its extension and case."""
+    return name.split(".")[0].strip(" ").lower() in _WINDOWS_RESERVED
 
 
 # What a name collapses to when sanitising leaves nothing of it at all.
