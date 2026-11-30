@@ -6,6 +6,7 @@ import {
   IMPORT_FILE_ACCEPT,
   UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media.js";
+import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { listProjects } from "../../api/projects.js";
 import ProjectEditor from "../editors/ProjectEditor.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -158,6 +159,8 @@ async function handleLocalDrop(event) {
   event?.preventDefault?.();
   event?.stopPropagation?.();
   dragActive.value = false;
+  // Our own drag-out dropped back: the window-level handler says so.
+  if (isOwnShareCopyDrop(event?.dataTransfer)) return;
   const files = await getSupportedFilesFromDataTransfer(event?.dataTransfer);
   if (!files.length) {
     // Said here: the window's importer leaves this drop to the dropzone.

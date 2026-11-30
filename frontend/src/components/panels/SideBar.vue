@@ -76,6 +76,7 @@ import {
   readInternalDragPayload,
   UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media.js";
+import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import {
   PROJECT_VIEW_MODE,
   characterCountUpdates,
@@ -4012,6 +4013,8 @@ async function handleDropOnSet(setId, event) {
     event?.dataTransfer?.files &&
     event.dataTransfer.files.length > 0
   ) {
+    // Our own drag-out dropped back: the window-level handler says so.
+    if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
     );
@@ -4136,6 +4139,8 @@ async function onCharacterDrop(characterId, event) {
     event?.dataTransfer?.files &&
     event.dataTransfer.files.length > 0
   ) {
+    // Our own drag-out dropped back: the window-level handler says so.
+    if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
     );

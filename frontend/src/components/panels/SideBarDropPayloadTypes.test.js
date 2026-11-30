@@ -437,7 +437,20 @@ describe("a picture file dropped on a set or person row", () => {
   });
   afterEach(() => {
     for (const wrapper of mounted.splice(0)) wrapper.unmount();
+    resetShareDragForTests();
+    delete window.pixlstashDesktop;
   });
+
+  /** A file an earlier drag-out handed out, that drag since ended. */
+  async function handedOutEarlier(path) {
+    window.pixlstashDesktop = {
+      startShareDrag: async () => ({}),
+      getDroppedFilePath: () => path,
+    };
+    await runShareDrag(PICTURES.imageIds, [path]);
+    // A startDrag that returned at once ends at the next pointer press.
+    window.dispatchEvent(new Event("pointerdown"));
+  }
 
   function fileDrop(name = "scan.jpg", type = "image/jpeg") {
     const file = new File(["x"], name, { type });
@@ -520,6 +533,29 @@ describe("a picture file dropped on a set or person row", () => {
     expect(startImport).not.toHaveBeenCalled();
     expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
       "None of those files are a supported image, video or archive.",
+    ]);
+  });
+
+  it.each([
+    ["a set row", `${SET.name} (`],
+    ["a person row", `${ADA.name} (`],
+  ])("of earlier drag-out copies on %s is reported once", async (_, title) => {
+    await handedOutEarlier("/share-copies/0123abcd/101.png");
+    mounted.push(mount(WindowImport));
+    const wrapper = await mountSidebar({
+      attachTo: document.body,
+      stubs: { ImageImporter: ImporterStub },
+    });
+    mounted.push(wrapper);
+    const { dataTransfer } = fileDrop("101.png", "image/png");
+
+    await fire(rowByTitle(wrapper, title), "drop", dataTransfer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flushPromises();
+
+    expect(startImport).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "Those are copies of pictures already in your library, so nothing was imported.",
     ]);
   });
 });

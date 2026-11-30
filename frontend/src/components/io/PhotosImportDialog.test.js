@@ -14,8 +14,13 @@ vi.mock("../../api/projects.js", () => ({
 import PhotosImportDialog from "./PhotosImportDialog.vue";
 import { useWindowFileImport } from "../../composables/useWindowFileImport";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { resetShareDragForTests, runShareDrag } from "../../utils/shareDrag.js";
 
 enableAutoUnmount(afterEach);
+afterEach(() => {
+  resetShareDragForTests();
+  delete window.pixlstashDesktop;
+});
 
 const startLocalImport = vi.fn();
 const onLocalImport = vi.fn();
@@ -94,6 +99,24 @@ describe("a file dropped on the Local import drop area", () => {
     expect(onLocalImport).not.toHaveBeenCalled();
     expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
       "None of those files are a supported image, video or archive.",
+    ]);
+  });
+
+  it("from an earlier drag-out is reported once", async () => {
+    const copy = "/share-copies/0123abcd/101.png";
+    window.pixlstashDesktop = {
+      startShareDrag: async () => ({}),
+      getDroppedFilePath: () => copy,
+    };
+    await runShareDrag([101], [copy]);
+    // A startDrag that returned at once ends at the next pointer press.
+    window.dispatchEvent(new Event("pointerdown"));
+
+    await dropOnDropzone("101.png", "image/png");
+
+    expect(onLocalImport).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "Those are copies of pictures already in your library, so nothing was imported.",
     ]);
   });
 });
