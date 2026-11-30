@@ -788,9 +788,37 @@ def test_two_user_plugins_with_one_name_keep_the_first_and_are_not_errors():
         assert manager.list_errors() == []
 
 
+def test_loading_image_plugins_does_not_wait_for_a_model_load():
+    """A model load holds MODEL_CONSTRUCTION_LOCK for the whole download; the
+    image plugins import no ML library, so loading them must not wait on it."""
+    from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        _write(
+            os.path.join(temp_dir, "user"),
+            "grain.py",
+            _CONCRETE_PLUGIN.format(cls="Grain", name="grain"),
+        )
+        manager = _manager(temp_dir)
+        reloaded = threading.Event()
+
+        def _reload():
+            manager.reload()
+            reloaded.set()
+
+        reloader = threading.Thread(target=_reload, daemon=True)
+        with MODEL_CONSTRUCTION_LOCK:
+            reloader.start()
+            finished = reloaded.wait(10)
+        reloader.join()
+
+        assert finished, "loading the plugins waited for the model lock"
+        assert type(manager.get_plugin("grain")).__name__ == "Grain"
+
+
 def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
-    """Loading plugins waits on MODEL_CONSTRUCTION_LOCK, which a model load in
-    another thread can hold for minutes; on the loop that stalls every request."""
+    """A reload runs every plugin module and get_plugin waits for a reload in
+    another thread; on the loop either stalls every request."""
     ran_on = {}
 
     class _Manager:

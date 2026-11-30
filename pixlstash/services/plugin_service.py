@@ -83,9 +83,8 @@ async def run_plugin_on_pictures(
         manager.reload()
         return manager.get_plugin(name)
 
-    # Off the loop: building and reloading the manager wait on
-    # MODEL_CONSTRUCTION_LOCK, which a model load can hold for minutes, and
-    # get_plugin waits for a reload running in another thread.
+    # Off the loop: a reload runs every plugin module, user plugins included,
+    # and get_plugin waits for a reload running in another thread.
     plugin: "ImagePlugin | None" = await asyncio.to_thread(_reloaded_plugin)
     if plugin is None:
         raise ValueError(f"Plugin not found: {name!r}")
