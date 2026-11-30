@@ -319,6 +319,11 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         whole = [("include_stack_members", "true")]
 
         assert _exported_stems(client, []) == ["Bad1", "Reference1"]
+        # An export takes no paging: a stray `offset`/`limit` in its URL (the
+        # grid's filter string) neither cuts the export nor fails its task.
+        assert _exported_stems(client, [("offset", "1")]) == ["Bad1", "Reference1"]
+        assert _exported_stems(client, [("offset", "abc")]) == ["Bad1", "Reference1"]
+        assert _exported_stems(client, [("limit", "1")]) == ["Bad1", "Reference1"]
         assert _exported_stems(client, selection) == ["Bad1"]
         assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
         assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]

@@ -142,7 +142,7 @@ const starting = ref(false);
 // Set by the link, so the model it fetched is the one picked once it lands.
 const pickRealEsrgan = ref(false);
 const realEsrganBusy = computed(
-  () => starting.value || tasks.runningDownloadFiles.has(REALESRGAN_FILE),
+  () => starting.value || tasks.runningDownload({ file: REALESRGAN_FILE }),
 );
 
 async function getRealEsrgan() {
