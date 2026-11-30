@@ -1282,6 +1282,38 @@ def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
     assert asyncio.run(run()), "a close that never returned kept the handler running"
 
 
+def test_a_scheduled_close_that_raises_is_logged():
+    """Nothing reads a scheduled close's future, so an error the close raises
+    other than its timeout must reach the log from there."""
+    auth = _auth_service(exit_seconds=0.05)
+    failure = RuntimeError("send failed")
+
+    class _FailingSocket:
+        application_state = WebSocketState.CONNECTED
+
+        async def close(self, code, reason):
+            raise failure
+
+    async def run():
+        auth._schedule_websocket_termination(
+            _FailingSocket(),
+            asyncio.get_running_loop(),
+            None,
+            code=1008,
+            reason="Credential ended",
+        )
+        for _ in range(200):
+            if auth._logger.error.called:
+                return
+            await asyncio.sleep(0.01)
+
+    asyncio.run(run())
+    auth._logger.error.assert_called_once()
+    args, kwargs = auth._logger.error.call_args
+    assert "Credential ended" in args
+    assert kwargs["exc_info"] is failure
+
+
 # ---------------------------------------------------------------------------
 # The HTTP authz gate must NEVER run on a WebSocket route
 # ---------------------------------------------------------------------------

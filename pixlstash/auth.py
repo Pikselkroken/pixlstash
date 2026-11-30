@@ -912,11 +912,32 @@ class AuthService:
             websocket, handler_task, code=code, reason=reason
         )
         try:
-            asyncio.run_coroutine_threadsafe(termination, loop)
+            future = asyncio.run_coroutine_threadsafe(termination, loop)
         except Exception as exc:
             termination.close()
             self._logger.error(
                 "Could not schedule closing a WebSocket (%s): %s", reason, exc
+            )
+            return
+        future.add_done_callback(
+            lambda done: self._log_termination_failure(done, code=code, reason=reason)
+        )
+
+    def _log_termination_failure(self, future, *, code: int, reason: str) -> None:
+        """Log what a scheduled close raised, since nothing reads its future.
+
+        A close cancelled with its loop, as at shutdown, is not a failure.
+        """
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            self._logger.error(
+                "Closing a WebSocket (%s, code %d) failed: %s",
+                reason,
+                code,
+                exc,
+                exc_info=exc,
             )
 
     async def _terminate_authenticated_websocket(
