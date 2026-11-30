@@ -414,13 +414,14 @@ describe("a picture file dropped on a set or person row", () => {
       return () => null;
     },
   });
-  // GET /library/folders: Ada's folder, filed under the project.
+  // A set filed under Ada, drawn inside her row once it is open.
+  const ADAS_SET = { id: 12, name: "Sketches", image_count: 1, parent_character_id: ADA.id };
+  // GET /library/folders: Ada's folder, filed under the project, and her set's.
   const FOLDERS = [
     { path: "Book", name: "Book", kind: "project", entity_id: PROJECT.id, project_id: PROJECT.id, count: 3 },
     { path: "Book/Ada", name: "Ada", kind: "character", entity_id: ADA.id, project_id: PROJECT.id, count: 3 },
+    { path: "Book/Ada/Sketches", name: "Sketches", kind: "set", entity_id: ADAS_SET.id, project_id: PROJECT.id, count: 1 },
   ];
-  // A set filed under Ada, drawn inside her row once it is open.
-  const ADAS_SET = { id: 12, name: "Sketches", image_count: 1, parent_character_id: ADA.id };
   const mounted = [];
 
   beforeEach(() => {
@@ -481,6 +482,13 @@ describe("a picture file dropped on a set or person row", () => {
     return wrapper.find('[data-testid="sidebar-folder-character"]');
   }
 
+  async function folderSetRow(wrapper) {
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    return wrapper.find('[data-testid="sidebar-folder-set"]');
+  }
+
   async function nestedSetRow(wrapper) {
     wrapper.vm.expandTreeKeys([`c:${ADA.id}`]);
     await flushPromises();
@@ -492,6 +500,7 @@ describe("a picture file dropped on a set or person row", () => {
     ["a set inside a person row", nestedSetRow, { setId: ADAS_SET.id }],
     ["a person row", (w) => rowByTitle(w, `${ADA.name} (`), { characterId: ADA.id }],
     ["a person in the Folders tree", folderRow, { characterId: ADA.id }],
+    ["a set in the Folders tree", folderSetRow, { setId: ADAS_SET.id }],
   ])("on %s imports once, into it", async (_, findRow, options) => {
     mounted.push(mount(WindowImport));
     const wrapper = await mountSidebar({
