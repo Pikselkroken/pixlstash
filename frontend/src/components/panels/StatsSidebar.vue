@@ -699,6 +699,15 @@ function refreshStats() {
   });
 }
 
+// The failed read's Look again goes from under the spinner its read shows, so
+// focus moves first to the head's refresh button, which takes it back once the
+// read settles rather than leaving it on `body`.
+const refreshButtonRef = ref(null);
+function lookAgainFromError() {
+  refreshButtonRef.value.focus();
+  refreshStats();
+}
+
 // When tags change on any picture, the backend cache is already cleared via the
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
 // Debounce rapid tag-change bursts (e.g. a tagging run) so we don't hit
@@ -1314,6 +1323,7 @@ function handleResolutionBarClick(label) {
       </template>
       <AppButton
         v-if="railMode === 'none'"
+        ref="refreshButtonRef"
         class="rail-refresh"
         variant="ghost"
         size="sm"
@@ -1407,7 +1417,7 @@ function handleResolutionBarClick(label) {
 
     <div v-else-if="error" class="stats-error">
       <span class="stats-error__message">{{ error }}</span>
-      <AppButton variant="ghost" size="sm" @click="refreshStats">
+      <AppButton variant="ghost" size="sm" @click="lookAgainFromError">
         Look again
       </AppButton>
     </div>

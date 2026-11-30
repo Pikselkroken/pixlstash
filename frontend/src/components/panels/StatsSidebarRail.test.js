@@ -269,6 +269,19 @@ describe("the rail's head row", () => {
     expect(wrapper.findAll(".stats-tile")).toHaveLength(3);
   });
 
+  it("hands focus to the head's refresh button from the failed read's Look again", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail({}, { attachTo: document.body });
+    await flush();
+    const lookAgain = wrapper.find(".stats-error button");
+    lookAgain.element.focus();
+    await lookAgain.trigger("click");
+    await flush();
+    expect(document.activeElement).toBe(wrapper.find(".rail-refresh").element);
+  });
+
   it("reads no open section when the refresh button's stats read fails", async () => {
     const wrapper = mountRail();
     await flush();
