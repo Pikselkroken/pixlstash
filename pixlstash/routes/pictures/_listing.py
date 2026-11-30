@@ -54,6 +54,7 @@ from pixlstash.utils.query.predicate_filter import (
 )
 
 from ._helpers import (
+    MAX_LISTING_PAGINATION,
     _enrich_scrapheap_retention,
     _enrich_stack_counts,
     _face_cluster_ids,
@@ -720,8 +721,12 @@ def select_pictures_for_listing(
     descending = (
         desc_val.lower() == "true" if isinstance(desc_val, str) else bool(desc_val)
     )
-    offset = int(query_params.pop("offset", offset))
-    limit = int(query_params.pop("limit", limit))
+    # Popped so they never reach ``Picture.find(**query_params)`` as filters,
+    # and discarded: the caller's typed, validated ``offset``/``limit`` are the
+    # ones used. Re-reading them raw here let a URL override what the route
+    # parsed (an export's ``?limit=5`` cut it to five pictures).
+    query_params.pop("offset", None)
+    query_params.pop("limit", None)
     character_id = _character_id(query_params.pop("character_id", None))
     unassigned_by = query_params.pop("unassigned_by", None)
     # The Inbox is the unassigned view (no person and no set, both halves)
@@ -1714,9 +1719,18 @@ def register_routes(router, server):
         descending: bool = Query(
             True, description="Sort direction; true = newest/highest first."
         ),
-        offset: int = Query(0, description="Number of rows to skip (pagination)."),
+        offset: int = Query(
+            0,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description="Number of rows to skip (pagination).",
+        ),
         limit: int = Query(
-            sys.maxsize, description="Maximum rows to return.", examples=[200]
+            sys.maxsize,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description="Maximum rows to return.",
+            examples=[200],
         ),
         fields: str = Query(
             None,
@@ -1778,7 +1792,6 @@ def register_routes(router, server):
             limit=limit,
             metadata_fields=metadata_fields,
             return_ids_only=False,
-            exclude_query_params={"offset", "limit"},
             stack_leaders_only=(fields == "grid"),
             project_id=project_id,
             scope_set_id=scope_set_id,
@@ -1811,7 +1824,10 @@ def register_routes(router, server):
             True, description="Sort direction; true = newest/highest first."
         ),
         offset: int = Query(
-            0, ge=0, description="Row offset for this batch (use next_offset)."
+            0,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description="Row offset for this batch (use next_offset).",
         ),
         batch_limit: int = Query(
             1000,
@@ -1821,7 +1837,10 @@ def register_routes(router, server):
             examples=[1000],
         ),
         limit: int | None = Query(
-            None, description="Unused; the batch size is batch_limit."
+            None,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description="Unused; the batch size is batch_limit.",
         ),
         fields: str = Query(
             None,
@@ -1888,7 +1907,6 @@ def register_routes(router, server):
             limit=batch_limit,
             metadata_fields=metadata_fields,
             return_ids_only=False,
-            exclude_query_params={"offset", "limit"},
             stack_leaders_only=effective_stack_leaders_only,
             project_id=project_id,
             scope_set_id=scope_set_id,
@@ -1935,10 +1953,16 @@ def register_routes(router, server):
             None, description="Unused for counting; accepted for parity."
         ),
         offset: int | None = Query(
-            None, description="Unused for counting; accepted for parity."
+            None,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description="Unused for counting; accepted for parity.",
         ),
         limit: int | None = Query(
-            None, description="Unused for counting; accepted for parity."
+            None,
+            ge=0,
+            le=MAX_LISTING_PAGINATION,
+            description="Unused for counting; accepted for parity.",
         ),
         stack_leaders_only: bool = Query(
             False, description="Count stacks as one (their leader)."
@@ -1983,7 +2007,6 @@ def register_routes(router, server):
             offset=0,
             limit=sys.maxsize,
             metadata_fields=[],
-            exclude_query_params={"offset", "limit"},
             count_only=True,
             stack_leaders_only=stack_leaders_only,
             project_id=project_id,
