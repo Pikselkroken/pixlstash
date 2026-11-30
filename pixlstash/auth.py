@@ -804,6 +804,10 @@ class AuthService:
         # Cache of recently-verified tokens: digest(token_value) → (UserToken, expiry_monotonic)
         # Avoids a bcrypt.verify() call on every authenticated request.
         self._token_cache: dict[str, tuple[UserToken, float]] = {}
+        # Values that matched no token: digest → expiry_monotonic, so a client
+        # repeating a wrong or removed value costs one check per TTL. Guarded by
+        # _token_cache_lock and cleared with _token_cache.
+        self._unmatched_token_digests: dict[str, float] = {}
         # The last address each source-bound token was refused from, by
         # ``public_id``, so the ComfyUI link status can say its key is being
         # used from somewhere else (ComfyUI's address changed, or someone else
@@ -1868,6 +1872,8 @@ class AuthService:
         cached, epoch_at_start = self._cached_token(digest, now_mono)
         if cached is not None:
             return cached
+        if self._recently_unmatched(digest, now_mono):
+            return None
 
         user = self.get_user()
         if user is None:
@@ -1890,6 +1896,15 @@ class AuthService:
         if legacy:
             token = self._verify_legacy_token(user.id, token_value, now)
         if token is None:
+            # Tokens are minted with fresh random values, and older ones are
+            # copied in only at start-up, so a value that matches nothing now
+            # will not match later.
+            with self._token_cache_lock:
+                self._unmatched_token_digests[digest] = now_mono + self._TOKEN_CACHE_TTL
+                if len(self._unmatched_token_digests) > 1000:
+                    self._unmatched_token_digests.pop(
+                        next(iter(self._unmatched_token_digests))
+                    )
             return None
         # A legacy row gets its prefix, so it leaves the slow path for good.
         self._record_token_last_used(token.id, prefix if legacy else None)
@@ -1934,6 +1949,18 @@ class AuthService:
                 self._token_cache.pop(digest, None)
         return None, epoch
 
+    def _recently_unmatched(self, digest: str, now_mono: float) -> bool:
+        """Whether the value hashing to *digest* matched no token when it was
+        last checked, within _TOKEN_CACHE_TTL and since the last flush."""
+        with self._token_cache_lock:
+            expires_mono = self._unmatched_token_digests.get(digest)
+            if expires_mono is None:
+                return False
+            if now_mono < expires_mono:
+                return True
+            del self._unmatched_token_digests[digest]
+            return False
+
     async def _token_from_value_off_loop(self, token_value: str) -> Optional[UserToken]:
         """:meth:`_token_from_value` for async code. A cached token is answered
         on the loop; a check that would run bcrypt and read the hub runs on a
@@ -1941,9 +1968,12 @@ class AuthService:
         if not token_value:
             return None
         digest = hashlib.sha256(token_value.encode()).hexdigest()
-        cached, _epoch = self._cached_token(digest, time.monotonic())
+        now_mono = time.monotonic()
+        cached, _epoch = self._cached_token(digest, now_mono)
         if cached is not None:
             return cached
+        if self._recently_unmatched(digest, now_mono):
+            return None
         return await anyio.to_thread.run_sync(
             self._token_from_value,
             token_value,
@@ -2001,7 +2031,7 @@ class AuthService:
         return legacy
 
     def _flush_token_cache(self) -> None:
-        """Drop every cached token verification and invalidate in-flight lookups.
+        """Drop every remembered token check and invalidate in-flight lookups.
 
         The single invalidation chokepoint. Every path that removes or changes
         a token (``delete_token``, ``update_token``,
@@ -2017,6 +2047,7 @@ class AuthService:
         """
         with self._token_cache_lock:
             self._token_cache.clear()
+            self._unmatched_token_digests.clear()
             self._token_cache_epoch += 1
 
     def _record_token_last_used(
