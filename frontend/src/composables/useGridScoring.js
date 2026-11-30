@@ -437,14 +437,15 @@ export function useGridScoring({
 
   // A full refetch places every picture the view should show; under an open
   // lightbox it waits for the close (the lightbox-open deferral contract, §9.1)
-  // so the filmstrip is never restructured mid-view.
+  // so the filmstrip is never restructured mid-view. It is forced: the view's
+  // key is unchanged, so the duplicate-fetch skip would drop it.
   function refetchOrDeferToLightboxClose() {
     if (lightboxOpen.value) {
       pendingLightboxGridRefresh.value = true;
       return;
     }
     preserveScrollOnNextFetch.value = true;
-    debouncedFetchAllGridImages();
+    debouncedFetchAllGridImages({ force: true });
   }
 
   // Insert newly-added pictures into the grid at their sorted position without a

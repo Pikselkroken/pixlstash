@@ -195,6 +195,9 @@ describe("inserting new pictures into the fetched rows", () => {
 
     expect(listPicturesByIds).not.toHaveBeenCalled();
     expect(debouncedFetchAllGridImages).toHaveBeenCalledTimes(1);
+    // The view's key is unchanged, so only a forced fetch gets past the
+    // duplicate-fetch skip.
+    expect(debouncedFetchAllGridImages).toHaveBeenCalledWith({ force: true });
     expect(preserveScrollOnNextFetch.value).toBe(true);
   });
 
