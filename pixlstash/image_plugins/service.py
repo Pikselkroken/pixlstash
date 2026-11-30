@@ -278,12 +278,17 @@ def _import_output_images(
         candidates, fingerprints, server.vault.image_root
     )
 
+    # Byte-identical outputs of one run become one picture, which every source
+    # then links to, as it would to a match already in the library.
+    first_index: dict[import_dedup_service.ContentFingerprint, int] = {}
+    for orig_idx, fingerprint in enumerate(fingerprints):
+        first_index.setdefault(fingerprint, orig_idx)
     new_entries = [
         (orig_idx, entry, fingerprint)
         for orig_idx, (entry, fingerprint) in enumerate(
             zip(output_entries, fingerprints)
         )
-        if fingerprint not in existing_map
+        if fingerprint not in existing_map and first_index[fingerprint] == orig_idx
     ]
 
     new_pictures = []

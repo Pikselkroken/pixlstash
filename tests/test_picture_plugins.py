@@ -481,6 +481,47 @@ def test_an_output_alike_only_in_the_sampled_hash_windows_is_kept():
             assert output_ids == [new_ids[0], first_ids[0]]
 
 
+def test_identical_outputs_of_one_run_are_stored_once():
+    """Both sources link to the one picture, as they would to a match already
+    in the library, and no second copy is left unlinked."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((20, 120, 220))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            new_ids, duplicate_ids, output_ids = import_derived_outputs(
+                server,
+                [source, source],
+                [(output, ".png"), (output, ".png")],
+                stack=False,
+            )
+
+            assert len(new_ids) == 1
+            assert duplicate_ids == []
+            assert output_ids == [new_ids[0], new_ids[0]]
+            stored = server.vault.db.run_task(
+                lambda session: session.exec(select(Picture.id)).all()
+            )
+            assert sorted(stored) == sorted([source_id, new_ids[0]])
+
+
 def test_encoded_plugin_output_is_returned_untouched():
     """Video sources and pre-encoded bytes must not be re-muxed for metadata."""
     from pixlstash.image_plugins.service import _save_output_images

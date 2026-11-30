@@ -1,1 +1,2 @@
-- Fixed: two different plugin outputs are no longer stored as one picture.
+- Fixed: a plugin run no longer stores two different outputs as one picture,
+  or two identical outputs as two.
