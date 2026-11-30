@@ -75,8 +75,10 @@ import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    Face,
     Picture,
     PictureLikeness,
+    PictureProjectMember,
     PictureSetMember,
     PictureStack,
     Tag,
@@ -1933,6 +1935,72 @@ class TestResourceScopedReadTokenIsolation:
         assert r.status_code in {200, 201, 204}, r.text
         assert _counts(env.token_a, set_path) == {env.pic_a: 2}
         assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 2}
+
+    def test_character_and_project_links_count_only_the_stack_members_they_see(
+        self, env
+    ):
+        """A character or project link's ``stack_count`` stays inside its grant."""
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+
+        def _add_character(session: Session) -> int:
+            character = Character(name="Stack count")
+            session.add(character)
+            session.commit()
+            session.refresh(character)
+            return character.id
+
+        character_id = env.server.vault.db.run_task(_add_character)
+
+        def _cover(session: Session, picture_id: int):
+            session.add(
+                Face(picture_id=picture_id, face_index=90, character_id=character_id)
+            )
+            session.add(
+                PictureProjectMember(picture_id=picture_id, project_id=env.project)
+            )
+            session.commit()
+
+        def _uncover(session: Session):
+            session.exec(delete(Face).where(Face.character_id == character_id))
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.project_id == env.project
+                )
+            )
+            session.commit()
+
+        def _counts(token):
+            client = TestClient(env.server.api)
+            client.headers["Authorization"] = f"Bearer {token}"
+            r = client.get(
+                f"{API}/pictures",
+                params={"fields": "grid", "stack_leaders_only": "true"},
+            )
+            assert r.status_code == 200, r.text
+            return {row["id"]: row.get("stack_count") for row in r.json()}
+
+        tokens = {
+            kind: mint_read_token(
+                env.owner_client,
+                f"{kind} token",
+                resource_type=kind,
+                resource_id=resource_id,
+            )
+            for kind, resource_id in (
+                ("character", character_id),
+                ("project", env.project),
+            )
+        }
+        try:
+            env.server.vault.db.run_task(_cover, env.pic_a)
+            for kind, token in tokens.items():
+                assert _counts(token) == {env.pic_a: 1}, kind
+            # Positive control: once the sibling is covered too, both links count it.
+            env.server.vault.db.run_task(_cover, env.pic_b)
+            for kind, token in tokens.items():
+                assert _counts(token) == {env.pic_a: 2}, kind
+        finally:
+            env.server.vault.db.run_task(_uncover)
 
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.
