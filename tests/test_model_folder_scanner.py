@@ -943,6 +943,40 @@ class TestLinkedFiles:
 
         assert set(located(hub)) == {"external.safetensors"}
 
+    def test_a_link_repointed_into_a_restricted_system_directory_is_unreachable(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """A listed link later pointed at ``system`` (standing in for
+        ``/usr``) turns unreachable, as an unlistable directory does, rather
+        than missing."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        write_adapter(drive / "there.safetensors", name="There")
+        link = folder / "linked.safetensors"
+        os.symlink(drive / "there.safetensors", link)
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(system)}),
+        )
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        folder_id = register_folder(hub, folder)
+        scanner.scan_folder(folder_id, str(folder), "user")
+        link.unlink()
+        os.symlink(system / "inside.safetensors", link)
+
+        result = scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert located(hub)["linked.safetensors"]["state"] == STATE_UNREACHABLE
+        assert (result.missing, result.unreachable) == (0, 1)
+
 
 class TestUnreadableFiles:
     def test_a_file_with_no_readable_header_is_left_unregistered(

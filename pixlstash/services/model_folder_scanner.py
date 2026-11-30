@@ -617,10 +617,11 @@ class ModelFolderScanner:
         (``validate_reference_folder_path``, the rule the folder itself was
         registered under) other than a removable drive under ``/run/media``.
 
-        A directory that cannot be listed is collected into *blocked* rather
-        than discarded. ``os.walk`` swallows those errors by default, which
-        would make an unplugged mount under a registered folder indistinguishable
-        from a deletion - the one thing this module promises never to do.
+        A directory that cannot be listed, and a link skipped for its target,
+        is collected into *blocked* rather than discarded. ``os.walk`` swallows
+        listing errors by default, which would make an unplugged mount under a
+        registered folder indistinguishable from a deletion - the one thing
+        this module promises never to do.
         """
 
         def on_error(exc: OSError) -> None:
@@ -645,13 +646,15 @@ class ModelFolderScanner:
                     )
                     and validate_reference_folder_path(abs_path)
                 ):
-                    logger.info(
+                    logger.warning(
                         "Model scan of %s skips %s: its target %s is in a "
-                        "restricted system directory.",
+                        "restricted system directory. It stays unreachable "
+                        "rather than being reported missing.",
                         root,
                         abs_path,
                         os.path.realpath(abs_path),
                     )
+                    blocked.add(os.path.relpath(abs_path, root))
                     continue
                 yield abs_path, os.path.relpath(abs_path, root)
 
@@ -1189,7 +1192,8 @@ class ModelFolderScanner:
     def _mark_unreachable_subtrees(
         self, folder_id: int, blocked: set[str], scanned_at: str
     ) -> int:
-        """Flip every row under a directory this scan could not list.
+        """Flip every row under a directory this scan could not list, or at a
+        link it skipped.
 
         Stamped with this scan's ``seen_at`` as well, so the missing sweep that
         runs next skips them: they were accounted for, just not read.
@@ -1214,12 +1218,13 @@ class ModelFolderScanner:
                     prefix = relative_dir + os.sep
                     cursor = conn.execute(
                         "UPDATE model_file SET state = ?, seen_at = ? "
-                        "WHERE model_folder_id = ? AND substr(relpath, 1, ?) = ? "
-                        "AND state != ?",
+                        "WHERE model_folder_id = ? AND (relpath = ? "
+                        "OR substr(relpath, 1, ?) = ?) AND state != ?",
                         (
                             STATE_UNREACHABLE,
                             scanned_at,
                             folder_id,
+                            relative_dir,
                             len(prefix),
                             prefix,
                             STATE_REMOVED,
