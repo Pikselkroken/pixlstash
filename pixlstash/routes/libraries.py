@@ -416,11 +416,12 @@ def create_router(server) -> APIRouter:
         expanded = os.path.expanduser(candidate)
         if not os.path.isabs(expanded):
             raise HTTPException(status_code=400, detail="Path must be absolute.")
-        resolved = resolve_path(expanded)
-
-        error = validate_reference_folder_path(resolved)
+        # Before resolving: realpath raises on a NUL, which the validator
+        # refuses, and it resolves for itself before the blocklist.
+        error = validate_reference_folder_path(expanded)
         if error:
             raise HTTPException(status_code=400, detail=error)
+        resolved = resolve_path(expanded)
 
         roots = [
             os.path.realpath(root)

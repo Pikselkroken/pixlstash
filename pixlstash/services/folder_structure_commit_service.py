@@ -619,10 +619,12 @@ def register_reference_folder(
     # writes - `validate_reference_folder_conflicts` resolves both sides now,
     # but a row stored under an alias would still read back wrong everywhere
     # else.
-    root_path = os.path.realpath(os.path.normpath(root_path))
+    # Validated before resolving, which raises on a NUL; the validator
+    # resolves for itself before the blocklist.
     error = validate_reference_folder_path(root_path)
     if error:
         raise CommitError(error)
+    root_path = os.path.realpath(os.path.normpath(root_path))
     # The rule the "add a reference folder" route also applies: no overlap with
     # another registered library or a watch folder, neither of which the
     # conflict check below knows about (#1223). Before the DB task, because it

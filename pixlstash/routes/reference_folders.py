@@ -494,10 +494,12 @@ def create_router(server) -> APIRouter:
                 status_code=400,
                 detail="Reference folder relocation is not available in Docker mode.",
             )
-        new_root = os.path.realpath(os.path.normpath(destination_folder))
-        error = validate_reference_folder_path(new_root)
+        # Validated first: it refuses a NUL, on which realpath raises, and
+        # resolves for itself before the blocklist.
+        error = validate_reference_folder_path(destination_folder)
         if error:
             raise HTTPException(status_code=400, detail=error)
+        new_root = os.path.realpath(os.path.normpath(destination_folder))
         if new_root == old_root:
             raise HTTPException(
                 status_code=400,

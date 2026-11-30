@@ -941,6 +941,11 @@ def create_router(server) -> APIRouter:
                 status_code=409, detail="The read found nothing to map."
             )
         root_path = result["root"]["path"]
+        # A caller can hand the read's result back, root included, so it is
+        # validated like any path sent in; realpath below raises on a NUL.
+        error = validate_reference_folder_path(root_path)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
         expected_pictures = result["picture_count"]
 
         # The library's own storage is indexed in place as MANAGED pictures

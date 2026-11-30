@@ -813,24 +813,49 @@ def test_a_relative_path_is_refused_before_anything_is_walked(owner_env):
     assert r.status_code == 400, r.text
 
 
-@pytest.mark.parametrize(
-    "method, path, field",
-    [
-        ("post", f"{API}/model-folders", "path"),
-        ("post", f"{API}/reference-folders", "folder"),
-        ("post", _READ, "path"),
-        ("get", f"{API}/filesystem/browse", "path"),
-    ],
-)
-def test_a_nul_byte_in_a_path_is_a_400_not_a_500(owner_env, method, path, field):
+def _relocate_to(owner, env, value):
+    """Relocate a real reference folder: a missing one 404s before the path."""
+    source = os.path.join(env["tmp"], "relocate-source")
+    os.makedirs(source, exist_ok=True)
+    created = owner.post(f"{API}/reference-folders", json={"folder": source})
+    assert created.status_code in {200, 201}, created.text
+    folder_id = created.json()["id"]
+    try:
+        return owner.post(
+            f"{API}/reference-folders/{folder_id}/relocate",
+            json={"destination_folder": value},
+        )
+    finally:
+        owner.delete(f"{API}/reference-folders/{folder_id}")
+
+
+_NUL_PATH_REQUESTS = {
+    "model-folders": lambda o, e, v: o.post(f"{API}/model-folders", json={"path": v}),
+    "reference-folders": lambda o, e, v: o.post(
+        f"{API}/reference-folders", json={"folder": v}
+    ),
+    "folder-structure/read": lambda o, e, v: o.post(_READ, json={"path": v}),
+    "filesystem/browse": lambda o, e, v: o.get(
+        f"{API}/filesystem/browse", params={"path": v}
+    ),
+    "libraries": lambda o, e, v: o.post(f"{API}/libraries", json={"path": v}),
+    "export/folder": lambda o, e, v: o.post(
+        f"{API}/pictures/export/folder", params={"destination": v}
+    ),
+    "reference-folders/relocate": _relocate_to,
+    "folder-structure/commit": lambda o, e, v: o.post(
+        f"{API}/folder-structure/commit",
+        json={"read_result": {"root": {"path": v}, "picture_count": 0}},
+    ),
+}
+
+
+@pytest.mark.parametrize("route", sorted(_NUL_PATH_REQUESTS))
+def test_a_nul_byte_in_a_path_is_a_400_not_a_500(owner_env, route):
     """No file name holds a NUL, and ``realpath`` raises on one: wrong if any
     route answers 500 (raised here) instead of refusing the path."""
-    owner = owner_env["owner"]
     value = os.path.join(owner_env["tmp"], "a\x00b")
-    if method == "get":
-        r = owner.get(path, params={field: value})
-    else:
-        r = owner.post(path, json={field: value})
+    r = _NUL_PATH_REQUESTS[route](owner_env["owner"], owner_env, value)
     assert r.status_code == 400, r.text
 
 

@@ -247,12 +247,12 @@ def register_routes(router, server):
         # /etc) pass the check and only get caught, incidentally, by the
         # writability test below - the same ordering bug the reference-folder
         # picker avoids in validate_reference_folder_accessible().
-        if not os.path.isabs(destination):
-            raise HTTPException(status_code=400, detail="Path must be absolute.")
-        resolved_destination = os.path.realpath(os.path.normpath(destination))
-        validation_error = validate_reference_folder_path(resolved_destination)
+        # The validator resolves for itself before the blocklist, and refuses a
+        # relative path and a NUL (on which realpath raises) before that.
+        validation_error = validate_reference_folder_path(destination)
         if validation_error:
             raise HTTPException(status_code=400, detail=validation_error)
+        resolved_destination = os.path.realpath(os.path.normpath(destination))
         if not os.path.isdir(resolved_destination):
             raise HTTPException(status_code=404, detail="Destination folder not found.")
         # Creating/replacing entries in a directory needs its execute (search)
