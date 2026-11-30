@@ -663,6 +663,11 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
+# ``server-config.json`` key listing the libraries whose set and person share
+# links have had their one-time reset; see
+# ``AuthService.revoke_set_and_person_links_once``.
+SHARE_LINK_RESET_KEY = "set_and_person_share_links_reset"
+
 # Each share-link resource type: its model, and the column saying when its row
 # was created, or None where the model records none.
 _RESOURCE_BORN_AT = {
@@ -3049,6 +3054,64 @@ class AuthService:
             revoked,
             library_uuid,
         )
+        return revoked
+
+    def revoke_set_and_person_links_once(self, library_uuid: Optional[str]) -> int:
+        """Revoke every set and person share link of a library, once.
+
+        Links minted before deletes revoked them may name a set or person whose
+        id a newer one has since taken, and neither records when it was
+        created, so the open-time sweep cannot tell those apart from good
+        links. The owner chose to end them all, once: every set and person link
+        the library holds the first time it is opened with this build was
+        minted by an earlier one, since this runs at open, before anything is
+        served. The library's uuid is then recorded under
+        :data:`SHARE_LINK_RESET_KEY` in ``server-config.json`` (the settings
+        store this service already persists), after the revoke, so a failure
+        retries on the next open and a link minted afterwards is never touched.
+
+        Args:
+            library_uuid: The library being opened.
+
+        Returns:
+            How many links were revoked.
+        """
+        if library_uuid is None:
+            return 0
+        done = list(self._server_config.get(SHARE_LINK_RESET_KEY) or [])
+        if library_uuid in done:
+            return 0
+
+        def read(session: Session) -> list[tuple[str, int]]:
+            return [
+                (t.resource_type, int(t.resource_id))
+                for t in session.exec(
+                    select(UserToken).where(
+                        UserToken.library_uuid == library_uuid,
+                        UserToken.resource_type.in_(("picture_set", "character")),
+                        UserToken.resource_id.is_not(None),
+                    )
+                ).all()
+            ]
+
+        ids_by_type: dict[str, set[int]] = {}
+        for resource_type, resource_id in self._db.run_immediate_read_task(read):
+            ids_by_type.setdefault(resource_type, set()).add(resource_id)
+        revoked = sum(
+            self.revoke_resource_tokens(resource_type, ids, library_uuid)
+            for resource_type, ids in ids_by_type.items()
+        )
+        self._server_config[SHARE_LINK_RESET_KEY] = [*done, library_uuid]
+        if self._server_config_path:
+            persist_server_config(self._server_config_path, self._server_config)
+        if revoked:
+            self._logger.warning(
+                "Revoked %d share link(s) to picture sets and people in library "
+                "%s, made before this version: they could open a set or person "
+                "created later. Share them again to give access back.",
+                revoked,
+                library_uuid,
+            )
         return revoked
 
     def get_shared_resource_ids(self, request: Request, resource_type: str):

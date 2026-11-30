@@ -1235,6 +1235,16 @@ class Server(
                 "deleted objects may still be live until the next open.",
                 vault.library_uuid,
             )
+        # Set and person links from before this version, once per library: the
+        # sweep cannot tell a reused set or person id from the original.
+        try:
+            self.auth.revoke_set_and_person_links_once(vault.library_uuid)
+        except Exception:
+            logger.exception(
+                "Could not revoke the set and person share links made before "
+                "this version in library %s; retried on the next open.",
+                vault.library_uuid,
+            )
         # The library is passed explicitly by the switch path, which reconciles
         # *before* it marks the target active: reading "the active library" there
         # would return the one being closed, and key the fingerprint with the
