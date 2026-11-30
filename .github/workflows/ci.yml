@@ -530,6 +530,7 @@ jobs:
           tests/test_comfyui_submit_prompt.py
           tests/test_comfyui_ui_graph_conversion.py
           tests/test_comfyui_workflow_extraction.py
+          tests/test_connect_guard.py
           tests/test_cpu_query_encoders.py
           tests/test_database_engine_config.py
           tests/test_date_filter.py

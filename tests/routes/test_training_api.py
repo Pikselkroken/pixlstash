@@ -41,6 +41,7 @@ from pixlstash.routes.training import _redact_host_paths
 from pixlstash.training import preset_updates, presets
 from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
 from pixlstash.server import Server
+from pixlstash.services import comfyui_service
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
@@ -1249,6 +1250,13 @@ def test_a_queued_run_points_the_arbiter_at_comfyui(monkeypatch):
         monkeypatch.setattr(comfyui_tenant, "_probe", None)
         # Bound only when background workers run, as they do in the app.
         monkeypatch.setattr(server.vault, "_arbiter", arbiter(), raising=False)
+
+        # The save's model-folder registration thread would otherwise read
+        # ComfyUI's folders from that port for real.
+        def refuse(url, **kwargs):
+            raise comfyui_service.requests.ConnectionError("refused")
+
+        monkeypatch.setattr(comfyui_service, "comfyui_folder_paths", refuse)
         r = owner.patch(
             "/users/me/config", json={"comfyui_url": "http://127.0.0.1:18188/"}
         )
