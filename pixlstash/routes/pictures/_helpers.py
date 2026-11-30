@@ -48,6 +48,12 @@ def _score_anchor_membership_changed(
     ) or _score_is_bad_anchor(old_score) != _score_is_bad_anchor(new_score)
 
 
+# The largest `offset`/`limit` a picture listing accepts: SQLite binds LIMIT and
+# OFFSET as signed 64-bit integers, so anything larger overflows the bind. Not a
+# page-size cap: `/pictures` defaults to no limit, and callers (the smart-score
+# plotting script among them) ask for tens of thousands of rows at once.
+MAX_LISTING_PAGINATION = 2**63 - 1
+
 _SIDECAR_TAG_PATTERN = re.compile(
     r"^[a-z0-9]+(?:[ _-][a-z0-9]+){0,2}$",
     re.IGNORECASE,

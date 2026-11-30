@@ -478,6 +478,36 @@ def test_listing_routes_read_offset_and_limit_as_the_route_types_them():
         resp = client.get("/pictures/stream?batch_limit=3&limit=1")
         assert resp.status_code == 200, resp.text
         assert {p["id"] for p in resp.json()["pictures"]} == set(ids)
+
+        # Out of range is refused on every route that takes them: a negative
+        # LIMIT means "no limit" to SQLite, and past 2**63 - 1 the bind
+        # overflows into a 500.
+        int64_max = 2**63 - 1
+        for route in (
+            "/pictures",
+            "/pictures/stream",
+            "/pictures/count",
+            "/pictures/search?query=cat&",
+        ):
+            sep = "" if route.endswith("&") else "?"
+            for param, value in (
+                ("offset", -1),
+                ("limit", -1),
+                ("offset", int64_max + 1),
+                ("limit", int64_max + 1),
+                ("limit", 10**30),
+            ):
+                url = f"{route}{sep}{param}={value}"
+                resp = client.get(url)
+                assert resp.status_code == 422, (url, resp.text)
+
+        # The bound itself is accepted: it is SQLite's ceiling, not a page cap.
+        resp = client.get(f"/pictures?fields=grid&limit={int64_max}")
+        assert resp.status_code == 200, resp.text
+        assert {p["id"] for p in resp.json()} == set(ids)
+        resp = client.get(f"/pictures/count?offset={int64_max}&limit={int64_max}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["count"] == len(ids)
     finally:
         server.close()
         tmp.cleanup()
