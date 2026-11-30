@@ -33,6 +33,7 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
+from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
     ResourcePreview,
@@ -301,11 +302,15 @@ class PreviewMixin:
         # snapshots and the per-row execute path saturated the writer queue
         # with single-row updates.
         def _get_live_hashes(session: Session) -> dict[int, str | None]:
-            rows = session.execute(
-                select(Picture.id, Picture.metadata_hash).where(
-                    Picture.id.in_(picture_ids)
+            rows = []
+            for chunk in chunked(picture_ids):
+                rows.extend(
+                    session.execute(
+                        select(Picture.id, Picture.metadata_hash).where(
+                            Picture.id.in_(chunk)
+                        )
+                    ).all()
                 )
-            ).all()
             hashes: dict[int, str | None] = {pid: h for pid, h in rows}
             to_persist: list[dict] = []
             missing = [pid for pid, h in hashes.items() if h is None]
@@ -383,11 +388,15 @@ class PreviewMixin:
                 try:
                     _snap_engine = snapshot_engine(snapshot_path)
                     with Session(_snap_engine) as snap_session:
-                        snap_rows = snap_session.execute(
-                            select(Picture.id, Picture.metadata_hash).where(
-                                Picture.id.in_(picture_ids)
+                        snap_rows = []
+                        for chunk in chunked(picture_ids):
+                            snap_rows.extend(
+                                snap_session.execute(
+                                    select(Picture.id, Picture.metadata_hash).where(
+                                        Picture.id.in_(chunk)
+                                    )
+                                ).all()
                             )
-                        ).all()
                         missing_in_snapshot: list[int] = []
                         for pid, h in snap_rows:
                             if h is not None:

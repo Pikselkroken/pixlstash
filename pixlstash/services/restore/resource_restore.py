@@ -33,6 +33,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
     MissingDependenciesError,
@@ -663,11 +664,13 @@ class ResourceRestoreMixin:
             wanted = {p["id"] for p in candidate_parents.get(plural, [])}
             if not wanted:
                 continue
-            live_ids = set(
-                live_session.execute(sa_select(model.id).where(model.id.in_(wanted)))
-                .scalars()
-                .all()
-            )
+            live_ids: set[int] = set()
+            for chunk in chunked(sorted(wanted)):
+                live_ids.update(
+                    live_session.execute(sa_select(model.id).where(model.id.in_(chunk)))
+                    .scalars()
+                    .all()
+                )
             gone = sorted(wanted - live_ids)
             if gone:
                 missing[plural] = gone
@@ -744,13 +747,15 @@ class ResourceRestoreMixin:
             wanted_projects = {
                 pid for _m, _c, _e, pids in pending_memberships for pid in pids
             }
-            live_project_ids = set(
-                live_session.execute(
-                    sa_select(Project.id).where(Project.id.in_(wanted_projects))
+            live_project_ids: set[int] = set()
+            for chunk in chunked(sorted(wanted_projects)):
+                live_project_ids.update(
+                    live_session.execute(
+                        sa_select(Project.id).where(Project.id.in_(chunk))
+                    )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
-            )
             for (
                 membership_model,
                 id_field,
@@ -952,11 +957,10 @@ class ResourceRestoreMixin:
         # are constructed without a PK so the DB assigns one.
         if valid_picture_ids:
             for child_model in (Face, Tag, PictureSetMember, PictureProjectMember):
-                session.execute(
-                    sa_delete(child_model).where(
-                        child_model.picture_id.in_(valid_picture_ids)
+                for chunk in chunked(valid_picture_ids):
+                    session.execute(
+                        sa_delete(child_model).where(child_model.picture_id.in_(chunk))
                     )
-                )
             session.flush()
         for face in snap_rows.get("faces", []):
             session.add(

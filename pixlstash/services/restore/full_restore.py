@@ -41,6 +41,7 @@ from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.sql_chunking import chunked
 
 from ._models import (
     RestoreInProgressError,
@@ -563,20 +564,23 @@ class FullRestoreMixin:
                     PictureSetMember,
                     PictureProjectMember,
                 ):
-                    session.execute(
-                        sa_delete(child_model).where(
-                            child_model.picture_id.in_(all_drop_ids)
+                    for chunk in chunked(all_drop_ids):
+                        session.execute(
+                            sa_delete(child_model).where(
+                                child_model.picture_id.in_(chunk)
+                            )
                         )
-                    )
-                result = session.execute(
-                    sa_delete(Picture).where(Picture.id.in_(all_drop_ids))
-                )
+                dropped = 0
+                for chunk in chunked(all_drop_ids):
+                    dropped += session.execute(
+                        sa_delete(Picture).where(Picture.id.in_(chunk))
+                    ).rowcount
                 logger.info(
                     "RestoreService: dropped %d picture row(s) after restore "
                     "(%d missing-file, %d permanently deleted, %d scrapheap "
                     "ghost(s) shadowing a live added-after file - files kept; "
                     "%d ledger match(es) rescued as live).",
-                    result.rowcount,
+                    dropped,
                     len(missing_ids),
                     len(deleted_ids) - len(rescued_ids),
                     len(shadow_ids),
