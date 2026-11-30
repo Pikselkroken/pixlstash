@@ -164,7 +164,7 @@ describe("a delete spanning multiple requests", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     apiDelete
       .mockReset()
-      .mockResolvedValueOnce({ data: { deleted: 1000 } })
+      .mockResolvedValueOnce({ data: { deleted_count: 999, skipped_locked: [5] } })
       .mockRejectedValueOnce(new Error("Library is busy"));
 
     await wrapper.vm.deleteSelected();
@@ -172,6 +172,10 @@ describe("a delete spanning multiple requests", () => {
     expect(
       apiDelete.mock.calls.map(([, config]) => config.data.picture_ids.length),
     ).toEqual([1000, 1]);
+    // The first chunk's deleted pictures leave the grid and the selection;
+    // the locked one it skipped stays, as does the failed chunk's.
+    expect(wrapper.vm.selectedImageIds).toEqual([5, 1001]);
+    expect(wrapper.vm.allGridImages.map((picture) => picture.id)).toEqual([5, 1001]);
     expect(
       useNoticeStore().notices.find((n) => n.key === "pictures-delete"),
     ).toMatchObject({ level: "error" });
