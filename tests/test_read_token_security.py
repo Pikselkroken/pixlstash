@@ -60,6 +60,7 @@ import asyncio
 import contextlib
 import io
 import json
+import logging
 import os
 import tempfile
 import time
@@ -2834,6 +2835,64 @@ class TestResourceScopedReadTokenIsolation:
             ),
         )
         assert set(self._read_views(env, tokens["project"], own)) == set(paths)
+
+    def test_a_refusal_logs_how_many_ids_the_token_sees_not_which(self, env, caplog):
+        """A refused set or project filter, and a refused project path, log the
+        refused value and how many sets or projects the token may see - never
+        the visible ids themselves, which a token could otherwise write into
+        the log on every request. A filter by the token's own set is answered
+        and logs no refusal."""
+
+        def _link_sets_to_project(session):
+            for set_id in (env.set_a, env.set_b):
+                session.add(
+                    PictureSetProjectMember(set_id=set_id, project_id=env.project)
+                )
+            session.commit()
+
+        env.server.vault.db.run_task(_link_sets_to_project)
+        try:
+            project_token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            client = TestClient(env.server.api)
+            hdr = {"Authorization": f"Bearer {project_token}"}
+            with caplog.at_level(logging.WARNING, logger="pixlstash.authz.membership"):
+                r = client.get(
+                    f"{API}/pictures", params={"set_id": env.set_a}, headers=hdr
+                )
+                assert r.status_code == 200, r.text
+                assert {p["id"] for p in r.json()} == set()
+                assert not [
+                    rec for rec in caplog.records if "refusing" in rec.getMessage()
+                ], "a filter by the token's own set was logged as a refusal"
+                for path, params in (
+                    ("/pictures", {"set_id": "424242"}),
+                    ("/pictures", {"project_id": "424242"}),
+                    ("/projects/424242", {}),
+                ):
+                    r = client.get(f"{API}{path}", params=params, headers=hdr)
+                    assert r.status_code == 403, (path, params, r.text)
+            refusals = [
+                rec
+                for rec in caplog.records
+                if rec.name == "pixlstash.authz.membership"
+                and "refusing" in rec.getMessage()
+            ]
+            assert len(refusals) == 3, [rec.getMessage() for rec in refusals]
+            for rec, seen in zip(
+                refusals, ("2 set(s)", "1 project(s)", "1 project(s)")
+            ):
+                message = rec.getMessage()
+                assert "424242" in message and seen in message, message
+                assert not any(
+                    isinstance(arg, (list, tuple, set, frozenset)) for arg in rec.args
+                ), f"a refusal logged a collection of ids: {message}"
+        finally:
+            self._remove_test_rows(env, [])
 
     def test_scrapheap_listing_cannot_leak_out_of_scope_pictures(self, env):
         """The Scrapheap view must honour token scope. Regression: the

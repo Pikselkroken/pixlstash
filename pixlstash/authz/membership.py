@@ -379,12 +379,12 @@ def enforce_project_path_scope(
     if project_id is None or project_id not in visible:
         logger.warning(
             "enforce_project_path_scope: scoped token named a project it may not "
-            "see on %s %s (resolved id %r, visible %s); refusing with the uniform "
-            "403 so existence is not disclosed",
+            "see on %s %s (resolved id %r; it may see %d project(s)); refusing "
+            "with the uniform 403 so existence is not disclosed",
             request.method,
             request.url.path,
             project_id,
-            sorted(visible),
+            len(visible),
         )
         raise HTTPException(
             status_code=403,
@@ -503,12 +503,12 @@ def enforce_project_filter_scope(server, request: Request) -> None:
             if project_id not in visible:
                 logger.warning(
                     "enforce_project_filter_scope: scoped token requested "
-                    "%s=%d on %s %s but may only see %s; refusing",
+                    "%s=%d on %s %s but may see only %d project(s); refusing",
                     param,
                     project_id,
                     request.method,
                     request.url.path,
-                    sorted(visible),
+                    len(visible),
                 )
                 raise HTTPException(
                     status_code=403,
@@ -555,11 +555,11 @@ def enforce_set_filter_scope(server, request: Request) -> None:
         if not allowed:
             logger.warning(
                 "enforce_set_filter_scope: scoped token filtered by set %r on "
-                "%s %s but may only see %s; refusing",
+                "%s %s but may see only %d set(s); refusing",
                 raw,
                 request.method,
                 request.url.path,
-                sorted(visible),
+                len(visible),
             )
             raise HTTPException(
                 status_code=403,
