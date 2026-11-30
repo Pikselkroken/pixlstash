@@ -664,11 +664,13 @@ class ResourceRestoreMixin:
             wanted = {p["id"] for p in candidate_parents.get(plural, [])}
             if not wanted:
                 continue
-            live_ids = set(
-                live_session.execute(sa_select(model.id).where(model.id.in_(wanted)))
-                .scalars()
-                .all()
-            )
+            live_ids: set[int] = set()
+            for chunk in chunked(sorted(wanted)):
+                live_ids.update(
+                    live_session.execute(sa_select(model.id).where(model.id.in_(chunk)))
+                    .scalars()
+                    .all()
+                )
             gone = sorted(wanted - live_ids)
             if gone:
                 missing[plural] = gone
@@ -745,13 +747,15 @@ class ResourceRestoreMixin:
             wanted_projects = {
                 pid for _m, _c, _e, pids in pending_memberships for pid in pids
             }
-            live_project_ids = set(
-                live_session.execute(
-                    sa_select(Project.id).where(Project.id.in_(wanted_projects))
+            live_project_ids: set[int] = set()
+            for chunk in chunked(sorted(wanted_projects)):
+                live_project_ids.update(
+                    live_session.execute(
+                        sa_select(Project.id).where(Project.id.in_(chunk))
+                    )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
-            )
             for (
                 membership_model,
                 id_field,
