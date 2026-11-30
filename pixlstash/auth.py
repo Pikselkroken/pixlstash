@@ -24,7 +24,14 @@ from starlette.routing import compile_path
 from starlette.websockets import WebSocketState
 
 from pixlstash.database import DBPriority, VaultDatabase
-from pixlstash.db_models import Character, PictureSet, Project, User, UserToken
+from pixlstash.db_models import (
+    Character,
+    Picture,
+    PictureSet,
+    Project,
+    User,
+    UserToken,
+)
 from pixlstash.server_config_io import persist_server_config
 from pixlstash.utils.system_utils import default_max_vram_gb
 
@@ -647,6 +654,22 @@ def _first_verified(
         ),
         None,
     )
+
+
+def _as_utc(value: datetime) -> datetime:
+    """*value* as an aware UTC datetime; a naive one is read as UTC, as every
+    timestamp here is written (``Project.created_at`` reads back naive)."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+# Each share-link resource type: its model, and the column saying when its row
+# was created, or None where the model records none.
+_RESOURCE_BORN_AT = {
+    "project": (Project, Project.created_at),
+    "picture": (Picture, Picture.imported_at),
+    "picture_set": (PictureSet, None),
+    "character": (Character, None),
+}
 
 
 @dataclass
@@ -2845,6 +2868,7 @@ class AuthService:
         resource_ids: Iterable[int],
         library_uuid: Optional[str],
         user_id: Optional[int] = None,
+        minted_before: Optional[dict[int, datetime]] = None,
     ) -> int:
         """Delete the tokens scoped to *resource_ids*, and what they opened.
 
@@ -2867,10 +2891,15 @@ class AuthService:
                 ``None`` (no library registry, e.g. a bare test vault) does
                 not filter.
             user_id: Only this user's tokens, or every user's when ``None``.
+            minted_before: For an id named here, only its tokens minted
+                before that time go: the object holding the id now was created
+                then, so a later token was minted for it. Checked in the same
+                transaction as the delete, so a link shared meanwhile is kept.
 
         Returns:
             How many tokens were deleted.
         """
+        minted_before = minted_before or {}
         wanted = {int(rid) for rid in resource_ids}
         if not wanted:
             return 0
@@ -2883,7 +2912,15 @@ class AuthService:
                 query = query.where(UserToken.user_id == user_id)
             # Filtered here rather than with an IN clause: share tokens are few,
             # a purge can name more ids than SQLite takes as parameters.
-            tokens = [t for t in session.exec(query).all() if t.resource_id in wanted]
+            tokens = [
+                t
+                for t in session.exec(query).all()
+                if t.resource_id in wanted
+                and (
+                    t.resource_id not in minted_before
+                    or _as_utc(t.created_at) < minted_before[t.resource_id]
+                )
+            ]
             # Public ids, collected before the delete - they key the session
             # maps, and the rows are gone once this commits.
             public_ids = [t.public_id for t in tokens if t.public_id is not None]
@@ -2912,6 +2949,85 @@ class AuthService:
         # a handshake racing this cannot re-read the token as live.
         self._close_websockets_of_ended_credentials(deleted_public_ids)
         return deleted_count
+
+    def revoke_stale_resource_tokens(
+        self, vault_db: VaultDatabase, library_uuid: Optional[str]
+    ) -> int:
+        """Revoke this library's share links that no longer name their object.
+
+        A link is stale when its object is gone, or when the object holding
+        its id now was created after the link was minted: SQLite reused the id
+        of the one it was minted for. Deletes revoke their links as they
+        happen; this catches the ones left by deletes from before that, and is
+        run each time a library is opened.
+
+        Only projects and pictures record when their row was created
+        (``created_at``, ``imported_at``); a set or a person does not, so for
+        those only a missing object is caught. A picture with no
+        ``imported_at`` gets the same.
+
+        Args:
+            vault_db: The library's database, which holds the objects.
+            library_uuid: The library's uuid, which its tokens carry.
+
+        Returns:
+            How many tokens were revoked.
+        """
+        if library_uuid is None:
+            return 0
+
+        def read_tokens(session: Session) -> list[tuple[str, int]]:
+            return [
+                (t.resource_type, int(t.resource_id))
+                for t in session.exec(
+                    select(UserToken).where(
+                        UserToken.library_uuid == library_uuid,
+                        UserToken.resource_type.in_(tuple(_RESOURCE_BORN_AT)),
+                        UserToken.resource_id.is_not(None),
+                    )
+                ).all()
+            ]
+
+        ids_by_type: dict[str, set[int]] = {}
+        for resource_type, resource_id in self._db.run_immediate_read_task(read_tokens):
+            ids_by_type.setdefault(resource_type, set()).add(resource_id)
+
+        revoked = 0
+        for resource_type, ids in ids_by_type.items():
+            model, born_at = _RESOURCE_BORN_AT[resource_type]
+
+            def read_objects(session: Session, model=model, born_at=born_at, ids=ids):
+                column = born_at if born_at is not None else model.id
+                return {
+                    int(oid): born
+                    for oid, born in session.exec(
+                        select(model.id, column).where(model.id.in_(sorted(ids)))
+                    ).all()
+                }
+
+            born_by_id = vault_db.run_immediate_read_task(read_objects)
+            missing = ids - born_by_id.keys()
+            minted_before = (
+                {
+                    oid: _as_utc(born)
+                    for oid, born in born_by_id.items()
+                    if born is not None
+                }
+                if born_at is not None
+                else {}
+            )
+            revoked += self.revoke_resource_tokens(
+                resource_type,
+                missing | minted_before.keys(),
+                library_uuid,
+                minted_before=minted_before,
+            )
+        self._logger.info(
+            "Start-of-library sweep revoked %d stale share link(s) in library %s.",
+            revoked,
+            library_uuid,
+        )
+        return revoked
 
     def get_shared_resource_ids(self, request: Request, resource_type: str):
         """Return the set of resource_ids for which the user has active READ tokens."""

@@ -1212,8 +1212,9 @@ class Server(
         tags say what someone collects and what they hide, and a library folder
         is made to be copied and handed to other people.
 
-        It also seeds the default tag groups this library is behind on (issue
-        #2469). That runs first, and on every open, startup and switch alike, so
+        It also revokes stale share links
+        (``AuthService.revoke_stale_resource_tokens``), and seeds the default
+        tag groups this library is behind on (issue #2469). That runs first, and on every open, startup and switch alike, so
         a library never opens without its defaults. A failure there is logged
         and the library still opens.
         """
@@ -1223,6 +1224,16 @@ class Server(
             logger.exception(
                 "Could not seed the default tag groups for library %s",
                 getattr(library, "name", None) or "(active)",
+            )
+        # Share links left by deletes from before deletes revoked them, so an
+        # old link cannot open a newer object that reused its id.
+        try:
+            self.auth.revoke_stale_resource_tokens(vault.db, vault.library_uuid)
+        except Exception:
+            logger.exception(
+                "Could not sweep stale share links for library %s; links to "
+                "deleted objects may still be live until the next open.",
+                vault.library_uuid,
             )
         # The library is passed explicitly by the switch path, which reconciles
         # *before* it marks the target active: reading "the active library" there
