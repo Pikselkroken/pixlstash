@@ -366,21 +366,11 @@ def _copy_in(
         return outcome, None
     # The copy is of the bytes read; a download that grew while they were read
     # (a resumed `curl -C`) has more than that, so it is kept, not unlinked.
-    try:
-        removed = unlink_source(source_path, before)
-    except OSError as exc:
+    if not unlink_source(source_path, before):
         logger.warning(
-            "%s is on the shelf as %s, but the download could not be removed "
-            "(%s). Both copies are on disk.",
-            source_path,
-            target,
-            exc,
-        )
-        return outcome, model_id
-    if not removed:
-        logger.warning(
-            "%s changed while it was being copied to %s. The copy is on the "
-            "shelf and the download is kept; remove whichever you do not want.",
+            "%s changed while it was being copied to %s, or could not be "
+            "removed. The copy is on the shelf and the download is kept; remove "
+            "whichever you do not want.",
             source_path,
             target,
         )

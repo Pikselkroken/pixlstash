@@ -91,3 +91,30 @@ def test_the_log_file_rolls_over_and_keeps_a_bounded_number(
         "server.log.2",
     ]
     assert "rotation-line-099" in log_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "where, level",
+    [("a-directory", "info"), ("under-a-file", "info"), ("a-directory", "error")],
+)
+def test_a_log_file_that_cannot_open_leaves_the_console_and_a_warning(
+    tmp_path, root_logging, capsys, where, level
+):
+    """A log path naming a directory, or one whose folder cannot be made, must
+    not stop start-up: the console keeps the log and says why the file did not."""
+    if where == "a-directory":
+        log_file = tmp_path / "server.log"
+        log_file.mkdir()
+    else:
+        (tmp_path / "not-a-folder").write_text("")
+        log_file = tmp_path / "not-a-folder" / "server.log"
+
+    app._configure_logging({"log_level": level, "log_file": str(log_file)})
+    logging.getLogger("pixlstash.example").error("console-only-line")
+
+    console = capsys.readouterr()
+    assert "console-only-line" in console.out + console.err
+    assert f"Could not open the log file {log_file}" in console.out + console.err
+    assert not any(
+        isinstance(handler, logging.FileHandler) for handler in root_logging.handlers
+    )

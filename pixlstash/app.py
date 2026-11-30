@@ -677,14 +677,11 @@ def _configure_logging(server_config: dict) -> None:
 
     The file receives the log at every ``log_level``, the default ``info``
     included; ``docker-entrypoint.sh`` sets ``log_file`` to null to keep a
-    container's log on stdout only.
+    container's log on stdout only. A log file that cannot be opened leaves
+    the console on its own, with a warning, rather than stopping the server.
     """
     log_level = _resolve_log_level(server_config.get("log_level"))
     log_file = server_config.get("log_file") or None
-    if log_file:
-        log_dir = os.path.dirname(log_file)
-        if log_dir:
-            os.makedirs(log_dir, exist_ok=True)
     setup_logging(log_file=log_file, log_level=log_level)
 
 

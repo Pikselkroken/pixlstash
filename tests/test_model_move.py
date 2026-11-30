@@ -25,6 +25,7 @@ standing up a server would cost 1.35 s and prove nothing extra. The route half
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 
 import pytest
@@ -42,6 +43,7 @@ from pixlstash.services.model_mover import (
     STATUS_FAILED,
     STATUS_MOVED,
     STATUS_SKIPPED,
+    STATUS_SOURCE_KEPT,
     ModelMover,
     MoveRefused,
 )
@@ -294,11 +296,66 @@ def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
     plan = mover.plan(
         [(two_folders["source_id"], "alice.safetensors")], two_folders["destination_id"]
     )
-    mover.execute(plan)
+    report = mover.execute(plan)
 
     with open(two_folders["source_path"], "rb") as handle:
         assert set(handle.read()) == {ord("x")}
     assert os.path.exists(two_folders["destination_path"])
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert not _taken_aside(two_folders["source_path"])
+
+
+def _taken_aside(source_path: str) -> list[str]:
+    folder = os.path.dirname(source_path)
+    return [name for name in os.listdir(folder) if name.endswith(".pixlstash-removing")]
+
+
+def test_a_file_written_at_the_source_name_after_the_check_is_not_unlinked(
+    tmp_path, monkeypatch
+):
+    """The identity check and the removal are one step (#2932): a file that
+    lands at the name once the copied file has been checked is not removed."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+
+    def written_again_after_the_check(path):
+        signature = real_signature(path)
+        if path != str(source):  # the check that decides the removal
+            source.write_bytes(b"new")  # a new file at the name, after it
+        return signature
+
+    monkeypatch.setattr(mover_module, "file_signature", written_again_after_the_check)
+
+    assert mover_module.unlink_source(str(source), copied) is True
+    assert source.read_bytes() == b"new"
+    assert not _taken_aside(str(source))
+
+
+def test_a_source_that_cannot_be_removed_is_reported_as_kept(
+    two_folders, cross_device, monkeypatch
+):
+    """Windows refuses to rename a model ComfyUI holds open. The copy is already
+    registered, so the move is not a failure, and not a clean move either."""
+
+    def held_open(source, destination):
+        raise PermissionError(13, "in use", source)
+
+    monkeypatch.setattr(mover_module.os, "rename", held_open)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert os.path.exists(two_folders["source_path"])
+    assert os.path.exists(two_folders["destination_path"])
+    rows = locations(two_folders["hub"])
+    assert set(rows) == {(two_folders["destination_id"], "alice.safetensors")}
 
 
 def test_a_source_swapped_for_a_link_at_its_copy_is_not_read(
@@ -2177,3 +2234,78 @@ def test_an_empty_folder_made_after_the_final_check_is_left_not_swept(
     assert made.is_dir()
     assert (dir_tree["destination_dir"] / "sdxl" / "alice.safetensors").is_file()
     assert_no_dangling_rows(dir_tree["hub"])
+
+
+def test_a_kept_source_goes_back_by_rename_where_there_are_no_hard_links(
+    tmp_path, monkeypatch
+):
+    """FAT, exFAT and some network mounts have no hard links: a file that fails
+    the check after it was taken aside is renamed back rather than stranded."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+
+    def changed_once_aside(path):
+        found = real_signature(path)
+        return found if path == str(source) else (0, 0, 0, 0)
+
+    def no_hard_links(*args, **kwargs):
+        raise PermissionError(1, "no hard links", args[0])
+
+    monkeypatch.setattr(mover_module, "file_signature", changed_once_aside)
+    monkeypatch.setattr(mover_module.os, "link", no_hard_links)
+
+    assert mover_module.unlink_source(str(source), copied) is False
+    assert source.read_bytes() == b"a" * 1024
+    assert not _taken_aside(str(source))
+
+
+def test_relocating_the_download_folder_never_overwrites_a_registered_copy(
+    tmp_path,
+):
+    """A kept original has the name of its registered copy at the destination:
+    carrying the folder's leftovers across must not move it on top (#2932)."""
+    from pixlstash.routes.model_moves import _move_leftovers
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (old / "alice.safetensors").write_bytes(b"kept original")
+    (new / "alice.safetensors").write_bytes(b"registered copy")
+    (old / "selected_tags.csv").write_text("companion")
+
+    _move_leftovers(str(old), str(new))
+
+    assert (new / "alice.safetensors").read_bytes() == b"registered copy"
+    assert (old / "alice.safetensors").read_bytes() == b"kept original"
+    assert (new / "selected_tags.csv").read_text() == "companion"
+
+
+def test_a_kept_source_linked_back_is_not_reported_stranded(
+    tmp_path, monkeypatch, caplog
+):
+    """Once the link has put the file back, failing to drop the private name
+    is a leftover, not a file stranded away from its name."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+    real_unlink = os.unlink
+
+    def changed_once_aside(path):
+        found = real_signature(path)
+        return found if path == str(source) else (0, 0, 0, 0)
+
+    def aside_held_open(path, *args, **kwargs):
+        if str(path).endswith(".pixlstash-removing"):
+            raise PermissionError(13, "in use", path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "file_signature", changed_once_aside)
+    monkeypatch.setattr(mover_module.os, "unlink", aside_held_open)
+
+    with caplog.at_level(logging.WARNING, logger=mover_module.logger.name):
+        assert mover_module.unlink_source(str(source), copied) is False
+    assert source.read_bytes() == b"a" * 1024
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

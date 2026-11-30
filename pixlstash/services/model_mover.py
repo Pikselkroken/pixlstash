@@ -106,6 +106,7 @@ import shutil
 import sqlite3
 import stat
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -126,12 +127,21 @@ _COPY_CHUNK_BYTES = 1024 * 1024
 # ``.safetensors``), rather than a truncated model at the real name.
 PARTIAL_SUFFIX = ".pixlstash-partial"
 
+# What a source is renamed to for the instant :func:`unlink_source` checks it.
+# Inert for the same reason as ``PARTIAL_SUFFIX``: not a model extension, so a
+# crash in that instant leaves a file the scanner ignores, not a model.
+_REMOVING_SUFFIX = ".pixlstash-removing"
+
 # The same 10 % headroom the picture import uses. A destination filled to the
 # last byte is a destination that cannot be written to again.
 _SPACE_HEADROOM = 1.1
 
 STATUS_MOVED = "moved"
 STATUS_COPIED = "copied"
+# Copied and registered at the destination, but the source is still on disk:
+# it changed during the move, or could not be removed (#2932). Unregistered,
+# like any file left in a folder whose rows were forgotten.
+STATUS_SOURCE_KEPT = "source_kept"
 STATUS_SKIPPED = "skipped"
 STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
@@ -416,6 +426,28 @@ def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+# Not on Windows, where ``os.link`` cannot take the argument at all.
+_NO_FOLLOW_LINK = (
+    {"follow_symlinks": False} if os.link in os.supports_follow_symlinks else {}
+)
+
+
+def _same_file(
+    found: Optional[tuple[int, int, int, int]], copied: tuple[int, int, int, int]
+) -> bool:
+    """Whether the file taken aside is the one that was copied.
+
+    On Windows a FAT or exFAT volume numbers a file by its directory entry, so
+    the rename itself changes ``st_ino``; there the device, size and mtime
+    decide. Everywhere else the inode has to match too.
+    """
+    if found is None:
+        return False
+    if os.name == "nt":
+        return (found[0], found[2], found[3]) == (copied[0], copied[2], copied[3])
+    return found == copied
+
+
 def unlink_source(
     source_path: str, copied: Optional[tuple[int, int, int, int]]
 ) -> bool:
@@ -426,7 +458,23 @@ def unlink_source(
     (the name could not be read then) proves nothing, so the file stays. A
     trainer, ComfyUI or the owner can write or rename another file to that
     name under no lock of ours, and those bytes are not on the shelf. Answers
-    whether it removed the file.
+    whether it removed the file, and never raises: the copy is already
+    registered, so a source that could not be removed is a kept file, not a
+    failed move.
+
+    **The name is taken away before the identity is checked** (#2932). A check
+    followed by ``os.unlink(source_path)`` removes whatever stands at the name by
+    then, and a file written there in between is exactly the one that must not
+    go. Renaming the source to a private name in the same directory is atomic,
+    so what is checked and removed afterwards is what stood at the source name
+    at that instant; anything written to the name after it is left alone. A
+    file that does not match goes back under its own name if that is still
+    free, and otherwise stays at the private name with an error naming it. The
+    identity is checked by name first as well, so on Windows, where the check
+    after the rename cannot use the inode (:func:`_same_file`), a replacement
+    made before the rename is still caught.
+    What this cannot see is a writer that already holds the file open and
+    writes after the check: the name is the only handle we have on it.
 
     Its own function so the crash-window test has a seam to interrupt exactly
     here - between a durable commit and the removal that commit authorises -
@@ -434,8 +482,69 @@ def unlink_source(
     """
     if copied is None or file_signature(source_path) != copied:
         return False
-    os.unlink(source_path)
-    return True
+    aside = f"{source_path}.{uuid.uuid4().hex}{_REMOVING_SUFFIX}"
+    try:
+        os.rename(source_path, aside)
+    except OSError:
+        # Gone already, or held open where Windows refuses a rename. Either way
+        # nothing was removed, and nothing of ours is in the way.
+        logger.warning(
+            "Could not take %s aside to remove it; it is kept.",
+            source_path,
+            exc_info=True,
+        )
+        return False
+    if _same_file(file_signature(aside), copied):
+        try:
+            os.unlink(aside)
+            return True
+        except OSError:
+            logger.warning(
+                "Could not remove %s after taking it aside; putting it back.",
+                aside,
+                exc_info=True,
+            )
+    try:
+        # ``os.link`` never replaces a name, so a file written to the source
+        # name since the rename keeps it.
+        os.link(aside, source_path, **_NO_FOLLOW_LINK)
+    except OSError:
+        logger.debug(
+            "Could not link %s back to %s; renaming it back instead.",
+            aside,
+            source_path,
+            exc_info=True,
+        )
+    else:
+        try:
+            os.unlink(aside)
+        except OSError:
+            # Back under its own name already; only the private name lingers,
+            # and the scanner ignores it.
+            logger.warning(
+                "Put %s back by hard link, but could not remove %s.",
+                source_path,
+                aside,
+                exc_info=True,
+            )
+        return False
+    try:
+        # No hard links here (FAT, exFAT, some network mounts). Windows' rename
+        # refuses a taken name; POSIX's would replace one, so look first.
+        # ponytail: on a POSIX mount without hard links, a file landing at the
+        # name between the look and the rename is replaced. Rare; left.
+        if os.path.lexists(source_path):
+            raise FileExistsError(errno.EEXIST, "taken again", source_path)
+        os.rename(aside, source_path)
+    except OSError:
+        logger.error(
+            "Kept %s, but could not put it back under its own name, which may "
+            "have been written again in the meantime; it is now at %s.",
+            source_path,
+            aside,
+            exc_info=True,
+        )
+    return False
 
 
 def discard_partial(partial: str) -> None:
@@ -1468,10 +1577,16 @@ class ModelMover:
             )
         if not unlink_source(move.source_path, copied):
             logger.warning(
-                "%s changed while it was being moved to %s; it is kept, and the "
-                "copy is the one registered.",
+                "%s changed while it was being moved to %s, or could not be "
+                "removed; it is kept, and the copy is the one registered.",
                 move.source_path,
                 move.destination_path,
+            )
+            return MoveOutcome(
+                move.source_folder_id,
+                move.source_relpath,
+                STATUS_SOURCE_KEPT,
+                detail,
             )
         return MoveOutcome(
             move.source_folder_id, move.source_relpath, STATUS_MOVED, detail
