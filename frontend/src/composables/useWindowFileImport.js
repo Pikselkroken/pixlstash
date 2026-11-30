@@ -6,6 +6,7 @@ import {
   isModelFile,
   isSupportedImportFile,
   isWorkflowFile,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../utils/media.js";
 import { addModelFile } from "../api/modelFiles";
 import { errorDetail } from "../utils/apiError";
@@ -362,10 +363,9 @@ export function useWindowFileImport({ sidebarRef }) {
       return;
     }
     if (onOwnTarget || pictureFiles.length) return;
-    noticeStore.warning(
-      "None of those files are a supported image, video or archive.",
-      { key: "import-unsupported-files" },
-    );
+    noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
+      key: "import-unsupported-files",
+    });
   }
 
   function handleWindowPaste(event) {

@@ -5,6 +5,7 @@ import {
   isInternalImageDrag,
   isVideo,
   setInternalDragPayload,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../utils/media.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -204,7 +205,7 @@ export function useGridDragDrop(
     if (!files.length) {
       noticeStore.warning(
         carriedFiles
-          ? "None of those files are a supported image, video or archive."
+          ? UNSUPPORTED_FILES_NOTICE
           : "That drop carried no files. If you dragged a lot of files at once, drag fewer at a time, or use Import.",
         { key: "import-unsupported-files" },
       );

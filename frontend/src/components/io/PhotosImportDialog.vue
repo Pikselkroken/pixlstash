@@ -4,6 +4,7 @@ import {
   extractSupportedImportFilesFromDataTransfer,
   isSupportedImportFile,
   IMPORT_FILE_ACCEPT,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media.js";
 import { listProjects } from "../../api/projects.js";
 import ProjectEditor from "../editors/ProjectEditor.vue";
@@ -160,10 +161,9 @@ async function handleLocalDrop(event) {
   const files = await getSupportedFilesFromDataTransfer(event?.dataTransfer);
   if (!files.length) {
     // Said here: the window's importer leaves this drop to the dropzone.
-    noticeStore.warning(
-      "None of those files are a supported image, video or archive.",
-      { key: "import-unsupported-files" },
-    );
+    noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
+      key: "import-unsupported-files",
+    });
     return;
   }
   triggerLocalImport(files);

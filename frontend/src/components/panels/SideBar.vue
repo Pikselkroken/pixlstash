@@ -74,6 +74,7 @@ import {
   isInternalImageDrag,
   isPictureDrag,
   readInternalDragPayload,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media.js";
 import {
   PROJECT_VIEW_MODE,
@@ -3996,10 +3997,9 @@ function handleSetThumbnailError(setId) {
  * row says so itself: the window's importer leaves a drop on an element
  * marked `data-owns-file-drop` to that element. */
 function warnNothingImportable() {
-  noticeStore.warning(
-    "None of those files are a supported image, video or archive.",
-    { key: "import-unsupported-files" },
-  );
+  noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
+    key: "import-unsupported-files",
+  });
 }
 
 async function handleDropOnSet(setId, event) {

@@ -120,6 +120,10 @@ export const CAPTION_EXTENSIONS = ["txt"];
 export const IMPORT_FILE_ACCEPT =
   "image/*,video/*,.zip,application/zip,application/x-zip-compressed,.txt,text/plain";
 
+/** What a file drop that holds nothing PixlStash can import says. */
+export const UNSUPPORTED_FILES_NOTICE =
+  "None of those files are a supported image, video or archive.";
+
 /** What the model shelf catalogues - `pixlstash/routes/model_files.py`. */
 const MODEL_FILE_EXTENSION = ".safetensors";
 
