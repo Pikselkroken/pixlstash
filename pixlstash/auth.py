@@ -887,6 +887,7 @@ class AuthService:
                         websocket,
                         loop,
                         task,
+                        auth,
                         code=1008,
                         reason="Token expired",
                     ),
@@ -929,7 +930,7 @@ class AuthService:
         with self._restore_admission_condition:
             self._admission_generation += 1
             ended = [
-                (websocket, loop, task)
+                (websocket, loop, task, auth)
                 for websocket, loop, task, auth, _expiry in (
                     self._active_restore_websockets.values()
                 )
@@ -939,15 +940,31 @@ class AuthService:
                 )
                 or auth.token_public_id in removed
             ]
-        for websocket, loop, task in ended:
+        for websocket, loop, task, auth in ended:
             self._schedule_websocket_termination(
-                websocket, loop, task, code=1008, reason="Credential ended"
+                websocket, loop, task, auth, code=1008, reason="Credential ended"
             )
 
     def _schedule_websocket_termination(
-        self, websocket, loop, handler_task, *, code: int, reason: str
+        self,
+        websocket,
+        loop,
+        handler_task,
+        auth: WebSocketAuth,
+        *,
+        code: int,
+        reason: str,
     ) -> None:
-        """Run :meth:`_terminate_authenticated_websocket` on the socket's loop."""
+        """Run :meth:`_terminate_authenticated_websocket` on the socket's loop.
+
+        A failure is logged with the socket's peer and its token's public id.
+        A session is named only as one, since its id is the cookie value.
+        """
+        peer = self._get_real_client_ip_ws(websocket)
+        if auth.token_public_id is not None:
+            who = f"{peer}, token {auth.token_public_id}"
+        else:
+            who = f"{peer}, a session"
         termination = self._terminate_authenticated_websocket(
             websocket, handler_task, code=code, reason=reason
         )
@@ -956,14 +973,21 @@ class AuthService:
         except Exception as exc:
             termination.close()
             self._logger.error(
-                "Could not schedule closing a WebSocket (%s): %s", reason, exc
+                "Could not schedule closing a WebSocket (%s; %s): %s",
+                who,
+                reason,
+                exc,
             )
             return
         future.add_done_callback(
-            lambda done: self._log_termination_failure(done, code=code, reason=reason)
+            lambda done: self._log_termination_failure(
+                done, who=who, code=code, reason=reason
+            )
         )
 
-    def _log_termination_failure(self, future, *, code: int, reason: str) -> None:
+    def _log_termination_failure(
+        self, future, *, who: str, code: int, reason: str
+    ) -> None:
         """Log what a scheduled close raised, since nothing reads its future.
 
         A close cancelled with its loop, as at shutdown, is not a failure.
@@ -973,7 +997,8 @@ class AuthService:
         exc = future.exception()
         if exc is not None:
             self._logger.error(
-                "Closing a WebSocket (%s, code %d) failed: %s",
+                "Closing a WebSocket (%s; %s, code %d) failed: %s",
+                who,
                 reason,
                 code,
                 exc,
@@ -1032,7 +1057,7 @@ class AuthService:
             sockets = list(self._active_restore_websockets.items())
             self._restore_admission_condition.notify_all()
 
-        for lease, (websocket, loop, handler_task, _auth, _expiry) in sockets:
+        for lease, (websocket, loop, handler_task, auth, _expiry) in sockets:
             if loop.is_closed() or not loop.is_running():
                 self.unregister_authenticated_websocket(lease)
                 continue
@@ -1040,6 +1065,7 @@ class AuthService:
                 websocket,
                 loop,
                 handler_task,
+                auth,
                 code=1012,
                 reason="Database restore in progress",
             )
