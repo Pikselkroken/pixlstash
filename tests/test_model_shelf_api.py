@@ -9093,7 +9093,7 @@ def test_the_copy_is_hashed_on_its_way_in_and_never_read_again(
     monkeypatch.setattr(
         model_folder_scanner,
         "sha256_file",
-        lambda path: rehashed.append(path) or "0" * 64,
+        lambda path, *_: rehashed.append(path) or "0" * 64,
     )
 
     r = shelf_env.owner.post(

@@ -67,7 +67,11 @@ from pixlstash.utils.adapter_header import (
 )
 from pixlstash.utils.known_base_models import SOURCE_RANK, identify, rank
 from pixlstash.utils.model_utils import quant_from_filename
-from pixlstash.utils.path_utils import path_is_within, require_regular_file
+from pixlstash.utils.path_utils import (
+    open_unchanged,
+    path_is_within,
+    require_regular_file,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -253,16 +257,20 @@ class _KnownFile(NamedTuple):
     has_header_facts: bool = True
 
 
-def sha256_file(path: str) -> str:
+def sha256_file(path: str, size: int, mtime_ns: int) -> str:
     """Return the full-file SHA-256 of *path* as lowercase hex.
 
     Full file, unconditionally: ``model.sha256`` is an interop value (Civitai
     lookup, the public ``{sha256}/file`` path, the ComfyUI node), so a sampled
     digest in that column would break interop silently rather than loudly.
+
+    Read through :func:`open_unchanged`, so the digest is of the file that has
+    the *size* and *mtime_ns* recorded beside it; a changed file raises
+    ``OSError``.
     """
     require_regular_file(path)
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with open_unchanged(path, size, mtime_ns) as handle:
         while chunk := handle.read(_HASH_CHUNK_BYTES):
             digest.update(chunk)
     return digest.hexdigest()
@@ -816,7 +824,7 @@ class ModelFolderScanner:
             digest = None
         else:
             try:
-                digest = sha256_file(abs_path)
+                digest = sha256_file(abs_path, size, mtime_ns)
             except OSError as exc:
                 logger.warning(
                     "Model scan could not hash %s (%d bytes): %s. Leaving it "
@@ -895,7 +903,7 @@ class ModelFolderScanner:
             digest = None
         else:
             try:
-                digest = sha256_file(abs_path)
+                digest = sha256_file(abs_path, size, mtime_ns)
             except OSError as exc:
                 logger.warning(
                     "Model scan could not hash %s (%d bytes): %s. Leaving it "

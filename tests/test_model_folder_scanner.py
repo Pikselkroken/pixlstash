@@ -17,6 +17,7 @@ about the claims the rest of the feature is built on:
 4. **A scan re-derives facts and never overwrites choices.**
 """
 
+import hashlib
 import json
 import os
 import struct
@@ -31,7 +32,6 @@ from pixlstash.services.model_folder_scanner import (
     STATE_REMOVED,
     STATE_UNREACHABLE,
     ModelFolderScanner,
-    sha256_file,
 )
 from pixlstash.utils import reference_folder_validator
 from pixlstash.hub.schema import _backfill_base_model_canonical
@@ -140,6 +140,11 @@ def digest_at(hub, relpath):
     return row["sha256"]
 
 
+def on_disk_digest(path):
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 class TestAdapters:
     def test_an_adapter_is_keyed_by_its_full_file_sha256(self, hub, scanner, tmp_path):
         folder = tmp_path / "loras"
@@ -149,7 +154,7 @@ class TestAdapters:
 
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        expected = sha256_file(path)
+        expected = on_disk_digest(path)
         rows = adapters(hub)
         assert set(rows) == {expected}
         assert rows[expected]["file_kind"] == "adapter"
@@ -746,7 +751,7 @@ class TestScanCost:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda path: (calls.append(path), real(path))[1],
+            lambda path, *stamp: (calls.append(path), real(path, *stamp))[1],
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -786,7 +791,7 @@ class TestScanCost:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda p: (calls.append(p), real(p))[1],
+            lambda p, *stamp: (calls.append(p), real(p, *stamp))[1],
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -811,7 +816,7 @@ class TestScanCost:
         assert os.path.getsize(path) == next(iter(models(hub).values()))["file_size"]
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        on_disk = sha256_file(str(path))
+        on_disk = on_disk_digest(path)
         assert on_disk != stale
         assert digest_at(hub, "a.safetensors") == on_disk
 
@@ -845,10 +850,43 @@ class TestScanCost:
 
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        on_disk = sha256_file(str(path))
+        on_disk = on_disk_digest(path)
         assert on_disk != stale
         assert digest_at(hub, "a.safetensors") == on_disk
         assert located(hub)["a.safetensors"]["state"] == STATE_PRESENT
+
+    def test_a_file_rewritten_while_it_is_described_is_registered_by_its_new_bytes(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        # The rewrite lands in the header read, after the stat that recorded the
+        # size and before the read that hashes.
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        path = folder / "a.safetensors"
+        write_adapter(path)
+        size_of = {on_disk_digest(path): os.path.getsize(path)}
+        folder_id = register_folder(hub, folder)
+        real = scanner_module.describe_adapter
+        rewritten = []
+
+        def rewritten_after_the_stat(abs_path):
+            info = real(abs_path)
+            if not rewritten:
+                rewritten.append(write_adapter(path, pad=3))
+            return info
+
+        monkeypatch.setattr(
+            scanner_module, "describe_adapter", rewritten_after_the_stat
+        )
+        scanner.scan_folder(folder_id, str(folder), "user")
+        size_of[on_disk_digest(path)] = os.path.getsize(path)
+
+        recorded = [(row["sha256"], row["file_size"]) for row in models(hub).values()]
+        assert all(size_of[digest] == size for digest, size in recorded), (
+            "a digest was recorded beside the size of other bytes"
+        )
+        scanner.scan_folder(folder_id, str(folder), "user")
+        assert digest_at(hub, "a.safetensors") == on_disk_digest(path)
 
 
 class TestFolderKinds:
@@ -1171,7 +1209,7 @@ class TestHeaderFacts:
                 "UPDATE model SET family = NULL, quant = NULL, weights_id = NULL"
             )
 
-        def no_hash(path):
+        def no_hash(path, *_):
             raise AssertionError(f"an unchanged file was re-hashed: {path}")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1299,7 +1337,7 @@ class TestFilesWithNoReadableHeader:
         folder_id = register_folder(hub, folder)
         monkeypatch.setattr(scanner_module, "_DEFER_HASH_BYTES", 1)
 
-        def no_hash(path):
+        def no_hash(path, *_):
             raise AssertionError(f"a large file was hashed inline: {path}")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1344,7 +1382,7 @@ class TestFilesWithNoReadableHeader:
         path = self._gguf(folder / "flux1-dev-Q4_K_M.gguf")
         folder_id = register_folder(hub, folder)
 
-        def no_hash(_path):
+        def no_hash(*_):
             raise AssertionError("re-read a file the caller had already hashed")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1663,7 +1701,7 @@ class TestScansThatRunByThemselves:
             "fresh.safetensors",
             "short.safetensors",
         }
-        assert digest_at(hub, "fresh.safetensors") == sha256_file(sibling)
+        assert digest_at(hub, "fresh.safetensors") == on_disk_digest(sibling)
 
     def test_a_listed_file_with_a_sibling_is_not_swept_to_missing(
         self, hub, scanner, tmp_path

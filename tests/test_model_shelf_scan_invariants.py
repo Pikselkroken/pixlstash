@@ -522,7 +522,7 @@ class TestScanCostAndIdentity:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda path: hashed.append(path) or "",
+            lambda path, *_: hashed.append(path) or "",
         )
 
         results = [
