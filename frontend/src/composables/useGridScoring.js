@@ -14,6 +14,11 @@ import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorDetail } from "../utils/apiError";
 
+// The most new pictures one insert reads by id. Every id goes into one query
+// string, which the server refuses above about 64 KiB and the dev proxy above
+// 16 KB; 1000 ids of up to 8 digits come to about 12 KB.
+const MAX_INSERT_IDS = 1000;
+
 /**
  * Scoring, and everything the grid has to do about it.
  *
@@ -430,6 +435,19 @@ export function useGridScoring({
     return Number(getPictureId(img?.id)) || 0;
   }
 
+  // A full refetch places every picture the view should show; under an open
+  // lightbox it waits for the close (the lightbox-open deferral contract, §9.1)
+  // so the filmstrip is never restructured mid-view. It is forced: the view's
+  // key is unchanged, so the duplicate-fetch skip would drop it.
+  function refetchOrDeferToLightboxClose() {
+    if (lightboxOpen.value) {
+      pendingLightboxGridRefresh.value = true;
+      return;
+    }
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages({ force: true });
+  }
+
   // Insert newly-added pictures into the grid at their sorted position without a
   // full reload. Always mutates lastFetchedGridImages then rebuilds, because the
   // v-for key embeds img.idx - splicing allGridImages directly would corrupt the
@@ -451,16 +469,9 @@ export function useGridScoring({
     // not stored on the picture, so it is NOT in the `fields=grid` projection
     // (the backend has no character context to compute it there). gridImageSortKey
     // therefore falls through to `score` and would splice the card at the wrong
-    // position. Fall back to a full refetch, which DOES recompute likeness - or,
-    // under an open lightbox, defer it (the lightbox-open deferral contract, §9.1)
-    // so we never restructure the filmstrip mid-view.
+    // position. Fall back to a full refetch, which DOES recompute likeness.
     if (isCharacterLikenessSortActive()) {
-      if (lightboxOpen.value) {
-        pendingLightboxGridRefresh.value = true;
-        return;
-      }
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchOrDeferToLightboxClose();
       return;
     }
 
@@ -483,6 +494,10 @@ export function useGridScoring({
     );
     const toFetch = wanted.filter((id) => !existing.has(id));
     if (!toFetch.length) return;
+    if (toFetch.length > MAX_INSERT_IDS) {
+      refetchOrDeferToLightboxClose();
+      return;
+    }
 
     let fetched;
     try {
@@ -500,28 +515,41 @@ export function useGridScoring({
     if (!fetched.length) return;
 
     const descending = gridSortDescending.value;
-    const base = Array.isArray(lastFetchedGridImages.value)
-      ? lastFetchedGridImages.value.slice()
+    const isAfter = (a, b) => (descending ? a < b : a > b);
+    const current = Array.isArray(lastFetchedGridImages.value)
+      ? lastFetchedGridImages.value
       : [];
+    const seen = new Set(current.map((img) => getPictureId(img?.id)));
+    const arrivals = [];
     const inserted = [];
     for (const pic of fetched) {
       const picId = getPictureId(pic?.id);
-      if (
-        picId === null ||
-        base.some((img) => getPictureId(img?.id) === picId)
-      ) {
-        continue;
-      }
-      const key = gridImageSortKey(pic);
-      let insertIndex = base.findIndex((img) => {
-        const otherKey = gridImageSortKey(img);
-        return descending ? otherKey < key : otherKey > key;
-      });
-      if (insertIndex === -1) insertIndex = base.length;
-      base.splice(insertIndex, 0, pic);
+      if (picId === null || seen.has(picId)) continue;
+      seen.add(picId);
+      arrivals.push({ pic, key: gridImageSortKey(pic) });
       inserted.push(picId);
     }
     if (!inserted.length) return;
+
+    // One stable sort and one merge give the order that inserting each arrival
+    // before the first row sorting after it would, even when the rows on screen
+    // are no longer in order: that first-row position only moves forward as the
+    // key moves along the sort, so ties keep their reply order behind the rows
+    // already there.
+    arrivals.sort((x, y) =>
+      isAfter(x.key, y.key) ? 1 : isAfter(y.key, x.key) ? -1 : 0,
+    );
+    const base = [];
+    let next = 0;
+    for (const img of current) {
+      const key = gridImageSortKey(img);
+      while (next < arrivals.length && isAfter(key, arrivals[next].key)) {
+        base.push(arrivals[next].pic);
+        next += 1;
+      }
+      base.push(img);
+    }
+    for (; next < arrivals.length; next += 1) base.push(arrivals[next].pic);
 
     lastFetchedGridImages.value = base;
     rebuildGridImagesFromLastFetch();

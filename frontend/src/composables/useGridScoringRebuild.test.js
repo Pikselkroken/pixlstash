@@ -3,6 +3,8 @@ import { ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 import { useGridScoring } from "./useGridScoring.js";
+import { listPicturesByIds } from "../api/pictures";
+import { useSortStore } from "../stores/useSortStore";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
@@ -64,5 +66,159 @@ describe("a score survives a rebuild from the last fetch", () => {
 
     rebuildGridImagesFromLastFetch();
     expect(allGridImages.value.map((i) => i.score)).toEqual([0, 4]);
+  });
+});
+
+// An import announces its pictures to every open tab, which slots them into the
+// rows it already holds instead of refetching the view.
+describe("inserting new pictures into the fetched rows", () => {
+  function mountScoring(rows, sort, descending) {
+    setActivePinia(createPinia());
+    const sortStore = useSortStore();
+    sortStore.selectedSort = sort;
+    sortStore.selectedDescending = descending;
+    const lastFetchedGridImages = ref(rows);
+    const triggerNewImageHighlight = vi.fn();
+    const deps = {
+      backendUrl: "",
+      allGridImages: ref([]),
+      lastFetchedGridImages,
+      loadedRanges: ref([]),
+      visibleStart: ref(0),
+      visibleEnd: ref(0),
+      renderBuffer: ref(0),
+      imagesLoading: ref(false),
+      lightboxOpen: ref(false),
+      pendingLightboxGridRefresh: ref(false),
+      preserveScrollOnNextFetch: ref(false),
+      skipNextWsRefresh: ref(false),
+      gridContainer: ref(null),
+      guestSessionId: ref(null),
+      guestConsentState: ref(null),
+      guestScoreMap: ref(new Map()),
+      guestConsentBannerVisible: ref(false),
+      pendingGuestScoreIntent: ref(null),
+      emit: vi.fn(),
+      debouncedFetchAllGridImages: vi.fn(),
+      fetchImageInfo: vi.fn(),
+      rebuildGridImagesFromLastFetch: vi.fn(),
+      triggerNewImageHighlight,
+      updateVisibleThumbnails: vi.fn(),
+      removeImagesById: vi.fn(),
+    };
+    return { scoring: useGridScoring(deps), ...deps };
+  }
+  const day = (d) => new Date(Date.UTC(2026, 0, d)).toISOString();
+
+  it("puts each picture where inserting them one at a time would", async () => {
+    // Newest first. Row 4 is out of place, as after a date edit since the fetch.
+    const rows = [
+      { id: 1, created_at: day(20) },
+      { id: 2, created_at: day(15) },
+      { id: 3, created_at: day(15) },
+      { id: 4, created_at: day(25) },
+      { id: 5, created_at: day(10) },
+    ];
+    const { scoring, lastFetchedGridImages, triggerNewImageHighlight } =
+      mountScoring(rows, "DATE", true);
+    listPicturesByIds.mockResolvedValueOnce([
+      { id: 10, created_at: day(15) },
+      { id: 11, created_at: day(22) },
+      { id: 2, created_at: day(15) },
+      { id: 12, created_at: day(15) },
+      { created_at: day(12) },
+      { id: 13, created_at: day(5) },
+      { id: 11, created_at: day(22) },
+      { id: 14, created_at: day(30) },
+      { id: 15, created_at: day(18) },
+    ]);
+
+    await scoring.insertGridImagesById([10, 11, 12, 13, 14, 15]);
+
+    // A tie goes after the rows already holding that date, and after the
+    // arrivals before it; nothing passes the out-of-place row 4.
+    expect(lastFetchedGridImages.value.map((img) => img.id)).toEqual([
+      14, 11, 1, 15, 2, 3, 4, 10, 12, 5, 13,
+    ]);
+    expect(triggerNewImageHighlight).toHaveBeenCalledWith([
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15",
+    ]);
+  });
+
+  it("reads each row on screen a bounded number of times, however many arrive", async () => {
+    const reads = new Map();
+    const counted = (row) =>
+      new Proxy(row, {
+        get(target, key, receiver) {
+          if (key === "id" || key === "created_at") {
+            reads.set(target.id, (reads.get(target.id) || 0) + 1);
+          }
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    // Oldest first, and every arrival is newer: each one belongs at the end.
+    const rows = Array.from({ length: 200 }, (_, i) =>
+      counted({
+        id: i + 1,
+        created_at: new Date(Date.UTC(2020, 0, 1 + i)).toISOString(),
+      }),
+    );
+    const { scoring, lastFetchedGridImages } = mountScoring(
+      rows,
+      "DATE",
+      false,
+    );
+    const arrivals = Array.from({ length: 64 }, (_, i) => ({
+      id: 1000 + i,
+      created_at: day(1 + (i % 28)),
+    }));
+    listPicturesByIds.mockResolvedValueOnce(arrivals);
+
+    await scoring.insertGridImagesById(arrivals.map((pic) => pic.id));
+
+    expect(lastFetchedGridImages.value).toHaveLength(264);
+    expect(Math.max(...reads.values())).toBeLessThan(10);
+  });
+
+  it("reloads the view for more new pictures than one id request can carry", async () => {
+    listPicturesByIds.mockClear();
+    const { scoring, debouncedFetchAllGridImages, preserveScrollOnNextFetch } =
+      mountScoring([{ id: 1, created_at: day(1) }], "DATE", true);
+    const ids = Array.from({ length: 1001 }, (_, i) => 100000 + i);
+
+    await scoring.insertGridImagesById(ids);
+
+    expect(listPicturesByIds).not.toHaveBeenCalled();
+    expect(debouncedFetchAllGridImages).toHaveBeenCalledTimes(1);
+    // The view's key is unchanged, so only a forced fetch gets past the
+    // duplicate-fetch skip.
+    expect(debouncedFetchAllGridImages).toHaveBeenCalledWith({ force: true });
+    expect(preserveScrollOnNextFetch.value).toBe(true);
+  });
+
+  it("counts only the pictures not on screen toward that limit", async () => {
+    listPicturesByIds.mockClear();
+    const rows = Array.from({ length: 5 }, (_, i) => ({
+      id: i + 1,
+      created_at: day(1),
+    }));
+    const { scoring, debouncedFetchAllGridImages } = mountScoring(
+      rows,
+      "DATE",
+      true,
+    );
+    const fresh = Array.from({ length: 1000 }, (_, i) => 100000 + i);
+    listPicturesByIds.mockResolvedValueOnce([]);
+
+    await scoring.insertGridImagesById([1, 2, 3, 4, 5, ...fresh]);
+
+    expect(listPicturesByIds).toHaveBeenCalledTimes(1);
+    expect(listPicturesByIds.mock.calls[0][0]).toHaveLength(1000);
+    expect(debouncedFetchAllGridImages).not.toHaveBeenCalled();
   });
 });
