@@ -2262,6 +2262,358 @@ class TestResourceScopedReadTokenIsolation:
 
 
 # ---------------------------------------------------------------------------
+# 3a. A share link dies with the object it names
+# ---------------------------------------------------------------------------
+
+
+def _create_via_api(owner_client, resource_type: str, name: str) -> int:
+    """Create a project, set or person through the API and return its id."""
+    path = {
+        "project": "/projects",
+        "picture_set": "/picture_sets",
+        "character": "/characters",
+    }[resource_type]
+    r = owner_client.post(f"{API}{path}", json={"name": name})
+    assert r.status_code in {200, 201}, r.text
+    body = r.json()
+    if resource_type == "project":
+        return body["id"]
+    return body["picture_set" if resource_type == "picture_set" else "character"]["id"]
+
+
+# Owner-side delete and a read a token scoped to the object is entitled to.
+_DELETE_PATH = {
+    "project": "/projects/{id}",
+    "picture_set": "/picture_sets/{id}",
+    "character": "/characters/{id}",
+}
+_SCOPED_READ_PATH = {
+    "project": "/projects/{id}/summary",
+    "picture_set": "/picture_sets/{id}",
+    "character": "/characters/{id}",
+    "picture": "/pictures/{id}/metadata",
+}
+
+
+def _seed_picture(server, *, deleted: bool) -> int:
+    """Insert a bare picture row (no file), optionally already scrapheaped."""
+
+    def _seed(session: Session):
+        now = datetime.now(timezone.utc)
+        pic = Picture(
+            file_path="share-link-reuse/seeded.png",
+            deleted=deleted,
+            deleted_at=now if deleted else None,
+            imported_at=now,
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        return pic.id
+
+    return server.vault.db.run_task(_seed)
+
+
+_MODEL_BY_TYPE = {
+    "project": Project,
+    "picture_set": PictureSet,
+    "character": Character,
+    "picture": Picture,
+}
+
+
+def _drop_row_behind_the_api(server, resource_type: str, rid: int) -> None:
+    """Delete a row the way a delete did before it revoked its links."""
+
+    def _drop(session: Session):
+        session.exec(
+            delete(_MODEL_BY_TYPE[resource_type]).where(
+                _MODEL_BY_TYPE[resource_type].id == rid
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_drop)
+
+
+def _drop_picture_row(server, picture_id: int) -> None:
+    def _drop(session: Session):
+        pic = session.get(Picture, picture_id)
+        if pic is not None:
+            session.delete(pic)
+            session.commit()
+
+    server.vault.db.run_task(_drop)
+
+
+class TestShareLinkDiesWithItsObject:
+    """Deleting a shared object revokes its links; a reused id is not reachable.
+
+    SQLite gives a deleted row's id to the next row created, so a share link
+    left behind by a delete would open whatever object takes the id next.
+    Every negative here first proves the id really was reused, or it would pass
+    against an id nobody holds; and the set-A link, for a live object, is the
+    positive control that must keep working through every delete.
+    """
+
+    @pytest.fixture(autouse=True)
+    def env(self, _two_set_env):
+        e = _two_set_env
+        _reset_two_set_library(e)
+        _reset_owner_credentials(e.server, e.owner_client)
+        token_a = mint_read_token(
+            e.owner_client,
+            "set A token",
+            resource_type="picture_set",
+            resource_id=e.set_a,
+        )
+        assert _prove_token_reads(e.server, token_a) == {e.pic_a}
+        return SimpleNamespace(**vars(e), token_a=token_a)
+
+    def _scoped_get(self, env, token: str, resource_type: str, rid: int):
+        return TestClient(env.server.api).get(
+            f"{API}{_SCOPED_READ_PATH[resource_type].format(id=rid)}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    def _assert_link_dead_and_control_alive(self, env, token, resource_type, rid):
+        r = self._scoped_get(env, token, resource_type, rid)
+        assert r.status_code in {401, 403}, (
+            f"a share link for a deleted {resource_type} opened the new "
+            f"{resource_type} that reused id {rid}: {r.status_code} {r.text}"
+        )
+        r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
+        assert r.status_code == 200, (
+            f"deleting another object revoked the live set-A link: {r.text}"
+        )
+
+    @pytest.mark.parametrize("resource_type", ["project", "picture_set", "character"])
+    def test_link_for_a_deleted_object_cannot_open_the_reused_id(
+        self, env, resource_type
+    ):
+        owner = env.owner_client
+        old_id = _create_via_api(owner, resource_type, "shared then deleted")
+        token = mint_read_token(
+            owner, "doomed link", resource_type=resource_type, resource_id=old_id
+        )
+        # Positive control on the link itself, before the delete.
+        r = self._scoped_get(env, token, resource_type, old_id)
+        assert r.status_code == 200, r.text
+
+        new_id = None
+        try:
+            r = owner.delete(f"{API}{_DELETE_PATH[resource_type].format(id=old_id)}")
+            assert r.status_code == 200, r.text
+            new_id = _create_via_api(owner, resource_type, "private newcomer")
+            assert new_id == old_id, (
+                f"precondition: SQLite did not reuse {resource_type} id {old_id} "
+                f"(got {new_id}), so this test would prove nothing"
+            )
+            self._assert_link_dead_and_control_alive(env, token, resource_type, new_id)
+        finally:
+            if new_id is not None:
+                owner.delete(f"{API}{_DELETE_PATH[resource_type].format(id=new_id)}")
+
+    def test_link_for_a_purged_picture_cannot_open_the_reused_id(self, env):
+        owner = env.owner_client
+        old_id = _seed_picture(env.server, deleted=True)
+        new_id = None
+        try:
+            token = mint_read_token(
+                owner, "doomed link", resource_type="picture", resource_id=old_id
+            )
+            r = owner.post(
+                f"{API}/pictures/scrapheap/delete-preview", json={"ids": [old_id]}
+            )
+            assert r.status_code == 200, r.text
+            r = owner.request(
+                "DELETE",
+                f"{API}/pictures/scrapheap",
+                json={
+                    "picture_ids": [old_id],
+                    "confirm_token": r.json()["confirm_token"],
+                },
+            )
+            assert r.status_code == 200 and r.json()["deleted_count"] == 1, r.text
+            new_id = _seed_picture(env.server, deleted=False)
+            assert new_id == old_id, (
+                f"precondition: SQLite did not reuse picture id {old_id} "
+                f"(got {new_id}), so this test would prove nothing"
+            )
+            self._assert_link_dead_and_control_alive(env, token, "picture", new_id)
+        finally:
+            _drop_picture_row(env.server, old_id)
+
+    def _create(self, env, resource_type: str, name: str) -> int:
+        if resource_type == "picture":
+            return _seed_picture(env.server, deleted=False)
+        return _create_via_api(env.owner_client, resource_type, name)
+
+    def test_deleting_a_person_ends_the_links_to_their_reference_set(self, env):
+        owner = env.owner_client
+        person = _create_via_api(owner, "character", "shared reference set")
+        ref_set = env.server.vault.db.run_task(
+            lambda s: s.get(Character, person).reference_picture_set_id
+        )
+        set_link = mint_read_token(
+            owner, "ref set link", resource_type="picture_set", resource_id=ref_set
+        )
+        assert (
+            self._scoped_get(env, set_link, "picture_set", ref_set).status_code == 200
+        )
+        deleted = owner.delete(f"{API}/characters/{person}")
+        assert deleted.status_code == 200, deleted.text
+        r = self._scoped_get(env, set_link, "picture_set", ref_set)
+        assert r.status_code == 401, (
+            f"the person's reference set kept its share link: {r.status_code}"
+        )
+        r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
+        assert r.status_code == 200, r.text
+
+    def test_a_person_delete_that_fails_half_way_still_ends_the_persons_links(
+        self, env, monkeypatch
+    ):
+        """The person is committed before the reference set is touched; a
+        failure there must not leave the gone person's link live."""
+        import pixlstash.routes.characters as characters_module
+
+        owner = env.owner_client
+        person = _create_via_api(owner, "character", "half deleted")
+        link = mint_read_token(
+            owner, "person link", resource_type="character", resource_id=person
+        )
+        real_lift = characters_module.lift_children
+
+        def fail_on_the_reference_set(session, **kwargs):
+            if "set_id" in kwargs:
+                raise RuntimeError("test: the reference set step fails")
+            return real_lift(session, **kwargs)
+
+        monkeypatch.setattr(
+            characters_module, "lift_children", fail_on_the_reference_set
+        )
+        with pytest.raises(RuntimeError, match="reference set step fails"):
+            owner.delete(f"{API}/characters/{person}")
+        assert env.server.vault.db.run_task(lambda s: s.get(Character, person)) is None
+        assert self._scoped_get(env, link, "character", person).status_code == 401
+
+    def test_a_revoke_that_fails_does_not_fail_the_delete(self, env, monkeypatch):
+        owner = env.owner_client
+        project = _create_via_api(owner, "project", "revoke fails")
+
+        def broken_revoke(*args, **kwargs):
+            raise RuntimeError("test: the hub write fails")
+
+        monkeypatch.setattr(env.server.auth, "revoke_resource_tokens", broken_revoke)
+        r = owner.delete(f"{API}/projects/{project}")
+        assert r.status_code == 200, r.text
+        assert env.server.vault.db.run_task(lambda s: s.get(Project, project)) is None
+
+    def test_the_start_up_missing_file_cleanup_ends_the_links_it_orphans(self, env):
+        owner = env.owner_client
+        pic_id = _seed_picture(env.server, deleted=False)  # no file on disk
+        link = mint_read_token(
+            owner, "orphan link", resource_type="picture", resource_id=pic_id
+        )
+        assert self._scoped_get(env, link, "picture", pic_id).status_code == 200
+        env.server._cleanup_missing_pictures()
+        assert env.server.vault.db.run_task(lambda s: s.get(Picture, pic_id)) is None
+        assert self._scoped_get(env, link, "picture", pic_id).status_code == 401
+        r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
+        assert r.status_code == 200, r.text
+
+    @pytest.mark.parametrize(
+        "resource_type", ["project", "picture_set", "character", "picture"]
+    )
+    def test_a_link_cannot_be_minted_for_an_object_that_does_not_exist(
+        self, env, resource_type
+    ):
+        """A tab still showing something deleted must not mint a link that
+        opens whatever takes the id next."""
+        r = env.owner_client.post(
+            f"{API}/users/me/token",
+            json={
+                "description": "for nothing",
+                "scope": "READ",
+                "resource_type": resource_type,
+                "resource_id": 987654,
+            },
+        )
+        assert r.status_code == 404, r.text
+
+    def _sweep(self, env) -> None:
+        """What every library open runs (start-up and switch alike)."""
+        env.server.reconcile_library_settings(env.server.vault)
+
+    @pytest.mark.parametrize(
+        "resource_type", ["project", "picture_set", "character", "picture"]
+    )
+    def test_the_open_sweep_revokes_a_link_whose_object_is_gone(
+        self, env, resource_type
+    ):
+        rid = self._create(env, resource_type, "deleted before the fix")
+        token = mint_read_token(
+            env.owner_client,
+            "old link",
+            resource_type=resource_type,
+            resource_id=rid,
+        )
+        assert self._scoped_get(env, token, resource_type, rid).status_code == 200
+        _drop_row_behind_the_api(env.server, resource_type, rid)
+        self._sweep(env)
+        r = self._scoped_get(env, token, resource_type, rid)
+        assert r.status_code in {401, 403}, (
+            f"the sweep left a live link to a deleted {resource_type}: {r.text}"
+        )
+        r = self._scoped_get(env, env.token_a, "picture_set", env.set_a)
+        assert r.status_code == 200, f"the sweep revoked a live link: {r.text}"
+
+    @pytest.mark.parametrize("resource_type", ["project", "picture"])
+    def test_the_open_sweep_revokes_a_link_whose_id_a_newer_object_holds(
+        self, env, resource_type
+    ):
+        """Only projects and pictures record when their row was created, so
+        only they can tell a reused id from the original."""
+        old_id = self._create(env, resource_type, "deleted before the fix")
+        old_token = mint_read_token(
+            env.owner_client,
+            "old link",
+            resource_type=resource_type,
+            resource_id=old_id,
+        )
+        _drop_row_behind_the_api(env.server, resource_type, old_id)
+        new_id = self._create(env, resource_type, "private newcomer")
+        try:
+            assert new_id == old_id, (
+                f"precondition: SQLite did not reuse {resource_type} id {old_id} "
+                f"(got {new_id}), so this test would prove nothing"
+            )
+            assert (
+                self._scoped_get(env, old_token, resource_type, new_id).status_code
+                == 200
+            ), "precondition: the old link does open the newcomer before the sweep"
+            new_token = mint_read_token(
+                env.owner_client,
+                "link to the newcomer",
+                resource_type=resource_type,
+                resource_id=new_id,
+            )
+            self._sweep(env)
+            r = self._scoped_get(env, old_token, resource_type, new_id)
+            assert r.status_code in {401, 403}, (
+                f"the sweep left an old link opening the newer {resource_type} "
+                f"that reused its id: {r.text}"
+            )
+            r = self._scoped_get(env, new_token, resource_type, new_id)
+            assert r.status_code == 200, (
+                f"the sweep revoked a link minted for the {resource_type} it "
+                f"opens: {r.text}"
+            )
+        finally:
+            _drop_row_behind_the_api(env.server, resource_type, new_id)
+
+
+# ---------------------------------------------------------------------------
 # 3b. The ComfyUI stack filter must not widen a scoped token's grant
 # ---------------------------------------------------------------------------
 

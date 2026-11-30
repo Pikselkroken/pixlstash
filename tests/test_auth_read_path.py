@@ -45,6 +45,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import User, UserToken
 from pixlstash.db_models.guest_session import GuestSession
 from pixlstash.server import Server
+from tests.utils import ensure_share_target
 
 # How long a simulated background batch holds the single writer thread. Long
 # enough that a request which queued behind it is unmistakable.
@@ -215,6 +216,7 @@ def test_revoking_by_resource_is_401_immediately_while_a_slow_write_is_in_flight
     server, owner_client
 ):
     """The sibling bulk-revoke path (``DELETE /users/me/tokens/by-resource``)."""
+    ensure_share_target(server, "picture", 4242)
     response = owner_client.post(
         "/users/me/token",
         json={

@@ -46,7 +46,7 @@ from tests.authz_guard import (  # noqa: F401
     no_spa_fallback,
     resolves_to_real_route,
 )
-from tests.utils import upload_pictures_and_wait
+from tests.utils import ensure_share_target, upload_pictures_and_wait
 
 API = "/api/v1"
 
@@ -532,6 +532,9 @@ def env():
         assert r.status_code == 200, r.text
 
         def mint(resource_type, resource_id):
+            # The "other" ids name objects created here for the purpose: a
+            # link is only minted for an object that exists.
+            ensure_share_target(server, resource_type, resource_id)
             r = client.post(
                 f"{API}/users/me/token",
                 json={

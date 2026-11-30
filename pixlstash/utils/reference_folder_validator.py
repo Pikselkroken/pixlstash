@@ -78,6 +78,9 @@ _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
 )
 
 
+NUL_PATH_ERROR = "Path must not contain a NUL character."
+
+
 def _get_blocklist() -> frozenset[str]:
     if sys.platform.startswith("win"):
         return _WINDOWS_BLOCKLIST
@@ -96,6 +99,10 @@ def validate_reference_folder_path(path: str) -> str | None:
         An error message string if the path is invalid, or ``None`` if it
         passes all Phase-1 checks (absolute + not on the blocklist).
     """
+    # Before anything touches the filesystem: `realpath` raises on a NUL, and
+    # no file name holds one, so the route would answer 500 for a bad request.
+    if "\x00" in path:
+        return NUL_PATH_ERROR
     if not os.path.isabs(path):
         return "Path must be absolute."
 
@@ -122,6 +129,26 @@ def validate_reference_folder_path(path: str) -> str | None:
             return f"Path is in a restricted system directory: {blocked}"
 
     return None
+
+
+def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
+    """Resolve *path* once and validate what it resolved to.
+
+    For a route that goes on to use the path: it must use the returned
+    ``resolved``, the string that was checked, never resolve the input again (a
+    symlink swapped in between would be validated as one directory and used as
+    another). A NUL is refused before ``realpath``, which raises on one.
+
+    Returns:
+        ``(resolved, error)``: ``error`` is a message to answer 400 with, or
+        ``None``; ``resolved`` is ``""`` when the path was refused unresolved.
+    """
+    if "\x00" in path:
+        return "", NUL_PATH_ERROR
+    if not os.path.isabs(path):
+        return "", "Path must be absolute."
+    resolved = os.path.realpath(os.path.normpath(path))
+    return resolved, validate_reference_folder_path(resolved)
 
 
 def canonical_path(path: str) -> str:

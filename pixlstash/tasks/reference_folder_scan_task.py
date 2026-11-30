@@ -140,6 +140,7 @@ class ReferenceFolderScanTask(BaseTask):
         other_resolved_paths: frozenset[str] = frozenset(),
         on_root_scanned=None,
         on_root_skipped=None,
+        revoke_removed=None,
     ):
         super().__init__(
             task_type="ReferenceFolderScanTask",
@@ -165,6 +166,9 @@ class ReferenceFolderScanTask(BaseTask):
         # The folder's layout, loaded at the start of _run_task(); None means
         # "no layout", same as an unset column (v1.11 Phase 5).
         self._layout = None
+        # ``Vault.revoke_share_links``, called the moment pictures are deleted:
+        # this same scan then imports new files, which can take their ids.
+        self._revoke_removed = revoke_removed
 
     def _run_task(self):
         resolved = self._resolved_path
@@ -764,6 +768,8 @@ class ReferenceFolderScanTask(BaseTask):
 
             if removed_ids:
                 self._db.run_task(delete_removed, removed_ids, priority=DBPriority.LOW)
+                if self._revoke_removed is not None:
+                    self._revoke_removed("picture", removed_ids)
                 logger.info(
                     "Reference folder %s: removed %d stale picture records.",
                     self._folder_path,

@@ -31,6 +31,28 @@ class SafetySnapshotFailedError(RuntimeError):
     """
 
 
+class ReusedIdError(RuntimeError):
+    """Raised when a resource restore would write over a different live object.
+
+    SQLite gives a deleted row's id to the next row created, so the id a
+    snapshot row carries can belong to a newer, unrelated object by the time it
+    is restored. Merging by id would overwrite that object (data loss) and hand
+    its share links the restored one. Nothing is written.
+
+    Attributes:
+        reused: dict mapping ``"projects"`` / ``"picture_sets"`` /
+            ``"characters"`` / ``"pictures"`` to the sorted ids now held by a
+            different live object.
+    """
+
+    def __init__(self, reused: dict[str, list[int]]):
+        self.reused = reused
+        super().__init__(
+            "Restore would overwrite objects that took over the snapshot's "
+            f"ids since it was taken: {reused}. Nothing was restored."
+        )
+
+
 class MissingDependenciesError(RuntimeError):
     """Raised by ``restore_resource`` / ``restore_batch`` when the snapshot
     rows reference parent resources (Character / PictureSet / Project) that

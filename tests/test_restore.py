@@ -4807,3 +4807,204 @@ def test_full_restore_neither_reinstates_nor_clears_the_ai_toolkit_python(
     effective = server.vault._training_config_provider()
     assert effective["python"] == after_snapshot, effective
     assert effective["python"] != at_snapshot
+
+
+# ---------------------------------------------------------------------------
+# Restoring one object over an id a newer object holds (share links, F1)
+# ---------------------------------------------------------------------------
+
+
+def _owner(server):
+    from fastapi.testclient import TestClient
+
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    return owner
+
+
+def _share(owner, resource_type: str, resource_id: int) -> dict:
+    r = owner.post(
+        "/api/v1/users/me/token",
+        json={
+            "description": "restore reuse link",
+            "scope": "READ",
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def _imported_picture(server, filename: str) -> int:
+    _create_file(server, filename)
+
+    def _do(session):
+        pic = Picture(
+            file_path=filename,
+            filename=filename,
+            imported_at=datetime.now(timezone.utc),
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        return pic.id
+
+    return server.vault.db.run_task(_do)
+
+
+def _drop_picture(server, pic_id: int) -> None:
+    def _do(session):
+        session.exec(
+            delete(PictureSetMember).where(PictureSetMember.picture_id == pic_id)
+        )
+        session.exec(delete(Picture).where(Picture.id == pic_id))
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+def test_restoring_a_set_over_a_newer_set_with_its_id_ends_that_sets_links(server):
+    """The sign-off repro: Beta took deleted Alpha's id and was shared;
+    restoring Alpha writes over the id. A set records nothing that tells the two
+    apart, so Beta's link is ended rather than left opening Alpha."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    alpha = owner.post("/api/v1/picture_sets", json={"name": "Alpha private"})
+    alpha = alpha.json()["picture_set"]["id"]
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    deleted = owner.delete(f"/api/v1/picture_sets/{alpha}")
+    assert deleted.status_code == 200, deleted.text
+    beta = owner.post("/api/v1/picture_sets", json={"name": "Beta shared"})
+    beta = beta.json()["picture_set"]["id"]
+    assert beta == alpha, "precondition: the id was reused"
+    beta_link = _share(owner, "picture_set", beta)
+    anon = TestClient(server.api)
+    assert (
+        anon.get(f"/api/v1/picture_sets/{beta}", headers=beta_link).status_code == 200
+    )
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture_set/{alpha}", json={})
+    assert r.status_code == 200, r.text
+
+    r = anon.get(f"/api/v1/picture_sets/{beta}", headers=beta_link)
+    assert r.status_code in {401, 403}, f"Beta's link opens the restored set: {r.text}"
+
+
+def test_restoring_a_picture_over_a_newer_picture_with_its_id_is_refused(server):
+    """A picture records when it was imported, so a different picture holding
+    the id is told apart: 409, the newcomer untouched and its link still its own."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    old_id = _imported_picture(server, "reuse_old.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _drop_picture(server, old_id)
+    new_id = _imported_picture(server, "reuse_new.jpg")
+    assert new_id == old_id, "precondition: the id was reused"
+    new_link = _share(owner, "picture", new_id)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{old_id}", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "id_reused"
+    assert r.json()["detail"]["reused"] == {"pictures": [new_id]}
+
+    assert _get_picture(server, new_id).file_path == "reuse_new.jpg"
+    r = TestClient(server.api).get(
+        f"/api/v1/pictures/{new_id}/metadata", headers=new_link
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["file_path"] == "reuse_new.jpg"
+
+
+def test_restoring_a_picture_into_a_newer_set_with_its_old_sets_id_ends_its_links(
+    server,
+):
+    """The parent sibling: the snapshot files the picture under a set id a
+    newer set now holds. Filing it there would show it through that set's link,
+    so the link is ended. Restoring a picture into its own set keeps the set's
+    link (the positive control)."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    anon = TestClient(server.api)
+    home = owner.post("/api/v1/picture_sets", json={"name": "Home"})
+    home = home.json()["picture_set"]["id"]
+    old_set = owner.post("/api/v1/picture_sets", json={"name": "Old"})
+    old_set = old_set.json()["picture_set"]["id"]
+    stays = _imported_picture(server, "reuse_stays.jpg")
+    moved = _imported_picture(server, "reuse_moved.jpg")
+    assert owner.post(f"/api/v1/picture_sets/{home}/members/{stays}").status_code in {
+        200,
+        201,
+        204,
+    }
+    assert owner.post(
+        f"/api/v1/picture_sets/{old_set}/members/{moved}"
+    ).status_code in {200, 201, 204}
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    deleted = owner.delete(f"/api/v1/picture_sets/{old_set}")
+    assert deleted.status_code == 200, deleted.text
+    newer = owner.post("/api/v1/picture_sets", json={"name": "Newer shared"})
+    newer = newer.json()["picture_set"]["id"]
+    assert newer == old_set, "precondition: the id was reused"
+    newer_link = _share(owner, "picture_set", newer)
+    home_link = _share(owner, "picture_set", home)
+
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", stays)
+    assert not report.errors, report.errors
+    assert (
+        anon.get(f"/api/v1/picture_sets/{home}", headers=home_link).status_code == 200
+    )
+
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", moved)
+    assert not report.errors, report.errors
+    r = anon.get(f"/api/v1/picture_sets/{newer}", headers=newer_link)
+    assert r.status_code in {401, 403}, (
+        f"the newer set's link shows a picture restored into it: {r.text}"
+    )
+    assert (
+        anon.get(f"/api/v1/picture_sets/{home}", headers=home_link).status_code == 200
+    )
+
+
+def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_refused(
+    server,
+):
+    """A project records when it was created, so a newer project holding the
+    snapshot's parent project id is told apart: 409 ``id_reused``, and the
+    newcomer's link sees nothing of the picture."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    old_project = owner.post("/api/v1/projects", json={"name": "Old project"})
+    old_project = old_project.json()["id"]
+    pic = _imported_picture(server, "reuse_project_member.jpg")
+    r = owner.patch(
+        "/api/v1/pictures/project",
+        json={"picture_ids": [pic], "project_id": old_project, "mode": "set"},
+    )
+    assert r.status_code == 200, r.text
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    deleted = owner.delete(f"/api/v1/projects/{old_project}")
+    assert deleted.status_code == 200, deleted.text
+    newer = owner.post("/api/v1/projects", json={"name": "Newer shared project"})
+    newer = newer.json()["id"]
+    assert newer == old_project, "precondition: the id was reused"
+    newer_link = _share(owner, "project", newer)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{pic}", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "id_reused"
+    assert r.json()["detail"]["reused"] == {"projects": [newer]}
+
+    r = TestClient(server.api).get("/api/v1/pictures", headers=newer_link)
+    assert r.status_code == 200, r.text
+    assert [row["id"] for row in r.json()] == [], (
+        "the newer project's link sees a picture the restore filed into it"
+    )

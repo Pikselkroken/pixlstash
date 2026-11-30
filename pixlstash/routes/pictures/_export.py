@@ -24,7 +24,9 @@ from pixlstash.utils.service.share_copies import (
     sweep_share_copies,
 )
 from pixlstash.utils.watermark import get_watermark_bytes
-from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
+from pixlstash.utils.reference_folder_validator import (
+    resolve_and_validate_folder_path,
+)
 from pixlstash.utils.sql_chunking import chunked
 
 
@@ -247,10 +249,12 @@ def register_routes(router, server):
         # /etc) pass the check and only get caught, incidentally, by the
         # writability test below - the same ordering bug the reference-folder
         # picker avoids in validate_reference_folder_accessible().
-        if not os.path.isabs(destination):
-            raise HTTPException(status_code=400, detail="Path must be absolute.")
-        resolved_destination = os.path.realpath(os.path.normpath(destination))
-        validation_error = validate_reference_folder_path(resolved_destination)
+        # Resolved once and validated as resolved: checking the blocklist
+        # against the raw string would let a symlink outside it (e.g. one that
+        # points at /etc) pass.
+        resolved_destination, validation_error = resolve_and_validate_folder_path(
+            destination
+        )
         if validation_error:
             raise HTTPException(status_code=400, detail=validation_error)
         if not os.path.isdir(resolved_destination):

@@ -378,6 +378,37 @@ def quiesce_background_work(server, timeout_s=60.0):
     )
 
 
+_SHARE_TARGET_MODELS = {
+    "picture_set": PictureSet,
+    "character": Character,
+    "project": Project,
+    "picture": Picture,
+}
+
+
+def ensure_share_target(server, resource_type: str, resource_id: int) -> None:
+    """Give a share link the object it names, when the test has none.
+
+    A link is only minted for an object the active library holds
+    (``AuthService.create_token`` answers 404 otherwise). A test that needs a
+    scoped token and nothing behind it gets a stand-in row at that id.
+    """
+    model = _SHARE_TARGET_MODELS[resource_type]
+
+    def _ensure(session):
+        if session.get(model, resource_id) is not None:
+            return
+        fields = (
+            {"file_path": f"share-target-{resource_id}.png"}
+            if model is Picture
+            else {"name": f"share target {resource_type} {resource_id}"}
+        )
+        session.add(model(id=resource_id, **fields))
+        session.commit()
+
+    server.vault.db.run_task(_ensure)
+
+
 def mint_read_token(owner_client, description: str, **restriction) -> str:
     """Mint a READ token as the owner and return its secret value.
 

@@ -905,8 +905,7 @@ def _delete_key(server, public_id: str) -> None:
             public_id,
         )
         return
-    server.auth._drop_sessions_for_tokens((public_id,))
-    server.auth._flush_token_cache()
+    server.auth.end_tokens((public_id,))
     if not deleted:
         logger.info("ComfyUI link token %s was already gone.", public_id)
 
@@ -947,7 +946,8 @@ def _narrow(server, public_id: str) -> None:
         )
         return
     if narrowed:
-        server.auth._flush_token_cache()
+        # What the full-access key opened (a session, a socket) had that reach.
+        server.auth.end_tokens((public_id,))
         logger.info(
             "ComfyUI link token %s had full access; it now reaches only what "
             "the PixlStash nodes call.",

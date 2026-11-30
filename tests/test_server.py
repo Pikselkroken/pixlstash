@@ -76,7 +76,7 @@ from pixlstash.inference.cpu_query_encoders import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
-from pixlstash.server import Server
+from pixlstash.server import BuildAssets, Server
 from tests.utils import (
     bearer_client,
     seed_likeness_stable,
@@ -2139,6 +2139,60 @@ def test_the_page_route_serves_only_files_inside_the_build(
     linked_build.symlink_to(dist, target_is_directory=True)
     monkeypatch.setattr(server, "_get_frontend_dist_dir", lambda: str(linked_build))
     assert served("/example-asset.txt") == "example-asset"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "COM1.js",
+        "nul",
+        "Con .txt",
+        "aux.min.css",
+        "LPT\u00b9",
+        "CONIN$",
+        "nul:",
+        "con:",
+        "COM1:x",
+        "C:NUL",
+        " nul",
+    ],
+)
+def test_the_page_route_never_resolves_a_windows_device_name(
+    server, client, tmp_path, monkeypatch, name
+):
+    """On Windows a device name in any component opens the device, so such a
+    path is never resolved: it gets the page. Off Windows files named that way
+    can exist, so serving one would show the check is gone; on Windows the
+    name is the device itself, so no such file is made."""
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>example-spa-page</html>")
+    (dist / "example-asset.txt").write_text("example-asset")
+    if os.name != "nt":
+        (dist / name).write_text("example-device")
+        (dist / "assets" / name).write_text("example-device")
+    monkeypatch.setattr(server, "_get_frontend_dist_dir", lambda: str(dist))
+
+    assert client.request("GET", f"/{name}").text == "<html>example-spa-page</html>"
+    # With a built frontend installed, /assets is the static mount, which
+    # answers 404 instead of the page; either way the file is never served.
+    response = client.request("GET", f"/assets/{name}")
+    assert response.status_code in (200, 404), response.text
+    assert response.text != "example-device"
+    assert client.request("GET", "/example-asset.txt").text == "example-asset"
+
+
+@pytest.mark.parametrize("name", ["COM1.js", "nul", " nul", "nul:", "C:NUL"])
+def test_the_assets_mount_never_resolves_a_windows_device_name(tmp_path, name):
+    """The ``/assets`` mount resolves and stats its path like the page route
+    did, so it refuses a device name the same way and still finds an asset."""
+    (tmp_path / "example-asset.js").write_text("example-asset")
+    if os.name != "nt":
+        (tmp_path / name).write_text("example-device")
+    assets = BuildAssets(directory=str(tmp_path))
+
+    assert assets.lookup_path(name) == ("", None)
+    assert assets.lookup_path("example-asset.js")[1] is not None
 
 
 def test_post_logo_identical_upload(server, client):

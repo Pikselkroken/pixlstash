@@ -47,6 +47,7 @@ from pixlstash.services import dedup_tier_service as tiers
 from pixlstash.services import library_insights_service as insights
 from pixlstash.services.dedup_tier_service import DedupScope, ScopeType
 from tests.authz_guard import no_spa_fallback  # noqa: F401
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 
@@ -893,6 +894,7 @@ def test_insights_is_owner_only_in_both_directions(server, client):
     fixture above disproves by logging into exactly that server. A second
     `Server` is ~1.4 s plus a full migration chain, per shard, for nothing.
     """
+    ensure_share_target(server, "picture_set", 1)
     minted = client.post(
         f"{API}/users/me/token",
         json={

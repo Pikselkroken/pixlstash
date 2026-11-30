@@ -21,6 +21,7 @@ from starlette.testclient import TestClient
 from pixlstash.server import Server
 from pixlstash.telemetry.install_id import install_id_path, read_install_identity
 from tests.authz_guard import no_spa_fallback  # noqa: F401
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 
@@ -53,6 +54,7 @@ def _owner_env():
         assert r.status_code == 200, r.text
         unscoped_read = r.json()["token"]
 
+        ensure_share_target(server, "picture_set", 1)
         r = owner.post(
             f"{API}/users/me/token",
             json={

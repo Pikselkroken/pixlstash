@@ -29,6 +29,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 WS_UPDATES = f"{API}/ws/updates"
@@ -1047,6 +1048,8 @@ def test_revoking_a_share_link_closes_its_socket(
     server, owner_client, monkeypatch, quick_socket_exit
 ):
     """A revoked share link's socket closes; the owner's stays."""
+    # A link is only minted for a set that exists.
+    ensure_share_target(server, "picture_set", 9107)
     shared = _mint(
         owner_client, scope="READ", resource_type="picture_set", resource_id=9107
     )
@@ -1066,6 +1069,37 @@ def test_revoking_a_share_link_closes_its_socket(
             params={"resource_type": "picture_set", "resource_id": 9107},
         )
         assert r.status_code == 200 and r.json()["deleted_count"] == 1, r.text
+
+        assert _closed_once(server, by_link, link_codes)
+        _tracked_socket(server, owner_ws, "owner-after")
+        assert owner_codes == []
+
+
+def test_deleting_a_shared_object_closes_its_links_socket(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """Deleting the set a link shares revokes the link, and the socket opened
+    with it closes then, not on its next request: the id goes to the next set
+    created. The owner's socket stays."""
+    r = owner_client.post(f"{API}/picture_sets", json={"name": "socket shared set"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    shared = _mint(
+        owner_client, scope="READ", resource_type="picture_set", resource_id=set_id
+    )
+    viewer = TestClient(server.api)
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(viewer, f"{WS_UPDATES}?token={shared['token']}") as link_ws,
+    ):
+        owner_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, owner_ws, "owner")
+        )
+        by_link = _tracked_socket(server, link_ws, "deleted-set-link")
+        link_codes = _record_close_codes(monkeypatch, by_link)
+
+        deleted = owner_client.delete(f"{API}/picture_sets/{set_id}")
+        assert deleted.status_code == 200, deleted.text
 
         assert _closed_once(server, by_link, link_codes)
         _tracked_socket(server, owner_ws, "owner-after")
@@ -1102,6 +1136,49 @@ def test_changing_a_tokens_libraries_closes_its_sessions_sockets(
         assert _closed_once(server, by_session, session_codes)
         _tracked_socket(server, bearer_ws, "bearer-after")
         assert bearer_codes == []
+
+
+@pytest.mark.parametrize("change", ["delete", "narrow"])
+def test_the_comfyui_link_key_paths_close_the_keys_sockets(
+    server, owner_client, monkeypatch, quick_socket_exit, change
+):
+    """Start-up revokes an orphaned link key and narrows a full-access one
+    (``comfyui_link_service._delete_key`` / ``_narrow``). Either way what the
+    key opened with its old reach, its own socket and a session it signed in,
+    closes. The owner's socket stays."""
+    from pixlstash.services import comfyui_link_service
+
+    minted = _mint(owner_client, scope="ALL")
+    public_id = minted["public_id"]
+    bearer = TestClient(server.api)
+    token_session = _signed_in(server, token=minted["token"])
+    try:
+        with (
+            _updates_socket(owner_client) as owner_ws,
+            _updates_socket(
+                bearer, headers={"Authorization": f"Bearer {minted['token']}"}
+            ) as bearer_ws,
+            _updates_socket(token_session) as session_ws,
+        ):
+            owner_codes = _record_close_codes(
+                monkeypatch, _tracked_socket(server, owner_ws, "owner")
+            )
+            by_bearer = _tracked_socket(server, bearer_ws, "link-key")
+            bearer_codes = _record_close_codes(monkeypatch, by_bearer)
+            by_session = _tracked_socket(server, session_ws, "link-key-session")
+            session_codes = _record_close_codes(monkeypatch, by_session)
+
+            if change == "delete":
+                comfyui_link_service._delete_key(server, public_id)
+            else:
+                comfyui_link_service._narrow(server, public_id)
+
+            assert _closed_once(server, by_bearer, bearer_codes)
+            assert _closed_once(server, by_session, session_codes)
+            _tracked_socket(server, owner_ws, "owner-after")
+            assert owner_codes == []
+    finally:
+        owner_client.delete(f"{API}/users/me/token/{minted['token_id']}")
 
 
 def test_a_handshake_checked_across_a_sign_out_is_refused(

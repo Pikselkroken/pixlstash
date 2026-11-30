@@ -107,7 +107,7 @@ from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_accessible,
     validate_reference_folder_conflicts,
-    validate_reference_folder_path,
+    resolve_and_validate_folder_path,
 )
 
 logger = get_logger(__name__)
@@ -619,8 +619,7 @@ def register_reference_folder(
     # writes - `validate_reference_folder_conflicts` resolves both sides now,
     # but a row stored under an alias would still read back wrong everywhere
     # else.
-    root_path = os.path.realpath(os.path.normpath(root_path))
-    error = validate_reference_folder_path(root_path)
+    root_path, error = resolve_and_validate_folder_path(root_path)
     if error:
         raise CommitError(error)
     # The rule the "add a reference folder" route also applies: no overlap with

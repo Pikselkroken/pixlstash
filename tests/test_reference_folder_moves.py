@@ -69,8 +69,13 @@ def server():
     with tempfile.TemporaryDirectory() as temp_dir:
         config_path = os.path.join(temp_dir, "server-config.json")
         with Server(config_path) as srv:
-            for task_type in _CONFLICTING_FINDERS:
-                srv.vault._planner_work_finders.pop(task_type)
+            # Kept, not dropped: the share-link tests below take a task from
+            # the vault's own finder, so they exercise the wiring it is built
+            # with.
+            srv.detached_finders = {
+                task_type: srv.vault._planner_work_finders.pop(task_type)
+                for task_type in _CONFLICTING_FINDERS
+            }
             # detach_finders() edits the planner's structures under its own lock,
             # so this is safe against the loop thread running right now.
             srv.vault._work_planner.detach_finders(_CONFLICTING_FINDERS)
@@ -787,13 +792,16 @@ def test_removing_a_folder_deletes_its_pictures_and_keeps_its_files(server, tmp_
 
     server.vault.db.run_task(_add_to_set)
 
-    client = TestClient(server.api)
-    login = client.post(
-        "/login", json={"username": "testuser", "password": "testpassword"}
-    )
-    assert login.status_code == 200, login.text
+    client = _owner(server)
+    doomed_link = _share(client, doomed_id)
+    kept_link = _share(client, kept_id)
+    assert _link_status(server, doomed_link, doomed_id) == 200
     removed = client.delete(f"/api/v1/reference-folders/{doomed_folder}")
     assert removed.status_code == 200, removed.text
+    assert _link_status(server, doomed_link, doomed_id) in {401, 403}, (
+        "a removed folder's picture kept its share link"
+    )
+    assert _link_status(server, kept_link, kept_id) == 200
 
     assert server.vault.db.run_task(lambda s: s.get(Picture, doomed_id)) is None, (
         "the row must be deleted outright, not kept or sent to the Scrapheap"
@@ -812,3 +820,104 @@ def test_removing_a_folder_deletes_its_pictures_and_keeps_its_files(server, tmp_
     assert os.path.exists(doomed_file), "the owner's file must stay on disk"
 
     assert server.vault.db.run_task(lambda s: s.get(Picture, kept_id)) is not None
+
+
+# ---------------------------------------------------------------------------
+# Share links die the moment a sweep deletes their picture
+# ---------------------------------------------------------------------------
+
+
+def _owner(server):
+    client = TestClient(server.api)
+    login = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+    return client
+
+
+def _share(owner, picture_id):
+    r = owner.post(
+        "/api/v1/users/me/token",
+        json={
+            "description": "sweep link",
+            "scope": "READ",
+            "resource_type": "picture",
+            "resource_id": picture_id,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+def _link_status(server, token, picture_id):
+    return (
+        TestClient(server.api)
+        .get(
+            f"/api/v1/pictures/{picture_id}/metadata",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        .status_code
+    )
+
+
+def test_a_scan_ends_a_deleted_pictures_link_before_it_imports_into_the_id(
+    server, tmp_path
+):
+    """The scan deletes a vanished file's row, then imports new files in the
+    same pass, and a new file takes the freed id. The task comes from the
+    vault's own finder, and is run without the task runner's completion
+    handling: the link must already be dead when the newcomer exists."""
+    owner = _owner(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    doomed = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [old] = _pictures(server, folder_dir)
+    link = _share(owner, old.id)
+    assert _link_status(server, link, old.id) == 200
+
+    os.remove(doomed)
+    _make_image(os.path.join(folder_dir, "newcomer.png"), (7, 200, 90))
+
+    def _make_due(session: Session):
+        session.get(ReferenceFolder, folder_id).last_scanned = None
+        session.commit()
+
+    server.vault.db.run_task(_make_due)
+    finder = server.detached_finders[TaskType.REFERENCE_FOLDER_SCAN]
+    task = finder.find_task()
+    assert isinstance(task, ReferenceFolderScanTask), task
+    assert task.params["folder_id"] == folder_id
+    task._run_task()
+
+    [new] = _pictures(server, folder_dir)
+    assert new.id == old.id, "precondition: the newcomer took the freed id"
+    assert new.file_path.endswith("newcomer.png")
+    assert _link_status(server, link, new.id) in {401, 403}, (
+        "the deleted picture's link opened the newcomer during the scan"
+    )
+
+
+def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_path):
+    owner = _owner(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    doomed = _make_image(os.path.join(folder_dir, "gone.png"), (40, 50, 60))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = _pictures(server, folder_dir)
+    link = _share(owner, pic.id)
+    assert _link_status(server, link, pic.id) == 200
+
+    os.remove(doomed)
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic.id - 1
+    task = finder.find_task()
+    assert task is not None
+    assert task._run_task()["purged"] >= 1
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert _link_status(server, link, pic.id) in {401, 403}, (
+        "the purged picture's link survived the purge"
+    )

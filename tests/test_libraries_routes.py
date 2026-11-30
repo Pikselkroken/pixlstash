@@ -315,13 +315,20 @@ class TestListing:
     ):
         client = _owner(server)
         active = server.library_registry.active_library()
+        # A link is only minted for a set that exists.
+        set_ids = [
+            client.post(f"{API}/picture_sets", json={"name": name}).json()[
+                "picture_set"
+            ]["id"]
+            for name in ("counted shared set", "counted expired set")
+        ]
         created = client.post(
             f"{API}/users/me/token",
             json={
                 "description": "one shared set",
                 "scope": "READ",
                 "resource_type": "picture_set",
-                "resource_id": 1,
+                "resource_id": set_ids[0],
             },
         )
         assert created.status_code == 200, created.text
@@ -331,7 +338,7 @@ class TestListing:
                 "description": "expired shared set",
                 "scope": "READ",
                 "resource_type": "picture_set",
-                "resource_id": 2,
+                "resource_id": set_ids[1],
                 "expires_at": "2020-01-01T00:00:00",
             },
         )
@@ -1207,13 +1214,17 @@ class TestDetaching:
     ):
         library = added_libraries(_add(_owner(server), tmp_path / "shared"))
         client = _owner(server)
+        # A link is only minted for a set that exists in the active library.
+        shared_set = client.post(
+            f"{API}/picture_sets", json={"name": "set going inert"}
+        ).json()["picture_set"]["id"]
         minted = client.post(
             f"{API}/users/me/token",
             json={
                 "description": "one shared set",
                 "scope": "READ",
                 "resource_type": "picture_set",
-                "resource_id": 1,
+                "resource_id": shared_set,
             },
         )
         assert minted.status_code == 200, minted.text

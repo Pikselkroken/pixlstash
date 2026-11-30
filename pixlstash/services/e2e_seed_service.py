@@ -69,6 +69,7 @@ def seed_reference_folder(server, seed: dict) -> None:
                 folder_id=folder_id,
                 folder_path=path,
                 resolved_path=path,
+                revoke_removed=server.vault.revoke_share_links,
             )._run_task()
 
         imported = scan()["imported_picture_ids"]

@@ -19,6 +19,12 @@ from pixlstash.utils.atomic_write import write_json_atomic
 #: it in memory. Present only while an override is active.
 DEVICE_ON_DISK_KEY = "_default_device_on_disk"
 
+#: The libraries whose set and person share links have had their one-time
+#: reset (``AuthService.revoke_set_and_person_links_once``). It vouches for the
+#: tokens in the hub beside this file, so a library restore, which brings an
+#: older hub back, drops it (``library_restore_service``).
+SHARE_LINK_RESET_KEY = "set_and_person_share_links_reset"
+
 
 def persist_server_config(path: str, config: dict) -> None:
     """Write *config* to *path*, minus what only this process decided.

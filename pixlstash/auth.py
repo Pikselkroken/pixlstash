@@ -19,14 +19,21 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from passlib.hash import bcrypt
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import or_
 from sqlmodel import Session, select
 from starlette.routing import compile_path
 from starlette.websockets import WebSocketState
 
 from pixlstash.database import DBPriority, VaultDatabase
-from pixlstash.db_models import Character, PictureSet, Project, User, UserToken
-from pixlstash.server_config_io import persist_server_config
+from pixlstash.db_models import (
+    Character,
+    Picture,
+    PictureSet,
+    Project,
+    User,
+    UserToken,
+)
+from pixlstash.server_config_io import SHARE_LINK_RESET_KEY, persist_server_config
+from pixlstash.utils.sql_chunking import chunked
 from pixlstash.utils.system_utils import default_max_vram_gb
 
 
@@ -634,6 +641,36 @@ def is_token_expired(token: UserToken, now: Optional[datetime] = None) -> bool:
     if token.expires_at is None:
         return False
     return token.expires_at <= (now if now is not None else datetime.now(timezone.utc))
+
+
+def _first_verified(
+    tokens: Iterable[UserToken], token_value: str, now: datetime
+) -> Optional[UserToken]:
+    """The first unexpired token in *tokens* whose hash *token_value* matches."""
+    return next(
+        (
+            t
+            for t in tokens
+            if not is_token_expired(t, now) and bcrypt.verify(token_value, t.token_hash)
+        ),
+        None,
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    """*value* as an aware UTC datetime; a naive one is read as UTC, as every
+    timestamp here is written (``Project.created_at`` reads back naive)."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+# Each share-link resource type: its model, and the column saying when its row
+# was created, or None where the model records none.
+_RESOURCE_BORN_AT = {
+    "project": (Project, Project.created_at),
+    "picture": (Picture, Picture.imported_at),
+    "picture_set": (PictureSet, None),
+    "character": (Character, None),
+}
 
 
 @dataclass
@@ -1816,45 +1853,93 @@ class AuthService:
         def fetch_candidates(session: Session, user_id: int, prefix: str):
             return session.exec(
                 select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    or_(
-                        UserToken.token_prefix == prefix,
-                        UserToken.token_prefix.is_(None),
-                    ),
+                    UserToken.user_id == user_id, UserToken.token_prefix == prefix
                 )
             ).all()
 
         # Read path, not the writer queue - see get_user (issue #651).
         tokens = self._db.run_immediate_read_task(fetch_candidates, user.id, prefix)
         now = datetime.now(timezone.utc)
-        for token in tokens:
-            if is_token_expired(token, now):
-                continue
-            if bcrypt.verify(token_value, token.token_hash):
-                self._record_token_last_used(token.id)
-                # Populate cache so subsequent requests skip bcrypt - but only
-                # if no revocation landed while we were reading/verifying. A
-                # token this lookup saw as live may have been deleted in the
-                # meantime; caching it then would keep a revoked token working
-                # for up to _TOKEN_CACHE_TTL, defeating the synchronous flush
-                # that delete_token/update_token/revoke_tokens_for_resource do.
-                with self._token_cache_lock:
-                    if self._token_cache_epoch == epoch_at_start:
-                        self._token_cache[digest] = (
-                            token,
-                            now_mono + self._TOKEN_CACHE_TTL,
-                        )
-                        # Evict entries beyond a reasonable cap to bound memory use.
-                        if len(self._token_cache) > 1000:
-                            self._token_cache.pop(next(iter(self._token_cache)))
-                    else:
-                        self._logger.info(
-                            "Not caching token id=%s: a token revocation raced "
-                            "this lookup. The next request re-reads the database.",
-                            token.id,
-                        )
-                return token
-        return None
+        token = _first_verified(tokens, token_value, now)
+        legacy = token is None
+        if legacy:
+            token = self._verify_legacy_token(user.id, token_value, now)
+        if token is None:
+            return None
+        # A legacy row gets its prefix, so it leaves the slow path for good.
+        self._record_token_last_used(token.id, prefix if legacy else None)
+        # Populate cache so subsequent requests skip bcrypt - but only
+        # if no revocation landed while we were reading/verifying. A
+        # token this lookup saw as live may have been deleted in the
+        # meantime; caching it then would keep a revoked token working
+        # for up to _TOKEN_CACHE_TTL, defeating the synchronous flush
+        # that delete_token/update_token/revoke_tokens_for_resource do.
+        with self._token_cache_lock:
+            if self._token_cache_epoch == epoch_at_start:
+                self._token_cache[digest] = (
+                    token,
+                    now_mono + self._TOKEN_CACHE_TTL,
+                )
+                # Evict entries beyond a reasonable cap to bound memory use.
+                if len(self._token_cache) > 1000:
+                    self._token_cache.pop(next(iter(self._token_cache)))
+            else:
+                self._logger.info(
+                    "Not caching token id=%s: a token revocation raced "
+                    "this lookup. The next request re-reads the database.",
+                    token.id,
+                )
+        return token
+
+    def _verify_legacy_token(
+        self, user_id: int, token_value: str, now: datetime
+    ) -> Optional[UserToken]:
+        """Match *token_value* against tokens minted before migration 0034.
+
+        Those rows carry no ``token_prefix`` (only the hash is stored, so it
+        cannot be filled in) and each costs a bcrypt call. Asked only when no
+        prefixed token matched, so a current token never pays for them; an
+        unknown token pays one call per legacy row. A legacy token that matches
+        gets its prefix written by the caller and leaves this path for good.
+        Not rate-limited on purpose: a limit junk tokens could exhaust would
+        lock a real legacy token out. ``log_legacy_tokens`` names the cost at
+        start-up.
+        """
+
+        def fetch_legacy(session: Session, uid: int):
+            return session.exec(
+                select(UserToken).where(
+                    UserToken.user_id == uid, UserToken.token_prefix.is_(None)
+                )
+            ).all()
+
+        tokens = self._db.run_immediate_read_task(fetch_legacy, user_id)
+        return _first_verified(tokens, token_value, now)
+
+    def log_legacy_tokens(self) -> int:
+        """Warn about tokens from before prefixes, which slow every unknown token.
+
+        Returns:
+            How many there are.
+        """
+
+        def count(session: Session) -> int:
+            return len(
+                session.exec(
+                    select(UserToken.id).where(UserToken.token_prefix.is_(None))
+                ).all()
+            )
+
+        legacy = self._db.run_immediate_read_task(count)
+        if legacy:
+            self._logger.warning(
+                "%d API token(s) date from before token prefixes: every request "
+                "with an unknown token checks each of them, which is slow. "
+                "Regenerating them (Settings, API tokens) removes that cost; "
+                "using one once also does.",
+                legacy,
+            )
+        return legacy
 
     def _flush_token_cache(self) -> None:
         """Drop every cached token verification and invalidate in-flight lookups.
@@ -1875,7 +1960,9 @@ class AuthService:
             self._token_cache.clear()
             self._token_cache_epoch += 1
 
-    def _record_token_last_used(self, token_id: int) -> None:
+    def _record_token_last_used(
+        self, token_id: int, prefix: Optional[str] = None
+    ) -> None:
         """Queue a token's ``last_used_at`` refresh off the request's critical path.
 
         ``last_used_at`` is a display-only hygiene signal (shown by
@@ -1890,12 +1977,17 @@ class AuthService:
 
         Args:
             token_id: Primary key of the ``UserToken`` that just authenticated.
+            prefix: Its ``token_prefix``, to write on a legacy row that has
+                none. Losing that write costs only speed: the row stays on the
+                slow path until its next use.
         """
 
         def update_last_used(session: Session, tid: int):
             db_token = session.get(UserToken, tid)
             if db_token is not None:
                 db_token.last_used_at = datetime.now(timezone.utc)
+                if prefix is not None and db_token.token_prefix is None:
+                    db_token.token_prefix = prefix
                 session.add(db_token)
                 session.commit()
 
@@ -2450,6 +2542,26 @@ class AuthService:
         if expires_at is not None and expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
 
+        # A link only for an object that exists: one minted for a missing id
+        # (a tab still showing something deleted) would open whatever object
+        # is created with that id next. Read through the request's lease, as
+        # list_tokens does, so a library switch cannot land in between.
+        lease = getattr(getattr(request, "state", None), "library_lease", None)
+        vault_db = lease.db if lease else self.vault_db
+        if resource_type is not None and vault_db is not None:
+            model = _RESOURCE_BORN_AT[resource_type][0]
+            if (
+                vault_db.run_immediate_read_task(
+                    lambda session: session.get(model, resource_id)
+                )
+                is None
+            ):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No {resource_type.replace('_', ' ')} {resource_id} "
+                    "in this library to share.",
+                )
+
         token_value = secrets.token_urlsafe(32)
         token_hash = bcrypt.hash(token_value)
         token_prefix = token_value[:8]
@@ -2763,16 +2875,73 @@ class AuthService:
             )
         self._refuse_bound_token(request, "revoke tokens")
 
-        def _revoke(
-            session: Session, user_id: int, rt: str, rid: int
-        ) -> tuple[int, list[str]]:
-            tokens = session.exec(
-                select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    UserToken.resource_type == rt,
-                    UserToken.resource_id == rid,
+        deleted_count = self.revoke_resource_tokens(
+            resource_type,
+            [resource_id],
+            self.active_library_uuid(),
+            user_id=user_id,
+        )
+        return {"status": "success", "deleted_count": deleted_count}
+
+    def revoke_resource_tokens(
+        self,
+        resource_type: str,
+        resource_ids: Iterable[int],
+        library_uuid: Optional[str],
+        user_id: Optional[int] = None,
+        minted_before: Optional[dict[int, datetime]] = None,
+    ) -> int:
+        """Delete the tokens scoped to *resource_ids*, and what they opened.
+
+        The one revocation path for resource-scoped tokens: the owner's
+        "stop sharing" and every delete of a shared object come through here.
+        SQLite hands a deleted row's id to the next row created, so a share
+        link left behind by a delete opens whatever object gets that id next;
+        deleting an object must take its links with it.
+
+        Also ends every session these tokens created, flushes the token cache
+        and closes every WebSocket opened with one of them or with one of
+        their sessions, so nothing they authenticated outlives them.
+
+        Args:
+            resource_type: ``"picture"``, ``"picture_set"``, ``"character"``
+                or ``"project"``.
+            resource_ids: Ids of that type whose tokens go.
+            library_uuid: The library the ids belong to. Ids mean nothing
+                across libraries, so only tokens stamped with this one go.
+                ``None`` (no library registry, e.g. a bare test vault) does
+                not filter.
+            user_id: Only this user's tokens, or every user's when ``None``.
+            minted_before: For an id named here, only its tokens minted
+                before that time go: the object holding the id now was created
+                then, so a later token was minted for it. Checked in the same
+                transaction as the delete, so a link shared meanwhile is kept.
+
+        Returns:
+            How many tokens were deleted.
+        """
+        minted_before = minted_before or {}
+        wanted = {int(rid) for rid in resource_ids}
+        if not wanted:
+            return 0
+
+        def _revoke(session: Session) -> tuple[int, list[str]]:
+            query = select(UserToken).where(UserToken.resource_type == resource_type)
+            if library_uuid is not None:
+                query = query.where(UserToken.library_uuid == library_uuid)
+            if user_id is not None:
+                query = query.where(UserToken.user_id == user_id)
+            # Filtered here rather than with an IN clause: share tokens are few,
+            # a purge can name more ids than SQLite takes as parameters.
+            tokens = [
+                t
+                for t in session.exec(query).all()
+                if t.resource_id in wanted
+                and (
+                    t.resource_id not in minted_before
+                    or _as_utc(t.created_at) < minted_before[t.resource_id]
                 )
-            ).all()
+            ]
             # Public ids, collected before the delete - they key the session
             # maps, and the rows are gone once this commits.
             public_ids = [t.public_id for t in tokens if t.public_id is not None]
@@ -2782,21 +2951,179 @@ class AuthService:
             return len(tokens), public_ids
 
         deleted_count, deleted_public_ids = self._db.run_task(
-            _revoke, user_id, resource_type, resource_id, priority=DBPriority.IMMEDIATE
+            _revoke, priority=DBPriority.IMMEDIATE
         )
-        # End any session these tokens created (see delete_token). Sessions from
-        # other credentials are untouched. Taken outside the token-cache lock.
-        dropped = self._drop_sessions_for_tokens(deleted_public_ids)
-        if dropped:
+        dropped = self.end_tokens(deleted_public_ids)
+        if deleted_count or dropped:
             self._logger.info(
-                "Ended %d session(s) created by tokens revoked for %s %s.",
+                "Revoked %d token(s) and ended %d session(s) for %s %s in library %s.",
+                deleted_count,
                 dropped,
                 resource_type,
-                resource_id,
+                sorted(wanted) if len(wanted) <= 20 else f"{len(wanted)} ids",
+                library_uuid,
             )
+        return deleted_count
+
+    def end_tokens(self, token_public_ids: Iterable[str]) -> int:
+        """End what removed or narrowed tokens had opened.
+
+        Their sessions, their cached verifications and every WebSocket opened
+        with one of them or with one of their sessions (#2907), in that order:
+        sessions outside the token-cache lock, sockets after the flush so a
+        handshake racing this cannot read a token as it was. Call after the
+        row change has committed.
+
+        Args:
+            token_public_ids: The ``public_id`` of each token removed or
+                changed.
+
+        Returns:
+            How many sessions ended.
+        """
+        ids = [public_id for public_id in token_public_ids if public_id]
+        dropped = self._drop_sessions_for_tokens(ids)
         self._flush_token_cache()
-        self._close_websockets_of_ended_credentials(deleted_public_ids)
-        return {"status": "success", "deleted_count": deleted_count}
+        self._close_websockets_of_ended_credentials(ids)
+        return dropped
+
+    def revoke_stale_resource_tokens(
+        self, vault_db: VaultDatabase, library_uuid: Optional[str]
+    ) -> int:
+        """Revoke this library's share links that no longer name their object.
+
+        A link is stale when its object is gone, or when the object holding
+        its id now was created after the link was minted: SQLite reused the id
+        of the one it was minted for. Deletes revoke their links as they
+        happen; this catches the ones left by deletes from before that, and is
+        run each time a library is opened.
+
+        Only projects and pictures record when their row was created
+        (``created_at``, ``imported_at``); a set or a person does not, so for
+        those only a missing object is caught. A picture with no
+        ``imported_at`` gets the same.
+
+        Args:
+            vault_db: The library's database, which holds the objects.
+            library_uuid: The library's uuid, which its tokens carry.
+
+        Returns:
+            How many tokens were revoked.
+        """
+        if library_uuid is None:
+            return 0
+
+        def read_tokens(session: Session) -> list[tuple[str, int]]:
+            return [
+                (t.resource_type, int(t.resource_id))
+                for t in session.exec(
+                    select(UserToken).where(
+                        UserToken.library_uuid == library_uuid,
+                        UserToken.resource_type.in_(tuple(_RESOURCE_BORN_AT)),
+                        UserToken.resource_id.is_not(None),
+                    )
+                ).all()
+            ]
+
+        ids_by_type: dict[str, set[int]] = {}
+        for resource_type, resource_id in self._db.run_immediate_read_task(read_tokens):
+            ids_by_type.setdefault(resource_type, set()).add(resource_id)
+
+        revoked = 0
+        for resource_type, ids in ids_by_type.items():
+            model, born_at = _RESOURCE_BORN_AT[resource_type]
+
+            def read_objects(session: Session, model=model, born_at=born_at, ids=ids):
+                column = born_at if born_at is not None else model.id
+                return {
+                    int(oid): born
+                    for chunk in chunked(sorted(ids))
+                    for oid, born in session.exec(
+                        select(model.id, column).where(model.id.in_(chunk))
+                    ).all()
+                }
+
+            born_by_id = vault_db.run_immediate_read_task(read_objects)
+            missing = ids - born_by_id.keys()
+            minted_before = (
+                {
+                    oid: _as_utc(born)
+                    for oid, born in born_by_id.items()
+                    if born is not None
+                }
+                if born_at is not None
+                else {}
+            )
+            revoked += self.revoke_resource_tokens(
+                resource_type,
+                missing | minted_before.keys(),
+                library_uuid,
+                minted_before=minted_before,
+            )
+        self._logger.info(
+            "Start-of-library sweep revoked %d stale share link(s) in library %s.",
+            revoked,
+            library_uuid,
+        )
+        return revoked
+
+    def revoke_set_and_person_links_once(self, library_uuid: Optional[str]) -> int:
+        """Revoke every set and person share link of a library, once.
+
+        Links minted before deletes revoked them may name a set or person whose
+        id a newer one has since taken, and neither records when it was
+        created, so the open-time sweep cannot tell those apart from good
+        links. The owner chose to end them all, once: every set and person link
+        the library holds the first time it is opened with this build was
+        minted by an earlier one, since this runs at open, before anything is
+        served. The library's uuid is then recorded under
+        :data:`SHARE_LINK_RESET_KEY` in ``server-config.json`` (the settings
+        store this service already persists), after the revoke, so a failure
+        retries on the next open and a link minted afterwards is never touched.
+
+        Args:
+            library_uuid: The library being opened.
+
+        Returns:
+            How many links were revoked.
+        """
+        if library_uuid is None:
+            return 0
+        done = list(self._server_config.get(SHARE_LINK_RESET_KEY) or [])
+        if library_uuid in done:
+            return 0
+
+        def read(session: Session) -> list[tuple[str, int]]:
+            return [
+                (t.resource_type, int(t.resource_id))
+                for t in session.exec(
+                    select(UserToken).where(
+                        UserToken.library_uuid == library_uuid,
+                        UserToken.resource_type.in_(("picture_set", "character")),
+                        UserToken.resource_id.is_not(None),
+                    )
+                ).all()
+            ]
+
+        ids_by_type: dict[str, set[int]] = {}
+        for resource_type, resource_id in self._db.run_immediate_read_task(read):
+            ids_by_type.setdefault(resource_type, set()).add(resource_id)
+        revoked = sum(
+            self.revoke_resource_tokens(resource_type, ids, library_uuid)
+            for resource_type, ids in ids_by_type.items()
+        )
+        self._server_config[SHARE_LINK_RESET_KEY] = [*done, library_uuid]
+        if self._server_config_path:
+            persist_server_config(self._server_config_path, self._server_config)
+        if revoked:
+            self._logger.warning(
+                "Revoked %d share link(s) to picture sets and people in library "
+                "%s, made before this version: they could open a set or person "
+                "created later. Share them again to give access back.",
+                revoked,
+                library_uuid,
+            )
+        return revoked
 
     def get_shared_resource_ids(self, request: Request, resource_type: str):
         """Return the set of resource_ids for which the user has active READ tokens."""
@@ -2806,16 +3133,20 @@ class AuthService:
         if getattr(request.state, "token_scope", None) is not None:
             raise HTTPException(status_code=403, detail="Not allowed for scoped tokens")
         self._refuse_bound_token(request, "list shared resources")
+        # The active library's links only, as "stop sharing" revokes only those:
+        # the same id names a different object in another library.
+        library_uuid = self.active_library_uuid()
 
         def _fetch(session: Session, user_id: int, rt: str) -> list[int]:
             now = datetime.now(timezone.utc)
-            tokens = session.exec(
-                select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    UserToken.resource_type == rt,
-                    UserToken.scope == "READ",
-                )
-            ).all()
+            query = select(UserToken).where(
+                UserToken.user_id == user_id,
+                UserToken.resource_type == rt,
+                UserToken.scope == "READ",
+            )
+            if library_uuid is not None:
+                query = query.where(UserToken.library_uuid == library_uuid)
+            tokens = session.exec(query).all()
             return [
                 t.resource_id
                 for t in tokens
@@ -2839,18 +3170,21 @@ class AuthService:
 
         if not picture_ids:
             return {"shared_ids": []}
+        # As in get_shared_resource_ids: the active library's links only.
+        library_uuid = self.active_library_uuid()
 
         def _fetch(session: Session, user_id: int, ids: list[int]) -> list[int]:
             now = datetime.now(timezone.utc)
             id_set = set(ids)
-            tokens = session.exec(
-                select(UserToken).where(
-                    UserToken.user_id == user_id,
-                    UserToken.resource_type == "picture",
-                    UserToken.scope == "READ",
-                    UserToken.resource_id.in_(list(id_set)),
-                )
-            ).all()
+            query = select(UserToken).where(
+                UserToken.user_id == user_id,
+                UserToken.resource_type == "picture",
+                UserToken.scope == "READ",
+                UserToken.resource_id.in_(list(id_set)),
+            )
+            if library_uuid is not None:
+                query = query.where(UserToken.library_uuid == library_uuid)
+            tokens = session.exec(query).all()
             return [
                 t.resource_id
                 for t in tokens

@@ -10,6 +10,7 @@ from io import BytesIO
 import pytest
 from fastapi.testclient import TestClient
 
+from pixlstash.db_models.project import ProjectAttachment
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
@@ -231,6 +232,36 @@ def test_project_attachment_upload_list_delete():
         assert [a["url"] for a in resp.json() if a.get("url")] == [
             "https://example.com/ref"
         ]
+
+        # An attachment row naming a file outside its own project's folder
+        # (here: another project's) is refused, never read or deleted.
+        victim_id = client.post("/projects", json={"name": "Victim"}).json()["id"]
+        victim_att = _attach(client, victim_id, "victim.txt", b"victim's")
+        rogue_att = _attach(client, project_id, "rogue.txt")
+
+        def point_rogue_at_victim(session):
+            victim = session.get(ProjectAttachment, victim_att)
+            rogue = session.get(ProjectAttachment, rogue_att)
+            own = rogue.stored_path
+            rogue.stored_path = victim.stored_path
+            session.add(rogue)
+            session.commit()
+            root = server.vault.image_root
+            return os.path.join(root, victim.stored_path), os.path.join(root, own)
+
+        victim_file, rogue_file = server.vault.db.run_task(point_rogue_at_victim)
+        os.remove(rogue_file)  # no row names it now; the delete below must not
+        url = f"/projects/{project_id}/attachments/{rogue_att}"
+        assert client.get(url).status_code == 403
+        export = client.get(f"/projects/{project_id}/export")
+        assert export.status_code == 200
+        names = zipfile.ZipFile(BytesIO(export.content)).namelist()
+        assert not any(n.endswith("rogue.txt") for n in names), names
+        deleted = client.delete(url)
+        assert deleted.status_code == 200, deleted.text
+        assert os.path.isfile(victim_file), "deleted another project's file"
+        resp = client.get(f"/projects/{victim_id}/attachments/{victim_att}")
+        assert resp.status_code == 200 and resp.content == b"victim's"
 
         # Deleting a project removes its files and its emptied folder, and
         # leaves a file no row of it names, with the folder holding it.
