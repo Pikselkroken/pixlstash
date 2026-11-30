@@ -13987,9 +13987,8 @@ translates.
   (`person_cluster_ids`, which shares `reference_first` with the route, so the
   two cannot order differently). One helper resolves it for all five
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
-  `query_params["id"]` like a scope, and its Character-likeness sort, which
-  never reads that list, intersects its candidates itself; search and the
-  likeness groups intersect their candidate sets. Without a single
+  `query_params["id"]` like a scope; search and the likeness groups intersect
+  their candidate sets. Without a single
   `character_id` it is a 422. It is **owner only** (403 for any scoped token,
   `require_unscoped_owner`), as `/face-clusters` is: the grouping spans the
   person's whole library, so a token could otherwise read it through the

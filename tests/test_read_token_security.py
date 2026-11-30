@@ -64,6 +64,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -75,6 +76,7 @@ import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    Face,
     Picture,
     PictureSetMember,
     PictureStack,
@@ -1331,15 +1333,12 @@ class TestResourceScopedReadTokenIsolation:
         )
 
     def test_picture_scoped_token_cannot_widen_via_character_likeness_sort(self, env):
-        """CVE-class regression: sort=CHARACTER_LIKENESS resolves candidates
-        without ever consulting query_params["id"] (see the "CHARACTER_LIKENESS
-        sort branch is a known pre-existing exception" comment in
-        select_pictures_for_listing, pixlstash/routes/pictures/_listing.py). A
-        single-picture share token narrows scope only by mutating
-        query_params["id"] (scope_picture_id), so this sort mode is a total
-        bypass of that scope -- the same BOLA class as
-        test_picture_scoped_token_cannot_list_whole_library above, on a sort
-        mode that test didn't cover.
+        """CVE-class regression: a single-picture share token narrows scope
+        only by mutating query_params["id"] (scope_picture_id), and
+        sort=CHARACTER_LIKENESS resolves its own candidates, so a likeness
+        branch that does not read that list bypasses the scope -- the same
+        BOLA class as test_picture_scoped_token_cannot_list_whole_library
+        above, on a sort mode that test didn't cover.
 
         find_pictures_by_character_likeness_sql is stubbed (no GPU/face
         pipeline needed, same technique as
@@ -1730,6 +1729,74 @@ class TestResourceScopedReadTokenIsolation:
             )
             assert r.status_code == 200, r.text
 
+    def test_shared_only_under_a_share_link_matches_nothing(self, env):
+        """A share link is not told which of its pictures the owner shared alone.
+
+        pic_a also has its own picture link. What the owner has shared is refused
+        to every scoped token (``POST /users/me/shared-picture-ids/batch``), so
+        under a link "Shared only" matches nothing, under both sorts.
+        """
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=env.pic_a,
+                    character_id=person.id,
+                    features=np.ones(8, np.float32).tobytes(),
+                )
+            )
+            session.commit()
+            return int(person.id)
+
+        def _unseed(session: Session):
+            session.exec(delete(Face).where(Face.character_id == person_id))
+            session.commit()
+
+        person_id = env.server.vault.db.run_task(_seed)
+        try:
+            mint_read_token(
+                env.owner_client,
+                "picture A token",
+                resource_type="picture",
+                resource_id=env.pic_a,
+            )
+            link = TestClient(env.server.api)
+            link.headers.update({"Authorization": f"Bearer {env.token_a}"})
+            sorts = {
+                "default": {},
+                "likeness": {
+                    "sort": "CHARACTER_LIKENESS",
+                    "reference_character_id": person_id,
+                },
+            }
+            for name, sort in sorts.items():
+                shared = {**sort, "shared_only": "true"}
+                r = env.owner_client.get(
+                    f"{API}/pictures", params={**shared, "set_id": env.set_a}
+                )
+                assert [p["id"] for p in r.json()] == [env.pic_a], (
+                    f"the owner's Shared only lost pic_a under the {name} sort"
+                )
+                r = link.get(f"{API}/pictures", params=sort)
+                assert [p["id"] for p in r.json()] == [env.pic_a], (
+                    f"the set link lost its own picture under the {name} sort"
+                )
+                r = link.get(f"{API}/pictures", params=shared)
+                assert r.status_code == 200, r.text
+                assert r.json() == [], (
+                    f"Shared only told the set link which of its pictures has "
+                    f"its own link under the {name} sort: {r.json()}"
+                )
+                r = link.get(f"{API}/pictures/count", params=shared)
+                assert r.json() == {"count": 0}, (
+                    f"Shared only's count under the {name} sort: {r.json()}"
+                )
+        finally:
+            env.server.vault.db.run_task(_unseed)
+
     def test_scoped_token_cannot_read_other_picture_fields(self, env):
         """GET /pictures/{id}/{field} must enforce scope. Regression: it sat
         unguarded between get_picture and get_picture_metadata."""
@@ -1853,6 +1920,30 @@ class TestResourceScopedReadTokenIsolation:
         assert r.status_code in {403, 404}, (
             f"pic_a token learned pic_b's stack, got {r.status_code}: {r.text}"
         )
+
+    def test_the_stack_lookup_does_not_tell_a_token_what_is_unstacked(self, env):
+        """Outside its grant a token gets one refusal, whether the picture is
+        unstacked, stacked or missing, so the answer does not say which ids in
+        the library exist or are stacked. Nothing is stacked here."""
+        missing = max(env.pic_a, env.pic_b) + 1000
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+        for pid in (env.pic_b, missing):
+            r = client.get(f"{API}/pictures/{pid}/stack", headers=hdr)
+            assert r.status_code == 404, (
+                f"set A token got {r.status_code} for picture {pid}: {r.text}"
+            )
+        for who, r in (
+            (
+                "set A token",
+                client.get(f"{API}/pictures/{env.pic_a}/stack", headers=hdr),
+            ),
+            ("owner", env.owner_client.get(f"{API}/pictures/{env.pic_b}/stack")),
+        ):
+            assert r.status_code == 200, f"{who}: {r.text}"
+            assert (r.json()["stack_id"], r.json()["picture_ids"]) == (None, []), (
+                f"{who}: {r.text}"
+            )
 
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.
