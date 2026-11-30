@@ -2141,6 +2141,28 @@ def test_the_page_route_serves_only_files_inside_the_build(
     assert served("/example-asset.txt") == "example-asset"
 
 
+@pytest.mark.parametrize(
+    "name", ["COM1.js", "nul", "Con .txt", "aux.min.css", "LPT\u00b9", "CONIN$"]
+)
+def test_the_page_route_never_resolves_a_windows_device_name(
+    server, client, tmp_path, monkeypatch, name
+):
+    """On Windows a device name in any component opens the device, so such a
+    path is never resolved: it gets the page. Files named that way exist on
+    this filesystem, so serving one would show the check is gone."""
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>example-spa-page</html>")
+    (dist / "example-asset.txt").write_text("example-asset")
+    (dist / name).write_text("example-device")
+    (dist / "assets" / name).write_text("example-device")
+    monkeypatch.setattr(server, "_get_frontend_dist_dir", lambda: str(dist))
+
+    for path in (f"/{name}", f"/assets/{name}"):
+        assert client.request("GET", path).text == "<html>example-spa-page</html>"
+    assert client.request("GET", "/example-asset.txt").text == "example-asset"
+
+
 def test_post_logo_identical_upload(server, client):
     server.vault.import_default_data()
 

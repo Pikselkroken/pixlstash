@@ -190,6 +190,7 @@ from pixlstash.tasks import TaskType
 from pixlstash.utils.accelerator import VALID_DEVICE_SETTINGS
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.path_mapper import PathMapper
+from pixlstash.utils.library_layout import is_windows_reserved_name
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
@@ -2368,8 +2369,13 @@ class Server(
                 raise HTTPException(status_code=404, detail="Not Found")
 
             safe_path = os.path.normpath(full_path).lstrip(os.sep)
-            # realpath raises on a NUL byte, and no file name holds one.
-            if "\x00" not in safe_path:
+            # Never resolved: realpath raises on a NUL byte, and on Windows a
+            # device name in any component (NUL, COM1.js) opens the device,
+            # whatever folder it is under. Neither names a file in the build.
+            if "\x00" not in safe_path and not any(
+                is_windows_reserved_name(part)
+                for part in safe_path.replace("\\", "/").split("/")
+            ):
                 # Both resolved: a link inside the build must not lead the read
                 # out of it, and a build reached through a link still serves.
                 dist_root = os.path.realpath(dist_dir)
