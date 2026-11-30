@@ -1,6 +1,6 @@
 {
  "source": "comfyui-workflow-templates-json",
- "version": "0.1.146",
+ "version": "0.1.148",
  "templates": [
   {
    "name": "3d_hunyuan3d-v2.1",
@@ -7305,14 +7305,14 @@
    "models": [
     "FLUX.2 Dev",
     "FLUX.2 Klein",
-    "GPT-Image-1.5",
+    "GPT-Image-2.6",
     "Grok",
     "Nano Banana Pro",
     "Qwen-Image-Edit",
     "Seedream"
    ],
    "open_source": false,
-   "min_comfyui_version": "0.34.0",
+   "min_comfyui_version": "0.44.1",
    "requires_custom_nodes": false,
    "size": 134002979635,
    "usage": 23,
