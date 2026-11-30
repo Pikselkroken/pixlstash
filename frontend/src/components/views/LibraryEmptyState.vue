@@ -116,16 +116,16 @@ function filesChosen(event) {
           <span class="library-empty__text">
             <span class="library-empty__heading">Drop pictures in</span>
             <span class="library-empty__detail">
-              Drag them anywhere on this window, or choose files or a folder
-              here.
+              Drag them anywhere on this window, or choose pictures or a
+              folder here.
             </span>
           </span>
           <span class="library-empty__actions">
             <AppButton size="sm" variant="secondary" @click="pickFiles">
-              Add files…
+              Copy in pictures…
             </AppButton>
             <AppButton size="sm" variant="secondary" @click="pickFolder">
-              Add a folder…
+              Copy in folder…
             </AppButton>
           </span>
         </li>

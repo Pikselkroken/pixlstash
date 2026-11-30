@@ -556,7 +556,7 @@ only in Settings › Libraries & imports, so nothing on this path can contradict
 "Nothing is moved" the button promised one screen earlier.
 
 The component is presentational: it holds a hidden file input and a hidden
-folder input (*Add a folder…*, `webkitdirectory`: the folder and every
+folder input (*Copy in folder…*, `webkitdirectory`: the folder and every
 subfolder in it), clears each one's `value` after
 each `change` so the same files can be chosen twice in a row, and
 hands the chosen files up **unfiltered**. `ImageGrid.importChosenFiles` drops

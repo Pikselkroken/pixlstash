@@ -7871,7 +7871,7 @@ watch(totalAllPicturesCountLoaded, (loaded) => {
 });
 
 /**
- * Files chosen through the empty library's "Add files…".
+ * Files chosen through the empty library's "Copy in pictures…".
  *
  * The same filter and the same notice the two drop paths use
  * (`useGridDragDrop`, `useWindowFileImport`) - an OS picker's `accept` is

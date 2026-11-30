@@ -59,8 +59,8 @@ describe("what it offers", () => {
     ]);
     expect(buttonLabels(wrapper)).toEqual([
       "Choose a folder…",
-      "Add files…",
-      "Add a folder…",
+      "Copy in pictures…",
+      "Copy in folder…",
       "Connect…",
     ]);
   });
@@ -148,7 +148,7 @@ describe("what the buttons do", () => {
 
     await wrapper
       .findAll(".library-empty__option button")
-      .find((b) => b.text() === "Add a folder…")
+      .find((b) => b.text() === "Copy in folder…")
       .trigger("click");
     Object.defineProperty(input.element, "files", {
       value: files,
