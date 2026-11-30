@@ -257,4 +257,14 @@ describe("a drop on the grid that imports nothing", () => {
     const last = useNoticeStore().notices.at(-1);
     expect(last.text).toContain("None of those files are a supported");
   });
+
+  it("says nothing of a model file, which the window's handler puts on the shelf", async () => {
+    delete window.pixlstashDesktop;
+    const files = [
+      new File(["x"], "lora.safetensors"),
+      new File(["{}"], "config.json", { type: "application/json" }),
+    ];
+    await grid().handleGridDrop(drop(["Files"], files));
+    expect(useNoticeStore().notices).toEqual([]);
+  });
 });
