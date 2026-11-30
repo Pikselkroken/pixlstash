@@ -29,6 +29,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 WS_UPDATES = f"{API}/ws/updates"
@@ -1047,6 +1048,8 @@ def test_revoking_a_share_link_closes_its_socket(
     server, owner_client, monkeypatch, quick_socket_exit
 ):
     """A revoked share link's socket closes; the owner's stays."""
+    # A link is only minted for a set that exists.
+    ensure_share_target(server, "picture_set", 9107)
     shared = _mint(
         owner_client, scope="READ", resource_type="picture_set", resource_id=9107
     )
@@ -1066,6 +1069,36 @@ def test_revoking_a_share_link_closes_its_socket(
             params={"resource_type": "picture_set", "resource_id": 9107},
         )
         assert r.status_code == 200 and r.json()["deleted_count"] == 1, r.text
+
+        assert _closed_once(server, by_link, link_codes)
+        _tracked_socket(server, owner_ws, "owner-after")
+        assert owner_codes == []
+
+
+def test_deleting_a_shared_object_closes_its_links_socket(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """Deleting the set a link shares revokes the link, and the socket opened
+    with it closes then, not on its next request: the id goes to the next set
+    created. The owner's socket stays."""
+    r = owner_client.post(f"{API}/picture_sets", json={"name": "socket shared set"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    shared = _mint(
+        owner_client, scope="READ", resource_type="picture_set", resource_id=set_id
+    )
+    viewer = TestClient(server.api)
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(viewer, f"{WS_UPDATES}?token={shared['token']}") as link_ws,
+    ):
+        owner_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, owner_ws, "owner")
+        )
+        by_link = _tracked_socket(server, link_ws, "deleted-set-link")
+        link_codes = _record_close_codes(monkeypatch, by_link)
+
+        assert owner_client.delete(f"{API}/picture_sets/{set_id}").status_code == 200
 
         assert _closed_once(server, by_link, link_codes)
         _tracked_socket(server, owner_ws, "owner-after")
