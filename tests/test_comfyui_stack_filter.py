@@ -141,6 +141,19 @@ def test_stack_expansion_does_not_leak_deleted_pictures(session):
     )
 
 
+def test_a_binned_member_does_not_match_its_stack(session):
+    """Only a live member can make its stack's cover match.
+
+    The cover was not made with the filtered model; its one match is in the
+    Scrapheap, so the stack has nothing live to show for the filter.
+    """
+    stack = _new_stack(session)
+    _add_picture(session, stack_id=stack, stack_position=0, models=["other"])
+    _add_picture(session, stack_id=stack, stack_position=1, models=["m1"], deleted=True)
+
+    _assert_found(session, set(), stack_leaders_only=True, comfyui_models_filter=["m1"])
+
+
 def test_stack_expansion_does_not_leak_outside_an_id_scope(session):
     """A picture set / share-token scope is an ``id IN (...)`` narrowing.
 

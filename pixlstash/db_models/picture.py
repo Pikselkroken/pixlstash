@@ -1632,8 +1632,8 @@ class Picture(SQLModel, table=True):
         the only useful reading of two. Both list-reading paths (`find` and
         `find_unassigned`) take them from here, so a scope cannot drop them.
 
-        With ``stack_leaders_only`` a leader also matches when a member of its
-        stack does, not only when the leader row itself does. Only members
+        With ``stack_leaders_only`` a leader also matches when a live member of
+        its stack does, not only when the leader row itself does. Only members
         inside ``leader_scope``, the predicates the caller hands
         `stack_leader_filter`, count: under a share link a member outside it
         would tell the link what a picture it cannot see was made with.
@@ -1657,7 +1657,12 @@ class Picture(SQLModel, table=True):
             # ``self_match`` and the scope test the member rows, not the leader.
             matching_stacks = (
                 select(cls.stack_id)
-                .where(cls.stack_id.is_not(None), self_match, *leader_scope)
+                .where(
+                    cls.stack_id.is_not(None),
+                    cls.deleted.is_(False),
+                    self_match,
+                    *leader_scope,
+                )
                 .correlate(None)
             )
             clauses.append(or_(self_match, cls.stack_id.in_(matching_stacks)))
