@@ -5711,6 +5711,8 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 | Token candidate fetch (prefix-indexed) | `_token_from_value` → `fetch_candidates` |
 | Guest-session cookie → `GuestSession` row | `auth_middleware` → `_lookup_by_token` |
 
+**A token check that misses the cache runs on a worker thread.** It costs a `bcrypt.verify` per candidate row plus the candidate fetch, which on the event loop would stall every other request. The HTTP middleware (header and `?token=`) goes through `_token_from_value_off_loop`: a cached token is answered on the loop, and a miss runs `_token_from_value` through `anyio.to_thread.run_sync` on `_token_check_limiter`, at most four at once and apart from the threads that serve sync routes. The limiter is one per event loop, held in an anyio `RunVar`, because a limiter shared by two loops can leave a waiter asleep.
+
 **Writes stay on the writer queue.** Everything that mutates auth state — `ensure_user`, credential claims, `create_token`, `delete_token`, `update_token`, `revoke_tokens_for_resource` — still goes through `run_task` and is still awaited synchronously. The one exception is `last_used_at` (below).
 
 **Revocation is still immediate, and does not depend on the queue.** The property to preserve is *revoke → next request 401*. It rests on two things, neither of which is queue serialisation:

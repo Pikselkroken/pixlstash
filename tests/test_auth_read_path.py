@@ -28,6 +28,7 @@ tokens, cookie sessions and guest-session cookies keep working.  Over-blocking
 would be its own regression.
 """
 
+import asyncio
 import hashlib
 import tempfile
 import threading
@@ -355,6 +356,35 @@ def test_cookie_session_authenticates_while_a_slow_write_is_in_flight(
     assert response.status_code == 200, response.text
     assert response.json()["username"] == "owner651"
     assert elapsed < FAST_REQUEST_S, f"auth queued behind the writer ({elapsed:.2f}s)"
+
+
+@pytest.mark.parametrize("carried_in", ["header", "query"])
+def test_an_http_token_check_runs_off_the_event_loop(server, owner_client, carried_in):
+    """A token is honoured, and a check that misses the cache runs on a worker
+    thread: it costs a bcrypt verify and a hub read, which on the loop would
+    stall every other request for that long."""
+    token_value, _ = _mint_read_token(owner_client)
+    server.auth._flush_token_cache()  # exercise the check, not the cache
+    loops_seen = []
+    real_bcrypt = auth_module.bcrypt
+
+    def _verify(secret, hashed):
+        try:
+            loops_seen.append(asyncio.get_running_loop())
+        except RuntimeError:
+            loops_seen.append(None)
+        return real_bcrypt.verify(secret, hashed)
+
+    if carried_in == "header":
+        credential = {"headers": {"Authorization": f"Bearer {token_value}"}}
+    else:
+        credential = {"params": {"token": token_value}}
+    stub = SimpleNamespace(verify=_verify, hash=real_bcrypt.hash)
+    with patch.object(auth_module, "bcrypt", stub):
+        response = _token_client(server).get("/users/me/penalised-tags", **credential)
+
+    assert response.status_code == 200, response.text
+    assert loops_seen == [None], "the token was checked on the event loop"
 
 
 def test_auth_reads_submit_nothing_to_the_writer_queue(server, owner_client):

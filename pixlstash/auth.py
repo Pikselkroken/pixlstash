@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlparse
 
+import anyio
+from anyio.lowlevel import RunVar
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from passlib.hash import bcrypt
@@ -707,6 +709,30 @@ class WebSocketAuth:
     session_id: Optional[str] = None
     token_public_id: Optional[str] = None
     expires_at: Optional[datetime] = None
+
+
+# A token check that misses the cache runs bcrypt and reads the hub, so the
+# HTTP middleware runs it on a worker thread, this many at once and apart from
+# the threads that serve sync routes.
+_TOKEN_CHECK_THREADS = 4
+_token_check_limiter: RunVar[anyio.CapacityLimiter] = RunVar("_token_check_limiter")
+
+
+def _loop_limiter(
+    var: RunVar[anyio.CapacityLimiter], total_tokens: int
+) -> anyio.CapacityLimiter:
+    """The limiter *var* holds for the running event loop, made on first use.
+
+    One per loop, as anyio keeps its default thread limiter: a release wakes the
+    next waiter through the releasing loop, so a waiter on another loop could
+    sleep on. The tests run a loop per client.
+    """
+    try:
+        return var.get()
+    except LookupError:
+        limiter = anyio.CapacityLimiter(total_tokens)
+        var.set(limiter)
+        return limiter
 
 
 class AuthService:
@@ -1830,19 +1856,11 @@ class AuthService:
         # Fast path: check in-memory cache first.
         digest = hashlib.sha256(token_value.encode()).hexdigest()
         now_mono = time.monotonic()
-        with self._token_cache_lock:
-            # Sampled before the database read below, so any removal that
-            # lands from here on moves the epoch and blocks the write.
-            epoch_at_start = self._token_cache_epoch
-            cached = self._token_cache.get(digest)
-            if cached is not None:
-                token_obj, expires_mono = cached
-                if now_mono < expires_mono:
-                    # Validate token hasn't been expired server-side either.
-                    if not is_token_expired(token_obj):
-                        return token_obj
-                # Cache entry stale - remove and fall through to verification.
-                self._token_cache.pop(digest, None)
+        # The epoch is sampled before the database read below, so any removal
+        # that lands from here on moves the epoch and blocks the write.
+        cached, epoch_at_start = self._cached_token(digest, now_mono)
+        if cached is not None:
+            return cached
 
         user = self.get_user()
         if user is None:
@@ -1890,6 +1908,40 @@ class AuthService:
                     token.id,
                 )
         return token
+
+    def _cached_token(
+        self, digest: str, now_mono: float
+    ) -> tuple[Optional[UserToken], int]:
+        """The cached, unexpired token whose value hashes to *digest*, or None,
+        and the revocation epoch read with it."""
+        with self._token_cache_lock:
+            epoch = self._token_cache_epoch
+            cached = self._token_cache.get(digest)
+            if cached is not None:
+                token_obj, expires_mono = cached
+                if now_mono < expires_mono:
+                    # Validate token hasn't been expired server-side either.
+                    if not is_token_expired(token_obj):
+                        return token_obj, epoch
+                # Cache entry stale - remove and fall through to verification.
+                self._token_cache.pop(digest, None)
+        return None, epoch
+
+    async def _token_from_value_off_loop(self, token_value: str) -> Optional[UserToken]:
+        """:meth:`_token_from_value` for async code. A cached token is answered
+        on the loop; a check that would run bcrypt and read the hub runs on a
+        worker thread, so it stalls no other request."""
+        if not token_value:
+            return None
+        digest = hashlib.sha256(token_value.encode()).hexdigest()
+        cached, _epoch = self._cached_token(digest, time.monotonic())
+        if cached is not None:
+            return cached
+        return await anyio.to_thread.run_sync(
+            self._token_from_value,
+            token_value,
+            limiter=_loop_limiter(_token_check_limiter, _TOKEN_CHECK_THREADS),
+        )
 
     def _verify_legacy_token(
         self, user_id: int, token_value: str, now: datetime
@@ -2105,13 +2157,13 @@ class AuthService:
             return user.id if user else None
         return None
 
-    def _token_from_query_param(self, request: Request) -> Optional[UserToken]:
+    async def _token_from_query_param(self, request: Request) -> Optional[UserToken]:
         """Validate a ?token= query parameter.  Only READ-scoped tokens are
         accepted this way - ALL-scoped tokens must not be placed in URLs."""
         token_value = request.query_params.get("token")
         if not token_value:
             return None
-        matched = self._token_from_value(token_value)
+        matched = await self._token_from_value_off_loop(token_value)
         if matched is None:
             return None
         if matched.scope != "READ":
@@ -3555,9 +3607,9 @@ class AuthService:
                 auth_header = request.headers.get("Authorization", "")
                 if auth_header.startswith("Bearer "):
                     token_value = auth_header[len("Bearer ") :]
-                    matched_token = self._token_from_value(token_value)
+                    matched_token = await self._token_from_value_off_loop(token_value)
                 if matched_token is None:
-                    matched_token = self._token_from_query_param(request)
+                    matched_token = await self._token_from_query_param(request)
 
                 if matched_token is not None:
                     lease = getattr(request.state, "library_lease", None)
