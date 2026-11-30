@@ -1184,6 +1184,46 @@ def test_a_token_socket_closes_when_the_token_expires(
         assert lasting_codes == []
 
 
+def test_a_session_signed_in_with_an_expiring_token_ends_with_the_token(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """#2931: a session signed in with an ALL token that expires is that token
+    for as long as it lasts. Its open socket closes (1008) when the token
+    expires, and from then on it is refused on HTTP and on a new handshake. The
+    owner's password session and its socket are untouched."""
+    # Wider than the token test's window: this one signs in and makes two
+    # requests and two handshakes before the expiry.
+    soon = datetime.now(timezone.utc) + timedelta(seconds=5)
+    minted = _mint(owner_client, scope="ALL", expires_at=soon.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+    # Before it expires the session is the owner, on HTTP as on the socket.
+    assert token_session.get(f"{API}/projects").status_code == 200
+    assert token_session.get(f"{API}/check-session").status_code == 200
+
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(token_session) as session_ws,
+    ):
+        owner_codes = _record_close_codes(
+            monkeypatch, _tracked_socket(server, owner_ws, "password-session")
+        )
+        by_session = _tracked_socket(server, session_ws, "expiring-session")
+        session_codes = _record_close_codes(monkeypatch, by_session)
+
+        assert _closed_once(server, by_session, session_codes)
+        _tracked_socket(server, owner_ws, "password-session-after")
+        assert owner_codes == []
+
+    assert datetime.now(timezone.utc) >= soon
+    assert token_session.get(f"{API}/projects").status_code == 401
+    assert token_session.get(f"{API}/check-session").status_code == 401
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with token_session.websocket_connect(WS_UPDATES):
+            pass
+    assert refused.value.code == 1008
+    assert owner_client.get(f"{API}/projects").status_code == 200
+
+
 class _ClosingSocket:
     """A server-side socket that, as uvicorn does, wakes its handler on close."""
 

@@ -479,3 +479,23 @@ def test_the_watcher_debounces_per_session_and_survives_a_raising_callback(tmp_p
         [os.path.join(root, session_a), os.path.join(root, session_b)]
     )
     watcher.stop()
+
+
+class _TimerThatCannotStart(threading.Timer):
+    """A debounce timer that cannot start its thread, as when none are left."""
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+
+def test_a_timer_that_cannot_start_leaves_the_pending_settle_check(tmp_path):
+    session = tmp_path / ("d" * 32)
+    session.mkdir()
+    settled = threading.Event()
+    watcher = EditCopyWatcher(str(tmp_path), lambda path: settled.set(), debounce_s=0.2)
+    watcher._schedule(session.name)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(threading, "Timer", _TimerThatCannotStart)
+        with pytest.raises(RuntimeError):
+            watcher._schedule(session.name)
+    assert settled.wait(timeout=5), "the pending settle check was cancelled"
