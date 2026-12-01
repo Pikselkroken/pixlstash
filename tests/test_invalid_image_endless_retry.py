@@ -426,3 +426,35 @@ def test_a_hash_read_refused_for_permission_holds_the_picture(tmp_path, monkeypa
         MissingPixelShaFinder(vault.db).find_task().run()
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
+    tmp_path, monkeypatch
+):
+    """Building the set stats every held file, which on a dropped network share
+    waits for the mount to time out, so it must not hold the engine read lock."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        db = vault.db
+        registry = db.unprocessable_images
+        reading = []
+        built_while_reading = []
+        real_read = db.run_immediate_read_task
+        real_build = registry.active_suppressed_ids
+
+        def _read(*args, **kwargs):
+            reading.append(True)
+            try:
+                return real_read(*args, **kwargs)
+            finally:
+                reading.pop()
+
+        def _build():
+            built_while_reading.append(bool(reading))
+            return real_build()
+
+        monkeypatch.setattr(db, "run_immediate_read_task", _read)
+        monkeypatch.setattr(registry, "active_suppressed_ids", _build)
+
+        MissingPixelShaFinder(db).find_task()
+
+        assert built_while_reading == [False]
