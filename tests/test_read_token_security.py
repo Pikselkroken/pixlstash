@@ -81,6 +81,8 @@ import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    DedupGroup,
+    DedupGroupMember,
     Face,
     Picture,
     PictureLikeness,
@@ -3478,6 +3480,102 @@ class TestResourceScopedReadTokenIsolation:
             )
         finally:
             env.server.vault.db.run_task(_remove, gone)
+
+    def test_a_share_link_sees_no_picture_as_an_undecided_duplicate(self, env):
+        """``stack_state=unresolved`` reads the owner's duplicate queue, whose
+        groups span the library, so under a share link it matches nothing.
+
+        Pic A (set A) and pic B (set B) form an undecided group. A set-A or
+        pic-A link listing pic A as unresolved would learn it has a
+        near-duplicate outside its grant.
+        """
+
+        def _group(session: Session) -> int:
+            group = DedupGroup(
+                signature="sig-share-link",
+                tier="exact",
+                confidence=1.0,
+                member_count=2,
+                resolved=False,
+            )
+            session.add(group)
+            session.flush()
+            for position, picture_id in enumerate((env.pic_a, env.pic_b)):
+                session.add(
+                    DedupGroupMember(
+                        group_id=group.id, picture_id=picture_id, position=position
+                    )
+                )
+            session.commit()
+            return group.id
+
+        def _ungroup(session: Session, group_id: int):
+            session.exec(
+                delete(DedupGroupMember).where(DedupGroupMember.group_id == group_id)
+            )
+            session.exec(delete(DedupGroup).where(DedupGroup.id == group_id))
+            session.commit()
+
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": r.json()["character"]["id"],
+        }
+        for pic in (env.pic_a, env.pic_b):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic}/tags", json={"tag": "picture"}
+            )
+            assert r.status_code == 200, r.text
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        clients = {"owner": env.owner_client}
+        for name, token in (("set token", env.token_a), ("picture token", pic_token)):
+            clients[name] = TestClient(env.server.api)
+            clients[name].headers["Authorization"] = f"Bearer {token}"
+        echo = lambda *_a, candidate_ids=None, **_kw: [  # noqa: E731
+            {"id": i} for i in candidate_ids
+        ]
+        reads = [
+            ("/pictures", {}),
+            ("/pictures", likeness),
+            ("/pictures/count", {}),
+            ("/pictures/stats", {}),
+            ("/pictures/search", {"query": "picture", "threshold": 0}),
+        ]
+
+        def unresolved(client):
+            sizes = {}
+            for path, params in reads:
+                r = client.get(
+                    f"{API}{path}", params={**params, "stack_state": "unresolved"}
+                )
+                assert r.status_code == 200, f"{path} {params}: {r.text}"
+                body = r.json()
+                if path == "/pictures/stats":
+                    size = body["total"]
+                elif path == "/pictures/count":
+                    size = body["count"]
+                else:
+                    size = len(body)
+                sizes[f"{path} {params}"] = size
+            return sizes
+
+        group_id = env.server.vault.db.run_task(_group)
+        try:
+            with patch.object(
+                listing_module, "find_pictures_by_character_likeness_sql", echo
+            ):
+                for name, client in clients.items():
+                    expected = 2 if name == "owner" else 0
+                    sizes = unresolved(client)
+                    assert sizes == dict.fromkeys(sizes, expected), name
+        finally:
+            env.server.vault.db.run_task(_ungroup, group_id)
 
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.

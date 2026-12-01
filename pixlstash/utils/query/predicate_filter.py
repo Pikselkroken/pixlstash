@@ -34,7 +34,7 @@ from typing import List, Optional, Sequence
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import and_, case, exists, func, not_, or_, text
+from sqlalchemy import and_, case, exists, false, func, not_, or_, text
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
 
@@ -576,9 +576,10 @@ class PredicateFilter(BaseModel):
         ``Picture.find`` deliberately keeps its own OR + stack-expansion variant and
         therefore leaves ``comfyui_*_filter`` unset here.
 
-        ``stack_scope`` is a share link's scope clause; ``stack_state`` then
-        counts only the stack members inside it (see ``in_a_live_stack``). It is
-        an argument, not a field, because a clause does not serialise.
+        ``stack_scope`` is a share link's scope clause; ``stacked`` and
+        ``unstacked`` then count only the stack members inside it (see
+        ``in_a_live_stack``), and ``unresolved`` matches nothing. It is an
+        argument, not a field, because a clause does not serialise.
         """
         preds: list[ColumnElement] = []
 
@@ -750,6 +751,10 @@ class PredicateFilter(BaseModel):
 
             live_stack = in_a_live_stack(stack_scope)
             preds.append(live_stack if self.stack_state == "stacked" else ~live_stack)
+        elif self.stack_state == "unresolved" and stack_scope is not None:
+            # The duplicate queue is the owner's, and a group can hold pictures
+            # outside a share link's grant, so under a link nothing is undecided.
+            preds.append(false())
         elif self.stack_state == "unresolved":
             # A picture the duplicate detector grouped with others and nobody has
             # ruled on yet. Deliberately keyed on ``DedupGroup.resolved`` alone and
