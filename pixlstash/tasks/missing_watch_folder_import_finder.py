@@ -127,8 +127,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                 continue
             # Checked on every pass, not only when the folder is added: a saved
             # row can lead somewhere the rules refuse. Walk ``resolved``, the
-            # path that was checked, so a link swapped after the check is not
-            # followed.
+            # path that was checked, so a link in the saved path that is
+            # re-pointed after the check is not followed.
             resolved, refusal = resolve_and_validate_folder_path(folder)
             if refusal is not None:
                 if refused_before.get(int(entry.id)) != refusal:

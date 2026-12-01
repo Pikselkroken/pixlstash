@@ -761,8 +761,8 @@ def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
 
 def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):
     """The scan walks the folder's resolved path, the one the path rules
-    checked, so a link swapped after the check is not followed. Wrong if the
-    files are found through the link."""
+    checked, not the saved link. Wrong if the files are found through the
+    link."""
     real = tmp_path / "real"
     real.mkdir()
     (real / "picture.png").write_bytes(b"png")
