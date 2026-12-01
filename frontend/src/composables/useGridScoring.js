@@ -476,13 +476,6 @@ export function useGridScoring({
       return;
     }
 
-    // Search results hold only the matches, in the search's order, and the id
-    // read can check neither: run the search again.
-    if (searchResultsActive.value) {
-      refetchOrDeferToLightboxClose();
-      return;
-    }
-
     if (imagesLoading.value) {
       // A streaming fetch owns allGridImages wholesale; inserting now would be
       // clobbered. The caller (useGridRealtimeSync) routes these to the pill
@@ -502,6 +495,12 @@ export function useGridScoring({
     );
     const toFetch = wanted.filter((id) => !existing.has(id));
     if (!toFetch.length) return;
+    // Search results hold only the matches, in the search's order, and the id
+    // read can check neither: run the search again.
+    if (searchResultsActive.value) {
+      refetchOrDeferToLightboxClose();
+      return;
+    }
     if (toFetch.length > MAX_INSERT_IDS) {
       refetchOrDeferToLightboxClose();
       return;
