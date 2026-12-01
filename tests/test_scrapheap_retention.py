@@ -2052,6 +2052,83 @@ def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tm
     assert _ledger_flags_for(server, path) == [True]
 
 
+def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
+    """A locked set's membership cannot change, so a vanished file leaves its
+    picture's row and records no deletion; an unlocked one is still reaped."""
+    from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+
+    folder = str(tmp_path / "present")
+    frozen_id, frozen = _make_reference_picture(
+        server, folder, "frozen.png", allow_delete=True
+    )
+    gone_id, gone = _make_reference_picture(
+        server, folder, "gone.png", allow_delete=True
+    )
+    set_id = _lock_picture_in_set(server, frozen_id)
+    os.remove(frozen)
+    os.remove(gone)
+
+    pictures = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, frozen_id), s.get(Picture, gone_id)]
+    )
+    result = MissingFilePurgeTask(
+        database=server.vault.db, pictures=pictures
+    )._run_task()
+
+    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
+    assert _get_picture(server, frozen_id) is not None
+    assert server.vault.db.run_task(
+        lambda s: s.get(PictureSetMember, (set_id, frozen_id))
+    )
+    assert _ledger_flags_for(server, frozen) == []
+    assert _get_picture(server, gone_id) is None
+    assert _ledger_flags_for(server, gone) == [True]
+
+
+def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path):
+    """``--cleanup-missing-pictures`` keeps a locked set's picture with its
+    thumbnail and share link, and still removes an unlocked one with its
+    thumbnail."""
+    folder = str(tmp_path / "present")
+    frozen_id, frozen = _make_reference_picture(
+        server, folder, "frozen.png", allow_delete=True
+    )
+    gone_id, gone = _make_reference_picture(
+        server, folder, "gone.png", allow_delete=True
+    )
+    set_id = _lock_picture_in_set(server, frozen_id)
+    shared = _client(server).post(
+        "/api/v1/users/me/token",
+        json={
+            "description": "frozen link",
+            "scope": "READ",
+            "resource_type": "picture",
+            "resource_id": frozen_id,
+        },
+    )
+    assert shared.status_code == 200, shared.text
+    image_root = server.vault.image_root
+    frozen_thumb = ImageUtils.write_thumbnail_bytes(image_root, frozen, b"thumb")
+    gone_thumb = ImageUtils.write_thumbnail_bytes(image_root, gone, b"thumb")
+    os.remove(frozen)
+    os.remove(gone)
+
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, frozen_id) is not None
+    assert server.vault.db.run_task(
+        lambda s: s.get(PictureSetMember, (set_id, frozen_id))
+    )
+    assert os.path.isfile(frozen_thumb)
+    link = TestClient(server.api).get(
+        f"/api/v1/pictures/{frozen_id}/metadata",
+        headers={"Authorization": f"Bearer {shared.json()['token']}"},
+    )
+    assert link.status_code == 200, link.text
+    assert _get_picture(server, gone_id) is None
+    assert not os.path.isfile(gone_thumb)
+
+
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────
 
 

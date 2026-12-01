@@ -330,6 +330,51 @@ def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_
     )
 
 
+def test_a_removal_keeps_a_picture_a_locked_set_holds(server, tmp_path):
+    """A locked set's membership cannot change, so a vanished file leaves its
+    picture's row; one in an unlocked set beside it is still removed."""
+    folder_dir = str(tmp_path / "refs-locked-removal")
+    folder_id = _make_folder(server, folder_dir)
+    frozen = _make_image(os.path.join(folder_dir, "frozen.png"), (10, 20, 30))
+    loose = _make_image(os.path.join(folder_dir, "loose.png"), (90, 160, 40))
+    # A folder left with no files at all reads as unmounted and keeps its rows.
+    kept = _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    ids = {os.path.basename(p.file_path): p.id for p in _pictures(server, folder_dir)}
+
+    def _add_sets(session: Session):
+        frozen_set = PictureSet(name="Frozen removal set", locked=True)
+        open_set = PictureSet(name="Open removal set")
+        session.add_all([frozen_set, open_set])
+        session.commit()
+        session.add(
+            PictureSetMember(set_id=frozen_set.id, picture_id=ids["frozen.png"])
+        )
+        session.add(PictureSetMember(set_id=open_set.id, picture_id=ids["loose.png"]))
+        session.commit()
+        return frozen_set.id
+
+    frozen_set = server.vault.db.run_task(_add_sets)
+
+    os.remove(frozen)
+    os.remove(loose)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert {p.id: p.file_path for p in _pictures(server, folder_dir)} == {
+        ids["frozen.png"]: frozen,
+        ids["kept.png"]: kept,
+    }
+    set_ids = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id == ids["frozen.png"]
+            )
+        ).all()
+    )
+    assert set_ids == [frozen_set]
+    assert result["removed_count"] == 1
+
+
 def test_a_scrapheap_row_does_not_swallow_an_unrelated_new_file(server, tmp_path):
     """A soft-deleted row must not claim a new file of the same content.
 

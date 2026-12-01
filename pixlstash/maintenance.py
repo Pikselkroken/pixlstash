@@ -14,6 +14,7 @@ from sqlmodel import select
 
 from pixlstash.db_models import Picture, VideoCopy
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.image_processing.ffmpeg_utils import COPY_TMP_PREFIX
 from pixlstash.utils.image_processing.image_utils import (
     VIDEO_COPY_DIR,
@@ -118,7 +119,6 @@ class MaintenanceMixin:
             return
 
         missing_ids = []
-        thumbnail_candidates = []
         for row in rows:
             pic_id, file_path = row
             resolved = None
@@ -128,8 +128,6 @@ class MaintenanceMixin:
                 )
             if not resolved or not os.path.isfile(resolved):
                 missing_ids.append(pic_id)
-                if file_path:
-                    thumbnail_candidates.append(file_path)
 
         if not missing_ids:
             logger.info("Startup missing-file cleanup found no stale picture records.")
@@ -141,26 +139,39 @@ class MaintenanceMixin:
         )
 
         def delete_rows(session, ids: list[int]):
-            deleted_count = 0
+            locked = locked_picture_ids(session, ids)
+            if locked:
+                logger.info(
+                    "Startup missing-file cleanup: keeping %s picture record(s) a "
+                    "locked set holds %s",
+                    len(locked),
+                    sorted(locked),
+                )
+            deleted = []
             pictures = session.exec(select(Picture).where(Picture.id.in_(ids))).all()
             for pic in pictures:
+                if pic.id in locked:
+                    continue
                 session.delete(pic)
-                deleted_count += 1
+                deleted.append((pic.id, pic.file_path))
             session.commit()
-            return deleted_count
+            return deleted
 
-        deleted_count = self.vault.db.run_task(delete_rows, missing_ids)
-        self.vault.revoke_share_links("picture", missing_ids)
+        deleted = self.vault.db.run_task(delete_rows, missing_ids)
+        self.vault.revoke_share_links("picture", [pic_id for pic_id, _ in deleted])
 
+        # Only the deleted rows' thumbnails: a kept row's file is gone, so its
+        # thumbnail could not be rendered again.
         thumbnails_removed = 0
-        for rel_path in thumbnail_candidates:
-            thumbnails_removed += ImageUtils.remove_thumbnail(
-                self.vault.image_root, rel_path
-            )
+        for _pic_id, rel_path in deleted:
+            if rel_path:
+                thumbnails_removed += ImageUtils.remove_thumbnail(
+                    self.vault.image_root, rel_path
+                )
 
         logger.info(
             "Startup missing-file cleanup completed: %s records removed, %s orphan thumbnails removed.",
-            deleted_count,
+            len(deleted),
             thumbnails_removed,
         )
 

@@ -10,6 +10,7 @@ from pixlstash.services.move_reconciliation_service import (
     record_pending_reviews_in_laid_out_roots,
 )
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sql_chunking import chunked
@@ -323,8 +324,18 @@ class MissingFilePurgeTask(BaseTask):
         """
         purged: list[int] = []
         now = datetime.now(timezone.utc)
+        locked = locked_picture_ids(session, [pic.id for pic in pictures])
+        if locked:
+            logger.info(
+                "MissingFilePurgeTask: keeping %d vanished picture(s) a locked "
+                "set holds %s",
+                len(locked),
+                sorted(locked),
+            )
 
         for pic in pictures:
+            if pic.id in locked:
+                continue
             # Log the deletion only if not already recorded. The path is stored
             # as an opaque hash (path_sha), never in cleartext.
             if pic.file_path:
