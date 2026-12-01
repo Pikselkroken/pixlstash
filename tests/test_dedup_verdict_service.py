@@ -29,6 +29,8 @@ from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import (
+    Character,
+    Face,
     Picture,
     PictureSet,
     PictureSetMember,
@@ -45,7 +47,7 @@ from pixlstash.db_models.tag import Tag
 from pixlstash.server import Server
 from pixlstash.services import dedup_tier_service as tiers
 from pixlstash.services import dedup_verdict_service as verdicts
-from pixlstash.services import operation_log_service
+from pixlstash.services import keep_cover_only_service, operation_log_service
 from pixlstash.services import set_lock_service as set_locks
 from pixlstash.services.dedup_tier_service import TierPolicy
 from pixlstash.services.dedup_verdict_service import DedupVerdictError
@@ -410,6 +412,112 @@ def test_the_union_is_refused_on_a_locked_set_rather_than_half_applied(server):
         )
     assert excinfo.value.status_code == 423
     assert _tags(server, ids[1]) == set()
+
+
+# ── a person the union leaves pending on a picture with faces ─────────────────
+
+
+def _seed_person_pair(server, *, second_has_face=True, stacked=False):
+    """Two exact duplicates; the first has a face named Alice.
+
+    The second has an unnamed face (extraction already ran on it) unless
+    *second_has_face* is False. With *stacked* the pair is already one stack,
+    the first its cover.
+    """
+
+    def insert(session):
+        alice = Character(name="Alice")
+        session.add(alice)
+        stack = PictureStack(name=None) if stacked else None
+        if stack is not None:
+            session.add(stack)
+        session.flush()
+        ids = []
+        for index in range(2):
+            picture = Picture(
+                file_path=f"/vault/pic_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bytes=500,
+                pixel_sha="aaa",
+                stack_id=int(stack.id) if stack else None,
+                stack_position=index if stack else None,
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        session.add(
+            Face(
+                picture_id=ids[0],
+                face_index=0,
+                character_id=alice.id,
+                bbox=[0, 0, 40, 40],
+            )
+        )
+        unnamed_id = None
+        if second_has_face:
+            unnamed = Face(picture_id=ids[1], face_index=0, bbox=[0, 0, 30, 30])
+            session.add(unnamed)
+            session.flush()
+            unnamed_id = int(unnamed.id)
+        session.commit()
+        return {
+            "alice": int(alice.id),
+            "other": ids[1],
+            "unnamed_face": unnamed_id,
+            "stack": int(stack.id) if stack else None,
+        }
+
+    return _run(server, insert)
+
+
+def _person_state(server, ids):
+    """The second picture's pending person, and the person on its face."""
+
+    def read(session):
+        other = session.get(Picture, ids["other"])
+        face = session.get(Face, ids["unnamed_face"]) if ids["unnamed_face"] else None
+        return other.pending_character_id, face.character_id if face else None
+
+    return _run(server, read)
+
+
+def test_a_stack_verdict_gives_its_person_to_the_face_already_found(server):
+    ids = _seed_person_pair(server)
+    _scan(server)
+
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+
+def test_keep_cover_only_gives_its_person_to_the_face_already_found(server):
+    ids = _seed_person_pair(server, stacked=True)
+
+    keep_cover_only_service.keep_cover_only(server.vault, stack_ids=[ids["stack"]])
+
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+
+def test_a_redo_gives_its_person_to_a_face_found_since_the_undo(server):
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    operation_log_service.undo(server.vault)
+
+    def extract(session):
+        face = Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30])
+        session.add(face)
+        session.commit()
+        return int(face.id)
+
+    ids["unnamed_face"] = _run(server, extract)
+    assert _person_state(server, ids) == (None, None)
+
+    operation_log_service.redo(server.vault)
+
+    assert _person_state(server, ids) == (None, ids["alice"])
 
 
 # ── keep separate, and the memory ─────────────────────────────────────────────
@@ -2523,8 +2631,13 @@ def test_auto_stack_still_plans_a_group_that_folds_a_stack_in(server):
     assert {_picture(server, pid).stack_id for pid in ids} == {stack_id}
 
 
-def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
+def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response(
+    monkeypatch,
+):
     notifications = []
+    monkeypatch.setattr(
+        verdicts, "resolve_pending_people_with_faces", lambda *_, **__: 0
+    )
 
     class FakeDatabase:
         def run_task(self, func, *args):
