@@ -75,7 +75,7 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
-        # A scanned or folder-imported video has no format until the quality
+        # A video row stored without a format keeps none until the quality
         # task fills it in from the extension.
         fmt_lower = (
             pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")

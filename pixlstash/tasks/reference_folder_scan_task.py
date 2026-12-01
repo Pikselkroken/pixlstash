@@ -1391,6 +1391,9 @@ class ReferenceFolderScanTask(BaseTask):
                     type(exc).__name__,
                     exc,
                 )
+        else:
+            # The lightbox and grid build no URL for a video without a format.
+            img_format = os.path.splitext(file_path)[1].lstrip(".").upper()
 
         # The thumbnail goes to image_root/.pixlstash-thumbnails/, never
         # inside the reference folder where the next scan would index it.

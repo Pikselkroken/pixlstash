@@ -754,9 +754,9 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
 def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     server, tmp_path
 ):
-    """A scan stores a reference video with no format until the quality task
-    reads it, and the grid asks for it by its extension meanwhile. Its
-    extension is what it is held to: the same clip asked for as a PNG is not."""
+    """A video row stored with no format is served by its file's extension
+    until the quality task fills one in (the review cards ask for it so), and
+    is held to it: the same clip asked for as a PNG is not."""
     folder = tmp_path / "refs"
     folder.mkdir()
     clip = folder / "clip.mp4"
