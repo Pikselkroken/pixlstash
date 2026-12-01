@@ -13,6 +13,11 @@ from pixlstash.utils.caption_file_utils import (
     DEFAULT_TAGS_SUFFIX,
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
+    changed_since_recorded,
+    get_sidecar_mtime,
+    parse_caption_tags,
+    read_caption_text,
+    recorded_sidecar,
     write_sidecar,
     writeback_target,
 )
@@ -157,7 +162,9 @@ def normalize_hidden_tags(value):
     return cleaned
 
 
-def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
+def sync_picture_sidecar(
+    server, pic_id: int, *, tags_edited: bool = True
+) -> list[dict]:
     """Write current tags and description back to their sidecar files.
 
     Fetches all required data inside a single DB task so no detached-instance
@@ -173,7 +180,9 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
     - A file beside the picture that is not the picture's *recorded* sidecar is
       never replaced: nothing has read it in yet, so it is left to the scan
       (`writeback_target`). Nor is a recorded sidecar edited outside PixlStash
-      since it was last read or written: the outside edit wins.
+      since it was last read or written: the scan reads that edit in. When
+      *tags_edited*, the tags file's tags are first added to the picture's and
+      the union is written, so neither the file's tags nor the edit is lost.
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
 
@@ -184,6 +193,7 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
     Args:
         server: The Server instance providing vault/db access.
         pic_id: Primary key of the Picture.
+        tags_edited: The caller changed the picture's tags.
 
     Returns:
         List of ``{"id": ..., "tag": ...}`` dicts for all non-sentinel tags.
@@ -192,21 +202,29 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
     from pixlstash.db_models import Picture, Tag
     from pixlstash.db_models.library_settings import LibrarySettings
     from pixlstash.db_models.reference_folder import ReferenceFolder
+    from pixlstash.services.set_lock_service import locked_picture_ids
     from pixlstash.utils.image_processing.image_utils import ImageUtils
+    from pixlstash.utils.service.smart_score_invalidation import (
+        invalidate_on_anomaly_change,
+    )
 
-    def _do_sync(session: Session, _pic_id: int) -> list[dict]:
-        pic_db = session.get(Picture, _pic_id)
-        if pic_db is None:
-            return []
+    def _read_tags(session: Session, _pic_id: int) -> tuple[list, list[dict]]:
         # Fetch tags via explicit query - avoids triggering the lazy relationship
         # on pic_db (which would interact with cascade="all, delete-orphan").
         tag_rows = session.exec(select(Tag).where(Tag.picture_id == _pic_id)).all()
-        current_tags = [t.tag for t in tag_rows if t.tag and not is_tag_sentinel(t.tag)]
         fresh_tags = [
             {"id": t.id, "tag": t.tag}
             for t in tag_rows
             if t.tag and not is_tag_sentinel(t.tag)
         ]
+        return tag_rows, fresh_tags
+
+    def _do_sync(session: Session, _pic_id: int) -> list[dict]:
+        pic_db = session.get(Picture, _pic_id)
+        if pic_db is None:
+            return []
+        tag_rows, fresh_tags = _read_tags(session, _pic_id)
+        current_tags = [t["tag"] for t in fresh_tags]
 
         if not pic_db.file_path:
             return fresh_tags
@@ -236,6 +254,34 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
         # The picture's recorded file wins while it exists; the configured
         # suffix only names a file that has to be created (`writeback_target`).
         if rf.sync_tags:
+            recorded = recorded_sidecar(image_path, pic_db.tags_file)
+            if (
+                tags_edited
+                and recorded
+                and changed_since_recorded(recorded, pic_db.tags_file_mtime)
+                and not locked_picture_ids(session, [_pic_id])
+            ):
+                mtime = get_sidecar_mtime(recorded)
+                raw = read_caption_text(recorded)
+                if raw is not None:
+                    added = [
+                        t for t in parse_caption_tags(raw) if t not in current_tags
+                    ]
+                    if added:
+                        with invalidate_on_anomaly_change(
+                            session, [_pic_id], context="sidecar tag merge"
+                        ):
+                            for row in tag_rows:
+                                if is_tag_sentinel(row.tag):
+                                    session.delete(row)
+                            session.add_all(
+                                [Tag(picture_id=_pic_id, tag=t) for t in added]
+                            )
+                            session.flush()
+                        _, fresh_tags = _read_tags(session, _pic_id)
+                        current_tags = [t["tag"] for t in fresh_tags]
+                    pic_db.tags_file_mtime = mtime
+                    dirty = True
             target = writeback_target(
                 image_path,
                 SIDECAR_TYPE_TAGS,

@@ -1278,6 +1278,7 @@ def register_routes(router, server):
             f"Updating picture id={id} with params: {params} and json_body: {json_body}"
         )
         updated = False
+        tags_replaced = False
         updated_fields = {}
         for key, value in params.items():
             # Validate the key against the mapped CLASS, not the instance:
@@ -1331,6 +1332,7 @@ def register_routes(router, server):
                         **operation_log_service.request_context(request),
                     )
                     updated = True
+                    tags_replaced = True
                 continue
             if key == "score":
                 try:
@@ -1396,7 +1398,7 @@ def register_routes(router, server):
             )
 
         # Write back description to caption sidecar when enabled.
-        sync_picture_sidecar(server, picture_id)
+        sync_picture_sidecar(server, picture_id, tags_edited=tags_replaced)
 
         return {"status": "success", "picture": safe_model_dict(pic)}
 

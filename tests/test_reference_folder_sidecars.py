@@ -22,7 +22,13 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select
 
-from pixlstash.db_models import Picture, ReferenceFolder, Tag
+from pixlstash.db_models import (
+    Picture,
+    PictureSet,
+    PictureSetMember,
+    ReferenceFolder,
+    Tag,
+)
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
@@ -410,6 +416,18 @@ def _read(path):
         return fh.read()
 
 
+def _lock_picture(server, pic_id):
+    def _lock(session: Session):
+        picture_set = PictureSet(name="frozen", locked=True)
+        session.add(picture_set)
+        session.commit()
+        session.refresh(picture_set)
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=pic_id))
+        session.commit()
+
+    server.vault.db.run_task(_lock)
+
+
 def _login_client(server):
     client = TestClient(server.api)
     resp = client.post(
@@ -580,39 +598,108 @@ def test_write_back_updates_tags_sidecar_only(server, tmp_path):
     assert os.stat(desc_path).st_mtime == desc_mtime
 
 
-def test_an_edit_leaves_a_sidecar_changed_outside_for_the_scan(server, tmp_path):
-    """A sidecar edited outside PixlStash since it was read in is not written over.
+def _changed_outside(server, folder_id, folder_dir, tags, description):
+    """A picture whose sidecars were read in and then edited outside PixlStash.
 
-    An edit writes the picture's whole tag list and description back, so writing
-    it would replace the outside edit before any scan read it in.
+    *tags* and *description* are ``(read in, edited to)`` pairs, ``None`` for
+    no file of that kind.
+    """
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server,
+        folder_id,
+        img,
+        tags=_split(tags[0]) if tags else [],
+        description=description[0] if description else None,
+    )
+    paths = {}
+    # Distinct mtimes: two writes inside one clock tick can share one.
+    now = time.time()
+    for kind, pair in (("tags", tags), ("description", description)):
+        if pair is None:
+            continue
+        paths[kind] = os.path.splitext(img)[0] + f"_{kind}.txt"
+        _write(paths[kind], pair[0])
+        os.utime(paths[kind], (now - 100, now - 100))
+    _set_picture_sidecars(
+        server,
+        pic_id,
+        tags_file=paths.get("tags"),
+        description_file=paths.get("description"),
+    )
+    for kind, pair in (("tags", tags), ("description", description)):
+        if pair is None:
+            continue
+        _write(paths[kind], pair[1])
+        os.utime(paths[kind], (now - 50, now - 50))
+    return pic_id, paths
+
+
+def _split(text):
+    return sorted(text.split(", ")) if text else []
+
+
+def test_a_tag_edit_keeps_a_tags_file_changed_outside_pixlstash(server, tmp_path):
+    """A tag edit over a tags file edited outside since it was read in keeps both.
+
+    The file's tags are added to the picture's before the union is written;
+    the description file, which the edit did not touch, is left for the scan.
     """
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
-    img = _make_image(folder_dir, "cat.png")
-    pic_id = _index_picture(server, folder_id, img, tags=["cat"], description="A cat.")
-    tags_path = os.path.splitext(img)[0] + "_tags.txt"
-    desc_path = os.path.splitext(img)[0] + "_description.txt"
-    # Distinct mtimes: two writes inside one clock tick can share one.
-    now = time.time()
-    for path, content in ((tags_path, "cat"), (desc_path, "A cat.")):
-        _write(path, content)
-        os.utime(path, (now - 100, now - 100))
-    _set_picture_sidecars(
-        server, pic_id, tags_file=tags_path, description_file=desc_path
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), ("A cat.", "A black cat.")
     )
-    for path, content in ((tags_path, "cat, black"), (desc_path, "A black cat.")):
-        _write(path, content)
-        os.utime(path, (now - 50, now - 50))
 
     resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
     assert resp.status_code == 200, resp.text
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == ["black", "cat", "tabby"]
 
-    assert _read(tags_path) == "cat, black"
-    assert _read(desc_path) == "A black cat."
+    assert _split(_read(paths["tags"])) == ["black", "cat", "tabby"]
+    assert _read(paths["description"]) == "A black cat."
     _run_scan(server, folder_id, folder_dir)
-    assert _picture_tags(server, pic_id) == ["black", "cat"]
+    assert _picture_tags(server, pic_id) == ["black", "cat", "tabby"]
     assert _picture(server, pic_id).description == "A black cat."
+
+
+def test_an_edit_that_leaves_the_tags_leaves_a_changed_tags_file_for_the_scan(
+    server, tmp_path
+):
+    """Only a tag edit adds a changed tags file's tags; a tag removed outside stays removed."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat, black", "cat"), None
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A cat."})
+    assert resp.status_code == 200, resp.text
+
+    assert _read(paths["tags"]) == "cat"
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
+    server, tmp_path
+):
+    """A locked picture's tags are frozen: an edit that reaches the write-back adds none."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+    _lock_picture(server, pic_id)
+
+    # The tag is already there, so the route changes nothing and does not refuse.
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "cat"})
+    assert resp.status_code == 200, resp.text
+
+    assert _picture_tags(server, pic_id) == ["cat"]
+    assert _read(paths["tags"]) == "cat, black"
 
 
 @pytest.mark.parametrize("how", ["patch", "relocate", "move-pictures"])
