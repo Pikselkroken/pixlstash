@@ -358,7 +358,9 @@ export async function likenessSearch(
  *
  * @param {string} text
  * @param {Object} [options]
- * @param {number} [options.threshold=0.1]
+ * @param {number} [options.threshold=0.3] - lowest combined score kept. A
+ *   picture scores up to about 0.3 for words unrelated to it, so a lower
+ *   floor keeps the whole library.
  * @param {number} [options.topN=10000]
  * @param {string} [options.query=""] - pre-encoded filter query string to
  *   narrow the search to the current scope.
@@ -366,7 +368,7 @@ export async function likenessSearch(
  */
 export async function searchPictures(
   text,
-  { threshold = 0.1, topN = 10000, query = "" } = {},
+  { threshold = 0.3, topN = 10000, query = "" } = {},
 ) {
   return unwrap(apiClient.get(
     `/pictures/search?query=${encodeURIComponent(text)}&threshold=${threshold}&top_n=${topN}${query ? `&${query}` : ""}`,
