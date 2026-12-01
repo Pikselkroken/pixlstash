@@ -104,13 +104,19 @@ const ENTER_EXEMPT =
  * first. `accept` only fires for dialogs that listen for it.
  */
 function onKeydown(e) {
+  // The Enter or Escape that commits or cancels an input method's composition
+  // is the input method's. Safari sends it with isComposing false and keyCode
+  // 229. Escape is still stopped, or Vuetify's window listener closes the dialog.
+  const composing = e.isComposing || e.keyCode === 229;
   if (e.key === "Escape") {
     if (props.persistent) return;
     e.stopPropagation();
+    if (composing) return;
     emit("close");
     return;
   }
   if (e.key !== "Enter" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  if (composing) return;
   if (props.persistent) return;
   // A descendant that handled Enter itself (e.g. a role="radio" row) has
   // already preventDefault-ed; respect that instead of double-acting.

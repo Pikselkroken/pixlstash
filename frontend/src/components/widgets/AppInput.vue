@@ -11,6 +11,8 @@
       <v-icon v-if="icon" size="18" class="app-input__icon"
         >mdi-{{ icon }}</v-icon
       >
+      <!-- The Enter that commits an input method's composition is not a
+           submit (Safari: isComposing false, keyCode 229). -->
       <input
         ref="inputRef"
         class="app-input__field"
@@ -26,7 +28,9 @@
         :aria-invalid="error ? 'true' : undefined"
         @input="emit('update:modelValue', $event.target.value)"
         @blur="emit('blur')"
-        @keydown.enter="emit('enter')"
+        @keydown.enter="
+          !($event.isComposing || $event.keyCode === 229) && emit('enter')
+        "
       />
     </div>
     <span v-if="typeof error === 'string' && error" class="app-input__error">{{
