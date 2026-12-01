@@ -1509,6 +1509,53 @@ def test_a_scheduled_close_that_raises_is_logged(credential, named):
     assert kwargs["exc_info"] is failure
 
 
+def test_a_token_socket_closes_on_waking_from_a_sleep_its_token_expired_in(
+    monkeypatch,
+):
+    """The loop's clock stops while the machine sleeps. A socket whose token
+    expired during the sleep closes at the first check after waking, not the
+    length of the sleep late."""
+    auth = _auth_service(exit_seconds=1.0)
+    auth._WEBSOCKET_EXPIRY_CHECK_SECONDS = 0.05
+    closes = []
+
+    class _RecordingSocket(_ClosingSocket):
+        async def close(self, code, reason):
+            closes.append((code, reason))
+            await super().close(code, reason)
+
+    class _TwoHoursLater(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    socket = _RecordingSocket()
+    expiring = WebSocketAuth(
+        user_id=1,
+        is_owner=True,
+        token_public_id="tok-public",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    async def handler():
+        lease = auth.register_authenticated_websocket(
+            socket, expiring, auth.admission_generation()
+        )
+        await socket.closed.wait()
+        auth.unregister_authenticated_websocket(lease)
+
+    async def run():
+        task = asyncio.create_task(handler())
+        await asyncio.sleep(0.2)
+        assert closes == [], "the socket closed before its token expired"
+        monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursLater)
+        await asyncio.wait({task}, timeout=2)
+        task.cancel()
+
+    asyncio.run(run())
+    assert closes == [(1008, "Token expired")]
+
+
 def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():
     """A socket whose loop has closed cannot have its close scheduled; the log
     names the socket and keeps the traceback of why."""

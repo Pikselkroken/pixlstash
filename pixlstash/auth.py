@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-import functools
 import hashlib
 import ipaddress
 import os
@@ -849,6 +848,10 @@ class AuthService:
         # socket before cancelling it. uvicorn hands the handler its disconnect
         # as it sends the close, so only a stuck handler waits this out.
         self._RESTORE_SOCKET_EXIT_SECONDS = 2.0
+        # A socket's expiry timer runs on the loop's clock, which stops while
+        # the machine sleeps, so it wakes at least this often to compare the
+        # expiry with the wall clock.
+        self._WEBSOCKET_EXPIRY_CHECK_SECONDS = 60.0
         # In-memory guest session tracking: session_id → last_active_at (monotonic seconds).
         # Entries expire after _GUEST_SESSION_INACTIVE_TTL (30 days) and are pruned lazily
         # in record_guest_activity().  When the cache reaches _guest_max_tracked_sessions
@@ -923,19 +926,7 @@ class AuthService:
             lease = self._next_restore_admission_id()
             expiry = None
             if auth.expires_at is not None:
-                remaining = auth.expires_at - datetime.now(timezone.utc)
-                expiry = loop.call_later(
-                    max(0.0, remaining.total_seconds()),
-                    functools.partial(
-                        self._schedule_websocket_termination,
-                        websocket,
-                        loop,
-                        task,
-                        auth,
-                        code=1008,
-                        reason="Token expired",
-                    ),
-                )
+                expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
             self._active_restore_websockets[lease] = (
                 websocket,
                 loop,
@@ -944,6 +935,36 @@ class AuthService:
                 expiry,
             )
             return lease
+
+    def _arm_websocket_expiry(self, lease: int, expires_at: datetime, loop):
+        remaining = (expires_at - datetime.now(timezone.utc)).total_seconds()
+        return loop.call_later(
+            max(0.0, min(remaining, self._WEBSOCKET_EXPIRY_CHECK_SECONDS)),
+            self.check_websocket_expiry,
+            lease,
+        )
+
+    def check_websocket_expiry(self, lease: int) -> None:
+        """Close the socket if its token has expired by the wall clock, else
+        check again later."""
+        with self._restore_admission_condition:
+            entry = self._active_restore_websockets.get(lease)
+            if entry is None:
+                return
+            websocket, loop, task, auth, _expiry = entry
+            if datetime.now(timezone.utc) < auth.expires_at:
+                expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
+                self._active_restore_websockets[lease] = (
+                    websocket,
+                    loop,
+                    task,
+                    auth,
+                    expiry,
+                )
+                return
+        self._schedule_websocket_termination(
+            websocket, loop, task, auth, code=1008, reason="Token expired"
+        )
 
     def unregister_authenticated_websocket(self, lease: Optional[int]) -> None:
         if lease is None:
