@@ -49,6 +49,8 @@ import { SCRAPHEAP_PICTURES_ID } from "../../stores/useViewStore";
 import { useSelectionTags } from "../../composables/useSelectionTags";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
+import { useWsStore } from "../../stores/useWsStore";
+import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
 import {
@@ -226,11 +228,111 @@ describe("the rail's head row", () => {
     const wrapper = mountRail();
     await flush();
     let buttons = wrapper.findAll(".inspector-head button");
-    expect(buttons.map((b) => b.classes("rail-close"))).toEqual([true]);
+    expect(buttons.map((b) => b.classes("rail-close"))).toEqual([false, true]);
+    expect(buttons.at(0).classes()).toContain("rail-refresh");
     await select(wrapper, [7, 8, 9]);
     buttons = wrapper.findAll(".inspector-head button");
     expect(buttons.at(-1).classes()).toContain("rail-close");
     expect(buttons.at(-2).classes()).toContain("rail-clear");
+    // The refresh button reads the view's stats, which a selection replaces.
+    expect(wrapper.find(".rail-refresh").exists()).toBe(false);
+  });
+
+  it("reads the view's stats again from the refresh button after a failed read", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail();
+    await flush();
+    expect(wrapper.find(".stats-error__message").text()).toBe(
+      "Failed to load stats",
+    );
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(false);
+    expect(wrapper.findAll(".stats-tile").map((tile) => tile.text())).toEqual([
+      "111Pictures",
+      "1,987Tags",
+      "17.9Tags / picture",
+    ]);
+  });
+
+  it("reads the view's stats again from the failed read's own Look again", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail();
+    await flush();
+    await wrapper.find(".stats-error button").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(false);
+    expect(wrapper.findAll(".stats-tile")).toHaveLength(3);
+  });
+
+  it("hands focus to the head's refresh button from the failed read's Look again", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail({}, { attachTo: document.body });
+    await flush();
+    const lookAgain = wrapper.find(".stats-error button");
+    lookAgain.element.focus();
+    await lookAgain.trigger("click");
+    await flush();
+    expect(document.activeElement).toBe(wrapper.find(".rail-refresh").element);
+  });
+
+  it("reads no open section when the refresh button's stats read fails", async () => {
+    const wrapper = mountRail();
+    await flush();
+    await wrapper
+      .findAll(".inspector-tab")
+      .find((tab) => tab.text() === "Pictures")
+      .trigger("click");
+    await flush();
+    getPictureStats
+      .mockClear()
+      .mockRejectedValueOnce(new Error("timeout of 60000ms exceeded"));
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(true);
+    // The stats read alone: the Pictures tab's read waits for one that answers.
+    expect(getPictureStats.mock.calls.map(([, options]) => options)).toEqual([
+      undefined,
+    ]);
+  });
+
+  it("reads the open sections once when a view change supersedes a refresh", async () => {
+    const wrapper = mountRail();
+    await flush();
+    await wrapper
+      .findAll(".inspector-tab")
+      .find((tab) => tab.text() === "Pictures")
+      .trigger("click");
+    await flush();
+    const statsAnswers = [];
+    const answer = await getPictureStats.getMockImplementation()();
+    getPictureStats
+      .mockClear()
+      .mockImplementation((qs, options) =>
+        options
+          ? Promise.resolve({})
+          : new Promise((resolve) => statsAnswers.push(resolve)),
+      );
+    await wrapper.find(".rail-refresh").trigger("click");
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    // The refresh's read answers after the view's has begun, while the panel
+    // still shows the earlier stats: the view's read owns what comes next.
+    statsAnswers[0](answer);
+    await flush();
+    statsAnswers[1](answer);
+    await flush();
+    expect(getPictureStats.mock.calls.map(([, options]) => options)).toEqual([
+      undefined,
+      undefined,
+      { include: "picture" },
+    ]);
   });
 
   it("closes the rail, keeps the selection and focuses the grid's toggle", async () => {
@@ -289,6 +391,137 @@ describe("the view's stats", () => {
       "1,987Tags",
       "17.9Tags / picture",
     ]);
+  });
+});
+
+describe("a refresh's section read", () => {
+  const coocSection = () =>
+    useSectionCollapse("cooccurrences", { scope: "rail" });
+  beforeEach(() => {
+    coocSection().value = false;
+  });
+  afterEach(() => {
+    coocSection().value = true;
+  });
+
+  it("is dropped when it answers after a newer view's", async () => {
+    const statsRead = getPictureStats.getMockImplementation();
+    const coocAnswers = [];
+    getPictureStats.mockImplementation((qs, options) =>
+      options
+        ? new Promise((resolve) => coocAnswers.push(resolve))
+        : statsRead(),
+    );
+    const pairs = (a, b) => ({
+      top_cooccurrences: [{ tags: [a, b], count: 2 }],
+    });
+    const wrapper = mountRail();
+    await flush();
+    coocAnswers[0](pairs("hat", "coat"));
+    await flush();
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    expect(coocAnswers).toHaveLength(3);
+    coocAnswers[2](pairs("new", "view"));
+    await flush();
+    coocAnswers[1](pairs("old", "view"));
+    await flush();
+    expect(wrapper.findAll(".cooc-tags").map((t) => t.text())).toEqual([
+      "new + view",
+    ]);
+  });
+});
+
+describe("a chosen confidence tag", () => {
+  const confSection = () =>
+    useSectionCollapse("tagConfidence", { scope: "rail" });
+  const HAT = [{ label: "80%", count: 4 }];
+  const confHistogram = (wrapper) =>
+    wrapper
+      .findAllComponents({ name: "StatsHistogram" })
+      .find((h) => h.props("ariaLabel") === "Tag confidence distribution")
+      .props("buckets");
+  let statsRead;
+  // The stats read answers through `stats`; the section reads at once.
+  function answerReads(stats) {
+    getPictureStats.mockImplementation((qs, options) => {
+      if (!options) return stats();
+      if (options.confidence_tag === "hat") {
+        return Promise.resolve({ confidence_histogram: HAT });
+      }
+      if (options.include === "conf") {
+        return Promise.resolve({
+          confidence_histogram: [],
+          regular_tags: ["hat"],
+        });
+      }
+      return Promise.resolve({});
+    });
+  }
+
+  // The tag select is the activator of its Tooltip.
+  const TOOLTIP_WITH_ACTIVATOR = {
+    props: ["text"],
+    template: '<span><slot name="activator" :props="{}" /></span>',
+  };
+
+  async function mountWithHatChosen() {
+    const wrapper = mountRail(
+      {},
+      { global: { stubs: { ...STUBS, Tooltip: TOOLTIP_WITH_ACTIVATOR } } },
+    );
+    await flush();
+    await wrapper.find(".conf-tag-select").setValue("hat");
+    await flush();
+    expect(confHistogram(wrapper)).toEqual(HAT);
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    confSection().value = false;
+    statsRead = getPictureStats.getMockImplementation();
+    answerReads(statsRead);
+  });
+  afterEach(() => {
+    confSection().value = true;
+  });
+
+  it("is read again by Look again after the view's read failed", async () => {
+    const wrapper = await mountWithHatChosen();
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    await wrapper.find(".stats-error button").trigger("click");
+    await flush();
+    expect(wrapper.find(".conf-tag-select").element.value).toBe("hat");
+    expect(confHistogram(wrapper)).toEqual(HAT);
+  });
+
+  it("is read again when a tag change's refresh supersedes the view's read", async () => {
+    const wrapper = await mountWithHatChosen();
+    const answer = await statsRead();
+    const statsAnswers = [];
+    answerReads(() => new Promise((resolve) => statsAnswers.push(resolve)));
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    vi.useFakeTimers();
+    try {
+      useWsStore().wsTagUpdate = { key: 1, pictureIds: [7] };
+      await vi.advanceTimersByTimeAsync(2000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(statsAnswers).toHaveLength(2);
+    statsAnswers[0](answer);
+    await flush();
+    statsAnswers[1](answer);
+    await flush();
+    expect(wrapper.find(".conf-tag-select").element.value).toBe("hat");
+    expect(confHistogram(wrapper)).toEqual(HAT);
   });
 });
 
