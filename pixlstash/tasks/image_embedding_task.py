@@ -54,7 +54,8 @@ class ImageEmbeddingTask(BaseTask):
         },
     }
     AESTHETIC_SUPPORTED_CLIP = set(AESTHETIC_MODELS.keys())
-    # The most of a scorer download that is read; the larger file is about 4 MB.
+    # A scorer download longer than this many bytes is refused. The larger of
+    # the two scorer files is about 4 MB.
     AESTHETIC_MAX_BYTES = 16 * 1024 * 1024
 
     _aesthetic_model = None
