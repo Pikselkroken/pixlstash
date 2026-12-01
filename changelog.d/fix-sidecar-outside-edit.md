@@ -1,4 +1,5 @@
 - Fixed: editing a picture's tags or caption no longer overwrites a tags or
   caption file you changed outside PixlStash since it was last read, also
-  after you move its reference folder or pictures. A tag edit keeps the tags
-  from both; the next folder scan reads a changed caption file in.
+  after you move or copy its reference folder or pictures. A tag edit keeps
+  the tags from both; a caption edit reads the changed file in and asks you
+  to save again to replace it.

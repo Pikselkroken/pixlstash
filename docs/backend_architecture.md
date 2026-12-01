@@ -6311,8 +6311,10 @@ and updates `file_path` on the existing row instead.
   edit (the explicit `POST /reference-folders/{folder_id}/metadata/export`
   does replace it: the owner asked for the database's copy); a tag edit first
   adds a changed tags file's tags to the picture's and writes the union
-  (`sync_picture_sidecar`'s `tags_edited`); a pending-description
-  sentinel never reaches a file (`description_caption_content`); and one
+  (`sync_picture_sidecar`'s `tags_edited`), and a description edit first
+  reads a changed description file in and answers 409, so the owner saves
+  again over what it says (`read_in_outside_description`); a
+  pending-description sentinel never reaches a file (`description_caption_content`); and one
   suffix for both kinds is refused everywhere a suffix is stored
   (`suffixes_collide`). **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,

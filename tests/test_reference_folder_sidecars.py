@@ -702,6 +702,90 @@ def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
     assert _read(paths["tags"]) == "cat, black"
 
 
+def test_a_description_edit_reads_in_a_description_file_changed_outside(
+    server, tmp_path
+):
+    """A description edit over a file edited outside is refused once, with the file read in.
+
+    Saving again replaces the file, and the next scan keeps that text.
+    """
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 409, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert _read(paths["description"]) == "A black cat."
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 200, resp.text
+    assert _read(paths["description"]) == "A tabby."
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
+    server, tmp_path
+):
+    """A locked picture's changed description file is not read in; the edit is refused as locked."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+    _lock_picture(server, pic_id)
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 423, resp.text
+    assert _picture(server, pic_id).description == "A cat."
+    assert _read(paths["description"]) == "A black cat."
+
+
+def test_edits_after_a_copy_that_dropped_the_mtimes_are_written(
+    server, tmp_path, monkeypatch
+):
+    """A copy that gives every sidecar a new mtime, with the same text, is not an outside edit.
+
+    A tag edit and a description edit are both written to the copied files, and
+    the next scan keeps them.
+    """
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"], description="A cat.")
+    recorded = time.time() - 100
+    paths = {}
+    for kind, content in (("tags", "cat"), ("description", "A cat.")):
+        paths[kind] = os.path.join(folder_dir, f"cat_{kind}.txt")
+        _write(paths[kind], content)
+        os.utime(paths[kind], (recorded, recorded))
+    _set_picture_sidecars(
+        server, pic_id, tags_file=paths["tags"], description_file=paths["description"]
+    )
+    new_dir = str(tmp_path / "copied")
+    shutil.copytree(folder_dir, new_dir, copy_function=shutil.copyfile)
+    shutil.rmtree(folder_dir)
+    resp = client.patch(f"/reference-folders/{folder_id}", json={"folder": new_dir})
+    assert resp.status_code == 200, resp.text
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 200, resp.text
+    assert _split(_read(os.path.join(new_dir, "cat_tags.txt"))) == ["cat", "tabby"]
+    assert _read(os.path.join(new_dir, "cat_description.txt")) == "A tabby."
+    _run_scan(server, folder_id, new_dir)
+    assert _picture_tags(server, pic_id) == ["cat", "tabby"]
+    assert _picture(server, pic_id).description == "A tabby."
+
+
 @pytest.mark.parametrize("how", ["patch", "relocate", "move-pictures"])
 def test_moving_sidecars_leaves_one_changed_outside_for_the_scan(
     server, tmp_path, monkeypatch, how

@@ -54,6 +54,7 @@ from pixlstash.utils.image_processing.orientation import (
     supports_in_place_rotation,
 )
 from pixlstash.utils.service.caption_utils import (
+    read_in_outside_description,
     serialize_tag_objects,
     sync_picture_sidecar,
 )
@@ -1273,6 +1274,26 @@ def register_routes(router, server):
         logger.debug(f"Updating picture id={id}")
         if json_body and isinstance(json_body, dict):
             params.update(json_body)
+
+        if "description" in params and read_in_outside_description(server, picture_id):
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": [picture_id],
+                    "origin_client_id": getattr(
+                        request.state, "origin_client_id", None
+                    ),
+                    "change_kind": "updated",
+                },
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The picture's description file was changed outside "
+                    "PixlStash and has been read in. Save again to replace it "
+                    "with your text."
+                ),
+            )
 
         logger.debug(
             f"Updating picture id={id} with params: {params} and json_body: {json_body}"

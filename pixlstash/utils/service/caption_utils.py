@@ -162,6 +162,92 @@ def normalize_hidden_tags(value):
     return cleaned
 
 
+def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
+    """The settings a picture's sidecars follow, and the picture's file path.
+
+    A reference picture follows its folder's toggles and suffixes; a managed
+    picture follows the library's own (`LibrarySettings`).
+
+    Returns:
+        ``(owner, image_path, tags_suffix, description_suffix)``, or ``None``
+        when the picture has no file or both of the owner's toggles are off.
+    """
+    from pixlstash.db_models.library_settings import LibrarySettings
+    from pixlstash.db_models.reference_folder import ReferenceFolder
+    from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+    if not pic_db.file_path:
+        return None
+    if pic_db.reference_folder_id:
+        rf = session.get(ReferenceFolder, pic_db.reference_folder_id)
+        image_path = pic_db.file_path
+        tags_suffix = rf.tags_suffix if rf else None
+        description_suffix = rf.description_suffix if rf else None
+    else:
+        # A managed picture syncs by the library's own settings; its stored
+        # path is root-relative. An unset suffix here means the default,
+        # not a probe: the root has no convention to find, and probing
+        # would open whatever .txt sits beside the picture.
+        rf = session.exec(select(LibrarySettings)).first()
+        image_path = ImageUtils.resolve_picture_path(
+            server.vault.image_root, pic_db.file_path
+        )
+        tags_suffix = (rf.tags_suffix if rf else None) or DEFAULT_TAGS_SUFFIX
+        description_suffix = (
+            rf.description_suffix if rf else None
+        ) or DEFAULT_DESCRIPTION_SUFFIX
+    if rf is None or not (rf.sync_tags or rf.sync_descriptions) or not image_path:
+        return None
+    return rf, image_path, tags_suffix, description_suffix
+
+
+def read_in_outside_description(server, pic_id: int) -> bool:
+    """Read in a description file edited outside PixlStash since it was recorded.
+
+    A description edit leaves such a file for the folder scan
+    (`writeback_target`), which would then replace the edit with it, so the
+    edit reads the file in first. A locked picture is left alone, as the scan
+    leaves it. The file's mtime is recorded even when its text matches the
+    picture's, so the edit that follows writes over it.
+
+    Args:
+        server: The Server instance providing vault/db access.
+        pic_id: Primary key of the Picture.
+
+    Returns:
+        Whether the picture's description changed.
+    """
+    from pixlstash.db_models import Picture
+    from pixlstash.services.set_lock_service import locked_picture_ids
+
+    def _read_in(session: Session, _pic_id: int) -> bool:
+        pic_db = session.get(Picture, _pic_id)
+        owner = _sidecar_owner(server, session, pic_db)
+        if owner is None or not owner[0].sync_descriptions:
+            return False
+        recorded = recorded_sidecar(owner[1], pic_db.description_file)
+        if not recorded or not changed_since_recorded(
+            recorded, pic_db.description_file_mtime
+        ):
+            return False
+        if locked_picture_ids(session, [_pic_id]):
+            return False
+        mtime = get_sidecar_mtime(recorded)
+        raw = read_caption_text(recorded)
+        if raw is None:
+            return False
+        content = raw.strip() or None
+        changed = content != (description_caption_content(pic_db.description) or None)
+        if changed:
+            pic_db.description = content
+        pic_db.description_file_mtime = mtime
+        session.add(pic_db)
+        session.commit()
+        return changed
+
+    return server.vault.db.run_task(_read_in, pic_id, priority=DBPriority.IMMEDIATE)
+
+
 def sync_picture_sidecar(
     server, pic_id: int, *, tags_edited: bool = True
 ) -> list[dict]:
@@ -200,10 +286,7 @@ def sync_picture_sidecar(
     """
     # Import here to avoid circular imports between db_models and utils.
     from pixlstash.db_models import Picture, Tag
-    from pixlstash.db_models.library_settings import LibrarySettings
-    from pixlstash.db_models.reference_folder import ReferenceFolder
     from pixlstash.services.set_lock_service import locked_picture_ids
-    from pixlstash.utils.image_processing.image_utils import ImageUtils
     from pixlstash.utils.service.smart_score_invalidation import (
         invalidate_on_anomaly_change,
     )
@@ -226,28 +309,10 @@ def sync_picture_sidecar(
         tag_rows, fresh_tags = _read_tags(session, _pic_id)
         current_tags = [t["tag"] for t in fresh_tags]
 
-        if not pic_db.file_path:
+        owner = _sidecar_owner(server, session, pic_db)
+        if owner is None:
             return fresh_tags
-        if pic_db.reference_folder_id:
-            rf = session.get(ReferenceFolder, pic_db.reference_folder_id)
-            image_path = pic_db.file_path
-            tags_suffix = rf.tags_suffix if rf else None
-            description_suffix = rf.description_suffix if rf else None
-        else:
-            # A managed picture syncs by the library's own settings; its stored
-            # path is root-relative. An unset suffix here means the default,
-            # not a probe: the root has no convention to find, and probing
-            # would open whatever .txt sits beside the picture.
-            rf = session.exec(select(LibrarySettings)).first()
-            image_path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, pic_db.file_path
-            )
-            tags_suffix = (rf.tags_suffix if rf else None) or DEFAULT_TAGS_SUFFIX
-            description_suffix = (
-                rf.description_suffix if rf else None
-            ) or DEFAULT_DESCRIPTION_SUFFIX
-        if rf is None or not (rf.sync_tags or rf.sync_descriptions) or not image_path:
-            return fresh_tags
+        rf, image_path, tags_suffix, description_suffix = owner
 
         dirty = False
 
