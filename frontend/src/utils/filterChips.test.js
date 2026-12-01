@@ -1,9 +1,15 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 
-import { useFilterStore } from "../stores/useFilterStore";
+import {
+  colourFilterParams,
+  dateFilterParams,
+  useFilterStore,
+} from "../stores/useFilterStore";
+import { colourShareSegments } from "./colourSwatches";
 import { useTagGroupsStore } from "../stores/useTagGroupsStore";
 import {
+  dateChipValue,
   filterChips,
   scoreChipValue,
   tagTermLabel,
@@ -276,5 +282,89 @@ describe("filterChips: a group term reads as its words (#2469)", () => {
   it("labels a term directly", () => {
     expect(tagTermLabel("hat")).toBe("hat");
     expect(tagTermLabel("__group:none")).toBe("any Ungrouped tag");
+  });
+});
+
+describe("colour filter", () => {
+  it("is one chip per swatch at the shared amount, sent as one param each", () => {
+    const s = useFilterStore();
+    s.colourFilter = ["blue", "grey"];
+    s.colourAmountFilter = 15;
+    const chips = filterChips(s).filter((c) => c.kind === "Colour");
+    expect(chips.map((c) => c.value)).toEqual(["blue ≥15%", "grey ≥15%"]);
+    expect(chips[0].swatch.fill).toBe("#3c66ae");
+    expect(colourFilterParams(s)).toEqual([
+      ["colour", "blue:15"],
+      ["colour", "grey:15"],
+    ]);
+    chips[0].remove();
+    expect(s.colourFilter).toEqual(["grey"]);
+    s.resetFilters();
+    expect(s.colourFilter).toEqual([]);
+    expect(s.colourAmountFilter).toBe(10);
+  });
+
+  it("orders a picture's shares largest first and names those of 2% and up", () => {
+    const shares = [0, 0, 0, 0, 0, 14.1, 0, 0, 15.2, 1.5, 28.8, 40.4];
+    const segs = colourShareSegments(shares);
+    expect(segs.map((x) => x.id)).toEqual([
+      "black",
+      "grey",
+      "brown",
+      "blue",
+      "white",
+    ]);
+    expect(segs.filter((x) => x.legend).map((x) => x.id)).not.toContain(
+      "white",
+    );
+    expect(colourShareSegments(null)).toEqual([]);
+    expect(colourShareSegments([1, 2])).toEqual([]);
+  });
+});
+
+describe("date filter", () => {
+  // The words come from the browser's locale, so they are built the same way.
+  const day = (y, m, d) =>
+    new Date(y, m - 1, d).toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+
+  it("says from, until or the range, and its x clears both bounds", () => {
+    const s = useFilterStore();
+    s.dateFromFilter = "2026-01-15";
+    expect(chipText(s)).toEqual([`Date from ${day(2026, 1, 15)}`]);
+    s.dateFromFilter = "";
+    s.dateToFilter = "2026-03-31";
+    expect(chipText(s)).toEqual([`Date until ${day(2026, 3, 31)}`]);
+    s.dateFromFilter = "2026-01-15";
+    expect(dateChipValue(s.dateFromFilter, s.dateToFilter)).toBe(
+      `${day(2026, 1, 15)} – ${day(2026, 3, 31)}`,
+    );
+    filterChips(s)[0].remove();
+    expect([s.dateFromFilter, s.dateToFilter]).toEqual(["", ""]);
+    expect(filterChips(s)).toEqual([]);
+  });
+
+  it("sends the local start of From and of the day after To", () => {
+    const s = useFilterStore();
+    expect(dateFilterParams(s)).toEqual([]);
+    s.dateFromFilter = "2026-01-15";
+    s.dateToFilter = "2026-03-31";
+    expect(dateFilterParams(s)).toEqual([
+      ["created_from", new Date(2026, 0, 15).toISOString()],
+      ["created_before", new Date(2026, 3, 1).toISOString()],
+    ]);
+    s.resetFilters();
+    expect(dateFilterParams(s)).toEqual([]);
+  });
+
+  it("keeps a year below 100 rather than reading it as 19xx", () => {
+    const s = useFilterStore();
+    s.dateFromFilter = "0050-06-01";
+    const [[, sent]] = dateFilterParams(s);
+    expect(new Date(sent).getFullYear()).toBe(50);
+    expect(dateChipValue("0050-06-01", "")).not.toContain("1950");
   });
 });

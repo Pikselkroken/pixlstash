@@ -267,13 +267,48 @@ describe("lightbox-mode context menu - action set", () => {
       ...globalStubs,
     });
 
-    expect(itemLabels(wrapper).slice(0, 4)).toEqual([
+    expect(itemLabels(wrapper).slice(0, 5)).toEqual([
       "Save video",
       "Save video as…",
       "Copy current frame",
+      "Extract frame to picture",
       "Share picture",
     ]);
     expect(wrapper.findAll('[role="separator"]').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("offers Extract frame to picture on a video only, and emits extract-frame", async () => {
+    const mountWith = (mediaKind) =>
+      mount(ImageGridContextMenu, {
+        props: {
+          ...REQUIRED,
+          lightboxMode: true,
+          visible: true,
+          selectedImageIds: [42],
+          selectedCharacter: "ALL",
+          contextImage: {
+            id: 42,
+            format: mediaKind === "video" ? "mp4" : "jpg",
+            mediaKind,
+            copyAvailable: false,
+            faces: [],
+          },
+        },
+        ...globalStubs,
+      });
+
+    expect(itemLabels(mountWith("picture"))).not.toContain(
+      "Extract frame to picture",
+    );
+
+    const wrapper = mountWith("video");
+    const extract = wrapper
+      .findAll("button.ctx-item")
+      .find((b) => b.text().includes("Extract frame to picture"));
+    // Not gated on the frame being copyable: it is read from the original.
+    expect(extract.attributes("disabled")).toBeUndefined();
+    await extract.trigger("click");
+    expect(wrapper.emitted("extract-frame")).toHaveLength(1);
   });
 
   it("exposes accelerator hints and routes them through the same menu actions", async () => {

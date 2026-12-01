@@ -6,6 +6,7 @@ import AppButton from "../widgets/AppButton.vue";
 import AccountSection from "./AccountSection.vue";
 import LibrariesSection from "./LibrariesSection.vue";
 import ImportFoldersSection from "./ImportFoldersSection.vue";
+import VideoCopiesSection from "./VideoCopiesSection.vue";
 import AppearanceSection from "./AppearanceSection.vue";
 import BehaviourSection from "./BehaviourSection.vue";
 import ComfyuiHostSection from "./ComfyuiHostSection.vue";
@@ -20,20 +21,20 @@ import GhostsSection from "./GhostsSection.vue";
 import SmartScoreSection from "./SmartScoreSection.vue";
 import NeedsYouBox from "./NeedsYouBox.vue";
 import { VIcon } from "vuetify/components";
-import { useWhatsChangedStore } from "../../stores/useWhatsChangedStore";
+import { useRouter } from "vue-router";
 
 const appVersion = __APP_VERSION__;
 
-// The version and the What's new pill beside it bring back the 2.0 checklist
-// and the training tour card, whichever were dismissed (#2145). The store is
-// read on the click, so the dialog still mounts where no Pinia is installed.
+// The version and the What's new pill beside it open the Guide on New in
+// 2.x (#2825), which took over from the 2.0 checklist and tour.
+const router = useRouter();
 function openWhatsNew() {
-  useWhatsChangedStore().reopen();
+  router?.push({ path: "/guide", query: { in: "new" } });
   dialogOpen.value = false;
 }
 
 // The desktop app injects this bridge (Electron preload); a plain browser does
-// not, so the Server pane is desktop-only.
+// not, so it keeps Log out and sees only the API section of the Server pane.
 const isDesktop = typeof window !== "undefined" && !!window.pixlstashDesktop;
 
 const props = defineProps({
@@ -172,11 +173,12 @@ const navGroups = computed(() =>
       heading: "Access",
       items: [
         {
-          // Remote access, hide to tray, the library folder and the logs.
+          // The API reference on every install; remote access, hide to tray,
+          // the library folder and the logs on the desktop.
           id: "backend",
           icon: "server-outline",
           label: "Server",
-          show: isDesktop && !isReadOnly.value,
+          show: !isReadOnly.value,
         },
         {
           id: "account",
@@ -349,15 +351,16 @@ watch(
         role="region"
         aria-labelledby="settings-nav-libraries"
       >
-        <LibrariesSection
-          class="settings-pane__shrink"
+        <!-- The two lists give way to each other; Video copies never does
+             (#2807, see LibrariesSection's styles). The import folders'
+             anchor is its heading, inside the section. -->
+        <LibrariesSection :open="dialogOpen && settingsTab === 'libraries'" />
+        <ImportFoldersSection
           :open="dialogOpen && settingsTab === 'libraries'"
         />
-        <div id="settings-anchor-import-folders">
-          <ImportFoldersSection
-            :open="dialogOpen && settingsTab === 'libraries'"
-          />
-        </div>
+        <VideoCopiesSection
+          :open="dialogOpen && settingsTab === 'libraries'"
+        />
       </div>
       <div
         v-if="!isReadOnly"
@@ -450,7 +453,7 @@ watch(
         <ComputeSection :open="dialogOpen" view="compute" />
       </div>
       <div
-        v-if="isDesktop && !isReadOnly"
+        v-if="!isReadOnly"
         v-show="settingsTab === 'backend'"
         id="settings-pane-backend"
         class="settings-pane"
@@ -474,8 +477,8 @@ watch(
 </template>
 
 <style scoped>
-/* The version reads as the subtitle it was; both it and the pill reopen
-   What's new. */
+/* The version reads as the subtitle it was; both it and the pill open the
+   Guide on New in 2.x. */
 .settings-version {
   padding: 0;
   border: 1px solid transparent;

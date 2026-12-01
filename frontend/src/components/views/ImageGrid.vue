@@ -69,6 +69,7 @@
       :count-base-query="filterCountBaseQuery"
       :all-pictures-view="isAllPicturesFilterView"
       :owns-escape="escapeClearsFilters"
+      :on-save-smart-set="canSaveSmartSet ? handleSaveSmartSet : null"
     />
     <!-- ── Visible range pill ── -->
     <transition name="grid-range-fade">
@@ -122,6 +123,8 @@
       :grouping-lock-reason="partialStackGroupingReason"
       :rotate-block-reason="selectionRotateBlockReason"
       :compare-block-reason="selectionCompareBlockReason"
+      :seed-cluster-reason="seedClusterReason"
+      :seed-person-name="seedPerson?.name ?? null"
       :lock-reason="selectionLockReason"
       :locked-set-ids="lockedSetsStore.lockedSetIds"
       :available-plugins="availablePlugins"
@@ -155,6 +158,7 @@
       @run-workflow="runWorkflowOnSelection"
       @edit-pictures="editSelection"
       @compare-pictures="compareSelection"
+      @start-cluster="startClusterFromSelection"
       @segment="openSegmentDialog"
       @detect-faces="detectFacesOnSelection"
       @auto-tag="handleAutoTag"
@@ -190,6 +194,7 @@
       @save-picture="handleLightboxSave"
       @save-picture-as="handleLightboxSaveAs"
       @copy-picture="handleLightboxCopy"
+      @extract-frame="handleLightboxExtractFrame"
       @share-picture="handleLightboxShare"
       @find-similar-faces="handleLightboxFindSimilarFaces"
       @reverse-image-search="handleLightboxReverseImageSearch"
@@ -629,6 +634,7 @@
               { 'thumbnail-card-new': isImageRecentlyAdded(img.id) },
             ]"
             :role="img.id && !isImageGhosted(img) ? 'gridcell' : 'presentation'"
+            data-guide="browse-inspect.open-lightbox"
             @click.stop="handleThumbnailClick(img, img.idx, $event)"
             @dblclick="handleThumbnailDblClick(img, $event)"
           >
@@ -1232,6 +1238,8 @@
           :grouping-lock-reason="partialStackGroupingReason"
           :rotate-block-reason="selectionRotateBlockReason"
           :compare-block-reason="selectionCompareBlockReason"
+          :seed-cluster-reason="seedClusterReason"
+          :seed-person-name="seedPerson?.name ?? null"
           :available-plugins="availablePlugins"
           :tagger-plugins="taggerPlugins"
           :captioner-plugins="captionerPlugins"
@@ -1270,6 +1278,7 @@
           @run-workflow="runWorkflowOnSelection"
           @edit-pictures="editSelection"
           @compare-pictures="compareSelection"
+          @start-cluster="startClusterFromSelection"
           @confirm-export-zip="emit('confirm-export-zip')"
           @confirm-export-folder="emit('confirm-export-folder', $event)"
         />
@@ -1304,7 +1313,10 @@ import {
   onUnmounted,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { useFilterStore } from "../../stores/useFilterStore";
+import {
+  colourFilterParams,
+  useFilterStore,
+} from "../../stores/useFilterStore";
 import { useGridStore } from "../../stores/useGridStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import LibraryEmptyState from "./LibraryEmptyState.vue";
@@ -1316,7 +1328,6 @@ import {
   UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
-import { useWhatsChangedStore } from "../../stores/useWhatsChangedStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { usePublishTransientProgress } from "../../composables/usePublishTransientProgress";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
@@ -1447,6 +1458,10 @@ import {
   rotateSkipNote,
 } from "../../utils/rotate";
 import { compareBlockReason } from "../../utils/compare";
+import {
+  seedClusterReason as seedClusterBlockReason,
+  seedPersonId,
+} from "../../utils/seedCluster";
 import { isApplePlatform } from "../../utils/shortcutHints.js";
 import {
   getCharacter,
@@ -1465,6 +1480,7 @@ import {
 import CharacterEditor from "../editors/CharacterEditor.vue";
 import PictureSetEditor from "../editors/PictureSetEditor.vue";
 import { nextSetAppearance } from "../../utils/setAppearance.js";
+import { smartSetSummary } from "../../utils/smartSets.js";
 import { getEntityProjectIds } from "../../utils/projectMembership.js";
 import {
   getPictureSet,
@@ -1517,6 +1533,7 @@ import { useGridScoring } from "../../composables/useGridScoring.js";
 import { useGridKeyboardNav } from "../../composables/useGridKeyboardNav.js";
 import { debounce } from "../../utils/utils";
 import { useSelectionStore } from "../../stores/useSelectionStore";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSortStore } from "../../stores/useSortStore";
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useWsStore } from "../../stores/useWsStore";
@@ -1540,7 +1557,6 @@ const gridStore = useGridStore();
 const sidebarStore = useSidebarStore();
 const userPrefsStore = useUserPrefsStore();
 // The 2.0 checklist ticks a gesture when it is done for real (#2145).
-const whatsChanged = useWhatsChangedStore();
 
 const emit = defineEmits([
   "update:lightbox-open",
@@ -1570,6 +1586,9 @@ const emit = defineEmits([
   // folder holds pictures nothing has indexed and offers to bring them in.
   "library-empty",
   "library-loaded",
+  // `{ id, name, seeds, returnFocusTo }`: the person's face clusters, seeded
+  // from the selection (App.vue's FaceClustersDialog).
+  "face-clusters",
 ]);
 
 // Props
@@ -3991,8 +4010,13 @@ let pendingCreateSetPictureIds = [];
  * The Set picker's create row: name a new set (under the person it was asked
  * for, if any) in the set editor, then file the captured selection into it.
  */
-async function handleCreateSetFromMenu({ characterId = null, name = "" } = {}) {
-  pendingCreateSetPictureIds = selectedImageIds.value.slice();
+async function handleCreateSetFromMenu({
+  characterId = null,
+  name = "",
+  smart = null,
+} = {}) {
+  // A smart set fills itself from its filter, not from the selection.
+  pendingCreateSetPictureIds = smart ? [] : selectedImageIds.value.slice();
   const [projects, sets, person] = await Promise.all([
     listProjects().catch((e) => {
       console.warn("Couldn't list projects for the set editor", e);
@@ -4029,8 +4053,38 @@ async function handleCreateSetFromMenu({ characterId = null, name = "" } = {}) {
         : {}),
     parent_character_id: characterId,
     parent_name: name,
+    ...(smart || {}),
   };
   createSetOpen.value = true;
+}
+
+// ── Save the view as a smart set (#2148) ─────────────────────────────────────
+// Not while searching (a search is not a filter the set can keep), in the
+// Scrapheap, or for a share link, which cannot make sets.
+const canSaveSmartSet = computed(
+  () =>
+    !isReadOnly.value &&
+    !isScrapheapView.value &&
+    !(searchStore.searchQuery || "").trim(),
+);
+
+/**
+ * The filter strip's "Save as smart set…": the set editor, filled in with the
+ * grid's own query (captured now, as the grid shows it) and its words.
+ */
+function handleSaveSmartSet() {
+  const crumbs = breadcrumb.value || [];
+  handleCreateSetFromMenu({
+    smart: {
+      smart_filter: buildPictureIdsQueryParams(),
+      smart_summary: smartSetSummary({
+        view: isAllPicturesFilterView.value
+          ? null
+          : (crumbs[crumbs.length - 1]?.label ?? null),
+        chips: activeFilterChips.value,
+      }),
+    },
+  });
 }
 
 // The ids stay as captured at the click: the row promised those N pictures.
@@ -5187,6 +5241,37 @@ function compareSelection() {
   openLightbox({ id: after.id });
 }
 
+// "Start a cluster from these…": the person whose view this is, by name.
+const seedPerson = computed(() => {
+  const id = seedPersonId(selectionStore.selectedCharacter);
+  if (id == null) return null;
+  const row = useEntityListsStore().characters.find((c) => Number(c.id) === id);
+  return { id, name: row?.name || "This person" };
+});
+const seedClusterReason = computed(() =>
+  seedClusterBlockReason({
+    personId: seedPerson.value?.id ?? null,
+    readOnly: isReadOnly.value,
+    count: selectedImageIds.value.length,
+  }),
+);
+
+/** Open the person's face clusters, seeded from the selected pictures. */
+function startClusterFromSelection() {
+  if (seedClusterReason.value) return;
+  const active = document.activeElement;
+  const grid = gridContainer.value;
+  emit("face-clusters", {
+    ...seedPerson.value,
+    seeds: [...selectedImageIds.value],
+    // Overlays drop focus to <body> unless told where to go back to. From the
+    // context menu focus is already on <body>: back to the grid's tab stop.
+    returnFocusTo: grid?.contains(active)
+      ? active
+      : (grid?.querySelector('[tabindex="0"]') ?? null),
+  });
+}
+
 const scrapheapEmptying = ref(false);
 const showSelectionBar = computed(() => {
   return selectedImageIds.value.length > 0 || selectedFaceIds.value.length > 0;
@@ -5474,6 +5559,9 @@ const selectedExpandedCount = computed(() => {
     filterStore.maxScoreFilter == null &&
     !filterStore.unscoredOnlyFilter &&
     !filterStore.favouriteOnlyFilter &&
+    (filterStore.colourFilter || []).length === 0 &&
+    !filterStore.dateFromFilter &&
+    !filterStore.dateToFilter &&
     filterStore.smartScoreBucketFilter == null &&
     filterStore.resolutionBucketFilter == null;
 
@@ -5976,7 +6064,6 @@ async function handleArrivingGridDrop(event) {
     isFileDrag(dataTransfer) &&
     !isInternalImageDrag(dataTransfer);
   if (external) {
-    whatsChanged.tick("drop");
     importArrivals.beginReading(
       Array.from(dataTransfer.files || []).filter(
         (file) =>
@@ -7468,7 +7555,11 @@ watch(
     if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
     _resetGridState();
     updateSelectedGroupName();
-    fetchAllPicturesCount();
+    // The counts read only the person, the sets and the project (indices 0-2,
+    // 7 and 8); a set-overlap view's count is written by the grid fetch below.
+    if ([0, 1, 2, 7, 8].some((i) => next[i] !== prev?.[i])) {
+      fetchAllPicturesCount();
+    }
     debouncedFetchAllGridImages.cancel();
     fetchAllGridImages({ force: true, showProgress: true });
   },
@@ -7489,6 +7580,11 @@ watch(
     () => filterStore.tagRejectedFilter,
     () => filterStore.tagConfidenceAboveFilter,
     () => filterStore.tagConfidenceBelowFilter,
+    // The picked colours at the shared amount: the amount alone, with no
+    // swatch picked, narrows nothing and must not refetch (#2151).
+    () => new URLSearchParams(colourFilterParams(filterStore)).toString(),
+    () => filterStore.dateFromFilter,
+    () => filterStore.dateToFilter,
     () => filterStore.faceBboxFilter,
     () => filterStore.impossibleSources,
     () => filterStore.stackStateFilter,
@@ -8370,13 +8466,11 @@ function handleThumbnailClick(img, idx, event) {
   if (userPrefsStore.gridOpenGesture !== "single") {
     handleImageCardClick(img, idx, event);
     event.stopPropagation();
-    whatsChanged.tick("click");
     return;
   }
   // Desktop, single-click mode: open lightbox directly
   openLightbox(img);
   event.stopPropagation();
-  whatsChanged.tick("click");
 }
 
 function handleThumbnailDblClick(img, event) {
@@ -8420,7 +8514,6 @@ function handleImageContextMenu(img, event) {
   contextMenuX.value = event.clientX;
   contextMenuY.value = event.clientY;
   contextMenuVisible.value = true;
-  whatsChanged.tick("menu");
 }
 
 function handleFaceBboxContextMenu(img, overlay, event) {
@@ -8434,7 +8527,6 @@ function handleFaceBboxContextMenu(img, overlay, event) {
   contextMenuX.value = event.clientX;
   contextMenuY.value = event.clientY;
   contextMenuVisible.value = true;
-  whatsChanged.tick("menu");
 }
 
 // ── Lightbox context menu ─────────────────────────────────────────
@@ -8462,6 +8554,10 @@ async function handleLightboxSaveAs() {
 
 async function handleLightboxCopy() {
   await lightboxRef.value?.copyMedia?.(lightboxCtxImage.value);
+}
+
+function handleLightboxExtractFrame() {
+  lightboxRef.value?.extractFrame?.(lightboxCtxImage.value);
 }
 
 function handleLightboxShare() {
@@ -8938,7 +9034,7 @@ function gridItemTopOffset(index) {
     const layout = justifiedLayout.value;
     if (!layout || !layout.rowOffsets?.length) return null;
     const row = rowOfIndex(layout.rowStarts, index);
-    if (row == null || row < 0) return null;
+    if (row < 0) return null;
     const top = layout.rowOffsets[row];
     return typeof top === "number" ? top : null;
   }

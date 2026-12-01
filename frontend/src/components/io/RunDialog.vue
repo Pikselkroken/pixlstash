@@ -433,6 +433,29 @@
               without it.
             </p>
           </template>
+          <!-- A boolean switches a speed LoRA in (`prompt.lightning`): on by
+               default whatever the graph saved, per run like the others. -->
+          <template v-if="graphPrompt?.lightning">
+            <div class="rund-f rund-check">
+              <input
+                :id="lightningId"
+                class="rund-box"
+                type="checkbox"
+                data-testid="rund-lightning"
+                :checked="lightning"
+                :disabled="submitting"
+                :aria-describedby="`${lightningId}-hint`"
+                @change="setLightning($event.target.checked)"
+              />
+              <label :for="lightningId" class="rund-lightning">
+                <v-icon size="14" aria-hidden="true">mdi-lightning-bolt</v-icon>Lightning
+              </label>
+            </div>
+            <p :id="`${lightningId}-hint`" class="rund-note">
+              Draws in a few steps with the workflow's speed LoRA. Off draws
+              with all its steps: slower, sometimes finer.
+            </p>
+          </template>
           <!-- The sampler of a graph that samples with LCM and takes a picture
                (`prompt.sampler_choice`). Per run; LCM sends nothing. -->
           <template v-if="graphPrompt?.sampler_choice">
@@ -1462,6 +1485,7 @@ const stackId = useId();
 const stageId = useId();
 const enhanceId = useId();
 const blankId = useId();
+const lightningId = useId();
 /**
  * Bumped per read of a workflow into the form: the open, a move of the
  * picker, the read after a band save. Only the newest may write any of the
@@ -2331,6 +2355,7 @@ function clearStages() {
   // Per run like the stages: a tick on one workflow says nothing about another.
   enhanceChoice.value = null;
   blankPicture.value = true;
+  lightning.value = true;
   sampler.value = "lcm";
 }
 
@@ -2372,6 +2397,14 @@ const blankPicture = ref(true);
 
 async function setBlankPicture(on) {
   blankPicture.value = on;
+  await runPreflight();
+}
+
+/** The "Lightning" box: on unless unticked, sent where the graph has one. */
+const lightning = ref(true);
+
+async function setLightning(on) {
+  lightning.value = on;
   await runPreflight();
 }
 
@@ -4368,6 +4401,9 @@ function runBody() {
   if (assist) body.prompt_assist = assist;
   // Only off is sent, and a graph with no blank picture ignores it.
   if (!blankPicture.value) body.blank_picture = false;
+  // On by default even where the graph saved it off; only a graph with a
+  // speed LoRA switch is sent it, so every other run's body is unchanged.
+  if (graphPrompt.value?.lightning) body.lightning = lightning.value;
   // Only Euler is sent; LCM is the graph as saved.
   if (sampler.value === "euler") body.sampler = "euler";
   // The model rows, by the default recipe's loader address (#1623).
@@ -5885,6 +5921,12 @@ button.rund-in-tile.rund-in-tile--off {
 
 .rund-upscale-choice {
   flex-basis: 100%;
+}
+
+.rund-lightning {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .rund-box {

@@ -12,7 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import numpy as np
-from sqlalchemy import and_, asc, desc, exists, func, or_, text
+from sqlalchemy import asc, desc, exists, func, text
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
@@ -508,20 +508,21 @@ def pack_reference_blobs(reference_faces: list) -> bytes | None:
 def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     """Build the scoped-leader stack-collapse clause for CHARACTER_LIKENESS queries.
 
-    Mirrors the ``id_scope`` branch of ``Picture.find`` (picture.py): a stack is
-    represented by its lowest-positioned live member *inside the filtered scope*,
-    instead of being dropped whenever its global position-0 leader is out of
-    scope (e.g. the leader has no face assigned to the viewed character while a
-    child does). Shared by the list and count queries so the two can never
-    drift.
+    A stack is represented by its best-ranked live member *inside the filtered
+    scope*, not dropped when its global position-0 leader is out of scope (e.g.
+    the leader has no face for the viewed character while a child does). Shared
+    by the list and count queries so the two can never drift.
 
-    The sibling scope is: not deleted, has a Face row satisfying the same
-    character filter the outer query applies, and (when ``candidate_ids`` is
-    given) is itself in the candidate set - the candidate list carries
-    token-scope narrowing, so omitting it would let a share-scoped stack be
-    represented by an out-of-scope sibling. Tie-break is identical to
-    ``Picture.find``: ``coalesce(stack_position, 999999)`` ascending, then
-    lower id wins.
+    Delegates to ``Picture.stack_leader_filter``, the single implementation of
+    that rule. This used to be a private correlated sibling ``EXISTS``, and with
+    a candidate list that shape walked the whole ``IN`` list once per face row:
+    4.96 s for the Unassigned count on a 12k-picture library, 0.01 s here
+    (#2869).
+
+    The scope is: has a Face row satisfying the same character filter the outer
+    query applies, and (when ``candidate_ids`` is given) is in the candidate
+    set - the candidate list carries token-scope narrowing, so omitting it
+    would let a share-scoped stack be represented by an out-of-scope sibling.
 
     Args:
         character_id: Character filter (int, None/""/"ALL", or "UNASSIGNED").
@@ -530,63 +531,41 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     Returns:
         A SQLAlchemy boolean clause to apply with ``.where()``.
     """
-    sibling = aliased(Picture)
-    sib_face = aliased(Face)
+    # Fresh aliases: a bare ``Face`` would correlate to the outer
+    # ``FROM face JOIN picture`` instead of the member being ranked.
+    member_face = aliased(Face)
     if character_id == "UNASSIGNED":
-        other_sib_face = aliased(Face)
-        sibling_in_scope = and_(
+        named_face = aliased(Face)
+        scope = [
             exists(
-                select(sib_face.id).where(
-                    sib_face.picture_id == sibling.id,
-                    sib_face.character_id.is_(None),
+                select(member_face.id).where(
+                    member_face.picture_id == Picture.id,
+                    member_face.character_id.is_(None),
                 )
             ),
             ~exists(
-                select(other_sib_face.id).where(
-                    other_sib_face.picture_id == sibling.id,
-                    other_sib_face.character_id.is_not(None),
+                select(named_face.id).where(
+                    named_face.picture_id == Picture.id,
+                    named_face.character_id.is_not(None),
                 )
             ),
-        )
+        ]
     elif character_id is not None and character_id != "" and character_id != "ALL":
-        sibling_in_scope = exists(
-            select(sib_face.id).where(
-                sib_face.picture_id == sibling.id,
-                sib_face.character_id == int(character_id),
+        scope = [
+            exists(
+                select(member_face.id).where(
+                    member_face.picture_id == Picture.id,
+                    member_face.character_id == int(character_id),
+                )
             )
-        )
+        ]
     else:
-        sibling_in_scope = exists(
-            select(sib_face.id).where(sib_face.picture_id == sibling.id)
-        )
-
-    # ``deleted IS NOT 1`` rather than ``deleted IS 0`` on purpose. As an
-    # equality term ``deleted`` lets the planner serve the sibling lookup from
-    # ``ix_picture_deleted``, which ties on cost with ``ix_picture_stack_id``
-    # (no ``sqlite_stat1``, see ``Picture.__table_args__``) and wins or loses
-    # on index-creation order. When it won, every face row walked every live
-    # picture: 6.5 s for one page on a 12k-picture library, 0.13 s the other
-    # way. ``IS NOT`` is not an indexable term, so only the stack_id indexes
-    # can answer the correlated lookup, whichever order the indexes were built
-    # in. (``~sibling.deleted`` does not do this: SQLAlchemy compiles it to
-    # ``deleted = 0`` for SQLite, which is indexable again.)
-    conditions = [
-        sibling.stack_id == Picture.stack_id,
-        sibling.deleted.is_not(True),
-        sibling_in_scope,
-    ]
+        scope = [
+            exists(select(member_face.id).where(member_face.picture_id == Picture.id))
+        ]
     if candidate_ids is not None:
-        conditions.append(sibling.id.in_(candidate_ids))
-    cur_pos = func.coalesce(Picture.stack_position, 999999)
-    sib_pos = func.coalesce(sibling.stack_position, 999999)
-    conditions.append(
-        or_(
-            sib_pos < cur_pos,
-            and_(sib_pos == cur_pos, sibling.id < Picture.id),
-        )
-    )
-    has_higher_ranked_sibling = exists(select(sibling.id).where(*conditions))
-    return or_(Picture.stack_id.is_(None), ~has_higher_ranked_sibling)
+        scope.append(Picture.id.in_(candidate_ids))
+    return Picture.stack_leader_filter(scope)
 
 
 def find_pictures_by_character_likeness_sql(
@@ -599,7 +578,9 @@ def find_pictures_by_character_likeness_sql(
     candidate_ids: list[int] | None = None,
     deleted_only: bool = False,
     stack_leaders_only: bool = False,
-) -> list[dict]:
+    use_cache: bool = False,
+    return_ranking: bool = False,
+) -> list:
     """List pictures by character likeness using SQL ORDER BY with LIMIT/OFFSET.
 
     Uses the character_face_likeness SQLite scalar function so sorting and pagination
@@ -616,9 +597,16 @@ def find_pictures_by_character_likeness_sql(
         deleted_only: If True, restrict to deleted (scrapheap) pictures only.
         stack_leaders_only: If True, collapse each stack to one representative
             using scoped-leader semantics (see _scoped_stack_leader_clause).
+        use_cache: If True, rank the whole candidate set once through the
+            vault's ``likeness_rankings`` cache and slice the page out of it,
+            so the pages and count of one grid load share one ranking (#2870).
+        return_ranking: With ``use_cache``, return the whole cached
+            ``[(picture_id, likeness), ...]`` list instead of a page; see
+            :func:`character_likeness_ranking`.
 
     Returns:
-        List of picture metadata dicts with a "character_likeness" field added.
+        List of picture metadata dicts with a "character_likeness" field added,
+        or the ranking list when ``return_ranking`` is set.
     """
     reference_character_id = int(reference_character_id)
     timing_start = time.perf_counter()
@@ -659,10 +647,11 @@ def find_pictures_by_character_likeness_sql(
             .join(Picture, Face.picture_id == Picture.id)
             .where(deleted_filter)
             .group_by(Face.picture_id)
-            .order_by(order_expr)
-            .limit(limit)
-            .offset(offset)
+            # Picture id breaks ties, so pages of one ranking agree on order.
+            .order_by(order_expr, asc(Face.picture_id))
         )
+        if not use_cache:
+            query = query.limit(limit).offset(offset)
         if stack_leaders_only:
             query = query.where(
                 _scoped_stack_leader_clause(character_id, candidate_ids)
@@ -686,7 +675,29 @@ def find_pictures_by_character_likeness_sql(
             query = query.where(Face.picture_id.in_(candidate_ids))
         return session.exec(query).all()
 
-    rows = server.vault.db.run_immediate_read_task(run_query)
+    if use_cache:
+        # Keyed on every ranking input; the reference blob stands in for the
+        # reference faces, so a changed reference set is a different key.
+        key = (
+            refs_blob,
+            character_id,
+            bool(descending),
+            bool(deleted_only),
+            bool(stack_leaders_only),
+            frozenset(candidate_ids) if candidate_ids is not None else None,
+        )
+        ranking = server.vault.likeness_rankings.get_or_compute(
+            key,
+            lambda: [
+                (int(row[0]), float(row[1]))
+                for row in server.vault.db.run_immediate_read_task(run_query)
+            ],
+        )
+        if return_ranking:
+            return ranking
+        rows = ranking[offset : offset + limit]
+    else:
+        rows = server.vault.db.run_immediate_read_task(run_query)
     timing_after_query = time.perf_counter()
 
     if not rows:
@@ -722,6 +733,38 @@ def find_pictures_by_character_likeness_sql(
         results.append(pic_dict)
 
     return results
+
+
+def character_likeness_ranking(
+    server,
+    character_id,
+    reference_character_id,
+    descending: bool,
+    candidate_ids: list[int] | None = None,
+    deleted_only: bool = False,
+    stack_leaders_only: bool = False,
+) -> list[tuple[int, float]]:
+    """Return the whole cached likeness ranking the stream pages slice.
+
+    Same arguments as :func:`find_pictures_by_character_likeness_sql`.
+
+    Returns:
+        ``(picture_id, likeness)`` pairs in ranking order; empty when the
+        reference character has no usable reference faces. Do not mutate it.
+    """
+    return find_pictures_by_character_likeness_sql(
+        server,
+        character_id,
+        reference_character_id,
+        0,
+        0,
+        descending,
+        candidate_ids=candidate_ids,
+        deleted_only=deleted_only,
+        stack_leaders_only=stack_leaders_only,
+        use_cache=True,
+        return_ranking=True,
+    )
 
 
 def count_pictures_by_character_likeness(

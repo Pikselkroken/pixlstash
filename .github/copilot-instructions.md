@@ -453,8 +453,10 @@ When a file does need its own fixture:
   running; the import endpoint refuses while workers are down.
 - **Stop the schedulers before wiping tables.** `BaseTaskFinder._claimed_picture_ids`
   and `WorkPlanner._inflight_by_finder` drain only on a task's completion path,
-  and SQLite reuses picture ids from 1 after a wipe, so a finder then
-  permanently refuses the next test's pictures.
+  and a vault rebuilt from scratch (or with `sqlite_sequence` cleared) hands
+  out picture ids from 1 again, so a finder then permanently refuses the next
+  test's pictures. A plain `DELETE` no longer resets them: vault ids are
+  `AUTOINCREMENT` (#2909).
 - **Order the wipe instead of reaching for a PRAGMA.** Restore or insert parents
   first, then delete children. `PRAGMA defer_foreign_keys = ON` does not work
   here: with pysqlite a PRAGMA issued before any DML runs in autocommit, so the

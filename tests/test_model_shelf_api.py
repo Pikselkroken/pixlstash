@@ -56,6 +56,7 @@ from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.database import DBPriority
 from pixlstash.db_models.adapter_attachment import AdapterAttachment
 from pixlstash.db_models.picture import Picture
+from pixlstash.routes import config as config_routes
 from pixlstash.routes import model_files as model_files_routes
 from pixlstash.routes import model_folders as model_folders_routes
 from pixlstash.tasks import model_folder_scan_task
@@ -70,7 +71,7 @@ from pixlstash.routes.model_imports import (
     model_sample_path_within,
     sample_path_within,
 )
-from pixlstash.training.local_ai_toolkit import LocalAiToolkit
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.routes.model_shelf import MAX_ATTACHMENTS_PER_MODEL
 from pixlstash.services.model_kind_suggestions import (
     loader_offers,
@@ -5983,7 +5984,7 @@ def test_clearing_refuses_a_run_a_job_still_writes_into(
     shelf_env, import_folders, run_trash
 ):
     uuid = "0123456789abcdef0123456789abcdef"
-    save_root = LocalAiToolkit.handle_for(
+    save_root = AiToolkitPlugin.handle_for(
         "", uuid, "Busy run", training_folder=str(import_folders.output_root)
     ).save_root
     run_dir = import_folders.output_root / os.path.basename(save_root)
@@ -9112,7 +9113,7 @@ def test_the_copy_is_hashed_on_its_way_in_and_never_read_again(
     monkeypatch.setattr(
         model_folder_scanner,
         "sha256_file",
-        lambda path: rehashed.append(path) or "0" * 64,
+        lambda path, *_: rehashed.append(path) or "0" * 64,
     )
 
     r = shelf_env.owner.post(
@@ -9223,9 +9224,27 @@ def _file_url(sha256: str) -> str:
 
 
 def _seeded_folder_at(server, path: str) -> None:
-    """Repoint the seeded folder (id 1) at a real directory."""
+    """Repoint the seeded folder (id 1) at a real directory, and record the
+    size and mtime of each of its files there, as a scan would."""
     with server.hub.transaction() as conn:
         conn.execute("UPDATE model_folder SET path = ? WHERE id = 1", (path,))
+        rows = conn.execute(
+            "SELECT model_id, relpath FROM model_file WHERE model_folder_id = 1"
+        ).fetchall()
+        for model_id, relpath in rows:
+            file = os.path.join(path, relpath)
+            if not os.path.isfile(file):
+                continue
+            status = os.stat(file)
+            conn.execute(
+                "UPDATE model SET file_size = ? WHERE id = ?",
+                (status.st_size, model_id),
+            )
+            conn.execute(
+                "UPDATE model_file SET file_mtime = ? "
+                "WHERE model_folder_id = 1 AND relpath = ?",
+                (status.st_mtime_ns, relpath),
+            )
 
 
 def _relpath_of(server, filename: str, relpath: str) -> None:
@@ -9375,6 +9394,29 @@ def test_a_model_symlinked_into_the_folder_is_still_served(shelf_env, tmp_path):
     r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
     assert r.status_code == 200, r.text
     assert r.content == real.read_bytes()
+
+
+def test_a_link_repointed_since_the_scan_is_not_served(shelf_env, tmp_path):
+    """The scan recorded the file the link pointed at then. Pointed at another
+    file since, the copy is refused rather than followed. The positive control
+    first proves the refusal is the check and not the fixture."""
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    write_adapter(elsewhere / "real.safetensors")
+    other = elsewhere / "other.safetensors"
+    other.write_bytes(b"not the file the scan recorded")
+    link = folder / "alice.safetensors"
+    os.symlink(elsewhere / "real.safetensors", link)
+    _seeded_folder_at(shelf_env.server, str(folder))
+    assert shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE)).status_code == 200
+
+    link.unlink()
+    os.symlink(other, link)
+    r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
+    assert r.status_code == 409, r.text
+    assert r.content != other.read_bytes()
 
 
 # ---- authorization: this route is on the §16.3 locality tier ---------------
@@ -11049,6 +11091,7 @@ def test_a_comfyui_that_cannot_be_asked_still_merges(
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(model_files_routes, "fetch_object_info", unreachable)
+    monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )
@@ -11195,6 +11238,7 @@ def test_a_dry_run_warns_that_comfyui_reads_the_copy_being_removed(
         "fetch_object_info",
         lambda url: {"LoraLoader": {"input": {"required": {"lora_name": [listed[0]]}}}},
     )
+    monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )
@@ -12409,8 +12453,10 @@ def comfyui_at(shelf_env, monkeypatch):
 
     Returns a setter taking what ``/internal/folder_paths`` answers (a dict, or
     an exception to raise) and where ``locate`` places ComfyUI; the URLs asked
-    are recorded on it. ``.test`` never resolves, so the save's own folder
-    registration finds nothing to add.
+    are recorded on it. The save's own folder registration runs in a thread
+    and reads ``/internal/folder_paths`` through ``comfyui_service``, not this
+    module's name, at the address the stub ``locate`` pins; that read is
+    refused, so it finds nothing to add and opens no socket.
     """
     asked: list[str] = []
     state = {"answer": {}, "where": "this_computer"}
@@ -12428,6 +12474,11 @@ def comfyui_at(shelf_env, monkeypatch):
         model_folders_routes, "comfyui_link_service", SimpleNamespace(locate=locate)
     )
     monkeypatch.setattr(model_folders_routes, "comfyui_folder_paths", folder_paths)
+
+    def refuse(url, **kwargs):
+        raise comfyui_service.requests.ConnectionError("refused")
+
+    monkeypatch.setattr(comfyui_service, "comfyui_folder_paths", refuse)
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )

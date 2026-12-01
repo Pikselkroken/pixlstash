@@ -133,6 +133,9 @@ from pixlstash.services.stack_membership import (
 )
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anchor_change,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pixlstash.vault import Vault
@@ -415,11 +418,13 @@ def apply_metadata_union_in_session(
     best_score = max((int(pic.score or 0) for pic in pictures), default=0)
     scores_lifted = 0
     if best_score > 0:
-        for pic in pictures:
-            if int(pic.score or 0) < best_score:
-                pic.score = best_score
-                session.add(pic)
-                scores_lifted += 1
+        # A lifted rating can add a smart-score anchor (#2875).
+        with invalidate_on_anchor_change(session, context="union duplicate ratings"):
+            for pic in pictures:
+                if int(pic.score or 0) < best_score:
+                    pic.score = best_score
+                    session.add(pic)
+                    scores_lifted += 1
 
     # --- Characters: only the unambiguous single-character case ---
     character_ids = {
@@ -1532,6 +1537,7 @@ def bulk_auto_stack_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    skip_signatures: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """Stack every unresolved **exact** group under one batch id.
 
@@ -1559,6 +1565,9 @@ def bulk_auto_stack_in_session(
         actor: Who performed the change, from ``request_context`` in the handler.
         source: WS-envelope source, likewise read from the request.
         origin_client_id: WS-envelope per-tab origin, likewise.
+        skip_signatures: Groups to leave out. A paged run passes the ones an
+            earlier page failed on: a refused group stays unresolved, so it
+            would otherwise head every later page.
 
     Returns:
         The batch id, the counts, and a per-group outcome for **every** group the
@@ -1595,9 +1604,17 @@ def bulk_auto_stack_in_session(
             )
         )
     query = query.order_by(DedupGroup.confidence.desc(), DedupGroup.id.asc())
+    # Skipped in Python, not as NOT IN: the list grows with a paged run's
+    # failures and would run into SQLite's bind-variable cap (999 on older
+    # builds). Over-fetching by its length keeps a limited page full.
+    skip = set(skip_signatures or ())
     if limit is not None:
-        query = query.limit(max(1, int(limit)))
-    groups = session.exec(query).all()
+        query = query.limit(max(1, int(limit)) + len(skip))
+    groups = [
+        group for group in session.exec(query).all() if group.signature not in skip
+    ]
+    if limit is not None:
+        groups = groups[: max(1, int(limit))]
 
     if dry_run:
         summary = _dry_run_summary_in_session(session, groups)
@@ -1906,6 +1923,7 @@ def bulk_auto_stack(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    skip_signatures: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """Write-path vault wrapper around :func:`bulk_auto_stack_in_session`.
 
@@ -1927,6 +1945,7 @@ def bulk_auto_stack(
         actor,
         source,
         origin_client_id,
+        list(skip_signatures or []),
     )
     if not report.get("dry_run"):
         event_picture_ids = report.pop("event_picture_ids", [])

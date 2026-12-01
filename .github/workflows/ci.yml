@@ -498,6 +498,7 @@ jobs:
           tests/test_adapter_header.py
           tests/test_aitoolkit_run.py
           tests/test_anomaly_region_scope.py
+          tests/test_app_logging_setup.py
           tests/test_app_permission_repair.py
           tests/test_architecture_guardrails.py
           tests/test_async_import_staging.py
@@ -519,6 +520,7 @@ jobs:
           tests/test_civitai_lookup.py
           tests/test_cli_documentation.py
           tests/test_clip_text_embedding_similarity.py
+          tests/test_colour_shares.py
           tests/test_comfyui_api_prompt_extraction.py
           tests/test_comfyui_pack_model_mark.py
           tests/test_comfyui_pixlstash_saver.py
@@ -528,8 +530,10 @@ jobs:
           tests/test_comfyui_submit_prompt.py
           tests/test_comfyui_ui_graph_conversion.py
           tests/test_comfyui_workflow_extraction.py
+          tests/test_connect_guard.py
           tests/test_cpu_query_encoders.py
           tests/test_database_engine_config.py
+          tests/test_date_filter.py
           tests/test_dedup_mixed_stacks.py
           tests/test_dedup_sweep_api.py
           tests/test_dedup_sweep_service.py
@@ -542,6 +546,7 @@ jobs:
           tests/test_detections_scope.py
           tests/test_docker_demo_hub_rewrite.py
           tests/test_downloads_intake.py
+          tests/test_drawn_faces.py
           tests/test_e2e_workflow_run_fakes.py
           tests/test_edit_selection.py
           tests/test_except_hygiene_guardrail.py
@@ -598,6 +603,7 @@ jobs:
           tests/test_metadata_hash.py
           tests/test_metadata_hash_batching.py
           tests/test_migrations.py
+          tests/test_ml_first_import_race.py
           tests/test_model_downloads.py
           tests/test_model_file_classification.py
           tests/test_model_folder_scanner.py
@@ -663,6 +669,7 @@ jobs:
           tests/test_sidebar_counts_query_cost.py
           tests/test_smart_score_consistency.py
           tests/test_smart_score_face_resolution.py
+          tests/test_smart_sets.py
           tests/test_snapshots.py
           tests/test_snapshots_auth.py
           tests/test_ssl_generation.py
@@ -672,6 +679,7 @@ jobs:
           tests/test_stacks_api.py
           tests/test_stacks_membership.py
           tests/test_startup_permissions.py
+          tests/test_studio.py
           tests/test_system_utils.py
           tests/test_tag_groups.py
           tests/test_tag_prediction_backfill.py
@@ -692,6 +700,7 @@ jobs:
           tests/test_training_dataset.py
           tests/test_trash_restore.py
           tests/test_trusted_sqlite_windows_acl.py
+          tests/test_video_derivatives.py
           tests/test_vram_batch_budget.py
           tests/test_vram_oom_retry.py
           tests/test_watch_folder_worker.py
@@ -699,6 +708,7 @@ jobs:
           tests/test_workers_api.py
           tests/test_work_planner.py
           tests/test_workflow_cards.py
+          tests/test_workflow_fan_out.py
           tests/test_workflow_group_convert.py
           tests/test_workflow_identity.py
           tests/test_workflow_io.py
@@ -720,6 +730,7 @@ jobs:
           tests/training/test_preview_likeness.py
           tests/training/test_sample_prompts.py
           tests/training/test_trainer_detach.py
+          tests/training/test_training_plugins.py
           tests/training/test_training_service.py
 
   # ---------------------------------------------------------------------------
@@ -1062,6 +1073,14 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      # As setup-backend does on Linux: the video tests need a real ffmpeg with
+      # an H.264 encoder on PATH (gyan.dev's build via Chocolatey; CI only).
+      - name: Install ffmpeg
+        shell: bash
+        run: |
+          choco install ffmpeg --version 9.0.2 -y --no-progress
+          ffmpeg -hide_banner -encoders | grep -q libx264
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

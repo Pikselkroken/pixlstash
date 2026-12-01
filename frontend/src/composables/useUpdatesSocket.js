@@ -155,6 +155,7 @@ export function vramOomNotice({
  * @param {object} deps
  * @param {import("vue").Ref} deps.gridContainer - the grid's template ref.
  * @param {Function} deps.refreshSidebar
+ * @param {Function} deps.refreshSidebarDebounced
  * @param {Function} deps.refreshSidebarPicturesDebounced
  * @param {(modelId: number) => void} [deps.openModel] - opens the shelf on that
  *   model, the "Show" of the notice a Downloads arrival raises.
@@ -162,6 +163,7 @@ export function vramOomNotice({
 export function useUpdatesSocket({
   gridContainer,
   refreshSidebar,
+  refreshSidebarDebounced,
   refreshSidebarPicturesDebounced,
   openModel,
 }) {
@@ -495,7 +497,8 @@ export function useUpdatesSocket({
         // Everything else goes through the origin-aware decision table.
         gridRealtimeSync.handleMessage(payload);
       } else if (payload?.type === "characters_changed") {
-        refreshSidebar();
+        // A face auto-assignment arrives as two of these back to back.
+        refreshSidebarDebounced();
       } else if (payload?.type === "tags_changed") {
         const pictureIds = Array.isArray(payload.picture_ids)
           ? payload.picture_ids

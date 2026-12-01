@@ -1,3 +1,12 @@
+# ── ffmpeg: the pinned LGPL build from our mirror release ────────────────────
+# Fails the build while packaging/ffmpeg/ffmpeg_pin.json is a placeholder.
+FROM python:3.12-slim AS ffmpeg-fetch
+ARG TARGETARCH
+COPY packaging/ffmpeg/ /packaging/
+RUN case "$TARGETARCH" in amd64) p=linux-x64;; arm64) p=linux-arm64;; *) echo "no ffmpeg for $TARGETARCH" >&2; exit 1;; esac \
+    && python /packaging/fetch_ffmpeg.py --platform "$p" --out /out/ffmpeg --notices-dir /notices
+
+
 # ── Stage 1: Build the Vue frontend ──────────────────────────────────────────
 FROM node:24-slim AS frontend-builder
 
@@ -38,52 +47,16 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Upgrade pip/wheel
 RUN pip install --no-cache-dir --upgrade pip wheel setuptools
 
-# PyTorch CPU-only — much smaller than the CUDA build
-RUN pip install --no-cache-dir \
-    torch \
-    torchvision \
-    --index-url https://download.pytorch.org/whl/cpu
-
-# CPU onnxruntime
-RUN pip install --no-cache-dir onnxruntime
-
-# All other dependencies
-RUN pip install --no-cache-dir \
-    open_clip_torch \
-    fastapi \
-    "uvicorn[standard]" \
-    websockets \
-    numpy \
-    pillow \
-    opencv-python-headless \
-    scipy \
-    platformdirs \
-    tomli \
-    colorlog \
-    httpx \
-    python-multipart \
-    requests \
-    transformers \
-    insightface \
-    rapidfuzz \
-    tqdm \
-    sentence_transformers \
-    pillow-heif \
-    "sqlmodel>=0.0.45" \
-    alembic \
-    cryptography \
-    passlib \
-    "bcrypt<4.0.0" \
-    nvidia-ml-py \
-    psutil \
-    piexif \
-    "watchdog<7" \
-    python-dotenv \
-    click \
-    accelerate \
-    bitsandbytes \
-    zstandard \
-    send2trash
+# Dependencies: pyproject.toml's, installed the way CI installs them
+# (.github/actions/setup-backend): torch and torchvision first, at pyproject's
+# specifiers, from the CPU wheel index (much smaller than the CUDA build), so
+# the rest finds them satisfied.
+COPY pyproject.toml /tmp/pyproject.toml
+RUN python -c "import tomllib; print('\\n'.join(tomllib.load(open('/tmp/pyproject.toml', 'rb'))['project']['dependencies']))" > /tmp/deps.txt \
+    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+        $(grep -E '^torch(vision)?[~=<>]' /tmp/deps.txt) \
+    && pip install --no-cache-dir -r /tmp/deps.txt \
+    && rm /tmp/pyproject.toml /tmp/deps.txt
 
 # Remove build tools — not needed at runtime
 RUN apt-get purge -y --auto-remove build-essential && rm -rf /var/lib/apt/lists/*
@@ -117,6 +90,12 @@ RUN python -c "import pixlstash.server; from pixlstash.services.comfyui_pack_ser
 # Copy the pre-built frontend into the package's expected location.
 # Vite outDir is ../pixlstash/frontend/dist relative to /build/frontend.
 COPY --chown=pixlstash:pixlstash --from=frontend-builder /build/pixlstash/frontend/dist pixlstash/frontend/dist/
+
+# ffmpeg (LGPL, run as a separate program) plus its licence and source notice.
+COPY --from=ffmpeg-fetch /out/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg-fetch /notices/ /usr/share/doc/ffmpeg-lgpl/
+# By absolute path, so a console script in /opt/venv/bin cannot shadow it.
+ENV PIXLSTASH_FFMPEG=/usr/local/bin/ffmpeg
 
 # ── Entrypoint ────────────────────────────────────────────────────────────────
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

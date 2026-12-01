@@ -25,13 +25,14 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import Index
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 ENTITY_CHARACTER = "character"
 ENTITY_SET = "set"
 
 
-class AdapterAttachment(SQLModel, table=True):
+class AdapterAttachment(LibraryScoped, table=True):
     """One adapter attached to one character or one picture set.
 
     Characters and sets are peers here, addressed through ``entity_type`` rather

@@ -34,16 +34,16 @@ belongs to one.
 
 from __future__ import annotations
 
-import os
+import hashlib
 import sqlite3
 from datetime import datetime, timezone
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.model_folder_scanner import sha256_file
 from pixlstash.services.stack_detector import repair_stacks
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.known_base_models import rank
+from pixlstash.utils.path_utils import open_unchanged
 
 logger = get_logger(__name__)
 
@@ -53,12 +53,14 @@ class CheckpointHashTask(BaseTask):
 
     BATCH_SIZE = 4
 
-    def __init__(self, hub: HubDatabase, checkpoints: list[tuple[int, str]]):
+    def __init__(self, hub: HubDatabase, checkpoints: list[tuple[int, str, int, int]]):
         """Initialise the task.
 
         Args:
             hub: The hub database holding the ``model`` table.
-            checkpoints: ``(model_id, absolute_path)`` pairs to hash.
+            checkpoints: ``(model_id, absolute_path, file_size, file_mtime)``
+                for each file to hash, the size and mtime being the ones the
+                scan recorded for that path.
         """
         super().__init__(
             task_type="CheckpointHashTask",
@@ -76,10 +78,13 @@ class CheckpointHashTask(BaseTask):
         hashed = 0
         merged = 0
         deferred: list[int] = []
-        for checkpoint_id, path in self._checkpoints:
+        for checkpoint_id, path, size, mtime_ns in self._checkpoints:
+            # Read from the descriptor the recorded size and mtime were checked
+            # on, so a link repointed since the scan is not followed to another
+            # file.
             try:
-                size = os.path.getsize(path)
-                digest = sha256_file(path)
+                with open_unchanged(path, size, mtime_ns) as handle:
+                    digest = hashlib.file_digest(handle, "sha256").hexdigest()
             except OSError as exc:
                 logger.warning(
                     "Could not hash checkpoint %s at %s: %s. Leaving sha256 NULL "
