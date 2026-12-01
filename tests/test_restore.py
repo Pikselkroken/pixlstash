@@ -46,7 +46,12 @@ from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
 )
-from tests.utils import delete_characters, delete_projects, wipe_tables
+from tests.utils import (
+    delete_characters,
+    delete_projects,
+    let_next_insert_reuse_id,
+    wipe_tables,
+)
 
 
 @pytest.fixture(scope="module")
@@ -4881,6 +4886,7 @@ def test_restoring_a_set_over_a_newer_set_with_its_id_ends_that_sets_links(serve
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     deleted = owner.delete(f"/api/v1/picture_sets/{alpha}")
     assert deleted.status_code == 200, deleted.text
+    let_next_insert_reuse_id(server, PictureSet, alpha)
     beta = owner.post("/api/v1/picture_sets", json={"name": "Beta shared"})
     beta = beta.json()["picture_set"]["id"]
     assert beta == alpha, "precondition: the id was reused"
@@ -4906,6 +4912,7 @@ def test_restoring_a_picture_over_a_newer_picture_with_its_id_is_refused(server)
     old_id = _imported_picture(server, "reuse_old.jpg")
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     _drop_picture(server, old_id)
+    let_next_insert_reuse_id(server, Picture, old_id)
     new_id = _imported_picture(server, "reuse_new.jpg")
     assert new_id == old_id, "precondition: the id was reused"
     new_link = _share(owner, "picture", new_id)
@@ -4951,6 +4958,7 @@ def test_restoring_a_picture_into_a_newer_set_with_its_old_sets_id_ends_its_link
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     deleted = owner.delete(f"/api/v1/picture_sets/{old_set}")
     assert deleted.status_code == 200, deleted.text
+    let_next_insert_reuse_id(server, PictureSet, old_set)
     newer = owner.post("/api/v1/picture_sets", json={"name": "Newer shared"})
     newer = newer.json()["picture_set"]["id"]
     assert newer == old_set, "precondition: the id was reused"
@@ -4994,6 +5002,7 @@ def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_r
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
     deleted = owner.delete(f"/api/v1/projects/{old_project}")
     assert deleted.status_code == 200, deleted.text
+    let_next_insert_reuse_id(server, Project, old_project)
     newer = owner.post("/api/v1/projects", json={"name": "Newer shared project"})
     newer = newer.json()["id"]
     assert newer == old_project, "precondition: the id was reused"
