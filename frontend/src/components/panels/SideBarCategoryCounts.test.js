@@ -208,10 +208,15 @@ describe("the count passes", () => {
       }
       return Promise.resolve(respond(url));
     });
+    const scrapheapReads = () =>
+      apiGet.mock.calls.filter(([url]) =>
+        String(url).includes(`/characters/${SCRAPHEAP_ID}/summary`),
+      ).length;
     const wrapper = mountSidebar();
     await flushPromises();
 
     wrapper.vm.refreshSidebar();
+    await flushPromises();
     wrapper.vm.refreshSidebar();
     wrapper.vm.refreshSidebar();
     await flushPromises();
@@ -219,14 +224,17 @@ describe("the count passes", () => {
 
     held[0]({ data: { image_count: 10 } });
     await flushPromises();
-    // The owed pass supersedes the running one, which therefore writes nothing.
+    // The owed pass supersedes the running one, which therefore writes nothing
+    // and stops before its next read.
     expect(countTextFor(wrapper, "All media")).not.toBe("10");
+    expect(scrapheapReads()).toBe(0);
     expect(held).toHaveLength(2);
 
     held[1]({ data: { image_count: 12 } });
     await flushPromises();
     expect(held).toHaveLength(2);
     expect(countTextFor(wrapper, "All media")).toBe("12");
+    expect(scrapheapReads()).toBe(1);
 
     wrapper.unmount();
   });

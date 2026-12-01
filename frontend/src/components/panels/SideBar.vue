@@ -3733,6 +3733,10 @@ async function readSidebarCounts() {
   const isCurrentRequest = () =>
     requestEpoch === sidebarCountEpoch &&
     requestKey === sidebarCountRequestKey();
+  // A newer pass is owed or running and reads all of this again, so a
+  // superseded pass stops at its next read rather than hold a connection for
+  // counts it would not write.
+  const isSuperseded = () => requestEpoch !== sidebarCountEpoch;
   const shouldFlash = flashCountsNextFetch.value;
   // Per-character counts come off the list rows fetched above: one read for
   // the whole tree instead of a `/characters/{id}/summary` per row (#651). Both
@@ -3758,6 +3762,7 @@ async function readSidebarCounts() {
       projectCounts.value[id] = count;
     }
   }
+  if (isSuperseded()) return;
   // Fetch total image count for END key logic
   try {
     // All images summary
@@ -3767,6 +3772,7 @@ async function readSidebarCounts() {
   } catch (e) {
     console.warn("Error fetching all images summary:", e);
   }
+  if (isSuperseded()) return;
   try {
     // The Folders tree's Unassigned: in no project, and no person or set
     // of the ones in no project either, so every picture in Global is under
@@ -3779,6 +3785,7 @@ async function readSidebarCounts() {
   } catch (e) {
     console.warn("Error fetching unassigned images summary:", e);
   }
+  if (isSuperseded()) return;
   try {
     const data = await getCharacterSummary(SCRAPHEAP_PICTURES_ID, undefined);
     if (isCurrentRequest())
@@ -3786,6 +3793,7 @@ async function readSidebarCounts() {
   } catch (e) {
     console.warn("Error fetching scrapheap images summary:", e);
   }
+  if (isSuperseded()) return;
   // Pictures in no project: the Not in a project and Global rows. Only where
   // a project tree renders, since for
   // a token scoped to a character / picture / set this is a project route that
@@ -3802,6 +3810,7 @@ async function readSidebarCounts() {
   // The Inbox row's number, inside the sidebar's project like the grid it
   // opens. Owner only, as the row is.
   if (!isReadOnly.value) void inboxStore.refreshCount();
+  if (isSuperseded()) return;
   // Favourites in the whole library, as the row means (#2448): the same
   // `/pictures/count` query the grid's filter makes. Owner only, as the row is.
   if (!isReadOnly.value) {
