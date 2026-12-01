@@ -357,6 +357,41 @@ function scopeProjectToSession(view, ctx) {
 }
 
 /**
+ * Narrow a parsed view's SET filter to the sets the current credential may
+ * filter by.
+ *
+ * The server refuses a scoped token's set filter for a set outside the token's
+ * own sets, and a person, set or project link shared from the sidebar carries
+ * the owner's current page (see `scopeProjectToSession`), so it can open on
+ * `/set/5?token=…`. A `picture_set` token filters by its own set, a `project`
+ * token keeps the URL's sets only on its own project's set route, and any other
+ * scoped token filters by no set. Owner and whole-library READ sessions keep
+ * the URL's sets.
+ *
+ * Must run before `scopeProjectToSession`, which replaces the URL's project.
+ *
+ * @param {object|null} view the parsed view, mutated in place
+ * @param {object|null} ctx `sessionContext` from the transport
+ * @returns {object|null} the same view
+ */
+function scopeSetsToSession(view, ctx) {
+  const resourceType = ctx?.resource_type;
+  if (!view?.selectedSetIds.length || !resourceType) return view;
+  if (
+    resourceType === "project" &&
+    view.selectedProjectId === parseProjectId(ctx.resource_id)
+  ) {
+    return view;
+  }
+
+  const ownSetIds =
+    resourceType === "picture_set" ? [Number(ctx.resource_id)] : [];
+  view.selectedSet = ownSetIds[0] ?? null;
+  view.selectedSetIds = ownSetIds;
+  return view;
+}
+
+/**
  * Write a parsed view into the selection/project stores.
  *
  * Every write is guarded so re-applying the same route is inert. The character
@@ -452,7 +487,7 @@ export const useViewStore = defineStore("view", () => {
    */
   function applyRoute(route) {
     view.value = scopeProjectToSession(
-      parseRouteView(route),
+      scopeSetsToSession(parseRouteView(route), sessionContext.value),
       sessionContext.value,
     );
     applyView(view.value, selectionStore, projectStore, filterStore);

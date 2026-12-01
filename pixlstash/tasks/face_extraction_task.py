@@ -18,6 +18,7 @@ from sqlmodel import select
 from pixlstash.database import DBPriority
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
+from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE
 from pixlstash.utils.accelerator import CUDA, onnx_execution_providers
@@ -325,6 +326,9 @@ class FaceExtractionTask(BaseTask):
         # "keep models in memory" toggle appear to do nothing in nvidia-smi.
         cls._global_insightface_app = None
         cls._global_cpu_insightface_app = None
+        # The drawn-face pass's detector is a detection model too, released
+        # with these by every caller (shutdown, idle unload, the drains).
+        AnimeFaceDetector.release()
         with cls._app_instances_lock:
             for inst in list(cls._app_instances):
                 inst._insightface_app = None
@@ -1035,36 +1039,11 @@ class FaceExtractionTask(BaseTask):
                         exc,
                     )
                     continue
-                if loaded_w <= 0 or loaded_h <= 0:
-                    continue
-                # Recover exif-corrected source dims (the space the boxes live in)
-                # from the loaded image and its inverse scale; the bitmap is a
-                # uniform scale of the same source, so its aspect ratio matches.
-                src_w = max(1, int(round(loaded_w * inv_scale)))
-                src_h = max(1, int(round(loaded_h * inv_scale)))
-                dims = ImageUtils.thumbnail_bitmap_size(src_w, src_h)
-                if dims is None:
-                    continue
-                bmp_w, bmp_h = dims
-                scale = bmp_w / float(loaded_w)
-                faces_bitmap = [
-                    [v * scale for v in b] for b in bboxes_loaded if b and len(b) == 4
-                ]
-                crop_x, crop_y, crop_side = FaceUtils.square_crop_rect(
-                    bmp_w, bmp_h, faces_bitmap
+                crop = self.square_crop_update(
+                    loaded_w, loaded_h, inv_scale, bboxes_loaded
                 )
-                bulk_thumbnail_crops.append(
-                    (
-                        pic_id,
-                        {
-                            "width": bmp_w,
-                            "height": bmp_h,
-                            "x": crop_x,
-                            "y": crop_y,
-                            "side": crop_side,
-                        },
-                    )
-                )
+                if crop is not None:
+                    bulk_thumbnail_crops.append((pic_id, crop))
             thumb_gen_s += time.time() - _thumb_gen_start
 
         elapsed = time.time() - batch_start
@@ -1097,6 +1076,48 @@ class FaceExtractionTask(BaseTask):
             )
 
         return updates, bulk_faces, bulk_thumbnail_crops
+
+    @staticmethod
+    def square_crop_update(
+        loaded_w: int, loaded_h: int, inv_scale: float, bboxes_loaded
+    ) -> dict | None:
+        """The thumbnail's face-weighted square-crop columns, or None to leave them.
+
+        Pure geometry, shared with the drawn-face pass.
+
+        Args:
+            loaded_w, loaded_h: The picture as loaded for detection.
+            inv_scale: ``load_image_bgr_reduced``'s factor from loaded to source.
+            bboxes_loaded: Face boxes in loaded pixels.
+
+        Returns:
+            ``{"width", "height", "x", "y", "side"}`` in bitmap pixels.
+        """
+        if loaded_w <= 0 or loaded_h <= 0:
+            return None
+        # Recover exif-corrected source dims (the space the boxes live in)
+        # from the loaded image and its inverse scale; the bitmap is a
+        # uniform scale of the same source, so its aspect ratio matches.
+        src_w = max(1, int(round(loaded_w * inv_scale)))
+        src_h = max(1, int(round(loaded_h * inv_scale)))
+        dims = ImageUtils.thumbnail_bitmap_size(src_w, src_h)
+        if dims is None:
+            return None
+        bmp_w, bmp_h = dims
+        scale = bmp_w / float(loaded_w)
+        faces_bitmap = [
+            [v * scale for v in b] for b in bboxes_loaded if b and len(b) == 4
+        ]
+        crop_x, crop_y, crop_side = FaceUtils.square_crop_rect(
+            bmp_w, bmp_h, faces_bitmap
+        )
+        return {
+            "width": bmp_w,
+            "height": bmp_h,
+            "x": crop_x,
+            "y": crop_y,
+            "side": crop_side,
+        }
 
     def _flush_to_db(
         self,

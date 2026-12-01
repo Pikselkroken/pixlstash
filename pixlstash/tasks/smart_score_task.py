@@ -1,7 +1,7 @@
 import logging
 import time
 
-from sqlalchemy import bindparam, desc, func, update
+from sqlalchemy import bindparam, func, update
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
@@ -18,6 +18,7 @@ from pixlstash.scoring.smart_score import (
     fetch_main_face_mpx,
     prepare_smart_score_inputs,
     resolve_penalised_tag_weights,
+    smart_score_anchor_selects,
 )
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
@@ -168,24 +169,11 @@ class SmartScoreTask(BaseTask):
             owner_penalised_tags: The owner's ``{tag: weight}`` table, resolved from the
                 hub by the caller - ``session`` is a vault one and holds no identity.
         """
-        good = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score >= 4)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(desc(Picture.score), desc(Picture.created_at))
-            .limit(200)
-        ).all()
-
-        bad = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score <= 1)
-            .where(Picture.score > 0)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(Picture.score, desc(Picture.created_at))
-            .limit(200)
-        ).all()
+        good_stmt, bad_stmt = smart_score_anchor_selects(
+            Picture.image_embedding, Picture.score
+        )
+        good = session.exec(good_stmt).all()
+        bad = session.exec(bad_stmt).all()
 
         query = (
             select(Picture, Quality)

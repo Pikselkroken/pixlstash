@@ -8,6 +8,7 @@
  *     :preview="dryRun"
  *     :loading="dryRunLoading"
  *     :busy="autoStackRunning"
+ *     :progress="store.autoStackProgress"
  *     @close="autoStackOpen = false"
  *     @confirm="runAutoStack"
  *   />
@@ -60,6 +61,12 @@ const props = defineProps({
   previewFailed: { type: Boolean, default: false },
   /** True while the real run is in flight. */
   busy: { type: Boolean, default: false },
+  /**
+   * `{ done, total }` groups while the real run pages through the tier, else
+   * null. A thousand groups take minutes; without this the dialog sat on a
+   * dimmed button and looked frozen.
+   */
+  progress: { type: Object, default: null },
 });
 
 const emit = defineEmits(["close", "confirm"]);
@@ -139,6 +146,14 @@ const coversGainingMetadata = computed(
   () => Number(summary.value?.covers_gaining_metadata) || 0,
 );
 
+/** Whole percent of the run done, for the bar and its ARIA value. */
+const progressPercent = computed(() => {
+  const total = Number(props.progress?.total) || 0;
+  if (!total) return 0;
+  const done = Number(props.progress?.done) || 0;
+  return Math.min(100, Math.round((done / total) * 100));
+});
+
 const canConfirm = computed(
   () =>
     !props.loading &&
@@ -203,6 +218,26 @@ function rowValue(key) {
       </div>
     </dl>
 
+    <div v-if="busy && progress" class="as-progress">
+      <p class="as-progress-line" role="status">
+        Stacking {{ (Number(progress.done) || 0).toLocaleString() }} of
+        {{ (Number(progress.total) || 0).toLocaleString() }} groups…
+      </p>
+      <span
+        class="as-progress-track"
+        role="progressbar"
+        aria-label="Auto-stack progress"
+        :aria-valuenow="progressPercent"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <span
+          class="as-progress-fill"
+          :style="{ width: `${progressPercent}%` }"
+        ></span>
+      </span>
+    </div>
+
     <p class="as-reversible">
       <v-icon size="16" class="as-icon">mdi-information-outline</v-icon>
       Reversible as one step with
@@ -216,7 +251,7 @@ function rowValue(key) {
         variant="primary"
         icon-left="layers-plus"
         :disabled="!canConfirm"
-        @click="emit('confirm')"
+        @click="emit('confirm', stacksToCreate)"
       >
         Create {{ stacksToCreate.toLocaleString() }} stacks
       </AppButton>
@@ -287,6 +322,36 @@ function rowValue(key) {
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
   color: rgb(var(--v-theme-on-surface));
+}
+
+/* The inline progress overlay's bar (the title bar's sort wait), full width:
+   the same 4px trough and accent fill, so a wait reads the same everywhere. */
+.as-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.as-progress-line {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: rgba(var(--v-theme-on-surface), 0.8);
+}
+
+.as-progress-track {
+  display: block;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--track-trough);
+  overflow: hidden;
+}
+
+.as-progress-fill {
+  display: block;
+  height: 100%;
+  background: rgb(var(--v-theme-accent));
+  transition: width var(--dur-2) var(--ease-standard);
 }
 
 .as-reversible {

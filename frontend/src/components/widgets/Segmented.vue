@@ -18,21 +18,44 @@
       :tabindex="o.id === tabStop ? 0 : -1"
       :disabled="o.disabled"
       :data-testid="o.testid"
+      :aria-label="optionName(o)"
       @click="select(o)"
     >
-      <span v-if="variant === 'stacked'" class="seg__media">
+      <Tooltip
+        v-if="variant === 'icon'"
+        :text="o.label"
+        activator="parent"
+        :describe="false"
+      />
+      <Tooltip
+        v-else-if="variant === 'media'"
+        activator="parent"
+        :describe="false"
+      >
+        <!-- One child: the tip's body is a row (name, then shortcut). -->
+        <span
+          ><strong>{{ optionName(o) }}</strong
+          ><template v-if="o.tip"><br />{{ o.tip }}</template></span
+        >
+      </Tooltip>
+      <span v-if="variant === 'stacked' || variant === 'media'" class="seg__media">
         <slot name="media" :option="o">
           <v-icon v-if="o.icon" size="24">{{ iconName(o.icon) }}</v-icon>
         </slot>
       </span>
       <v-icon
-        v-else-if="variant === 'icon-label' && o.icon"
+        v-else-if="(variant === 'icon-label' || variant === 'icon') && o.icon"
         size="16"
         class="seg__icon"
         >{{ iconName(o.icon) }}</v-icon
       >
-      <span class="seg__label">{{ o.label }}</span>
+      <span v-if="variant !== 'icon' && variant !== 'media'" class="seg__label">{{
+        o.label
+      }}</span>
     </button>
+    <!-- A control that belongs on the track but is not one of its values
+         (the camera band's "+n" menu). -->
+    <slot name="after" />
   </div>
 </template>
 
@@ -50,13 +73,18 @@
  */
 import { computed } from "vue";
 import { VIcon } from "vuetify/components";
+import Tooltip from "./Tooltip.vue";
 import { arrowStep, tabStopId } from "../../utils/radioGroup.js";
 
 const props = defineProps({
-  // [{ id, label, icon?, disabled?, testid? }]
+  // [{ id, label, icon?, disabled?, testid?, tip? }]
   options: { type: Array, required: true },
   modelValue: { type: [String, Number, Boolean, null], default: null },
-  // label | icon-label | stacked
+  // label | icon-label | icon | stacked | media. `icon` shows the label as
+  // the segment's accessible name and tooltip only. `media` draws only the
+  // `media` slot, a 28px picture in a 32px segment on a 40px track, and names
+  // it "<ariaLabel>: <label>" in its tooltip (with `tip` under it) and to a
+  // screen reader.
   variant: { type: String, default: "label" },
   // Segments share the track's width equally.
   full: { type: Boolean, default: false },
@@ -71,6 +99,13 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue", "pick"]);
 
 const tabStop = computed(() => tabStopId(props.options, props.modelValue));
+
+/** The radio's own name where no word is drawn, else the visible label's. */
+function optionName(option) {
+  if (props.variant === "icon") return option.label;
+  if (props.variant !== "media") return undefined;
+  return props.ariaLabel ? `${props.ariaLabel}: ${option.label}` : option.label;
+}
 
 function iconName(icon) {
   return icon.startsWith("mdi-") ? icon : `mdi-${icon}`;
@@ -166,6 +201,11 @@ function onKeydown(event) {
   background-image: var(--hover-shade);
 }
 
+.seg--icon .seg__opt {
+  min-width: var(--control-h-bar);
+  padding: 0;
+}
+
 .seg--stacked .seg__opt {
   flex-direction: column;
   height: var(--seg-stacked-h);
@@ -178,5 +218,18 @@ function onKeydown(event) {
   display: grid;
   place-items: center;
   height: var(--seg-media-h);
+}
+
+/* Media only: a picture is the whole segment. 4 + 32 + 4 is a 40px track,
+   and the corners stay concentric (8 - 4 = 4; the picture's 2px follows from
+   the segment's --space-1 padding). */
+.seg--media .seg__opt {
+  height: var(--control-h-bar);
+  min-width: 0;
+  padding: var(--space-1);
+}
+
+.seg--media .seg__media {
+  height: calc(var(--control-h-bar) - 2 * var(--space-1));
 }
 </style>

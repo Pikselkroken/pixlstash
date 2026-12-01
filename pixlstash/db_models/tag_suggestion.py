@@ -3,10 +3,11 @@ from typing import Optional
 
 import sqlalchemy as sa
 from sqlalchemy import Column, ForeignKey, Integer, UniqueConstraint
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class TagSuggestion(SQLModel, table=True):
+class TagSuggestion(LibraryScoped, table=True):
     """A suggested label fix for review - the dataset-refinement queue.
 
     Distinct from both Tag (user-confirmed ground truth) and TagPrediction (the

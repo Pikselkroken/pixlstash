@@ -31,10 +31,11 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
-from sqlmodel import Field, SQLModel, UTCDateTime
+from sqlmodel import Field, UTCDateTime
+from .library import LibraryScoped
 
 
-class StackCohesion(SQLModel, table=True):
+class StackCohesion(LibraryScoped, table=True):
     """Cached near-pair edges of one live stack, for the mixed-stack score.
 
     One row per stack. The row stores the pairs whose Hamming distance is small
@@ -119,7 +120,7 @@ class StackCohesion(SQLModel, table=True):
     )
 
 
-class MixedStackDismissal(SQLModel, table=True):
+class MixedStackDismissal(LibraryScoped, table=True):
     """A ``Keep`` on one stack at one exact membership.
 
     Without this the legitimate-but-odd stacks (a burst where one frame panned

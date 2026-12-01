@@ -7,18 +7,18 @@ from sqlmodel import (
     Integer,
     select,
     String,
-    SQLModel,
     Field,
     Relationship,
     UniqueConstraint,
 )
 from typing import List, Optional, TYPE_CHECKING
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
 
 
-class Detection(SQLModel, table=True):
+class Detection(LibraryScoped, table=True):
     """An object-detection bounding box for a picture.
 
     Mirrors :class:`~pixlstash.db_models.face.Face`'s bbox-as-JSON convention so

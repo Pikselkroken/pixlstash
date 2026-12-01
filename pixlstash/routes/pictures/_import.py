@@ -40,7 +40,10 @@ from pixlstash.services import (
     scrapheap_service,
 )
 from pixlstash.tasks import TaskType
-from pixlstash.tasks.picture_import_task import PictureImportTask
+from pixlstash.tasks.picture_import_task import (
+    IMPORT_YIELD_LEASE_S,
+    PictureImportTask,
+)
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     is_tag_sentinel,
@@ -544,7 +547,18 @@ def register_routes(router, server):
         )
 
         def run_import_task(server, vault, background_lease):
+            # Background lanes yield the CPU to the import while it runs
+            # (#2842); see IMPORT_YIELD_LEASE_S.
+            planner = getattr(vault, "_work_planner", None)
+            yield_owner = f"import:{task_id}"
             try:
+                if planner is not None:
+                    planner.hold(yield_owner, IMPORT_YIELD_LEASE_S)
+                    logger.info(
+                        "import yield: holding background work (owner=%s task_id=%s)",
+                        yield_owner,
+                        task_id,
+                    )
                 task = server.import_tasks[task_id]
 
                 def _mark_stage(stage: str, **extra):
@@ -564,6 +578,8 @@ def register_routes(router, server):
                 def _on_picture_written():
                     task["processed"] = task.get("processed", 0) + 1
                     task["last_update_epoch_ms"] = int(time.time() * 1000)
+                    if planner is not None:
+                        planner.hold(yield_owner, IMPORT_YIELD_LEASE_S)
 
                 fingerprints, existing_map, scrapheaped_map, new_picture_map = (
                     _create_picture_imports(
@@ -614,7 +630,7 @@ def register_routes(router, server):
 
                     def import_task(session):
                         # A file the library scan indexed while this import
-                        # was still writing keeps the scan's row.
+                        # was still writing keeps the scan's row (§10).
                         fresh = import_dedup_service.insert_or_adopt_in_session(
                             session, new_pictures
                         )
@@ -961,6 +977,9 @@ def register_routes(router, server):
                 )
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
+                if planner is not None:
+                    planner.release(yield_owner)
+                    logger.info("import yield: released (owner=%s)", yield_owner)
                 server.library_coordinator.release_read(background_lease)
 
         # Schedule independently from the ASGI/event-loop lifecycle. Using
@@ -1654,15 +1673,15 @@ def register_routes(router, server):
             origin_client_id=session["origin_client_id"],
             restore_context=operation_log_service.request_context(request),
         )
-        # Handed off before the submit: a cancel landing meanwhile must be
-        # refused, not discard the staging dir the task is about to read.
+        # Handed off before the submit: a cancel landing meanwhile must stop
+        # this task, not discard the staging dir it is about to read.
         session["task"] = task
         session["stage"] = "importing"
         try:
             task_id = server.vault.submit_task(task)
         except Exception:
             # Never submitted: put the session back, or it reads as importing
-            # for ever and can no longer be cancelled.
+            # for ever and a cancel stops a task nobody runs.
             session["task"] = None
             session["stage"] = "staging"
             logger.exception("Staging %s: submitting the import failed", staging_id)
@@ -1689,19 +1708,46 @@ def register_routes(router, server):
         "/pictures/import/staging/{staging_id}",
         summary="Cancel a staging session",
         description=(
-            "Cancels an async import staging session that has not yet been "
-            "committed, discarding its streamed files. After commit the import "
-            "runs to completion in the background and cannot be cancelled here."
+            "Before commit, discards the session and its streamed files. After "
+            "commit, stops the background import at the next file: the pictures "
+            "it already brought in are kept, the rest are dropped with the "
+            "staging dir, and the import completes with them in "
+            "``cancelled_count``. Poll the status for the outcome."
         ),
         response_model=StagingStatusResponse,
     )
     def cancel_staging_session(request: Request, staging_id: str):
         session = _get_session_or_404(request, staging_id)
+        task = session.get("task")
+        task_status = getattr(getattr(task, "status", None), "value", None)
+        # A task that already ended has nothing to stop, polled or not.
+        if (
+            session["stage"] == "importing"
+            and task is not None
+            and task_status not in ("completed", "failed", "cancelled")
+        ):
+            # The task checks this between files and still inserts what it had
+            # already copied in, so the import ends as ``completed``.
+            task.on_cancel()
+            session["last_update_epoch_ms"] = int(time.time() * 1000)
+            logger.info(
+                "Staging session import stopping: staging_id=%s task_id=%s",
+                staging_id,
+                session.get("task_id"),
+            )
+            return {
+                "staging_id": staging_id,
+                "stage": "importing",
+                "staged": len(session.get("staged_files") or []),
+                "total": int(getattr(task, "_total_count", 0) or 0),
+                "processed": int(getattr(task, "_processed_count", 0) or 0),
+                "task_id": session.get("task_id"),
+            }
         if session["stage"] not in ("staging",):
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    "Cannot cancel a committed staging session "
+                    "Cannot cancel a finished staging session "
                     f"(stage={session['stage']})"
                 ),
             )

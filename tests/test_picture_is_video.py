@@ -57,7 +57,7 @@ class _FakeVideoCapture:
     repository.
     """
 
-    def __init__(self, _path):
+    def __init__(self, *_args):
         self._read = False
 
     def read(self):

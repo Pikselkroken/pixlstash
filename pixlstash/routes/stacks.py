@@ -20,7 +20,11 @@ from pixlstash.services.set_lock_service import (
     enforce_stack_membership_not_locked,
 )
 from pixlstash.services.stack_membership import reconcile_stack_membership
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import (
+    lead_with_a_still,
+    normalize_stack_positions,
+    video_leads_a_still,
+)
 from pixlstash.scoring import (
     fetch_smart_score_data,
     get_smart_score_penalised_tags_from_request,
@@ -709,6 +713,8 @@ def create_router(server) -> APIRouter:
 
         if ordered_ids:
             server.vault.db.run_task(update_positions, stack_id, ordered_ids)
+            # Stack routes fire no event; stack order feeds likeness rankings.
+            server.vault.likeness_rankings.clear()
 
         return ordered
 
@@ -861,18 +867,19 @@ def create_router(server) -> APIRouter:
             pictures = _fetch_stack_pictures(session, pic.stack_id)
             return pic.stack_id, stack, pictures
 
+        # Scope guard (BOLA): a token not granted the queried picture must not
+        # learn its stack, or whether it has one; stack siblings outside the
+        # grant are filtered out.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        if scope_allowed is not None and picture_id not in scope_allowed:
+            raise HTTPException(status_code=404, detail="Stack not found")
+
         stack_id, stack, pictures = server.vault.db.run_task(
             fetch_stack_for_picture, picture_id
         )
         if not stack_id or not stack:
             return {"stack_id": None, "picture_ids": []}
-
-        # Scope guard (BOLA): a token not granted the queried picture must not
-        # learn its stack; stack siblings outside the grant are filtered out.
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None:
-            if picture_id not in scope_allowed:
-                raise HTTPException(status_code=404, detail="Stack not found")
             pictures = [pic for pic in pictures if pic.id in scope_allowed]
 
         pictures = _ensure_stack_positions(request, stack_id, pictures)
@@ -923,6 +930,10 @@ def create_router(server) -> APIRouter:
             )
 
             existing_stack_ids = {pic.stack_id for pic in pictures if pic.stack_id}
+            # A video someone already put in front of a still keeps its place.
+            chosen_video_leads = {
+                sid for sid in existing_stack_ids if video_leads_a_still(session, sid)
+            }
             if len(existing_stack_ids) > 1:
                 # Merge: keep the stack whose leader appears first in the incoming
                 # picture_ids order (frontend sends them sorted by grid position).
@@ -1021,6 +1032,8 @@ def create_router(server) -> APIRouter:
             # Compact to guarantee unique, contiguous positions after any merge
             # or append that may have left gaps or duplicates.
             _compact_stack_positions_in_session(session, stack.id)
+            if stack.id not in chosen_video_leads:
+                lead_with_a_still(session, stack.id)
 
             # Stacks are atomic for project/set membership: reconcile the (newly
             # enlarged) stack to the union of its members' memberships.
@@ -1053,6 +1066,7 @@ def create_router(server) -> APIRouter:
             summary=f"Stacked {len(picture_ids)} picture(s)",
             **operation_log_service.request_context(request),
         )
+        server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = server.vault.db.run_task(fetch_stack_payload, stack_id)
@@ -1109,6 +1123,7 @@ def create_router(server) -> APIRouter:
             return ordered_ids
 
         result = server.vault.db.run_task(update_stack_order, stack_id, unique_ids)
+        server.vault.likeness_rankings.clear()
         if result is None:
             raise HTTPException(status_code=404, detail="Stack not found")
         return {"stack_id": stack_id, "picture_ids": result}
@@ -1159,6 +1174,7 @@ def create_router(server) -> APIRouter:
             enforce_stack_membership_not_locked(
                 session, picture_ids, stack_id, "add pictures to a stack"
             )
+            chosen_video_lead = video_leads_a_still(session, stack_id)
 
             existing_positions = []
             rows = session.exec(
@@ -1181,6 +1197,8 @@ def create_router(server) -> APIRouter:
             # append above (which may have left gaps, duplicates, or no position-0
             # member if the stack previously had NULL positions).
             _compact_stack_positions_in_session(session, stack_id)
+            if not chosen_video_lead:
+                lead_with_a_still(session, stack_id)
 
             # Stacks are atomic for project/set membership: reconcile the (newly
             # enlarged) stack to the union of its members' memberships.
@@ -1192,6 +1210,7 @@ def create_router(server) -> APIRouter:
             return stack
 
         stack = server.vault.db.run_task(add_members, stack_id, picture_ids)
+        server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = safe_model_dict(stack)
@@ -1312,6 +1331,7 @@ def create_router(server) -> APIRouter:
             summary=f"Unstacked {len(picture_ids)} picture(s)",
             **operation_log_service.request_context(request),
         )
+        server.vault.likeness_rankings.clear()
         if stack is None:
             return {"status": "success", "stack_id": None, "picture_ids": picture_ids}
 
@@ -1393,6 +1413,7 @@ def create_router(server) -> APIRouter:
         ordered_ids = server.vault.db.run_task(
             update_member_position, stack_id, picture_id, position
         )
+        server.vault.likeness_rankings.clear()
         return {"stack_id": stack_id, "picture_ids": ordered_ids}
 
     # ── Keep cover only (docs/design/keep-cover-only.md) ─────────────────────

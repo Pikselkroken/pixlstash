@@ -1368,6 +1368,15 @@ class AutoStackRequestModel(BaseModel):
         ge=1,
         description="Cap the number of groups acted on, for a paged run.",
     )
+    skip_signatures: list[str] = Field(
+        default_factory=list,
+        max_length=10_000,
+        description=(
+            "Group signatures to leave out, for a paged run: the ones an earlier "
+            "page already reported under `failures`. A refused group stays "
+            "unresolved, so without this every later page would pick it again."
+        ),
+    )
 
 
 class AutoStackDryRunSummaryModel(BaseModel):
@@ -2412,6 +2421,7 @@ def create_router(server) -> APIRouter:
             _batch_id(request_model.batch_id) or header_batch_id,
             request_model.dry_run,
             request_model.limit,
+            skip_signatures=request_model.skip_signatures,
             **context,
         )
 
