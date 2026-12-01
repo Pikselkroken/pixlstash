@@ -477,7 +477,7 @@ def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
         [0, 10, 10, 10.4],
     ):
         r = client.post(url, json={"bbox": bbox})
-        assert r.status_code == 422, (bbox, r.text)
+        assert r.status_code == 400, (bbox, r.text)
 
     r = client.post(url, json={"bbox": [0, 0, 30, 40]})
     assert r.status_code == 200, r.text

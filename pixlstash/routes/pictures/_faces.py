@@ -168,7 +168,7 @@ def register_routes(router, server):
         x1, y1, x2, y2 = bbox_vals
         if x2 <= x1 or y2 <= y1:
             raise HTTPException(
-                status_code=422,
+                status_code=400,
                 detail="bbox must be [x1, y1, x2, y2], top-left corner first, with a width and a height",
             )
         try:
@@ -190,7 +190,7 @@ def register_routes(router, server):
                     0 <= y1 <= shown_h and 0 <= y2 <= shown_h
                 ):
                     raise HTTPException(
-                        status_code=422,
+                        status_code=400,
                         detail=f"bbox must lie within the picture's {shown_w}x{shown_h} pixels",
                     )
             sentinel = session.exec(
