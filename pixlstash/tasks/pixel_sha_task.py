@@ -61,11 +61,15 @@ class PixelShaTask(BaseTask):
                     file_path,
                     exc,
                 )
-                # Held out of the finders until the file changes or its folder
-                # is back: a requested duplicate scan waits for this finder to
-                # run out of work.
+                # Held out of the finders until its folder is back or the file
+                # changes: a requested duplicate scan waits for this finder to
+                # run out of work. An error with an errno (EMFILE, EIO, EACCES)
+                # can clear without the file changing, so it is retried.
                 registry = self._db.unprocessable_images
-                if not registry.mark_unreachable(pic.id, str(file_path)):
+                if (
+                    not registry.mark_unreachable(pic.id, str(file_path))
+                    and getattr(exc, "errno", None) is None
+                ):
                     registry.mark_unprocessable(
                         pic.id, str(file_path), reason="file could not be read"
                     )

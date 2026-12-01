@@ -22,6 +22,7 @@ touches CLIP) and the real suppression path (``_filter_and_claim`` /
 ``count_remaining``). ML-free: no CLIP / insightface / tagger inference is run.
 """
 
+import errno
 import os
 import shutil
 from datetime import datetime, timezone
@@ -360,9 +361,8 @@ def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     """A requested duplicate scan waits until the pixel-hash finder has no work.
 
     One picture is on a drive that is no longer mounted, and one path is not a
-    file it can read (a permission error takes the same branch). Each is handed
-    out once, and they do not keep the finder from the readable picture behind
-    them in its window of two.
+    regular file. Each is handed out once, and they do not keep the finder from
+    the readable picture behind them in its window of two.
     """
     monkeypatch.setattr(PixelShaTask, "BATCH_SIZE", 1)
     drive = tmp_path / "drive"
@@ -391,3 +391,21 @@ def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
         assert vault.db.run_task(
             lambda session: session.get(Picture, readable).pixel_sha
         )
+
+
+def test_a_hash_read_that_fails_for_want_of_file_handles_is_retried(
+    tmp_path, monkeypatch
+):
+    """EMFILE is the machine failing, not the file, so the picture is not held."""
+    (tmp_path / "a.jpg").write_bytes(b"a")
+
+    def _no_handles(_path):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _no_handles)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
+
+        MissingPixelShaFinder(vault.db).find_task().run()
+
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
