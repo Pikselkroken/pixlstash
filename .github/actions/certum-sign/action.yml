@@ -190,8 +190,12 @@ runs:
             # after MainWindow; v1.11.4, v2.0.0.dev.3, v2.0.4rc1). Waiting on
             # that process again never helps, so start a fresh one.
             echo "login window did not appear, relaunching SimplySign"
+            # Wait for the old instance to exit before starting another: two
+            # clients at once could both hold a cloud session, and
+            # find_ss_window could pick the dying one's window.
             pkill -f '[S]implySignDesktop' || true
-            sleep 2
+            for _ in $(seq 1 10); do pgrep -f '[S]implySignDesktop' >/dev/null || break; sleep 1; done
+            pkill -9 -f '[S]implySignDesktop' || true
             launch_ss
             continue
           fi
