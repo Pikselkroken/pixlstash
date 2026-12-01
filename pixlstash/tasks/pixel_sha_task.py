@@ -11,6 +11,7 @@ import paths write, so a backfilled row and a freshly imported row of the same
 file agree.
 """
 
+import errno
 import time
 
 from sqlmodel import Session, select
@@ -22,6 +23,14 @@ from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 logger = get_logger(__name__)
+
+# Read failures that can clear without the file changing, so the picture is
+# retried rather than held. Windows refuses a file another program has open
+# with EACCES, and tells it apart only by winerror 32 (a sharing violation).
+_TRANSIENT_READ_ERRNOS = frozenset(
+    {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN, errno.EINTR}
+)
+_ERROR_SHARING_VIOLATION = 32
 
 
 class PixelShaTask(BaseTask):
@@ -63,12 +72,15 @@ class PixelShaTask(BaseTask):
                 )
                 # Held out of the finders until its folder is back or the file
                 # changes: a requested duplicate scan waits for this finder to
-                # run out of work. An error with an errno (EMFILE, EIO, EACCES)
-                # can clear without the file changing, so it is retried.
+                # run out of work.
+                transient = (
+                    getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
+                    or getattr(exc, "winerror", None) == _ERROR_SHARING_VIOLATION
+                )
                 registry = self._db.unprocessable_images
                 if (
                     not registry.mark_unreachable(pic.id, str(file_path))
-                    and getattr(exc, "errno", None) is None
+                    and not transient
                 ):
                     registry.mark_unprocessable(
                         pic.id, str(file_path), reason="file could not be read"

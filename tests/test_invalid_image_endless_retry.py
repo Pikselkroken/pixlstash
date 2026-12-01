@@ -409,3 +409,20 @@ def test_a_hash_read_that_fails_for_want_of_file_handles_is_retried(
         MissingPixelShaFinder(vault.db).find_task().run()
 
         assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_hash_read_refused_for_permission_holds_the_picture(tmp_path, monkeypatch):
+    """A file the server may not read stays unreadable until someone changes it,
+    so it is held like any other, and a duplicate scan does not wait for it."""
+    (tmp_path / "a.jpg").write_bytes(b"a")
+
+    def _refused(_path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _refused)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
+
+        MissingPixelShaFinder(vault.db).find_task().run()
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
