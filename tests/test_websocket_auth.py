@@ -30,6 +30,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
+from pixlstash.ws import broadcaster as broadcaster_module
 from tests.utils import ensure_share_target
 
 API = "/api/v1"
@@ -1366,6 +1367,64 @@ def test_a_session_signed_in_with_an_expiring_token_ends_with_the_token(
             pass
     assert refused.value.code == 1008
     assert owner_client.get(f"{API}/projects").status_code == 200
+
+
+def test_a_broadcast_closes_a_socket_past_its_tokens_expiry(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """#2931: the expiry timer runs on the loop's clock, which stops while the
+    machine sleeps, so it can fire late. A broadcast once the wall clock is past
+    the token's expiry sends that socket nothing and closes it (1008), and
+    closes a READ token's socket too, which is sent no events. The password
+    session's socket is still sent the event."""
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    minted = _mint(owner_client, scope="ALL", expires_at=later.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+    sent = {}
+
+    def _record_sends(websocket, tab):
+        sent[tab] = []
+        send_json = websocket.send_json
+
+        async def _send_json(data, mode="text"):
+            sent[tab].append(data["type"])
+            await send_json(data, mode=mode)
+
+        monkeypatch.setattr(websocket, "send_json", _send_json)
+
+    class _TwoHoursOn(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    read_token = _mint(owner_client, scope="READ", expires_at=later.isoformat())
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(token_session) as session_ws,
+        _updates_socket(
+            TestClient(server.api),
+            headers={"Authorization": f"Bearer {read_token['token']}"},
+        ) as read_ws,
+    ):
+        _record_sends(_tracked_socket(server, owner_ws, "password"), "password")
+        by_session = _tracked_socket(server, session_ws, "expired")
+        _record_sends(by_session, "expired")
+        session_codes = _record_closes(monkeypatch, by_session)
+        by_read = _tracked_socket(server, read_ws, "expired-read")
+        read_codes = _record_closes(monkeypatch, by_read)
+        # The wall clock moves on, as over a sleep; the expiry timer does not.
+        monkeypatch.setattr(broadcaster_module, "datetime", _TwoHoursOn)
+        monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursOn)
+        asyncio.run_coroutine_threadsafe(
+            server._broadcast_ws_event(
+                EventType.CHANGED_PICTURES, {"picture_ids": [1]}
+            ),
+            server._ws_loop,
+        ).result(timeout=5)
+
+        assert sent == {"password": ["pictures_changed"], "expired": []}
+        assert _closed_once(server, by_session, session_codes, "Token expired")
+        assert _closed_once(server, by_read, read_codes, "Token expired")
 
 
 class _ClosingSocket:

@@ -18,6 +18,7 @@ this rule.
 
 import asyncio
 import json
+from datetime import datetime, timezone
 
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.websockets import WebSocketState
@@ -440,6 +441,13 @@ class WsBroadcasterMixin:
             if not ws:
                 stale.append(client)
                 continue
+            # The expiry timer can run late, as after the machine slept, so a
+            # socket whose token has expired by the wall clock is closed
+            # instead of sent to.
+            expires_at = client.get("expires_at")
+            if expires_at is not None and datetime.now(timezone.utc) >= expires_at:
+                self.auth.check_websocket_expiry(client["admission_lease"])
+                continue
             # The global vault-activity stream is owner-level. A resource-scoped
             # / READ token authenticates the connection but is not entitled to
             # it, so it receives no events (we never deliver vault-wide activity
@@ -522,6 +530,8 @@ class WsBroadcasterMixin:
                     "loop": asyncio.get_running_loop(),
                     "filters": {},
                     "owner": ws_auth.is_owner,
+                    "expires_at": ws_auth.expires_at,
+                    "admission_lease": admission_lease,
                     "broadcast": True,
                     "client_id": None,
                 }
