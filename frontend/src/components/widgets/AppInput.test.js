@@ -87,5 +87,6 @@ describe("AppInput", () => {
       await w.find("input").trigger("keydown", { key: "Enter", ...init });
     }
     expect(w.emitted("enter")).toBeFalsy();
+    w.unmount();
   });
 });

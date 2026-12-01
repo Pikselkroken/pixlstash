@@ -51,6 +51,7 @@
 import { useId } from "vue";
 import { VDialog } from "vuetify/components";
 import AppBarButton from "./AppBarButton.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -104,10 +105,9 @@ const ENTER_EXEMPT =
  * first. `accept` only fires for dialogs that listen for it.
  */
 function onKeydown(e) {
-  // The Enter or Escape that commits or cancels an input method's composition
-  // is the input method's. Safari sends it with isComposing false and keyCode
-  // 229. Escape is still stopped, or Vuetify's window listener closes the dialog.
-  const composing = e.isComposing || e.keyCode === 229;
+  // An input method's Escape is still stopped, or Vuetify's window listener
+  // closes the dialog.
+  const composing = isImeKey(e);
   if (e.key === "Escape") {
     if (props.persistent) return;
     e.stopPropagation();
