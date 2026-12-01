@@ -8,7 +8,7 @@
 // argument for the layout rather than a count.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mount, flushPromises } from "@vue/test-utils";
+import { enableAutoUnmount, mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
@@ -65,6 +65,8 @@ vi.mock("../../stores/useOperationStore", () => ({
 }));
 
 import LibraryLayoutDialog from "./LibraryLayoutDialog.vue";
+
+enableAutoUnmount(afterEach);
 
 const WITH_LAYOUT = {
   layout: "project/person,set",
@@ -330,7 +332,6 @@ describe("LibraryLayoutDialog", () => {
     // project / person,set, so two levels plus the empty one.
     expect(wrapper.findAll(".layout-levels select")).toHaveLength(3);
 
-    wrapper.unmount();
     getLayoutSettings.mockResolvedValue(FOUR_LEVELS);
     const full = mountDialog();
     await flushPromises();
