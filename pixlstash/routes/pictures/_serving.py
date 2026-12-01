@@ -82,7 +82,7 @@ def register_routes(router, server):
         ).lower()
         if fmt_lower != ext.lower():
             logger.error(
-                f"Requested extension '{ext}' does not match picture format '{pic.format}' for id={pic.id}"
+                f"Requested extension '{ext}' does not match picture format '{fmt_lower}' for id={pic.id}"
             )
             raise HTTPException(
                 status_code=400,
