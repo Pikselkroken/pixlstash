@@ -156,7 +156,9 @@ class StagingOpenRequest(BaseModel):
     extraction runs). Independent of ``set_id``."""
 
     total_files: Optional[int] = None
-    """Client-declared file count (a hint for the progress UI / safe threshold);
+    """Client-declared count of the media files and archives it will stream,
+    caption ``.txt`` files not counted. Over ``_STAGING_MAX_FILES`` the open is
+    refused (413); otherwise a hint for the progress UI / safe threshold, and
     the actual import uses whatever was streamed before commit."""
 
 
@@ -1187,6 +1189,14 @@ def register_routes(router, server):
         _validate_association_targets(
             payload.set_id, payload.character_id, payload.project_id
         )
+        if (payload.total_files or 0) > _STAGING_MAX_FILES:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"An import of {payload.total_files:,} files exceeds the "
+                    f"maximum of {_STAGING_MAX_FILES:,} files"
+                ),
+            )
 
         staging_id = str(uuid.uuid4())
         staging_dir = os.path.join(_staging_base_dir(), staging_id)

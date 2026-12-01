@@ -4230,7 +4230,7 @@ anything outside the file can reach them.
 | `isSupportedVideoFile(file)` | Predicate by extension. |
 | `isSupportedArchiveFile(file)` | *(module-local)* Predicate by extension. |
 | `isImportableMediaFile(file)` | *(module-local)* Extension is in `IMPORT_MEDIA_EXTENSIONS` — the import test, not the display one. |
-| `isSupportedCaptionFile(file)` | *(module-local)* `.txt` extension. |
+| `isSupportedCaptionFile(file)` | `.txt` extension. `ImageImporter` leaves these out of the `total_files` it declares, since the server's file cap does not count captions. |
 | `isSupportedImportFile(file)` | Importable media OR archive OR caption. Every import entry point imports only what this one takes: the window-wide drop (`useWindowFileImport`), the grid's drop target, the sidebar set/character drops, and the Import panel. The window-wide drop leaves a drop on the grid, or on an element marked `data-owns-file-drop` (Project Files' two drop targets, which attach the files; the sidebar's set and character rows and the import dialog's dropzone, which import them with their own destination), to that element's own handler. |
 | `isModelFile(file)` | `.safetensors` — what the model shelf catalogues, not something the picture importer ever takes. |
 | `isImportOrModelFile(file)` | `isSupportedImportFile` OR `isModelFile`: what a drop counts as found. The drop targets walk with it and import only the pictures, since the window's handler puts the model files on the shelf wherever they are dropped; a drop with nothing else in it is not reported as unsupported. |

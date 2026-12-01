@@ -737,6 +737,23 @@ def test_open_with_nonexistent_project_errors(owner_server):
     assert r.status_code == 404, r.text
 
 
+def test_an_open_declaring_more_files_than_the_cap_is_refused(
+    owner_server, monkeypatch
+):
+    """The refusal comes before any file is sent, and opens nothing."""
+    srv, client = owner_server
+    monkeypatch.setattr(import_routes, "_STAGING_MAX_FILES", 3)
+    sessions_before = set(srv.staging_sessions)
+
+    r = client.post(f"{API}/pictures/import/staging", json={"total_files": 4})
+
+    assert r.status_code == 413, r.text
+    assert set(srv.staging_sessions) == sessions_before
+    r = client.post(f"{API}/pictures/import/staging", json={"total_files": 3})
+    assert r.status_code == 200, r.text
+    client.delete(f"{API}/pictures/import/staging/{r.json()['staging_id']}")
+
+
 def test_direct_import_with_nonexistent_project_errors(owner_server):
     """The direct multipart endpoint fails fast on a stale project id too.
 
