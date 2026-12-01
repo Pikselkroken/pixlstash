@@ -978,6 +978,7 @@ class AuthService:
                 self._websocket_log_label(websocket, auth),
                 reason,
                 exc,
+                exc_info=True,
             )
             return
         future.add_done_callback(

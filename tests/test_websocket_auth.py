@@ -1461,6 +1461,31 @@ def test_a_scheduled_close_that_raises_is_logged(credential, named):
     assert kwargs["exc_info"] is failure
 
 
+def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():
+    """A socket whose loop has closed cannot have its close scheduled; the log
+    names the socket and keeps the traceback of why."""
+    auth = _auth_service(exit_seconds=0.05)
+    loop = asyncio.new_event_loop()
+    loop.close()
+    socket = types.SimpleNamespace(
+        client=types.SimpleNamespace(host="203.0.113.7", port=5150)
+    )
+
+    auth._schedule_websocket_termination(
+        socket,
+        loop,
+        None,
+        WebSocketAuth(user_id=1, is_owner=False, token_public_id="tok-public"),
+        code=1008,
+        reason="Credential ended",
+    )
+
+    auth._logger.error.assert_called_once()
+    args, kwargs = auth._logger.error.call_args
+    assert "203.0.113.7, token tok-public" in args
+    assert kwargs.get("exc_info") is True
+
+
 # ---------------------------------------------------------------------------
 # The HTTP authz gate must NEVER run on a WebSocket route
 # ---------------------------------------------------------------------------
