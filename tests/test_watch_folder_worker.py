@@ -716,8 +716,9 @@ def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
     tmp_path, monkeypatch, caplog
 ):
     """A saved row can lead somewhere the path rules refuse. Wrong if the
-    refused folder is walked, if the refusal is logged on every scan, or if the
-    other folder stops being scanned."""
+    refused folder is walked, if the refusal is logged on every scan or not
+    again once the folder has been missing and is back, or if the other folder
+    stops being scanned."""
     refused = tmp_path / "refused"
     allowed = tmp_path / "allowed"
     for folder in (refused, allowed):
@@ -743,11 +744,16 @@ def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
         assert finder._find_task_from_db(rows) is None
         task = finder._find_task_from_db(rows)
         finder._find_task_from_db(rows)
+        # The refused folder goes missing, as on an unplugged drive, then is back.
+        refused.rename(tmp_path / "away")
+        finder._find_task_from_db(rows)
+        (tmp_path / "away").rename(refused)
+        finder._find_task_from_db(rows)
 
     scanned = [c["import_source_folder"] for c in task._candidate_files]
     assert scanned == [str(allowed)]
     refusals = [r for r in caplog.records if str(refused) in r.getMessage()]
-    assert len(refusals) == 1
+    assert len(refusals) == 2
 
 
 def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):

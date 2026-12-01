@@ -76,8 +76,9 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         self._pending_stats: dict[str, tuple[tuple[int, float, float], float]] = {}
         self._dispatched_stats: dict[str, tuple[int, float, float]] = {}
         self._seen_lock = threading.Lock()
-        # Folder id -> why the path rules refuse it, so a folder that stays
-        # refused is reported once. Only the WorkPlanner thread uses it.
+        # Folder id -> why the path rules refused it on the last scan, so a
+        # folder that stays refused is reported once, and one that was missing
+        # in between is reported again. Only the WorkPlanner thread uses it.
         self._refused_by_folder: dict[int, str] = {}
 
     def finder_name(self) -> str:
@@ -113,6 +114,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         total_candidates = 0
         last_checked_updates = {}
         observed_paths: set[str] = set()
+        refused_before = self._refused_by_folder
+        self._refused_by_folder = {}
 
         for entry in watch_folders:
             if entry.id is None:
@@ -128,7 +131,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             # followed.
             resolved, refusal = resolve_and_validate_folder_path(folder)
             if refusal is not None:
-                if self._refused_by_folder.get(int(entry.id)) != refusal:
+                if refused_before.get(int(entry.id)) != refusal:
                     logger.warning(
                         "MissingWatchFolderImportFinder: not scanning watch "
                         "folder %s (%s): %s",
@@ -138,7 +141,6 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                     )
                 self._refused_by_folder[int(entry.id)] = refusal
                 continue
-            self._refused_by_folder.pop(int(entry.id), None)
 
             for root, _, files in os.walk(resolved):
                 for file_name in files:
