@@ -139,11 +139,11 @@ describe("api/pictures", () => {
     );
   });
 
-  it("searchPictures encodes the text, keeps scores above chance and appends the scope filter", async () => {
+  it("searchPictures encodes the text and appends the scope filter, leaving the floor to the server", async () => {
     apiClient.get.mockResolvedValue({ data: [] });
     await searchPictures("red car", { query: "character_id=2" });
     expect(apiClient.get).toHaveBeenCalledWith(
-      "/pictures/search?query=red%20car&threshold=0.3&top_n=10000&character_id=2",
+      "/pictures/search?query=red%20car&top_n=10000&character_id=2",
     );
   });
 
