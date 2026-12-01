@@ -9,6 +9,7 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 - tag write-back updates only the tags sidecar, leaving the description alone.
 """
 
+import math
 import os
 import shutil
 import tempfile
@@ -667,6 +668,50 @@ def test_moving_sidecars_leaves_one_changed_outside_for_the_scan(
         for name in pic_ids
     }
     assert on_disk == {"cat": ["black", "cat", "tabby"], "dog": ["brown", "dog"]}
+
+
+def test_an_edit_after_a_move_that_rounded_the_mtimes_is_written(
+    server, tmp_path, monkeypatch
+):
+    """A move onto FAT, which keeps mtimes to 2 s, is not an outside edit.
+
+    The moved sidecars' mtimes no longer match the recorded ones to the
+    fraction; an edit is still written back, and the next scan keeps it.
+    """
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat", "black"], description="A black cat."
+    )
+    recorded = int(time.time()) - 99.5
+    tags_path = os.path.join(folder_dir, "cat_tags.txt")
+    desc_path = os.path.join(folder_dir, "cat_description.txt")
+    for path, content in ((tags_path, "cat, black"), (desc_path, "A black cat.")):
+        _write(path, content)
+        os.utime(path, (recorded, recorded))
+    _set_picture_sidecars(
+        server, pic_id, tags_file=tags_path, description_file=desc_path
+    )
+    new_dir = str(tmp_path / "moved")
+    shutil.move(folder_dir, new_dir)
+    rounded = 2 * math.ceil(recorded / 2)
+    for name in ("cat_tags.txt", "cat_description.txt"):
+        os.utime(os.path.join(new_dir, name), (rounded, rounded))
+    resp = client.patch(f"/reference-folders/{folder_id}", json={"folder": new_dir})
+    assert resp.status_code == 200, resp.text
+
+    resp = client.patch(
+        f"/pictures/{pic_id}", json={"tags": ["black"], "description": "A dog."}
+    )
+    assert resp.status_code == 200, resp.text
+    assert _read(os.path.join(new_dir, "cat_tags.txt")) == "black"
+    assert _read(os.path.join(new_dir, "cat_description.txt")) == "A dog."
+    _run_scan(server, folder_id, new_dir)
+    assert _picture_tags(server, pic_id) == ["black"]
+    assert _picture(server, pic_id).description == "A dog."
 
 
 def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_path):
