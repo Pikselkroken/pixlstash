@@ -1731,6 +1731,93 @@ class TestResourceScopedReadTokenIsolation:
             "list count": [2],
         }
 
+    def test_project_token_thumbnail_crops_no_picture_outside_its_project(self, env):
+        """A project link's character thumbnail never crops a picture outside
+        the project, from the pin, the reference set, the faces, the owner's
+        cached crop or its own crop cached before the picture left.
+
+        The face on ``pic_a`` is on a later frame and cannot be cropped. While
+        ``pic_b``, the reference set's only picture, is in the project too, the
+        link crops it. Once ``pic_b`` leaves, the link has nothing to show
+        (404), and every 200 it could get would be a crop of ``pic_b``.
+        """
+
+        def _file(session: Session):
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    PictureProjectMember(picture_id=picture_id, project_id=env.project)
+                )
+            character = Character(name="Ref", reference_picture_set_id=env.set_b)
+            session.add(character)
+            session.flush()
+            session.add(
+                CharacterProjectMember(
+                    character_id=character.id, project_id=env.project
+                )
+            )
+            for picture_id, frame_index in ((env.pic_a, 1), (env.pic_b, 0)):
+                session.add(
+                    Face(
+                        picture_id=picture_id,
+                        frame_index=frame_index,
+                        face_index=90,
+                        character_id=character.id,
+                        bbox=[4, 4, 28, 28],
+                    )
+                )
+            session.commit()
+            return character.id
+
+        def _pin(picture_id):
+            def _write(session: Session):
+                session.get(Character, character_id).thumbnail_picture_id = picture_id
+                session.commit()
+
+            env.server.vault.db.run_task(_write)
+
+        def _pic_b_leaves_the_project(session: Session):
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.picture_id == env.pic_b
+                )
+            )
+            session.commit()
+
+        character_id = env.server.vault.db.run_task(_file)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        assert _prove_token_reads(env.server, token) == {env.pic_a, env.pic_b}
+        url = f"{API}/characters/{character_id}/thumbnail"
+        link = TestClient(env.server.api)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        seen = {}
+        # The link's crop of pic_b is cached under the pin, pic_a, which is
+        # still the pin after pic_b leaves.
+        _pin(env.pic_a)
+        seen["link, both in project"] = link.get(url, headers=headers).status_code
+        env.server.vault.db.run_task(_pic_b_leaves_the_project)
+        assert _prove_token_reads(env.server, token) == {env.pic_a}
+        seen["link, pic_b left"] = link.get(url, headers=headers).status_code
+        # The owner's crop of pic_b is cached under the same pin.
+        seen["owner, pin in project"] = env.owner_client.get(url).status_code
+        seen["link, pin in project"] = link.get(url, headers=headers).status_code
+        _pin(env.pic_b)
+        seen["link, pin outside project"] = link.get(url, headers=headers).status_code
+        seen["owner, pin outside project"] = env.owner_client.get(url).status_code
+        assert seen == {
+            "link, both in project": 200,
+            "link, pic_b left": 404,
+            "owner, pin in project": 200,
+            "link, pin in project": 404,
+            "link, pin outside project": 404,
+            "owner, pin outside project": 200,
+        }
+
     def test_person_and_set_tokens_filter_by_no_foreign_set(self, env):
         """A person token sees no set, as a picture token does. A set token may
         name only its own set, on ``/pictures/stats`` too, and in every repeated

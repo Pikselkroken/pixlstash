@@ -1497,10 +1497,19 @@ def create_router(server) -> APIRouter:
             thumbnail_cache_version = 10
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
+            # A character filed under a share link's project can have pictures
+            # outside the project, so a link crops only from its own pictures
+            # and caches that crop apart from the owner's.
+            scope_clause = _token_scope_clause(request)
+            scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+            cache_name = f"character_{id}"
+            if scope_clause is not None:
+                token_scope = request.state.token_scope
+                cache_name += f"_{token_scope.resource_type}_{token_scope.resource_id}"
             cache_path = resolve_path_within(
-                cache_dir, f"character_{id}{THUMBNAIL_EXTENSION}"
+                cache_dir, f"{cache_name}{THUMBNAIL_EXTENSION}"
             )
-            meta_path = resolve_path_within(cache_dir, f"character_{id}.json")
+            meta_path = resolve_path_within(cache_dir, f"{cache_name}.json")
 
             def fetch_best_picture_id(session: Session, character_id: int):
                 candidates = (
@@ -1511,6 +1520,8 @@ def create_router(server) -> APIRouter:
                         Picture.deleted.is_(False),
                     )
                 )
+                if scope_clause is not None:
+                    candidates = candidates.where(scope_clause)
                 # A pinned picture wins outright, but only while it still holds
                 # a face of this character (the same query, narrowed) - the pin
                 # is a plain id, so a purged or reassigned picture has to fall
@@ -1564,11 +1575,17 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "r", encoding="utf-8") as handle:
                         meta = json.load(handle)
+                    # The crop can come from a fallback picture rather than
+                    # ``picture_id``, so a link also needs it still in its grant.
                     if (
                         meta.get("picture_id") == best_picture.get("picture_id")
                         and meta.get("pinned_picture_id")
                         == best_picture.get("pinned_picture_id")
                         and meta.get("version") == thumbnail_cache_version
+                        and (
+                            scope_allowed is None
+                            or meta.get("cropped_picture_id") in scope_allowed
+                        )
                     ):
                         return conditional_file_response(
                             request, cache_path, media_type="image/webp"
@@ -1623,6 +1640,8 @@ def create_router(server) -> APIRouter:
             if not (best_pic and best_face) and ref_set and ref_set.members:
                 pics = sorted(members, key=lambda p: p.score or 0, reverse=True)
                 for pic in pics:
+                    if scope_allowed is not None and pic.id not in scope_allowed:
+                        continue
                     faces = server.vault.db.run_immediate_read_task(
                         Face.find, picture_id=pic.id
                     )
@@ -1637,6 +1656,11 @@ def create_router(server) -> APIRouter:
             if not best_pic or not best_face:
                 for face in char.faces:
                     if not _on_frame_0(face):
+                        continue
+                    if (
+                        scope_allowed is not None
+                        and face.picture_id not in scope_allowed
+                    ):
                         continue
                     pic = server.vault.db.run_immediate_read_task(
                         Picture.find,
@@ -1716,6 +1740,7 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "w", encoding="utf-8") as handle:
                         meta_payload = dict(best_picture)
+                        meta_payload["cropped_picture_id"] = best_pic.id
                         meta_payload["version"] = thumbnail_cache_version
                         json.dump(meta_payload, handle)
                 except Exception as exc:
