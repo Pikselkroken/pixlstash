@@ -337,9 +337,7 @@ async function startImport(files, options = {}) {
   const MAX_RETRIES = 3;
   const MIN_TIMEOUT_MS = 60000;
   const TIMEOUT_PER_FILE_MS = 4000;
-  // 2.5 MB/s: a slow link still moving finishes inside it, and a link that has
-  // stopped is the no-progress watchdog's to catch.
-  const TIMEOUT_PER_MB_MS = 400;
+  const TIMEOUT_PER_MB_MS = 100;
   const NO_PROGRESS_ABORT_MS = 15000;
   const overrideTimeout =
     typeof options.timeoutMs === "number" && options.timeoutMs > 0
@@ -439,6 +437,9 @@ async function startImport(files, options = {}) {
             timeoutMs: 0,
             onUploadProgress: (progressEvent) => {
               const loaded = progressEvent.loaded ?? 0;
+              // While bytes move, only the no-progress watchdog decides: a
+              // slow link still sending is not late.
+              if (lastProgressAt === null) clearTimeout(timeout);
               lastProgressAt = Date.now();
               if (!firstProgressLogged) firstProgressLogged = true;
               // Without a total, the files' own bytes stand in for it (the
