@@ -1435,19 +1435,18 @@ def create_router(server) -> APIRouter:
         # order is definition order, so this must stay ABOVE that route. Its
         # POST/DELETE siblings live in `characters_faces.py` and are unaffected:
         # they differ by method, and Starlette falls through a path-only match.
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        scope_clause = _token_scope_clause(request)
 
         def fetch_faces(session: Session):
             # Ordered by id to reproduce the row set and order that the
             # `Character.faces` relationship produced on the old path.
-            rows = session.exec(
-                select(Face).where(Face.character_id == id).order_by(Face.id)
-            ).all()
-            return [
-                face.to_public_dict()
-                for face in rows
-                if scope_allowed is None or face.picture_id in scope_allowed
-            ]
+            query = select(Face).where(Face.character_id == id)
+            if scope_clause is not None:
+                query = query.join(Picture, Picture.id == Face.picture_id).where(
+                    scope_clause
+                )
+            rows = session.exec(query.order_by(Face.id)).all()
+            return [face.to_public_dict() for face in rows]
 
         return {"faces": server.vault.db.run_immediate_read_task(fetch_faces)}
 
