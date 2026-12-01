@@ -815,6 +815,9 @@ def create_router(server) -> APIRouter:
         # property of the grant, so a scope that is not READ must not skip it.
         if token_scope is not None and not token_scope.include_attachments:
             include_attachments = False
+        # A character or set filed under a share link's project can still hold
+        # pictures outside the project.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def _safe(name: str) -> str:
             """Slugify a name for use as a directory component."""
@@ -887,6 +890,8 @@ def create_router(server) -> APIRouter:
                     ).all()
                     paths = []
                     for pid_inner in pic_ids:
+                        if scope_allowed is not None and pid_inner not in scope_allowed:
+                            continue
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)
@@ -900,6 +905,8 @@ def create_router(server) -> APIRouter:
                     ).all()
                     paths = []
                     for pid_inner in pic_ids:
+                        if scope_allowed is not None and pid_inner not in scope_allowed:
+                            continue
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)

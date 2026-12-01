@@ -118,9 +118,13 @@ runs:
 
         # Launch via the *_start wrapper (sets LD_LIBRARY_PATH for bundled Qt).
         export LD_LIBRARY_PATH="$SS_DIST:${LD_LIBRARY_PATH:-}"
-        if [ -n "${SS_START:-}" ]; then "$SS_START" >"$RUNNER_TEMP/simplysign.log" 2>&1 &
-        else "$SS_EXE" >"$RUNNER_TEMP/simplysign.log" 2>&1 & fi
-        sleep "$LAUNCH_SECONDS"
+        launch_ss() {
+          if [ -n "${SS_START:-}" ]; then "$SS_START" >>"$RUNNER_TEMP/simplysign.log" 2>&1 &
+          else "$SS_EXE" >>"$RUNNER_TEMP/simplysign.log" 2>&1 & fi
+          sleep "$LAUNCH_SECONDS"
+        }
+        : >"$RUNNER_TEMP/simplysign.log"
+        launch_ss
 
         # Current OTP from the otpauth URI (honours algorithm/digits/period).
         # Plain-stdlib RFC 6238 — auditable in-diff, no extra dependency. The
@@ -181,7 +185,19 @@ runs:
             WID=""; sleep 2
           done
           if [ -z "$WID" ]; then
-            [ "$attempt" = 3 ] && { login_failed "login window did not appear"; exit 1; }
+            [ "$attempt" = 3 ] && { login_failed "login window did not appear after 3 launches"; exit 1; }
+            # The app sometimes starts and never renders the form (log stops
+            # after MainWindow; v1.11.4, v2.0.0.dev.3, v2.0.4rc1). Waiting on
+            # that process again never helps, so start a fresh one.
+            echo "login window did not appear, relaunching SimplySign"
+            # Wait for the old instance to exit before starting another: two
+            # clients at once could both hold a cloud session, and
+            # find_ss_window could pick the dying one's window.
+            pkill -f '[S]implySignDesktop' || true
+            for _ in $(seq 1 10); do pgrep -f '[S]implySignDesktop' >/dev/null || break; sleep 1; done
+            pkill -9 -f '[S]implySignDesktop' || true
+            for _ in $(seq 1 10); do pgrep -f '[S]implySignDesktop' >/dev/null || break; sleep 1; done
+            launch_ss
             continue
           fi
           echo "login window $WID ${BW}x${BH}"
@@ -219,7 +235,7 @@ runs:
           fi
 
           token_active && { echo "PKCS#11 token active"; break; }
-          [ "$attempt" = 3 ] && { login_failed "token not active after 3 login attempts"; exit 1; }
+          [ "$attempt" = 3 ] && { login_failed "token not active after 3 login attempts. The form appeared but the login did not take, so Certum has probably moved its fields: re-validate the click positions with local-replay.sh (docs/windows-signing-setup.md)"; exit 1; }
           echo "token not active yet, retrying login"
           sleep 5
         done

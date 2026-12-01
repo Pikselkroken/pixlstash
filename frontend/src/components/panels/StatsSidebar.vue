@@ -364,12 +364,16 @@ const picStatsLoaded = ref(false);
 const picStatsLoading = ref(false);
 
 async function fetchPicStats() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   picStatsLoading.value = true;
   try {
-    picStats.value = await getPictureStats(qs, { include: "picture" });
+    const body = await getPictureStats(qs, { include: "picture" });
+    if (seq !== statsReadSeq) return;
+    picStats.value = body;
     picStatsLoaded.value = true;
   } catch {
+    if (seq !== statsReadSeq) return;
     picStats.value = null;
   } finally {
     picStatsLoading.value = false;
@@ -388,14 +392,18 @@ const confTagData = ref(null);
 const confTagLoading = ref(false);
 
 async function fetchTagConfidence(tag) {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   confTagLoading.value = true;
   try {
-    confTagData.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       include: "conf",
       confidence_tag: tag,
     });
+    if (seq !== statsReadSeq) return;
+    confTagData.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     confTagData.value = null;
   } finally {
     confTagLoading.value = false;
@@ -556,8 +564,11 @@ function buildQueryParams() {
 // Reads overlap (a view change, a tag-change refetch) and answer in any order:
 // only the newest writes the panel, or an older failure lands beside a newer
 // answer and the panel shows its tiles and "Failed to load stats" at once.
+// A section's read drops its answer too once a newer stats read has begun.
 let statsReadSeq = 0;
 
+// Resolves to whether this read's answer is the one on the panel: false when
+// it failed, or when a newer read superseded it and the panel is not its own.
 async function fetchStats() {
   const seq = ++statsReadSeq;
   const qs = buildQueryParams();
@@ -566,12 +577,14 @@ async function fetchStats() {
   error.value = null;
   try {
     const body = await getPictureStats(qs);
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     stats.value = { ...body, regular_tags: prevRegularTags };
+    return true;
   } catch {
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     error.value = "Failed to load stats";
     stats.value = null;
+    return false;
   } finally {
     if (seq === statsReadSeq) loading.value = false;
   }
@@ -592,9 +605,11 @@ const statsPenalisedBoth = ref(null);
 const loadingPenalisedBoth = ref(false);
 
 async function fetchCooc() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "cooc" });
+    if (seq !== statsReadSeq) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -609,9 +624,11 @@ async function fetchCooc() {
 }
 
 async function fetchConf() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "conf" });
+    if (seq !== statsReadSeq) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -640,9 +657,12 @@ const statsQueryParams = computed(() => {
   ];
   return filters.some(isGroupToken) ? `${qs}#groups=${tagGroups.revision}` : qs;
 });
+// The rail stays mounted while shut and shows none of this, so it reads only
+// while open, and again for the view it opens on.
 watch(
-  statsQueryParams,
-  () => {
+  [statsQueryParams, () => sidebarStore.statsOpen],
+  ([, open]) => {
+    if (!open) return;
     statsPenalised.value = null;
     statsPenalisedBoth.value = null;
     confTagData.value = null;
@@ -650,25 +670,9 @@ watch(
     confLoaded.value = false;
     picStatsLoaded.value = false;
     picStats.value = null;
-    fetchStats().then(() => {
-      if (coocOpen.value) fetchCooc();
-      if (confHistOpen.value) fetchConf();
-      if (activeTab.value === "pictures") fetchPicStats();
-      if (selectedConfTag.value) {
-        const allAvailable = new Set([
-          ...anomalyTagOptions.value,
-          ...regularTags.value,
-        ]);
-        if (!allAvailable.has(selectedConfTag.value)) {
-          selectedConfTag.value = null;
-        } else {
-          fetchTagConfidence(selectedConfTag.value);
-        }
-      }
+    fetchStats().then((shown) => {
+      if (shown) readShownSections();
     });
-    if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-      fetchStatsPenalised();
-    if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
   },
   { immediate: true },
 );
@@ -677,10 +681,48 @@ watch(
 // was fully connected (e.g. a startup race in Root.vue's auth check), the
 // initial fetch may not have landed. Retry on mount when stats are still absent.
 onMounted(() => {
-  if (!stats.value && !loading.value) {
+  if (sidebarStore.statsOpen && !stats.value && !loading.value) {
     fetchStats();
   }
 });
+
+// Read every section that is showing, once the stats read before it is the
+// one on the panel: after a view change, a tag change, or a look again.
+function readShownSections() {
+  if (coocOpen.value) fetchCooc();
+  if (confHistOpen.value) fetchConf();
+  if (activeTab.value === "pictures") fetchPicStats();
+  if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
+    fetchStatsPenalised();
+  if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
+  const tag = selectedConfTag.value;
+  if (!tag) return;
+  // After a failed read the regular tags are unknown until the confidence
+  // read answers, so the chosen tag is dropped only when a known list lacks it.
+  const known = stats.value?.regular_tags;
+  if (known && !anomalyTagOptions.value.includes(tag) && !known.includes(tag)) {
+    selectedConfTag.value = null;
+  } else {
+    fetchTagConfidence(tag);
+  }
+}
+
+// Read the view's stats again, then every section that is showing: after a
+// tag change, and from the head's refresh button.
+function refreshStats() {
+  fetchStats().then((shown) => {
+    if (shown) readShownSections();
+  });
+}
+
+// The failed read's Look again goes from under the spinner its read shows, so
+// focus moves first to the head's refresh button, which takes it back once the
+// read settles rather than leaving it on `body`.
+const refreshButtonRef = ref(null);
+function lookAgainFromError() {
+  refreshButtonRef.value.focus();
+  refreshStats();
+}
 
 // When tags change on any picture, the backend cache is already cleared via the
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
@@ -692,16 +734,7 @@ watch(
   () => {
     if (!sidebarStore.statsOpen) return;
     clearTimeout(_wsTagUpdateTimer);
-    _wsTagUpdateTimer = setTimeout(() => {
-      fetchStats().then(() => {
-        if (coocOpen.value) fetchCooc();
-        if (confHistOpen.value) fetchConf();
-        if (activeTab.value === "pictures") fetchPicStats();
-        if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-          fetchStatsPenalised();
-        if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
-      });
-    }, 2000);
+    _wsTagUpdateTimer = setTimeout(refreshStats, 2000);
   },
 );
 onUnmounted(() => {
@@ -771,14 +804,18 @@ const hasPenalisedTags = computed(
 );
 
 async function fetchStatsPenalised() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   loadingPenalised.value = true;
   try {
-    statsPenalised.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: 1,
       include: "cooc",
     });
+    if (seq !== statsReadSeq) return;
+    statsPenalised.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     statsPenalised.value = null;
   } finally {
     loadingPenalised.value = false;
@@ -786,14 +823,18 @@ async function fetchStatsPenalised() {
 }
 
 async function fetchStatsPenalisedBoth() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   loadingPenalisedBoth.value = true;
   try {
-    statsPenalisedBoth.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: "both",
       include: "cooc",
     });
+    if (seq !== statsReadSeq) return;
+    statsPenalisedBoth.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     statsPenalisedBoth.value = null;
   } finally {
     loadingPenalisedBoth.value = false;
@@ -1264,7 +1305,8 @@ function handleResolutionBarClick(label) {
   >
     <!-- One head row on the toolbar's line (#2161): what the rail is about -
          the view, the one picture, or how many - and, while anything is
-         selected, Esc's keycap and the selection-off icon that clears it.
+         selected, Esc's keycap and the selection-off icon that clears it;
+         with nothing selected, the view's stats' refresh button.
          The close button always ends the row. -->
     <template #head>
       <h2 ref="titleRef" class="rail-title" data-testid="rail-title">
@@ -1303,6 +1345,18 @@ function handleResolutionBarClick(label) {
           @click="selectionStore.selectedImageIds = []"
         />
       </template>
+      <AppButton
+        v-if="railMode === 'none'"
+        ref="refreshButtonRef"
+        class="rail-refresh"
+        variant="ghost"
+        size="sm"
+        icon-left="refresh"
+        icon-only
+        :loading="loading"
+        tooltip="Look again"
+        @click="refreshStats"
+      />
       <AppButton
         class="rail-close"
         variant="ghost"
@@ -1385,7 +1439,12 @@ function handleResolutionBarClick(label) {
       <v-progress-circular indeterminate size="24" width="2" color="primary" />
     </div>
 
-    <div v-else-if="error" class="stats-error">{{ error }}</div>
+    <div v-else-if="error" class="stats-error">
+      <span class="stats-error__message">{{ error }}</span>
+      <AppButton variant="ghost" size="sm" @click="lookAgainFromError">
+        Look again
+      </AppButton>
+    </div>
 
     <template v-else-if="stats && activeTab === 'tags'">
       <!-- Overview section -->
@@ -2012,9 +2071,16 @@ function handleResolutionBarClick(label) {
 }
 
 .stats-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+}
+
+.stats-error__message {
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-surface-error), 1);
-  padding: var(--space-3) 0;
 }
 
 /* Three tiles across the rail (#2161): pictures, tags, tags per picture. */
@@ -2076,6 +2142,7 @@ function handleResolutionBarClick(label) {
 }
 
 .rail-clear,
+.rail-refresh,
 .rail-close {
   flex: none;
 }

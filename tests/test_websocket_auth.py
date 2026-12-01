@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from anyio import ClosedResourceError
+from anyio.from_thread import start_blocking_portal
 from fastapi import Response
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect, WebSocketState
@@ -225,6 +226,53 @@ def test_updates_checks_a_bearer_token_off_the_event_loop(
     ) as ws:
         ws.send_json({"type": "set_filters"})
     assert loops_seen == [None], "the handshake authenticated on the event loop"
+
+
+def test_handshake_checks_run_two_at_a_time(server, monkeypatch):
+    """Handshakes are checked two at once, so a burst of them cannot take the
+    threads that serve sync routes, and one waiting for its check holds no
+    library read lease, which a library switch would wait to drain."""
+    lock = threading.Lock()
+    running = 0
+    peak = 0
+    release = threading.Event()
+
+    def _authenticate(websocket):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        try:
+            release.wait(timeout=10)
+        finally:
+            with lock:
+                running -= 1
+        return None
+
+    monkeypatch.setattr(server.auth, "authenticate_websocket", _authenticate)
+    anon = TestClient(server.api)
+
+    def _handshake():
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with anon.websocket_connect(WS_UPDATES):
+                pass
+        return refused.value.code
+
+    # One portal, so the three handshakes share one event loop, as on a server.
+    with start_blocking_portal() as portal:
+        anon.portal = portal
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            handshakes = [pool.submit(_handshake) for _ in range(3)]
+            try:
+                assert _wait_until(lambda: running >= 2)
+                assert not _wait_until(lambda: running > 2, timeout=0.5), (
+                    f"{running} handshake checks ran at once"
+                )
+                assert sum(server.library_coordinator._readers.values()) == 2
+            finally:
+                release.set()
+            assert [h.result(timeout=10) for h in handshakes] == [1008] * 3
+    assert peak == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1418,14 +1466,23 @@ def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
     assert asyncio.run(run()), "a close that never returned kept the handler running"
 
 
-def test_a_scheduled_close_that_raises_is_logged():
+@pytest.mark.parametrize(
+    "credential, named",
+    [
+        ({"token_public_id": "tok-public"}, "203.0.113.7, token tok-public"),
+        ({"session_id": "session-cookie-value"}, "203.0.113.7, a session"),
+    ],
+)
+def test_a_scheduled_close_that_raises_is_logged(credential, named):
     """Nothing reads a scheduled close's future, so an error the close raises
-    other than its timeout must reach the log from there."""
+    other than its timeout must reach the log from there, naming the socket by
+    its peer and token but never by its session's cookie value."""
     auth = _auth_service(exit_seconds=0.05)
     failure = RuntimeError("send failed")
 
     class _FailingSocket:
         application_state = WebSocketState.CONNECTED
+        client = types.SimpleNamespace(host="203.0.113.7", port=5150)
 
         async def close(self, code, reason):
             raise failure
@@ -1435,6 +1492,7 @@ def test_a_scheduled_close_that_raises_is_logged():
             _FailingSocket(),
             asyncio.get_running_loop(),
             None,
+            WebSocketAuth(user_id=1, is_owner=False, **credential),
             code=1008,
             reason="Credential ended",
         )
@@ -1447,7 +1505,33 @@ def test_a_scheduled_close_that_raises_is_logged():
     auth._logger.error.assert_called_once()
     args, kwargs = auth._logger.error.call_args
     assert "Credential ended" in args
+    assert named in args
     assert kwargs["exc_info"] is failure
+
+
+def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():
+    """A socket whose loop has closed cannot have its close scheduled; the log
+    names the socket and keeps the traceback of why."""
+    auth = _auth_service(exit_seconds=0.05)
+    loop = asyncio.new_event_loop()
+    loop.close()
+    socket = types.SimpleNamespace(
+        client=types.SimpleNamespace(host="203.0.113.7", port=5150)
+    )
+
+    auth._schedule_websocket_termination(
+        socket,
+        loop,
+        None,
+        WebSocketAuth(user_id=1, is_owner=False, token_public_id="tok-public"),
+        code=1008,
+        reason="Credential ended",
+    )
+
+    auth._logger.error.assert_called_once()
+    args, kwargs = auth._logger.error.call_args
+    assert "203.0.113.7, token tok-public" in args
+    assert kwargs.get("exc_info") is True
 
 
 # ---------------------------------------------------------------------------

@@ -20,6 +20,7 @@ from alembic import command
 from pixlstash.database import (
     SQLITE_BUSY_TIMEOUT_S,
     SQLITE_CACHE_SIZE_KIB,
+    SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
     VaultDatabase,
     create_configured_engine,
 )
@@ -57,6 +58,14 @@ def test_cache_size_is_configured_on_a_real_connection(vault_db):
     # Negative means KiB rather than pages; -2000 (2 MiB) is the default we
     # are moving off, so anything at or above it is a no-op.
     assert cache_size < -2000
+
+
+def test_wal_size_limit_is_configured_on_a_real_connection(vault_db):
+    """A WAL that a long read grew is cut back when it next resets."""
+    assert (
+        _pragma(vault_db._engine, "journal_size_limit")
+        == SQLITE_JOURNAL_SIZE_LIMIT_BYTES
+    )
 
 
 def test_settings_apply_to_every_pooled_connection(vault_db):

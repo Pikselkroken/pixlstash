@@ -5889,17 +5889,19 @@ async function runEmptyScrapheap(includeProtected) {
       includeProtected,
       confirmToken: deleteForeverConfirmToken.value,
     });
-    // Clear + refetch reconciles either case: when only the unprotected subset
-    // was purged, the refetch brings the kept protected originals back.
-    allGridImages.value = [];
+    // Refetch without clearing: what the purge kept (locked pictures,
+    // protected originals) stays on screen, and the scroll position holds.
     selectedImageIds.value = [];
     selectedFaceIds.value = [];
     lastSelectedImageId.value = null;
-    updateVisibleThumbnails();
     emit("refresh-sidebar");
+    preserveScrollOnNextFetch.value = true;
     fetchAllGridImages().then(() => {
       updateVisibleThumbnails();
     });
+    // The fetch read the flag on entry; left set, the next view change would
+    // keep this scroll position too.
+    preserveScrollOnNextFetch.value = false;
     showSnapshotsWithDeleted(resp);
   } catch (e) {
     console.error("Failed to empty the scrapheap", e);
@@ -7872,7 +7874,7 @@ watch(totalAllPicturesCountLoaded, (loaded) => {
 });
 
 /**
- * Files chosen through the empty library's "Add files…".
+ * Files chosen through the empty library's "Copy in pictures…".
  *
  * The same filter and the same notice the two drop paths use
  * (`useGridDragDrop`, `useWindowFileImport`) - an OS picker's `accept` is

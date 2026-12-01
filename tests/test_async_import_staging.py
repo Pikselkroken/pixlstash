@@ -517,6 +517,30 @@ def test_drop_to_set_and_character_together(owner_server):
     )
 
 
+def test_a_set_locked_during_the_import_gains_no_members(owner_server, monkeypatch):
+    """The commit checks the lock, but the set can be locked while the files
+    import: the pictures still import and stay out of the set."""
+    srv, client = owner_server
+    set_id = _make_set(srv)
+    create_picture = ImageUtils.create_picture_from_file
+
+    def lock_the_set_then_create(*args, **kwargs):
+        def lock(session):
+            session.get(PictureSet, set_id).locked = True
+            session.commit()
+
+        srv.vault.db.run_task(lock)
+        return create_picture(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ImageUtils, "create_picture_from_file", staticmethod(lock_the_set_then_create)
+    )
+    _import_one(client, {"set_id": set_id})
+
+    imported = _only_picture_id(srv)
+    assert (imported is not None, _set_member_ids(srv, set_id)) == (True, set())
+
+
 def test_project_id_still_associates(owner_server):
     srv, client = owner_server
     project_id = srv.vault.db.run_task(_make_project)

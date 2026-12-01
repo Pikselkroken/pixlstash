@@ -1,6 +1,7 @@
 """Picture statistics aggregation utilities (/pictures/stats)."""
 
 import dataclasses
+import threading
 import time
 from datetime import datetime
 
@@ -864,29 +865,46 @@ def compute_picture_stats(vault, params: PictureStatsParams) -> dict:
 # module-level mutable state across routes.
 _stats_cache: dict[str, tuple[float, dict]] = {}
 
+# The key carries every query param, so the entry count is bounded only by the
+# requests of one TTL. One sidebar view asks for up to seven keys (summary,
+# picture, cooc, conf, ...) and a conf entry lists every tag in scope (about
+# 0.35 MB at 6,000 tags), so 64 keeps several views in 22 MB at most.
+STATS_CACHE_MAX_ENTRIES = 64
+
+# Held for the dict operations only, never while computing: the cap's
+# check-then-evict races a concurrent clear or insert without it.
+_stats_cache_lock = threading.Lock()
+
 
 def clear_stats_cache() -> None:
     """Discard all cached /pictures/stats results (e.g. after tag mutations)."""
-    _stats_cache.clear()
+    with _stats_cache_lock:
+        _stats_cache.clear()
 
 
 def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) -> dict:
     """Return cached stats for ``cache_key`` or compute and cache them.
 
-    Expired entries (older than ``STATS_TTL`` seconds) are evicted on access.
+    Expired entries (older than ``STATS_TTL`` seconds) are evicted on access,
+    and the oldest beyond ``STATS_CACHE_MAX_ENTRIES`` when a result is stored.
     """
     now = time.monotonic()
-    for expired_key in [
-        k for k, (ts, _) in list(_stats_cache.items()) if now - ts >= STATS_TTL
-    ]:
-        _stats_cache.pop(expired_key, None)
+    with _stats_cache_lock:
+        for expired_key in [
+            k for k, (ts, _) in list(_stats_cache.items()) if now - ts >= STATS_TTL
+        ]:
+            _stats_cache.pop(expired_key, None)
 
-    cached = _stats_cache.get(cache_key)
+        cached = _stats_cache.get(cache_key)
     if cached is not None:
         ts, data = cached
         if now - ts < STATS_TTL:
             return data
 
     result = compute_picture_stats(vault, params)
-    _stats_cache[cache_key] = (time.monotonic(), result)
+    with _stats_cache_lock:
+        _stats_cache[cache_key] = (time.monotonic(), result)
+        # A dict iterates in insertion order: the first key was stored first.
+        while len(_stats_cache) > STATS_CACHE_MAX_ENTRIES:
+            del _stats_cache[next(iter(_stats_cache))]
     return result

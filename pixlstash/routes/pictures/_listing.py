@@ -1310,6 +1310,7 @@ def select_pictures_for_listing(
             return server.vault.db.run_immediate_read_task(
                 Picture.find_unassigned,
                 count_only=True,
+                stack_leaders_only=stack_leaders_only,
                 project_id=unassigned_project_id,
                 only_unassigned_project=unassigned_project_only,
                 unassigned_by=unassigned_by,
@@ -1346,7 +1347,7 @@ def select_pictures_for_listing(
                 workflow_structural_hashes=workflow_structural_hashes,
                 picture_ids=(
                     [int(i) for i in query_params["id"] if str(i).isdigit()]
-                    if query_params.get("id")
+                    if query_params.get("id") is not None
                     else None
                 ),
                 stack_mate_ids=scope_allowed_ids,
@@ -1394,7 +1395,7 @@ def select_pictures_for_listing(
             workflow_structural_hashes=workflow_structural_hashes,
             picture_ids=(
                 [int(i) for i in query_params["id"] if str(i).isdigit()]
-                if query_params.get("id")
+                if query_params.get("id") is not None
                 else None
             ),
             stack_mate_ids=scope_allowed_ids,
