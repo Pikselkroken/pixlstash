@@ -126,7 +126,8 @@ class MaintenanceMixin:
                 resolved = ImageUtils.resolve_picture_path(
                     self.vault.image_root, file_path
                 )
-            if not resolved or not os.path.isfile(resolved):
+            # lexists: a link into a drive that is not mounted is not missing.
+            if not resolved or not os.path.lexists(resolved):
                 missing_ids.append(pic_id)
                 if file_path:
                     thumbnail_candidates.append(file_path)
