@@ -5095,7 +5095,8 @@ can only over-report: deny ACEs never cancel an allow, callback and object
 allows count unconditionally, an unknown ACE type or a SID running past its ACE
 is a stranger with full control, a NULL DACL is Everyone. The default ACLs of
 `%APPDATA%`, `%LOCALAPPDATA%` and the profile folders are silent.
-`_accept_unverifiable_windows_acl` is the single switch for unreadable paths.
+`_accept_unverifiable_windows_acl` is the single switch for unreadable paths
+(the login import below refuses them before reaching it).
 What still refuses on Windows is what refuses everywhere: redirects (symlinks
 and junctions), non-regular files, an identity change across the open.
 
@@ -5112,8 +5113,12 @@ whose identity is verified before the first row is read - there is no separate
 check a rename could slip between. Other accounts' *write* access
 is still only reported, so an upgrade from an ordinary `D:\` folder goes
 ahead; an in-place edit by an account that can write a loose folder is covered
-by the location principle. An unreadable owner (FAT32/exFAT) is reported and
-not refused.
+by the location principle. A vault or sidecar whose owner cannot be read is
+refused too - a FAT32/exFAT volume, or any failed Windows call, including the access
+denied a file's own owner can arrange on NTFS - because "could not tell who
+owns it" is no better than "someone else owns it" for a credential copy. The folders
+around it are judged as for any open, and every other open of an unreadable
+path still reports and opens.
 
 *Intended behaviour, not risk.* A library the user keeps in a folder other
 accounts can write - a folder at the top of a second NTFS drive inherits
