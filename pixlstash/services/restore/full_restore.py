@@ -8,8 +8,10 @@ swapped-in database.  The planner-pause / DB-swap / cleanup ordering here is
 load-bearing and preserved verbatim.
 """
 
+import gc
 import os
 import shutil
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -53,6 +55,33 @@ from ._models import (
 from .schema_upgrade import snapshot_engine
 
 logger = get_logger(__name__)
+
+# The live database's SQLite companions. SQLite deletes both when the last
+# connection to the database closes, so after the swap has closed every
+# connection of this process they are only still there if something else holds
+# them (see ``FullRestoreMixin._remove_stale_sidecars``).
+_LIVE_DB_SIDECAR_SUFFIXES = ("-wal", "-shm")
+
+# How long the pre-swap ``wal_checkpoint(TRUNCATE)`` waits for another
+# connection's read transaction before reporting it busy. Shorter than the
+# engine's 30 s busy timeout: the swap holds ``exclusive_engine_access`` for
+# the wait, and a reader that outlives this is a handle the restore has to
+# refuse over, not wait out.
+_SWAP_CHECKPOINT_BUSY_TIMEOUT_MS = 5000
+
+# Windows refuses to delete a file while any handle is open on it without
+# FILE_SHARE_DELETE (ERROR_SHARING_VIOLATION, WinError 32), and SQLite opens
+# its files without that flag. POSIX unlinks a file whatever has it open, so
+# there a sidecar that outlived the last close can only mean another SQLite
+# connection still has the database open, and the swap refuses at once.
+_SHARING_VIOLATION_BLOCKS_DELETE = os.name == "nt"
+_ERROR_SHARING_VIOLATION = 32
+
+# Pauses between attempts to delete a sidecar that a sharing violation keeps
+# (about 5 s in all). A handle that is not SQLite's - a scanner reading the
+# file SQLite just wrote and closed - goes away by itself, which a retry
+# survives; another SQLite connection does not, and the swap then refuses.
+_SIDECAR_REMOVE_RETRY_DELAYS_S = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
 
 
 class FullRestoreMixin:
@@ -1064,6 +1093,11 @@ class FullRestoreMixin:
         either the old or the new database - a crash mid-copy can never leave
         it truncated or partially written.
 
+        No file is touched until every connection to the live database is
+        closed (``_close_live_engine``) and its ``-wal``/``-shm`` are gone
+        (``_remove_stale_sidecars``); either step refuses, with the live file
+        still in place, when something else holds the database open.
+
         Args:
             live_db_path: Absolute path to the live database file.
             new_db_path: Absolute path to the replacement database file.
@@ -1076,8 +1110,9 @@ class FullRestoreMixin:
             # so none opens a session on the disposed engine or hits the file
             # while it is being replaced.
             with db.exclusive_engine_access():
-                # Dispose engine and all pooled connections before touching the file.
-                db._engine.dispose()
+                # Close every connection to the live file before touching it, or
+                # refuse while nothing has been touched yet.
+                self._close_live_engine(db, live_db_path)
                 # With every connection gone, the retained location guard may
                 # (and on Windows MUST) release its fd: os.replace onto a file
                 # with an open handle is WinError 5 there. Ordering matters -
@@ -1093,11 +1128,9 @@ class FullRestoreMixin:
                 if guard is not None:
                     guard.close()
                     db._location_guard = None
-                # Remove stale WAL/SHM files so the new DB starts clean.
-                for suffix in ("-wal", "-shm"):
-                    stale = live_db_path + suffix
-                    if os.path.exists(stale):
-                        os.remove(stale)
+                # A -wal left beside the new file would be replayed into it on
+                # the next open, so none may survive the swap.
+                self._remove_stale_sidecars(live_db_path)
                 shutil.copy2(new_db_path, staged_db_path)
                 # fsync the staged file and its parent directory so the
                 # restored DB is durable on disk before we swap it into
@@ -1148,3 +1181,185 @@ class FullRestoreMixin:
                     "RestoreService: failed to clean up temp DB swap files: %s",
                     exc,
                 )
+
+    @staticmethod
+    def _close_live_engine(db, live_db_path: str) -> None:
+        """Close every connection to the live database, or refuse the swap.
+
+        ``Engine.dispose()`` closes only the connections checked *in* to the
+        pool. One still checked out keeps the live file, its ``-wal`` and its
+        ``-shm`` open across the swap: POSIX lets the swap replace and unlink
+        them under it, and that connection's writes then land in files nobody
+        will read again, while Windows refuses the delete outright (WinError
+        32). The barrier the caller holds (``exclusive_engine_access`` plus the
+        writer thread running this swap) is what should have returned every
+        connection; this proves it did instead of assuming it.
+
+        A ``wal_checkpoint(TRUNCATE)`` then folds the WAL into the main file
+        and empties it, and reports busy if any connection - in this process
+        or another one - is still inside a read transaction. The disposed
+        pool's last close is then what lets SQLite delete the sidecars.
+
+        Must be called with ``exclusive_engine_access`` held, on the writer
+        thread.
+
+        Args:
+            db: The live ``VaultDatabase``.
+            live_db_path: Absolute path to the live database file (for the
+                error message).
+
+        Raises:
+            RuntimeError: A connection is still checked out, or the checkpoint
+                could not complete because another connection is reading. The
+                live database has not been touched.
+        """
+        engine = db._engine
+        checked_out = engine.pool.checkedout()
+        if checked_out:
+            raise RuntimeError(
+                f"{checked_out} connection(s) to {live_db_path} are still "
+                "checked out of the live engine's pool; disposing the engine "
+                "cannot close them, so swapping the file would leave them open "
+                "on it. The live database was not touched."
+            )
+        with engine.connect() as connection:
+            connection.exec_driver_sql(
+                f"PRAGMA busy_timeout={_SWAP_CHECKPOINT_BUSY_TIMEOUT_MS}"
+            )
+            busy, wal_frames, checkpointed = connection.exec_driver_sql(
+                "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).one()
+            connection.rollback()
+        if busy:
+            raise RuntimeError(
+                f"Could not checkpoint {live_db_path} before the swap: another "
+                "connection is still reading it (wal_checkpoint busy after "
+                f"{_SWAP_CHECKPOINT_BUSY_TIMEOUT_MS} ms, {checkpointed} of "
+                f"{wal_frames} WAL frame(s) copied). The live database was not "
+                "touched."
+            )
+        logger.info(
+            "RestoreService: checkpointed %d WAL frame(s) into %s before the swap.",
+            checkpointed,
+            live_db_path,
+        )
+        engine.dispose()
+
+    @staticmethod
+    def _remove_stale_sidecars(live_db_path: str) -> None:
+        """Make sure no ``-wal``/``-shm`` of the old database outlives the swap.
+
+        SQLite deletes both when the last connection closes, so straight after
+        ``_close_live_engine`` they are normally gone already. If one is still
+        there, something else holds it:
+
+        - a connection of this process nobody can reach any more but the
+          garbage collector has not freed yet - one collection pass closes it;
+        - on POSIX, otherwise, another SQLite connection (another process)
+          still has the database open. Deleting its WAL under it is the
+          "hot journal deleted" corruption, so the swap refuses;
+        - on Windows, either that, or a handle that is not SQLite's (a scanner
+          reading the file SQLite just wrote) which blocked SQLite's own delete
+          and goes away by itself. The delete is retried for a bounded time,
+          each retry logged; a handle that outlives it refuses the swap.
+
+        The WAL was emptied by the checkpoint in ``_close_live_engine``, so
+        whatever a retry waits for, no committed transaction depends on it.
+
+        Args:
+            live_db_path: Absolute path to the live database file.
+
+        Raises:
+            RuntimeError: A sidecar is still held open. The live database file
+                has not been replaced.
+            OSError: A sidecar could not be deleted for any other reason.
+        """
+        survivors = [
+            live_db_path + suffix
+            for suffix in _LIVE_DB_SIDECAR_SUFFIXES
+            if os.path.exists(live_db_path + suffix)
+        ]
+        if not survivors:
+            return
+        collected = gc.collect()
+        still_there = [path for path in survivors if os.path.exists(path)]
+        logger.warning(
+            "RestoreService: %s outlived closing every connection of the live "
+            "engine; a garbage collection pass (%d object(s) collected) left %s.",
+            ", ".join(survivors),
+            collected,
+            ", ".join(still_there) if still_there else "none of them",
+        )
+        for stale in still_there:
+            if not _SHARING_VIOLATION_BLOCKS_DELETE:
+                raise RuntimeError(
+                    f"{stale} is still present after every connection of this "
+                    "process to the live database was closed. SQLite removes it "
+                    "on the last close, so another connection - most likely "
+                    "another process - still has the database open, and "
+                    "replacing the file under it would lose what it holds. The "
+                    "live database was not touched."
+                )
+            _remove_held_sidecar(stale)
+
+
+def _remove_held_sidecar(path: str) -> None:
+    """Delete *path*, waiting out a Windows sharing violation for a bounded time.
+
+    Only ``PermissionError`` carrying ``ERROR_SHARING_VIOLATION`` is retried:
+    it is the one error that means "another handle has this open right now".
+    Every retry is logged with the path, the attempt, and the time spent so
+    far, so a CI log shows the wait even when it ends in success.
+
+    Args:
+        path: Absolute path of the sidecar to delete.
+
+    Raises:
+        RuntimeError: The sharing violation outlasted every retry.
+        OSError: The delete failed for any other reason.
+    """
+    started = time.monotonic()
+    attempts = len(_SIDECAR_REMOVE_RETRY_DELAYS_S) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            logger.info(
+                "RestoreService: %s disappeared on attempt %d (its holder closed "
+                "and SQLite removed it).",
+                path,
+                attempt,
+            )
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != _ERROR_SHARING_VIOLATION:
+                raise
+            elapsed = time.monotonic() - started
+            if attempt == attempts:
+                raise RuntimeError(
+                    f"{path} is still held open by another handle after "
+                    f"{attempts} attempts over {elapsed:.1f} s, so the old "
+                    "database's WAL cannot be cleared. The live database was "
+                    "not replaced."
+                ) from exc
+            delay = _SIDECAR_REMOVE_RETRY_DELAYS_S[attempt - 1]
+            logger.warning(
+                "RestoreService: %s is held open by another handle (attempt "
+                "%d/%d, %.2f s so far); retrying in %.2f s: %s",
+                path,
+                attempt,
+                attempts,
+                elapsed,
+                delay,
+                exc,
+            )
+            time.sleep(delay)
+        else:
+            if attempt > 1:
+                logger.warning(
+                    "RestoreService: removed %s on attempt %d after %.2f s.",
+                    path,
+                    attempt,
+                    time.monotonic() - started,
+                )
+            return
