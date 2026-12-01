@@ -81,7 +81,10 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
     set_picture_set_projects,
 )
-from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.set_lock_service import (
+    drop_locked_set_ids,
+    locked_picture_ids,
+)
 from pixlstash.utils.service.label_ledger import POS, record_human_labels
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
@@ -1285,6 +1288,15 @@ def _link_pictures(
                 tag_created.add(tag_name)
                 result.tags_created += 1
         resolved[folder_relpath] = (project_id, character_id, set_id, tag_names)
+    # A folder matched to an existing set that is locked files into no set: a
+    # locked set's membership cannot change.
+    open_set_ids = set(
+        drop_locked_set_ids(
+            session,
+            {set_id for _, _, set_id, _ in resolved.values()},
+            "file a folder's pictures into its set",
+        )
+    )
 
     # The owner accepted these folders as tags, so every pair is a human POS and
     # belongs in the label ledger. Without it the tags do not survive: these
@@ -1322,7 +1334,7 @@ def _link_pictures(
                 # best face once it has. A folder-derived person is not a
                 # detection, so there is no face row to attach to yet.
                 pic.pending_character_id = character_id
-            if set_id is not None and (set_id, pic.id) not in existing_sets:
+            if set_id in open_set_ids and (set_id, pic.id) not in existing_sets:
                 existing_sets.add((set_id, pic.id))
                 session.add(PictureSetMember(set_id=set_id, picture_id=pic.id))
             for tag_name in tag_names:

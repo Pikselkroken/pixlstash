@@ -43,6 +43,7 @@ from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import layout_move_service, operation_log_service
+from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.library_layout import (
     Facet,
     MoveOutcome,
@@ -58,6 +59,9 @@ logger = get_logger(__name__)
 
 #: The operation type the frontend keys its undo affordance off.
 OP_EXTERNAL_MOVE_RECONCILE = "pictures.external_move.reconcile"
+
+#: The action a skipped locked set is logged under.
+_APPLY_ACTION = "apply a move made outside PixlStash"
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +367,8 @@ def _add_project(session: Session, picture: Picture, project_id: int) -> bool:
 
 
 def _remove_set(session: Session, picture: Picture, set_id: int) -> bool:
+    if not drop_locked_set_ids(session, [set_id], _APPLY_ACTION, [picture.id]):
+        return False
     member = session.exec(
         select(PictureSetMember).where(
             PictureSetMember.picture_id == picture.id,
@@ -376,6 +382,8 @@ def _remove_set(session: Session, picture: Picture, set_id: int) -> bool:
 
 
 def _add_set(session: Session, picture: Picture, set_id: int) -> bool:
+    if not drop_locked_set_ids(session, [set_id], _APPLY_ACTION, [picture.id]):
+        return False
     member = session.exec(
         select(PictureSetMember).where(
             PictureSetMember.picture_id == picture.id,
@@ -511,8 +519,9 @@ def _apply_or_dismiss(
         ``skipped_review_ids`` when it genuinely had a removal or addition to
         make - not the harmless ``NONE``/``OFF_LAYOUT`` case, which has
         nothing to apply and is never "skipped" - but every one of those
-        changes was refused, most likely by :func:`_resolve_entity_id`
-        declining a non-unique ``Character``/``PictureSet`` name. The row is
+        changes was refused, by :func:`_resolve_entity_id` declining a
+        non-unique ``Character``/``PictureSet`` name or because the set is
+        locked (its membership cannot change). The row is
         cleared from the queue either way, because it was explicitly acted on
         by id; the caller reports the skip rather than letting an apply that
         silently did nothing look identical to one that worked.
@@ -581,7 +590,7 @@ def apply_reviews(vault: "Vault", review_ids: list[int], **request_context) -> d
         logger.warning(
             "External-move reconciliation: %d review(s) were cleared from the "
             "queue without applying - an entity name resolved to none or more "
-            "than one row: %s",
+            "than one row, or the set is locked: %s",
             len(skipped_ids),
             skipped_ids,
         )
