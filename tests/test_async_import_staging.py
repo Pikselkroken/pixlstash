@@ -30,6 +30,7 @@ from pixlstash.server import Server
 from pixlstash.tasks import picture_import_task
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
+from tests.utils import wait_for_import_task
 
 API = "/api/v1"
 
@@ -793,6 +794,33 @@ def test_reaper_keeps_fresh_session(owner_server):
     # A just-opened session is within TTL and must survive the reaper.
     import_mod._reap_staging_sessions(srv)
     assert staging_id in srv.staging_sessions, "Fresh session must not be evicted"
+
+
+def test_a_finished_one_shot_import_is_dropped_after_its_last_poll(owner_server):
+    """The next one-shot import drops a finished task past the grace; a running
+    one, or one that ended within the grace, stays."""
+    srv, client = owner_server
+    now_ms = int(time.time() * 1000)
+    stale_ms = now_ms - (import_routes._STAGING_TERMINAL_GRACE_S + 60) * 1000
+    srv.import_tasks.update(
+        {
+            "ended": {"status": "completed", "last_update_epoch_ms": stale_ms},
+            "running": {"status": "in_progress", "last_update_epoch_ms": stale_ms},
+            "just-ended": {"status": "failed", "last_update_epoch_ms": now_ms},
+        }
+    )
+
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+    assert {"ended", "running", "just-ended"} & set(srv.import_tasks) == {
+        "running",
+        "just-ended",
+    }
 
 
 def _record_planner_holds(srv, monkeypatch) -> tuple:

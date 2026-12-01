@@ -83,7 +83,9 @@ _STAGING_MAX_ZIP_DECOMPRESSED_BYTES = 50 * 1024**3  # 50 GB total decompressed
 # and memory; a finished session is never popped otherwise. The reaper (run
 # opportunistically from the staging routes) evicts both.
 _STAGING_SESSION_TTL_S = 3600  # evict a session with no activity for this long
-_STAGING_TERMINAL_GRACE_S = 300  # keep a finished session briefly for a last poll
+# Keep a finished session, or a finished one-shot import's task, briefly for a
+# last poll.
+_STAGING_TERMINAL_GRACE_S = 300
 
 
 def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
@@ -527,6 +529,15 @@ def register_routes(router, server):
 
         task_id = str(uuid.uuid4())
         now_ms = int(time.time() * 1000)
+        # This route is the only one that adds tasks, so it drops the finished
+        # ones once their client has had the grace to poll a last time.
+        for old_id, old_task in list(server.import_tasks.items()):
+            if (
+                old_task["status"] != "in_progress"
+                and now_ms - old_task["last_update_epoch_ms"]
+                > _STAGING_TERMINAL_GRACE_S * 1000
+            ):
+                del server.import_tasks[old_id]
         server.import_tasks[task_id] = {
             "status": "in_progress",
             "stage": "queued",
