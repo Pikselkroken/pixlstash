@@ -721,11 +721,13 @@ class ExportUtils:
         threshold = background_data.get("threshold", 0.0)
 
         if picture_ids:
+            # Named pictures, in or out of the Scrapheap: a selection's ``id=``
+            # parameters come without the Scrapheap view's ``character_id``.
             pics = server.vault.db.run_task(
                 Picture.find,
                 id=picture_ids,
                 select_fields=select_fields,
-                include_deleted=only_deleted,
+                include_deleted=True,
             )
         # A set export from the grid goes through the listing below, so the
         # view's filters (min score, media type, ...) apply as the grid shows
