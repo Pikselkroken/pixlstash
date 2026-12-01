@@ -2281,7 +2281,15 @@ class TestResourceScopedReadTokenIsolation:
             session.exec(delete(Picture).where(Picture.id == picture_id))
             session.commit()
 
+        def _add_outside(session: Session) -> int:
+            pic = Picture(file_path="/home/me/pictures/outside.png")
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            return pic.id
+
         pic_c = env.server.vault.db.run_task(_add_look_alike)
+        pic_d = env.server.vault.db.run_task(_add_outside)
         try:
             self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
             path = f"{API}/pictures/likeness-groups"
@@ -2299,8 +2307,21 @@ class TestResourceScopedReadTokenIsolation:
             )
             stack_ids = {p["id"]: p["stack_id"] for p in r.json()}
             assert stack_ids[env.pic_a] is None, "the stack of one showed"
+
+            # With pic C stacked too, every member is stacked to the owner, so
+            # no group shows; to the token neither is, so its group still does.
+            self._stack_after_membership(env.server, [pic_c, pic_d])
+            r = env.owner_client.get(path)
+            assert r.status_code == 200, r.text
+            assert r.json() == []
+            r = TestClient(env.server.api).get(
+                path, headers={"Authorization": f"Bearer {env.token_a}"}
+            )
+            assert r.status_code == 200, r.text
+            assert {p["id"] for p in r.json()} == {env.pic_a, pic_c}
         finally:
-            env.server.vault.db.run_task(_remove_look_alike, pic_c)
+            for pic in (pic_c, pic_d):
+                env.server.vault.db.run_task(_remove_look_alike, pic)
 
     def test_a_share_link_counts_only_the_stack_members_it_can_see(self, env):
         """``stack_count`` under a share link counts only the members in scope."""
