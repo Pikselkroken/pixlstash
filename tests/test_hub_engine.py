@@ -1316,11 +1316,11 @@ class TestAuthServiceOnTheHub:
         """A pre-0034 row has no ``token_prefix``. It always authenticates (junk
         tokens before it cannot lock it out), is given its prefix on that use,
         and an unknown token costs at most one bcrypt per legacy row, a
-        matched prefix none."""
+        matched prefix none. Each unknown value differs, since a value that
+        matched nothing is remembered and not checked again."""
         user = auth.ensure_user()
         legacy_value = "legacy00" + "a" * 24
         current_value = "current0" + "b" * 24
-        unknown_value = "unknown0" + "d" * 24
 
         def add_tokens(session):
             for value, prefix in (
@@ -1351,9 +1351,9 @@ class TestAuthServiceOnTheHub:
             "verify",
             lambda value, hashed: verified.append(hashed) or real_verify(value, hashed),
         )
-        for _ in range(3):
+        for attempt in range(3):
             verified.clear()
-            assert auth.token_from_value(unknown_value) is None
+            assert auth.token_from_value(f"unknown{attempt}" + "d" * 24) is None
             assert len(verified) == 2, "an unknown token checked a legacy row twice"
         assert auth.token_from_value(legacy_value) is not None, (
             "unknown tokens just before it locked a real legacy token out"
