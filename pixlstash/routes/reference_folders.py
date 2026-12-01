@@ -1404,11 +1404,11 @@ def create_router(server) -> APIRouter:
                     # A move keeps a file's mtime, so the recorded one still
                     # describes the content PixlStash read in.
                     pic.tags_file = move.get("tags_file")
-                    pic.tags_file_mtime = pic.tags_file_mtime if pic.tags_file else None
+                    if not pic.tags_file:
+                        pic.tags_file_mtime = None
                     pic.description_file = move.get("description_file")
-                    pic.description_file_mtime = (
-                        pic.description_file_mtime if pic.description_file else None
-                    )
+                    if not pic.description_file:
+                        pic.description_file_mtime = None
                     session.add(pic)
                     moved_ids.append(pic.id)
                 destination_rf.last_scanned = None
