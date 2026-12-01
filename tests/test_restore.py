@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import sqlite3
 import stat
 import threading
@@ -1075,7 +1076,7 @@ def test_restore_schema_scratch_removes_portable_identity(server):
                 assert connection.execute(
                     f"SELECT COUNT(*) FROM {table}"
                 ).fetchone() == (0,)
-        assert marker.encode() not in open(upgraded, "rb").read()
+        assert marker.encode() not in Path(upgraded).read_bytes()
     finally:
         shutil.rmtree(os.path.dirname(upgraded), ignore_errors=True)
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -4803,8 +4804,8 @@ def test_full_restore_neither_reinstates_nor_clears_the_ai_toolkit_python(
     report = server.vault.restore_service.restore_full(cp.id)
     assert not report.errors, f"Restore errors: {report.errors}"
 
-    # The value the training service reads (vault._training_config_provider).
-    effective = server.vault._training_config_provider()
+    # The value the training service reads (vault.training_config).
+    effective = server.vault.training_config()
     assert effective["python"] == after_snapshot, effective
     assert effective["python"] != at_snapshot
 

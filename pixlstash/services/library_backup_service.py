@@ -96,6 +96,12 @@ _DATABASE_FILES = frozenset(
     }
 )
 
+# Playable video copies (#2807): made again on demand, and possibly larger than
+# the clips themselves. Spelled out rather than imported from ``image_utils``
+# (which pulls in OpenCV, and this module is on the CLI's path); a test asserts
+# it equals ``image_utils.VIDEO_COPY_DIR``.
+_VIDEO_COPY_DIR = os.path.join(".pixlstash-thumbnails", "video-copies")
+
 
 @dataclass
 class BackupResult:
@@ -268,6 +274,9 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
                 or any(part.startswith(".pixlstash_identity_scrub_") for part in parts)
             )
         ):
+            subdirs[:] = []
+            continue
+        if relative_directory == _VIDEO_COPY_DIR:
             subdirs[:] = []
             continue
         for dirname in subdirs:
@@ -701,8 +710,12 @@ def _publish_private_temp(
         if (published.st_dev, published.st_ino) != (expected.st_dev, expected.st_ino):
             try:
                 os.unlink(destination)
-            except OSError:
-                pass
+            except OSError as unlink_exc:
+                logger.warning(
+                    "Could not remove mismatched backup %s after publication: %s",
+                    destination,
+                    unlink_exc,
+                )
             raise BackupError("The published backup did not match its private temp.")
         _fsync_directory(os.path.dirname(destination) or ".")
     except FileExistsError as exc:
@@ -732,7 +745,12 @@ def _remove_uncommitted_publication(destination: str, expected: os.stat_result) 
                     exc,
                 )
     except FileNotFoundError:
-        pass
+        # Benign: the final hardlink is already gone, so there is nothing left
+        # to clean up.
+        logger.debug(
+            "Failed backup publication %s was already absent; nothing to remove",
+            destination,
+        )
     except OSError as exc:
         logger.warning(
             "Could not remove failed backup publication %s: %s", destination, exc

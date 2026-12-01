@@ -1272,7 +1272,7 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert view_clusters()[0] == listed(face_cluster=1)
         assert listed(face_cluster=1) == sorted(ids[k] for k in small)
 
-        # The likeness sort reads no ``id`` list; it narrows all the same.
+        # The likeness sort narrows to the cluster too.
         likeness = {
             "sort": "CHARACTER_LIKENESS",
             "reference_character_id": ida,

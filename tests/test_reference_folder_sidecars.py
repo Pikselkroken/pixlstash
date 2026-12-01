@@ -12,6 +12,7 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 import os
 import shutil
 import tempfile
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -32,10 +33,12 @@ from pixlstash.utils.caption_file_utils import (
     is_safe_sidecar_suffix,
     resolve_typed_sidecar,
     sidecar_path,
+    write_sidecar,
     writeback_path,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
+from tests.utils import named_pipe
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +107,37 @@ def test_detect_folder_suffixes_empty(tmp_path):
         "found_tags": False,
         "found_descriptions": False,
     }
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_detect_folder_suffixes_does_not_open_a_named_pipe(tmp_path):
+    """Opening a named pipe to read waits for a writer, so one named like a
+    caption would hold up the scan that probes the folder."""
+    for stem in ("one", "two"):
+        (tmp_path / f"{stem}.png").write_bytes(b"x")
+    _write(str(tmp_path / "one_tags.txt"), "a, b, c")
+
+    with named_pipe(str(tmp_path / "two_description.txt")) as freed:
+        result = detect_folder_suffixes(str(tmp_path))
+
+    assert freed == [], "the probe opened the named pipe"
+    assert result["tags_suffix"] == "_tags.txt"
+    assert result["found_descriptions"] is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_write_sidecar_does_not_open_a_named_pipe_at_its_name(tmp_path):
+    """Opening a named pipe to read waits for a writer, so the read that
+    compares the old content would hold up the write-back."""
+    target = tmp_path / "photo_tags.txt"
+
+    with named_pipe(str(target)) as freed:
+        written = write_sidecar(str(target), "cat, dog")
+        content = target.read_text(encoding="utf-8")
+
+    assert freed == [], "the compare read opened the named pipe"
+    assert written is not None
+    assert content == "cat, dog"
 
 
 # ---------------------------------------------------------------------------
@@ -275,11 +309,23 @@ def clean_folders(server):
 
 
 def _make_folder(server, folder_dir, **kwargs):
+    """Register a reference folder that the background scanner will leave alone.
+
+    A folder with ``last_scanned`` NULL is due for a scan at once, so the
+    module server's planner can import its files before ``_run_scan`` does,
+    which then reports ``new_count == 0``. Stamping it puts the folder outside
+    ``ReferenceFolderScanFinder``'s rescan interval from the moment it exists;
+    see ``tests/test_reference_folder_moves.py::_make_folder``.
+    """
     os.makedirs(folder_dir, exist_ok=True)
 
     def _insert(session: Session):
         folder = ReferenceFolder(
-            folder=folder_dir, label="refs", status="active", **kwargs
+            folder=folder_dir,
+            label="refs",
+            status="active",
+            last_scanned=time.time(),
+            **kwargs,
         )
         session.add(folder)
         session.commit()

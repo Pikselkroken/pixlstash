@@ -2,10 +2,11 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import Column
-from sqlmodel import Field, SQLModel, UTCDateTime
+from sqlmodel import Field, UTCDateTime
+from .library import LibraryScoped
 
 
-class Snapshot(SQLModel, table=True):
+class Snapshot(LibraryScoped, table=True):
     """A full SQLite snapshot of the vault database, retained under GFS policy.
 
     Attributes:

@@ -15,6 +15,7 @@ import asyncio
 import io
 import os
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -26,6 +27,7 @@ from sqlmodel import select
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.server import Server
+from pixlstash.tasks import picture_import_task
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 
@@ -262,33 +264,78 @@ def test_staging_cancel_discards_without_importing(owner_server):
     assert client.get(f"{API}/pictures").json() == []
 
 
-def test_cancel_during_commit_is_refused_and_keeps_the_staged_files(
+def test_staging_cancel_after_commit_keeps_what_already_arrived(
     owner_server, monkeypatch
 ):
-    """A cancel landing while the commit submits must not discard the dir."""
+    """Cancelling a committed import stops it; what it brought in stays."""
     srv, client = owner_server
-    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
-        "staging_id"
-    ]
+    reached = threading.Event()
+    release = threading.Event()
+    real_hash = ImageUtils.calculate_hash_from_file_path
+    calls = []
+
+    def held_hash(file_path):
+        # Hold the task on its second file until the test has cancelled.
+        calls.append(file_path)
+        if len(calls) == 2:
+            reached.set()
+            assert release.wait(10), "the test never released the import"
+        return real_hash(file_path)
+
+    monkeypatch.setattr(
+        ImageUtils, "calculate_hash_from_file_path", staticmethod(held_hash)
+    )
+
+    r = client.post(f"{API}/pictures/import/staging", json={})
+    staging_id = r.json()["staging_id"]
+    colors = [(200, 10, 10), (10, 200, 10), (10, 10, 200), (200, 200, 10)]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[
+            ("file", (f"p{i}.png", _png_bytes(color), "image/png"))
+            for i, color in enumerate(colors)
+        ],
+    )
+    assert r.json()["staged"] == 4, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    assert reached.wait(10), "the import never reached its second file"
+
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.status_code == 200, r.text
+    assert r.json()["stage"] == "importing"
+    release.set()
+
+    status = _wait_for_stage(client, staging_id, target=("completed", "failed"))
+    assert status["stage"] == "completed", status
+    # The file being hashed when the cancel came finishes; the rest never start.
+    assert status["imported_count"] == 2, status
+    assert status["cancelled_count"] == 2, status
+    assert len(client.get(f"{API}/pictures").json()) == 2
     staging_dir = os.path.join(srv.vault.image_root, ".staging", staging_id)
+    assert not os.path.isdir(staging_dir), "the dropped files must not linger"
+
+    # A finished import has nothing left to cancel.
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.status_code == 409, r.text
+
+
+def test_staging_cancel_after_the_import_ended_is_refused_unpolled(owner_server):
+    """An import that already ended has nothing to stop, even before a poll."""
+    srv, client = owner_server
+    r = client.post(f"{API}/pictures/import/staging", json={})
+    staging_id = r.json()["staging_id"]
     client.post(
         f"{API}/pictures/import/staging/{staging_id}/files",
         files=[("file", ("x.png", _png_bytes(), "image/png"))],
     )
-    real_submit = srv.vault.submit_task
-    cancel_status: list[int] = []
-
-    def submit_with_a_cancel_racing_it(task):
-        cancel_status.append(
-            client.delete(f"{API}/pictures/import/staging/{staging_id}").status_code
-        )
-        assert os.path.isdir(staging_dir), "the cancel removed the staged files"
-        return real_submit(task)
-
-    monkeypatch.setattr(srv.vault, "submit_task", submit_with_a_cancel_racing_it)
     r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
     assert r.status_code == 200, r.text
-    assert cancel_status == [409]
+    task = srv.staging_sessions[staging_id]["task"]
+    assert task._done_event.wait(30), "the import never finished"
+
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.status_code == 409, r.text
     assert _wait_for_stage(client, staging_id)["imported_count"] == 1
 
 
@@ -496,7 +543,7 @@ def test_a_set_locked_during_the_import_gains_no_members(owner_server, monkeypat
 
 def test_project_id_still_associates(owner_server):
     srv, client = owner_server
-    project_id = srv.vault.db.run_task(lambda s: _make_project(s))
+    project_id = srv.vault.db.run_task(_make_project)
     _import_one(client, {"project_id": project_id})
     pic_id = _only_picture_id(srv)
     assert (
@@ -746,3 +793,113 @@ def test_reaper_keeps_fresh_session(owner_server):
     # A just-opened session is within TTL and must survive the reaper.
     import_mod._reap_staging_sessions(srv)
     assert staging_id in srv.staging_sessions, "Fresh session must not be evicted"
+
+
+def _record_planner_holds(srv, monkeypatch) -> tuple:
+    """Record every hold and release on the server's work planner.
+
+    Returns:
+        ``(planner, holds, releases)``: the planner and the owner keys passed to
+        each ``hold`` and ``release`` call, in order. The real methods still run.
+    """
+    planner = srv.vault._work_planner
+    assert planner is not None, "the test server must run its work planner"
+    holds: list[str] = []
+    releases: list[str] = []
+    real_hold, real_release = planner.hold, planner.release
+
+    def hold(owner, seconds):
+        holds.append(owner)
+        real_hold(owner, seconds)
+
+    def release(owner):
+        releases.append(owner)
+        real_release(owner)
+
+    monkeypatch.setattr(planner, "hold", hold)
+    monkeypatch.setattr(planner, "release", release)
+    return planner, holds, releases
+
+
+def test_staged_import_holds_background_work_until_it_ends(owner_server, monkeypatch):
+    """The import keeps background lanes off the CPU, renewed per file (#2842)."""
+    srv, client = owner_server
+    planner, holds, releases = _record_planner_holds(srv, monkeypatch)
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[
+            ("file", ("a.png", _png_bytes((1, 2, 3)), "image/png")),
+            ("file", ("b.png", _png_bytes((4, 5, 6)), "image/png")),
+        ],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    owner = f"import:{r.json()['task_id']}"
+
+    status = _wait_for_stage(client, staging_id, target=("completed",))
+    assert status["imported_count"] == 2, status
+    # Taken once, then renewed for each of the two files.
+    assert holds.count(owner) >= 3, holds
+    assert owner in releases, releases
+    assert owner not in planner._holds
+
+
+def test_failed_staged_import_still_releases_background_work(owner_server, monkeypatch):
+    """An import that raises hands the workers back at once, not after a lease."""
+    srv, client = owner_server
+    planner, _holds, releases = _record_planner_holds(srv, monkeypatch)
+
+    def broken_placement(*_args, **_kwargs):
+        raise RuntimeError("test-placement refused")
+
+    monkeypatch.setattr(picture_import_task, "resolve_placement", broken_placement)
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    owner = f"import:{r.json()['task_id']}"
+
+    status = _wait_for_stage(client, staging_id, target=("completed", "failed"))
+    assert status["stage"] == "failed", status
+    assert owner in releases, releases
+    assert owner not in planner._holds
+
+
+def test_one_shot_import_holds_background_work_until_it_ends(owner_server, monkeypatch):
+    """``POST /pictures/import`` yields the CPU the same way the staged path does."""
+    srv, client = owner_server
+    planner, holds, releases = _record_planner_holds(srv, monkeypatch)
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    owner = f"import:{task_id}"
+
+    deadline = time.time() + 30
+    status = None
+    while time.time() < deadline:
+        status = client.get(
+            f"{API}/pictures/import/status", params={"task_id": task_id}
+        ).json()
+        if status.get("status") in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert status.get("status") == "completed", status
+    # The release runs in the worker's finally, just after the status flips.
+    deadline = time.time() + 5
+    while owner not in releases and time.time() < deadline:
+        time.sleep(0.05)
+    # Taken once, then renewed when the one file was written.
+    assert holds.count(owner) >= 2, holds
+    assert owner in releases, releases
+    assert owner not in planner._holds

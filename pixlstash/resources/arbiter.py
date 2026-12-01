@@ -32,6 +32,7 @@ from enum import Enum
 from typing import Callable, Optional, Protocol
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources import cuda_checkpoint
 from pixlstash.resources.ledger import (
     DeviceReading,
     Ledger,
@@ -49,6 +50,12 @@ VRAM_ORCHESTRATION_ENFORCING = True
 #: What is always kept free on a card: the larger of a flat 1 GB and 5 % of it.
 SAFETY_MARGIN_MB = 1024
 SAFETY_MARGIN_SHARE = 0.05
+
+#: What PixlStash's CUDA context is taken to cost beyond torch's reserved
+#: memory where NVML cannot say (a container, #2818): about 650 MB measured on
+#: an RTX 5090. The floor under the card's before-and-after difference, which
+#: a training run allocating meanwhile makes too small.
+CUDA_CONTEXT_ESTIMATE_MB = 700
 
 #: How often the arbiter re-reads the cards while anything waits or heavy work
 #: holds one.
@@ -242,6 +249,8 @@ class ResourceArbiter:
         usage: PixlStash's own resident memory, MB, or None. Injectable.
         ram_reader: ``() -> {total_mb, available_mb}``. Injectable.
         enforcing: Overrides ``VRAM_ORCHESTRATION_ENFORCING``; tests only.
+        checkpoint: What suspends PixlStash's CUDA context
+            (:mod:`~pixlstash.resources.cuda_checkpoint`). Injectable.
     """
 
     def __init__(
@@ -250,6 +259,7 @@ class ResourceArbiter:
         usage: Callable[[], int | None] = pixlstash_usage_mb,
         ram_reader: Callable[[], dict] = ram,
         enforcing: bool | None = None,
+        checkpoint=cuda_checkpoint,
     ) -> None:
         self._ledger = ledger_
         self._usage = usage
@@ -278,6 +288,15 @@ class ResourceArbiter:
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._reclaiming = False
+        self._checkpoint = checkpoint
+        # Asks for PixlStash's CUDA context to be suspended (the Vault queues
+        # the unload and suspend_pixlstash on the GPU worker).
+        self._suspender: Callable[[], None] | None = None
+        # What suspending took off the card, MB, while it is suspended: the
+        # room a restore needs.
+        self._suspended_mb: int | None = None
+        # The lease a suspend failed for: not asked again while it holds.
+        self._suspend_failed_for: str | None = None
 
     # ── configuration ────────────────────────────────────────────────────
 
@@ -309,6 +328,16 @@ class ResourceArbiter:
         with self._lock:
             if yielder in self._yielders:
                 self._yielders.remove(yielder)
+
+    def set_suspender(self, suspender: Callable[[], None] | None) -> None:
+        """Register (None: drop) how PixlStash asks for its CUDA context to be
+        suspended while a training run has the card (#2557).
+
+        Called on the poll thread; it must only queue the work, which ends in
+        :meth:`suspend_pixlstash` on the GPU worker.
+        """
+        with self._lock:
+            self._suspender = suspender
 
     def add_listener(self, listener: Callable[[dict], None]) -> None:
         """Register a ``resource_lease`` event sink."""
@@ -375,7 +404,9 @@ class ResourceArbiter:
             else:
                 changes = self._evaluate_locked()
         self._announce(changes)
-        if lease.state is LeaseState.WAITING:
+        # Granted exclusive, the poll thread is what suspends PixlStash's CUDA
+        # context for it (_suspend_step).
+        if lease.state is LeaseState.WAITING or lease.kind is LeaseKind.EXCLUSIVE:
             self._ensure_thread()
         return lease
 
@@ -412,6 +443,11 @@ class ResourceArbiter:
             if lease.device is None:
                 lease.on_cpu = True
                 return self._admit_light(lease, "no GPU")
+            if self._checkpoint.suspended():
+                # Enforcing or not: a CUDA call now blocks for the whole
+                # training run, or kills the process (cuda_checkpoint).
+                logger.debug("Refused GPU memory to %s: CUDA is suspended", label)
+                return None
             refusal = self._light_refusal_locked(lease)
             if refusal is not None and self.enforcing:
                 logger.debug("Refused GPU memory to %s: %s", label, refusal)
@@ -475,6 +511,7 @@ class ResourceArbiter:
                 # Everything it holds was there before the grant.
                 self._baseline[(tenant, device)] = 0
         self._announce(changes)
+        self._ensure_thread()
         return lease
 
     def _admit_light(self, lease: Lease, why: str) -> Lease:
@@ -513,7 +550,16 @@ class ResourceArbiter:
                     was.value,
                 )
             changes += self._evaluate_locked()
+            # The pass above used the last reading, which still shows what the
+            # released holder had loaded; a lease still waiting needs the
+            # loop's next pass, which reads the card. With none waiting, the
+            # loop keeps its poll: light leases end once per batch.
+            waiting = any(
+                other.state is LeaseState.WAITING for other in self._leases.values()
+            )
         lease._changed.set()
+        if waiting:
+            self._wake.set()
         self._announce(changes)
         return True
 
@@ -887,7 +933,8 @@ class ResourceArbiter:
         with self._lock:
             read = next(self._reads)
         devices = self._ledger.devices(max_age_s=1.0 if cached else 0.0)
-        usage = self._usage()
+        # Suspended, torch's counters still show what it had reserved.
+        usage = 0 if self._suspended_mb is not None else self._usage()
         try:
             ram_now = self._ram()
         except Exception as exc:
@@ -1522,6 +1569,226 @@ class ResourceArbiter:
             return True
         return False
 
+    # ── suspending PixlStash's CUDA context (#2557) ──────────────────────
+
+    def wants_suspend(self, worker_type: str | None = None) -> bool:
+        """Whether PixlStash's CUDA context can go off its card now: another
+        tenant's exclusive lease holds it and no PixlStash GPU work other than
+        *worker_type* (the task asking) is in flight."""
+        with self._lock:
+            return (
+                self._suspend_lease_locked() is not None
+                and not self._gpu_work_locked(worker_type)
+            )
+
+    def _suspend_lease_locked(self) -> Lease | None:
+        """The other tenant's exclusive lease holding PixlStash's card, if any.
+
+        Only on a card that can be measured: a restore needs the room checked.
+        """
+        if not self.enforcing or not self._pixlstash_on_gpu:
+            return None
+        device = self._tenant_device(Tenant.PIXLSTASH)
+        reading = next((d for d in self._devices if d.uuid == device), None)
+        if reading is None or not reading.measurable:
+            return None
+        return next(
+            (
+                lease
+                for lease in self._leases.values()
+                if lease.kind is LeaseKind.EXCLUSIVE
+                and lease.state is LeaseState.GRANTED
+                and lease.tenant is not Tenant.PIXLSTASH
+                and lease.device == device
+            ),
+            None,
+        )
+
+    def _gpu_work_locked(self, worker_type: str | None) -> list[str]:
+        """PixlStash's GPU leases in flight, but for *worker_type*'s."""
+        device = self._tenant_device(Tenant.PIXLSTASH)
+        return [
+            lease.label
+            for lease in self._granted_locked(Tenant.PIXLSTASH, device)
+            if lease.worker_type != worker_type
+        ]
+
+    def suspend_pixlstash(self, worker_type: str | None = None) -> bool:
+        """Take PixlStash's CUDA context off the card for the exclusive lease
+        holding it, so the training run gets the ~650 MB it costs.
+
+        Runs on the GPU worker, once the models are unloaded, as the task
+        *worker_type*: its own lease is the one PixlStash GPU lease that may
+        be live. From the moment it starts every GPU lease is refused, until
+        the poll thread restores the context (:meth:`_suspend_step`).
+
+        Returns:
+            True when the context is off the card.
+        """
+        if not self._checkpoint.available():
+            return False
+        device = self._tenant_device(Tenant.PIXLSTASH)
+        # What a restore has to find room for. Read before it begins, while
+        # NVML can still be asked. Inside a container NVML lists host pids, so
+        # none is ours (#2818): the card is then read either side of the
+        # checkpoint instead, over a floor of torch's reserved memory plus a
+        # context.
+        held = self._ledger.own_mb(device) if device is not None else None
+        with self._lock:
+            holder = self._suspend_lease_locked()
+            busy = self._gpu_work_locked(worker_type)
+            if holder is None or busy or self._checkpoint.suspended():
+                if busy:
+                    logger.info(
+                        "Not suspending PixlStash's CUDA context yet: %s is on the GPU",
+                        ", ".join(busy),
+                    )
+                return False
+            self._checkpoint.begin()
+        started = time.monotonic()
+        # Sized again once the calls in flight have ended: a search encoding
+        # on the GPU meanwhile grows what the restore needs. NVML is turned
+        # away by now, so this one comes from nvidia-smi.
+        if not self._checkpoint.drain():
+            self._checkpoint.abandon()
+            return False
+        before = floor = None
+        if held is None:
+            # After the drain, as own_mb is read again: a search encoding on
+            # the GPU meanwhile grows torch's reserved memory too.
+            floor = (self._usage() or 0) + CUDA_CONTEXT_ESTIMATE_MB
+            # nvidia-smi, as every reading is until the restore, which needs
+            # one: a card it cannot read now could never be restored onto.
+            before = self._used_mb(device)
+            if before is None:
+                logger.info(
+                    "Not suspending PixlStash's CUDA context for %s: neither NVML "
+                    "nor nvidia-smi says what it holds, so a restore could not "
+                    "be sized",
+                    holder.id,
+                )
+                self._checkpoint.abandon()
+                with self._lock:
+                    self._suspend_failed_for = holder.id
+                return False
+        else:
+            held = max(held, self._ledger.own_mb(device) or 0)
+        suspended = self._checkpoint.suspend()
+        if not suspended:
+            if suspended is False:
+                with self._lock:
+                    self._suspend_failed_for = holder.id
+            return False
+        if before is not None:
+            # What left the card, unless the training run allocated meanwhile,
+            # so not less than the floor; a card unread now falls back to the
+            # floor alone. The floor is an estimate: memory of ours outside
+            # torch's allocator beyond it is left to the restore's safety
+            # margin. The run freeing meanwhile only makes the restore wait
+            # for more room than it needs.
+            after = self._used_mb(device)
+            held = max(before - after if after is not None else 0, floor)
+            logger.info(
+                "NVML does not list PixlStash on the card; sized its CUDA context "
+                "at %s MB (card used %s MB before the suspend, %s MB after, "
+                "floor %s MB)",
+                held,
+                before,
+                after,
+                floor,
+            )
+        with self._lock:
+            self._suspended_mb = held
+        logger.info(
+            "Suspended PixlStash's CUDA context for %s (%s): %s MB off the card "
+            "in %.2fs",
+            holder.id,
+            holder.label,
+            held,
+            time.monotonic() - started,
+        )
+        self._ensure_thread()
+        return True
+
+    def _used_mb(self, device: str | None) -> int | None:
+        """The card *device*'s used memory, MB, read now, or None."""
+        try:
+            fresh = self._ledger.devices(max_age_s=0.0, strict=True)
+        except Exception as exc:
+            logger.info("Could not read the card to size the CUDA suspend: %s", exc)
+            return None
+        reading = next((d for d in fresh if d.uuid == device), None)
+        if reading is None or not reading.measurable:
+            return None
+        return reading.used_mb
+
+    def _suspend_step(self) -> None:
+        """Ask for a suspend while an exclusive lease holds PixlStash's card,
+        and restore once none does and the card has room for what it held.
+        """
+        with self._lock:
+            holder = self._suspend_lease_locked()
+            saved = self._suspended_mb
+            suspender = self._suspender
+        if saved is None:
+            if (
+                holder is not None
+                and holder.id != self._suspend_failed_for
+                and suspender is not None
+                and not self._checkpoint.suspended()
+                and self._checkpoint.available()
+            ):
+                suspender()
+            return
+        if holder is not None:
+            return
+        device = self._tenant_device(Tenant.PIXLSTASH)
+        try:
+            # Fresh, or nothing: a restore into a full card fails for good.
+            fresh = self._ledger.devices(max_age_s=0.0, strict=True)
+        except Exception as exc:
+            logger.info(
+                "PixlStash's CUDA context stays suspended: the card cannot be "
+                "read (%s)",
+                exc,
+            )
+            return
+        reading = next((d for d in fresh if d.uuid == device), None)
+        with self._lock:
+            # Under the lock: nothing is granted between the check and the
+            # restore, and a lease granted since the reading is outstanding.
+            if self._suspend_lease_locked() is not None:
+                return
+            room = (
+                self._budget_locked(reading)
+                if reading is not None and reading.measurable
+                else None
+            )
+            if room is None or room < saved:
+                logger.debug(
+                    "PixlStash's CUDA context stays suspended: it needs %s MB, "
+                    "%s MB is free",
+                    saved,
+                    room,
+                )
+                return
+            started = time.monotonic()
+            restored = self._checkpoint.resume()
+            self._suspended_mb = None
+        if restored:
+            logger.info(
+                "Restored PixlStash's CUDA context (%s MB) in %.2fs",
+                saved,
+                time.monotonic() - started,
+            )
+        else:
+            self.warn(
+                None,
+                "cuda_restore_failed",
+                "PixlStash could not get its GPU back after the training run. "
+                "Its work runs on the CPU until PixlStash is restarted.",
+            )
+
     def _ensure_thread(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -1554,6 +1821,7 @@ class ResourceArbiter:
                     with self._lock:
                         changes = self._evaluate_locked()
                     self._announce(changes)
+                self._suspend_step()
             except Exception as exc:
                 # The one thread every waiting lease is granted by: a failed
                 # pass is logged and tried again, never the end of it.
@@ -1572,7 +1840,8 @@ class ResourceArbiter:
                     if lease.state is LeaseState.WAITING
                     or (lease.heavy and lease.state is LeaseState.GRANTED)
                 ]
-                if not live:
+                # Suspended, it polls on until the context is restored.
+                if not live and self._suspended_mb is None:
                     self._thread = None
                     return
                 devices = {d.uuid: d.used_mb for d in self._devices}

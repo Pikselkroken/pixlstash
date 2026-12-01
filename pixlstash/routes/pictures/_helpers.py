@@ -33,26 +33,6 @@ from pixlstash.utils.service.filter_helpers import project_membership_exists_cla
 logger = get_logger(__name__)
 
 
-def _score_is_good_anchor(score_value: int | None) -> bool:
-    """Return True if score belongs to the good-anchor class used by smart-score seeding."""
-    return score_value is not None and score_value >= 4
-
-
-def _score_is_bad_anchor(score_value: int | None) -> bool:
-    """Return True if score belongs to the bad-anchor class used by smart-score seeding."""
-    return score_value is not None and 0 < score_value <= 1
-
-
-def _score_anchor_membership_changed(
-    old_score: int | None,
-    new_score: int | None,
-) -> bool:
-    """Return True when a score change crosses either smart-score anchor boundary."""
-    return _score_is_good_anchor(old_score) != _score_is_good_anchor(
-        new_score
-    ) or _score_is_bad_anchor(old_score) != _score_is_bad_anchor(new_score)
-
-
 # The largest `offset`/`limit` a picture listing accepts: SQLite binds LIMIT and
 # OFFSET as signed 64-bit integers, so anything larger overflows the bind. Not a
 # page-size cap: `/pictures` defaults to no limit, and callers (the smart-score
@@ -209,9 +189,11 @@ def _create_picture_imports(
         import_dedup_service.load_match_candidates_in_session,
         [(sampled, size) for sampled, size, _full in fingerprints],
     )
+    learned: import_dedup_service.LearnedShas = {}
     existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
-        candidates, fingerprints, server.vault.image_root
+        candidates, fingerprints, server.vault.image_root, learned
     )
+    import_dedup_service.save_full_shas(server.vault.db, learned)
 
     # Placement on write (v1.11 Phase 4b). Resolved once for the batch: every
     # file in it goes to the same folder, and `None` means this library has no
@@ -238,6 +220,9 @@ def _create_picture_imports(
                 pixel_sha=sampled_sha,
                 original_file_name=original_name,
                 subfolder=subfolder,
+            )
+            import_dedup_service.stamp_full_sha(
+                new_picture_map[fingerprint], fingerprint, dest_folder
             )
             if progress_callback is not None:
                 progress_callback()

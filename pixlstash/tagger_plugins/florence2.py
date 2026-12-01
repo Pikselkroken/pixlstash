@@ -17,7 +17,7 @@ if TYPE_CHECKING:  # annotations only - see the function-local import note below
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, is_device_error
-from pixlstash.utils.model_utils import from_pretrained_local_first
+from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
@@ -563,6 +563,23 @@ class Florence2Service:
             max_dim=max_dim,
         )
 
+    def describe_regions(self, image_paths: list, max_dim: int = 1024) -> dict:
+        """Name the things in a batch of still images, a short phrase and a box
+        each (``<DENSE_REGION_CAPTION>``), in the shape :meth:`detect_objects`
+        returns."""
+        task_token = "<DENSE_REGION_CAPTION>"
+        return self._run_batch(
+            image_paths,
+            task_token,
+            lambda text, original, _fed: self._parse_detections(
+                text, task_token, original
+            ),
+            what="region captioning",
+            num_beams=3,
+            max_new_tokens=1024,
+            max_dim=max_dim,
+        )
+
     def read_text(
         self,
         image_paths: list,
@@ -711,7 +728,8 @@ class Florence2Service:
         import torch
 
         try:
-            import transformers
+            with locked_ml_import():
+                import transformers
 
             logger.debug("Loading Florence-2 model for captioning...")
             logger.debug("Transformers version: %s", transformers.__version__)
@@ -780,7 +798,11 @@ class Florence2Service:
     def _load_model(self, device: torch.device, dtype) -> None:
         import torch
 
-        from transformers import Florence2Processor, Florence2ForConditionalGeneration
+        with locked_ml_import():
+            from transformers import (
+                Florence2Processor,
+                Florence2ForConditionalGeneration,
+            )
 
         if not isinstance(device, torch.device):
             device = torch.device(device)

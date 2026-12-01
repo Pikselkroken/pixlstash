@@ -98,6 +98,21 @@
         >
           {{ copyPictureTitle }}
         </span>
+        <!-- Read from the original at the video's current time, so it does
+             not wait for the frame to be copyable. -->
+        <button
+          v-if="isLightboxVideo && contextImage?.id && !isReadOnly && !isScrapheapView"
+          class="ctx-item"
+          role="menuitem"
+          @click="onAction('extract-frame')"
+        >
+          <Tooltip
+            text="Add the current frame to the library as a JPEG, dated like the video, in its stack"
+            activator="parent"
+          />
+          <v-icon class="ctx-icon">mdi-image-plus-outline</v-icon>
+          Extract frame to picture
+        </button>
         <div class="ctx-sep" role="separator" />
         <template v-if="!isScrapheapView">
           <template v-if="stackEdit">
@@ -382,6 +397,7 @@
         <button
           v-if="showCreateStackButton"
           class="ctx-item"
+          data-guide="stacks-duplicates.stack-pictures"
           :disabled="isReadOnly"
           @click="onAction('create-stack')"
         >
@@ -457,7 +473,7 @@
           </button>
           <div v-if="openGroup === 'analyse'" v-submenu-fit class="ctx-submenu" role="menu">
             <template v-if="taggerPlugins.length">
-              <div class="ctx-label section-label">Tag automatically</div>
+              <div class="ctx-label section-label" data-guide="tags-descriptions.tag-automatically">Tag automatically</div>
               <button
                 v-for="plugin in taggerPlugins"
                 :key="plugin.name"
@@ -474,7 +490,7 @@
               </button>
             </template>
             <template v-if="captionerPlugins.length">
-              <div class="ctx-label section-label">Generate description</div>
+              <div class="ctx-label section-label" data-guide="tags-descriptions.generate-description">Generate description</div>
               <button
                 v-for="plugin in captionerPlugins"
                 :key="plugin.name"
@@ -544,6 +560,7 @@
               v-if="comfyuiConfigured"
               class="ctx-item"
               :disabled="!selectedImageIds.length || isReadOnly"
+              data-guide="generate-comfyui.make-more"
               @click="delegate('make-more')"
             >
               <Tooltip
@@ -557,6 +574,7 @@
               v-if="comfyuiConfigured"
               class="ctx-item"
               :disabled="!selectedImageIds.length || isReadOnly"
+              data-guide="generate-comfyui.run-workflow"
               @click="delegate('run-workflow')"
             >
               <v-icon class="ctx-icon">mdi-sitemap-outline</v-icon>
@@ -566,6 +584,7 @@
               v-if="comfyuiConfigured"
               class="ctx-item"
               :disabled="!selectedImageIds.length || isReadOnly"
+              data-guide="edit-picture.edit-tab"
               @click="delegate('edit-pictures')"
             >
               <Tooltip
@@ -743,6 +762,7 @@
               v-if="contextImage?.id"
               class="ctx-item"
               :disabled="!selectedImageIds.length"
+              data-guide="similar-faces.reverse-image-search"
               @click="onAction('reverse-image-search')"
             >
               <Tooltip text="Find visually similar images" activator="parent" />
@@ -753,6 +773,7 @@
             <button
               class="ctx-item"
               :disabled="!!compareBlockReason"
+              data-guide="browse-inspect.compare"
               @click="delegate('compare-pictures')"
             >
               <Tooltip
@@ -765,6 +786,23 @@
                 COMPARE_NOTES[compareBlockReason]
               }}</span>
             </button>
+            <!-- Mirrors SelectionMenu.vue. -->
+            <button
+              class="ctx-item"
+              :disabled="!!seedClusterReason"
+              data-testid="start-cluster"
+              @click="delegate('start-cluster')"
+            >
+              <Tooltip
+                :text="seedClusterReason || `Group ${seedPersonName}'s faces that look like these`"
+                activator="parent"
+              />
+              <v-icon class="ctx-icon">mdi-account-search-outline</v-icon>
+              Start a cluster from these…
+              <span v-if="seedClusterReason" class="ctx-meta">{{
+                SEED_NOTES[seedClusterReason]
+              }}</span>
+            </button>
           </div>
         </div>
         <div class="ctx-sep" />
@@ -775,6 +813,7 @@
         <button
           class="ctx-item"
           :disabled="isReadOnly"
+          data-guide="share-links.share-picture"
           @click="onAction('share-picture')"
         >
           <v-icon class="ctx-icon">mdi-link-variant</v-icon>
@@ -783,6 +822,7 @@
         <button
           v-if="isShared"
           class="ctx-item ctx-item--danger"
+          data-guide="share-links.remove-shares"
           :disabled="isReadOnly"
           @click="onAction('remove-picture-shares')"
         >
@@ -883,6 +923,7 @@ import { getCharacterName } from "../../api/characters";
 import { faceBoxColor } from "../../utils/utils.js";
 import { isApplePlatform } from "../../utils/shortcutHints.js";
 import { COMPARE_NOTES } from "../../utils/compare";
+import { SEED_NOTES } from "../../utils/seedCluster";
 import { ROTATE_CCW, ROTATE_CW, rotateMenuLabel } from "../../utils/rotate";
 import { isVideo } from "../../utils/media";
 import { serverIsOnThisMachine } from "../../utils/serverLocation";
@@ -931,6 +972,9 @@ const props = defineProps({
   rotateBlockReason: { type: String, default: null },
   // Why Compare is greyed (`compareBlockReason`), or null for two pictures.
   compareBlockReason: { type: String, default: null },
+  // Why "Start a cluster from these…" is greyed, and the person it groups.
+  seedClusterReason: { type: String, default: null },
+  seedPersonName: { type: String, default: null },
   // Reason string when at least one selected picture is frozen by a locked set;
   // gates the label-data actions (tag / auto-tag / description / delete) and is
   // shown as their tooltip. Null when nothing in the selection is locked.
@@ -1005,6 +1049,7 @@ const emit = defineEmits([
   "run-workflow",
   "edit-pictures",
   "compare-pictures",
+  "start-cluster",
   "use-as-input",
   "segment",
   "detect-faces",
@@ -1013,6 +1058,7 @@ const emit = defineEmits([
   "save-picture",
   "save-picture-as",
   "copy-picture",
+  "extract-frame",
   "share-picture",
   "remove-picture-shares",
   "reverse-image-search",

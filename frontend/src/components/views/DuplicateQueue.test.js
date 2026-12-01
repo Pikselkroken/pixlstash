@@ -26,9 +26,11 @@ import {
  */
 const MIN_ROW_CONTENT_PX = 89;
 const ROW_CHROME_PX = 28;
+// The open queue's lanes: label, padding, border and the cursor rail's room.
+const LANE_CHROME_PX = 50;
 const PITCH =
   Math.max(
-    stripHeightForSizeLevel(DEFAULT_THUMBNAIL_SIZE_LEVEL),
+    stripHeightForSizeLevel(DEFAULT_THUMBNAIL_SIZE_LEVEL) + LANE_CHROME_PX,
     MIN_ROW_CONTENT_PX,
   ) + ROW_CHROME_PX;
 
@@ -152,8 +154,8 @@ import {
 import DuplicateQueue from "./DuplicateQueue.vue";
 import { useDedupStore } from "../../stores/useDedupStore";
 
-/** A queue group in the backend's shape, with `n` candidates. */
-function group(signature, n = 2) {
+/** A queue group in the backend's shape, with `n` candidates. `over` is merged last. */
+function group(signature, n = 2, over = {}) {
   const base = Number(signature.replace(/\D/g, "")) * 100;
   return {
     signature,
@@ -168,6 +170,7 @@ function group(signature, n = 2) {
       height: 3000,
       megapixels: 12,
     })),
+    ...over,
   };
 }
 
