@@ -272,7 +272,9 @@ class _WatermarkSink:
 
         try:
             # Generation data is kept here and left to _StripGenerationDataSink.
-            reencoded = _reencode(source, None, self._watermark_bytes, True)
+            reencoded = _reencode(
+                source, None, self._watermark_bytes, True, keep_alpha=False
+            )
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             logger.warning(
                 "Left %s out of the export: could not watermark it: %s", arcname, exc

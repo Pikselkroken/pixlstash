@@ -141,17 +141,33 @@ def _exported_pictures(client, project_id):
 
 def _pixels(data: bytes) -> bytes:
     with Image.open(BytesIO(data)) as img:
-        return img.convert("RGB").tobytes()
+        return img.convert("RGBA").tobytes()
 
 
-def test_a_watermark_token_exports_its_pictures_watermarked():
-    """A token marked "watermark" exports what the picture route serves it;
-    without the mark, and for the owner, an export carries the original."""
+def _upload_cut_out(client) -> int:
+    """A picture whose bottom-right corner, where the watermark goes, is transparent."""
+    img = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    img.paste((200, 40, 40, 255), (0, 0, 256, 256))
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    result = upload_pictures_and_wait(
+        client, [("file", ("cut-out.png", buf, "image/png"))]
+    )
+    assert result["status"] == "completed"
+    return result["results"][0]["picture_id"]
+
+
+@pytest.mark.parametrize("picture", ["photo", "cut-out"])
+def test_a_watermark_token_exports_its_pictures_watermarked(picture):
+    """A token marked "watermark" exports what the picture route serves it,
+    and a transparent corner does not hide the watermark; without the mark,
+    and for the owner, an export carries the original."""
     from tests.utils import API_PREFIX
 
     temp_dir, client, server = _setup()
     try:
-        pid = _upload_picture(client)
+        pid = _upload_picture(client) if picture == "photo" else _upload_cut_out(client)
         resp = client.post(f"{API_PREFIX}/picture_sets", json={"name": "S"})
         set_id = resp.json()["picture_set"]["id"]
         resp = client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
