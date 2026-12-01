@@ -746,6 +746,14 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
 # picture over one that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
 
+# The least each search signal reaches when a picture answers the query: the
+# CLIP cosine between query and image, the SBERT cosine between query and the
+# picture's text embedding, and the tag match (1 - tag distance). On the test
+# pictures, unrelated and nonsense words stay below every floor and each true
+# match clears at least one. The cosines are those of CLIP ViT-B-32
+# (laion2b_s34b_b79k) and all-MiniLM-L6-v2; another model needs new floors.
+SEARCH_MATCH_FLOORS = {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
+
 
 @functools.lru_cache(maxsize=64)
 def ocr_query_terms(query: str) -> tuple[str, ...]:

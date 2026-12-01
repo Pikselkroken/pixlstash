@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import select
 from typing import Literal, Optional
 
-from pixlstash.database import OCR_TEXT_MATCH_WEIGHT
+from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import (
     Face,
     Picture,
@@ -67,7 +67,7 @@ def register_routes(router, server):
         query: str,
         offset: int = Query(0, ge=0, le=MAX_LISTING_PAGINATION),
         limit: int = Query(sys.maxsize, ge=0, le=MAX_LISTING_PAGINATION),
-        threshold: float = Query(0.5),
+        threshold: float = Query(0.0),
         unassigned_by: Literal["character", "set"] | None = Query(None),
     ):
         query_params = {}
@@ -448,6 +448,7 @@ def register_routes(router, server):
                 query_embedding=query_embedding,
                 clip_query_embedding=clip_query_embedding,
                 text_match_weight=OCR_TEXT_MATCH_WEIGHT,
+                match_floors=SEARCH_MATCH_FLOORS,
                 offset=semantic_offset,
                 limit=semantic_limit,
                 threshold=threshold,

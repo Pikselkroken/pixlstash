@@ -2,10 +2,12 @@
 
 import json
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlmodel import Session, delete, select, text
 
 from pixlstash.database import (
@@ -15,6 +17,7 @@ from pixlstash.database import (
     ocr_word_matches,
 )
 from pixlstash.db_models import Picture, Tag
+from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tagger_plugins.florence2 import _words_from_ocr_regions
@@ -237,6 +240,110 @@ def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     assert pictures["receipt"] not in rows
     assert pictures["menu"] not in rows
     assert not any(row["text_match"] for row in rows.values())
+
+
+@pytest.fixture(scope="module")
+def engine():
+    """The real CLIP and SBERT models, on the CPU."""
+    engine = InferenceEngine.create(force_cpu=True)
+    yield engine
+    engine.close()
+
+
+@pytest.fixture
+def described(server, pictures, engine, monkeypatch):
+    """Four pictures embedded by the real models, searched with real queries.
+
+    A flamingo known only by its look (CLIP), a lion known only by its caption
+    (SBERT), a lighthouse known only by its tags, and a whale with all three:
+    look, caption and tags.
+
+    The engine is not handed to the vault, whose finders would then start
+    work on this module's pictures; only the query encoders are.
+    """
+    workflow = engine.text_embedding_workflow
+    monkeypatch.setattr(
+        server.vault, "generate_text_embedding", lambda q: workflow.encode_query(q)[0]
+    )
+    monkeypatch.setattr(
+        server.vault, "generate_clip_text_embedding", workflow.encode_clip_query
+    )
+    good = Path(__file__).parent.parent / "pictures" / "good"
+    rows = {
+        "flamingo": (good / "Good4.jpg", None, []),
+        "lion": (
+            None,
+            "A male lion lying on dry grass in the savanna, its mane golden in "
+            "the evening sun.",
+            [],
+        ),
+        "lighthouse": (
+            None,
+            None,
+            ["lighthouse", "cliff", "fog", "outdoors", "no_humans"],
+        ),
+        "whale": (
+            good / "Good6.jpg",
+            "A humpback whale leaping out of the blue ocean with its fins spread.",
+            ["whale", "ocean", "water", "splash", "outdoors", "no_humans"],
+        ),
+    }
+    pics = {}
+    for name, (path, caption, _) in rows.items():
+        pic = Picture(text_score=0.0, description=caption)
+        if path:
+            image = Image.open(path).convert("RGB")
+            (embedding,) = engine.clip_service.encode_image_batch([image])
+            pic.image_embedding = embedding.tobytes()
+        if caption:
+            (embedding,) = engine.text_embedding_workflow.encode([pic])
+            pic.text_embedding = embedding.tobytes()
+        pics[name] = pic
+
+    def create(session: Session):
+        session.add_all(pics.values())
+        session.commit()
+        ids = {name: pic.id for name, pic in pics.items()}
+        for name, (_, _, tags) in rows.items():
+            session.add_all(Tag(picture_id=ids[name], tag=tag) for tag in tags)
+        session.commit()
+        return ids
+
+    ids = server.vault.db.run_task(create)
+    yield ids
+
+    def remove(session: Session):
+        session.exec(delete(Tag).where(Tag.picture_id.in_(ids.values())))
+        session.exec(delete(Picture).where(Picture.id.in_(ids.values())))
+        session.commit()
+
+    server.vault.db.run_task(remove)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("flamingo", {"flamingo"}),
+        ("lion", {"lion"}),
+        ("lighthouse", {"lighthouse"}),
+        ("blorptastic wuzzle", set()),
+        ("submarine", set()),
+    ],
+)
+def test_search_returns_the_pictures_that_answer_the_query(
+    server, client, pictures, described, query, expected
+):
+    """Searched with no threshold, as MCP searches.
+
+    The flamingo scores less on the combined score than the whale does for
+    "blorptastic wuzzle", and the lion less than the whale does for
+    "submarine", so no floor on that score keeps both and drops the whale.
+    """
+    response = client.get("/pictures/search", params={"query": query})
+    assert response.status_code == 200, response.text
+    names = {id_: name for name, id_ in {**pictures, **described}.items()}
+    found = {names[row["id"]] for row in response.json() if row["id"] in names}
+    assert found == expected
 
 
 def test_search_and_metadata_rows_do_not_carry_the_text(server, client, pictures):
