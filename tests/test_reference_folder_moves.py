@@ -875,11 +875,7 @@ def test_removing_a_folder_refuses_while_a_locked_set_freezes_its_pictures(
         server.vault.db.run_task(_write)
 
     _set_locked(True)
-    client = TestClient(server.api)
-    login = client.post(
-        "/login", json={"username": "testuser", "password": "testpassword"}
-    )
-    assert login.status_code == 200, login.text
+    client = _owner(server)
 
     refused = client.delete(f"/api/v1/reference-folders/{folder_id}")
     assert refused.status_code == 423, refused.text

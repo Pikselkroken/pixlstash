@@ -1735,10 +1735,10 @@ def create_router(server) -> APIRouter:
             ).all()
             file_paths = [p.file_path for p in pictures if p.file_path]
             picture_ids = [p.id for p in pictures]
-            # The removal deletes the pictures for good, so a picture a locked
-            # set freezes refuses it, as its soft delete does.
+            # The removal deletes these pictures for good, so it is refused
+            # while a locked set holds any of them, as their soft delete is.
             enforce_pictures_not_locked(
-                session, picture_ids, "remove a folder with locked pictures"
+                session, picture_ids, "remove a reference folder"
             )
             for pic in pictures:
                 session.delete(pic)
