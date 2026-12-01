@@ -32,6 +32,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
 
@@ -503,7 +504,7 @@ class ResourceRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if not os.path.isfile(resolved):
+                            if picture_file_is_gone(resolved):
                                 report.missing_files_count += 1
                                 logger.info(
                                     "RestoreService: skipping picture id=%d "
@@ -664,7 +665,7 @@ class ResourceRestoreMixin:
                                 resolved = ImageUtils.resolve_picture_path(
                                     vault_root, pic.file_path
                                 )
-                                if not os.path.isfile(resolved):
+                                if picture_file_is_gone(resolved):
                                     continue
                             except Exception as exc:
                                 logger.debug(

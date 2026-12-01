@@ -552,6 +552,73 @@ def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):
     ) == (1, 1, None)
 
 
+def test_restore_resource_keeps_a_picture_on_an_unplugged_drive(server, tmp_path):
+    """A picture restore judges the file as the full restore does: one on an
+    unplugged drive is restored, and its preview does not call it missing."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    pic = _add_picture(server, filename=str(drive / "away.jpg"))
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _del(session):
+        session.delete(session.get(Picture, pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_del)
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+
+    assert (
+        [w for w in preview.warnings if "missing on disk" in w],
+        report.missing_files_count,
+        _get_picture(server, pic.id) is not None,
+    ) == ([], 0, True)
+
+
+def test_restore_batch_asks_for_a_missing_character_of_a_picture_on_an_unplugged_drive(
+    server, tmp_path
+):
+    """The batch pre-flight keeps such a picture too, so a character its face
+    needs is asked for before anything is written."""
+    from pixlstash.services.restore import MissingDependenciesError
+
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    pic = _add_picture(server, filename=str(drive / "away.jpg"))
+
+    def _setup(session):
+        character = Character(name="away")
+        session.add(character)
+        session.commit()
+        session.refresh(character)
+        session.add(
+            Face(
+                picture_id=pic.id,
+                frame_index=0,
+                face_index=0,
+                character_id=character.id,
+                bbox_="[0,0,1,1]",
+            )
+        )
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(delete_characters, [character_id])
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    with pytest.raises(MissingDependenciesError) as exc_info:
+        server.vault.restore_service.restore_batch(
+            cp.id, [{"type": "picture", "id": pic.id}]
+        )
+    assert character_id in exc_info.value.missing["characters"]
+
+
 # ---------------------------------------------------------------------------
 # Full restore with dry_run=True: DB is not modified
 # ---------------------------------------------------------------------------

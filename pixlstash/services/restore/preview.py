@@ -868,7 +868,7 @@ class PreviewMixin:
                         resolved = ImageUtils.resolve_picture_path(
                             vault_root, snap_pic.file_path
                         )
-                        file_ok = os.path.isfile(resolved)
+                        file_ok = not picture_file_is_gone(resolved)
                     except Exception:
                         file_ok = False
                 if not file_ok:
