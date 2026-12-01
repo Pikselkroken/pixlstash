@@ -234,9 +234,11 @@ function setUnfiled(name) {
 }
 
 function scheduleWrite(patch) {
-  // The count on the bar now describes a layout nobody is looking at.
+  // The count on the bar now describes a layout nobody is looking at, and so
+  // does any count read still in flight: it must not land.
   countStale.value = true;
   countUnavailable.value = false;
+  previewSeq += 1;
   editSeq += 1;
   const seq = editSeq;
   window.clearTimeout(saveTimer);

@@ -715,6 +715,29 @@ describe("LibraryLayoutDialog", () => {
     );
   });
 
+  it("keeps saying counting when a read from before an edit lands after it", async () => {
+    vi.useFakeTimers();
+    let finishOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOlder = resolve;
+      }),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    // Inside the save's debounce, so no newer read has started yet.
+    editLevel(wrapper, 0, ["tag"]);
+    await flushPromises();
+    finishOlder(WOULD_MOVE);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+  });
+
   it("keeps a newer count when an older count read fails after it", async () => {
     const wrapper = mountDialog();
     await flushPromises();
