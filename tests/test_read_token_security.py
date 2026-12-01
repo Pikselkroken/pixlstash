@@ -2408,6 +2408,54 @@ class TestResourceScopedReadTokenIsolation:
             "membership leaked the sibling and its set"
         )
 
+    def test_a_link_reading_a_stack_stores_no_order(self, env):
+        """A link that reads a stack with no stored order leaves it unordered.
+
+        The link sees only ``pic_a`` of the stack, so an order stored from its
+        read would make ``pic_a`` the owner's cover. The owner's read still
+        stores the order.
+        """
+
+        def _stack_without_order(session: Session) -> int:
+            stack = PictureStack()
+            session.add(stack)
+            session.commit()
+            session.refresh(stack)
+            for picture_id in (env.pic_a, env.pic_b):
+                pic = session.get(Picture, picture_id)
+                pic.stack_id = stack.id
+                pic.stack_position = None
+                session.add(pic)
+            session.commit()
+            return stack.id
+
+        def _positions(session: Session) -> dict:
+            return {
+                pic.id: pic.stack_position
+                for pic in session.exec(
+                    select(Picture).where(Picture.id.in_([env.pic_a, env.pic_b]))
+                ).all()
+            }
+
+        stack_id = env.server.vault.db.run_task(_stack_without_order)
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+        for path in (
+            f"/stacks/{stack_id}",
+            f"/stacks/{stack_id}/pictures",
+            f"/pictures/{env.pic_a}/stack",
+        ):
+            r = client.get(f"{API}{path}", headers=hdr)
+            assert r.status_code == 200, f"{path}: {r.text}"
+            assert env.server.vault.db.run_task(_positions) == {
+                env.pic_a: None,
+                env.pic_b: None,
+            }, f"a set link's read of {path} stored a stack order"
+
+        r = env.owner_client.get(f"{API}/stacks/{stack_id}")
+        assert r.status_code == 200, r.text
+        assert set(env.server.vault.db.run_task(_positions).values()) == {0, 1}
+
     def test_membership_names_only_the_sets_a_token_can_see(self, env):
         """A picture in a private set too does not name that set to a token."""
 
