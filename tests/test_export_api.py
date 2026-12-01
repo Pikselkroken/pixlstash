@@ -96,6 +96,43 @@ def test_pictures_export_produces_valid_zip():
         gc.collect()
 
 
+def test_an_export_nobody_downloads_is_dropped_with_its_zip_by_a_later_export():
+    """A ZIP export that ended long ago and was never downloaded is forgotten,
+    and its file removed, when the next export starts. One that has just ended
+    can still be downloaded."""
+    from tests.utils import API_PREFIX
+
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        task_ids = []
+        for _ in range(2):
+            resp = client.get("/pictures/export")
+            assert resp.status_code == 200, resp.text
+            task_ids.append(resp.json()["task_id"])
+            _wait_for_export(client, task_ids[-1])
+        abandoned, recent = task_ids
+        abandoned_dir = server.export_tasks[abandoned]["private_dir"]
+        assert os.path.isdir(abandoned_dir)
+        server.export_tasks[abandoned]["ended_epoch_ms"] -= 2 * 3600 * 1000
+
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        _wait_for_export(client, resp.json()["task_id"])
+
+        resp = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": abandoned}
+        )
+        assert resp.status_code == 404, resp.text
+        assert not os.path.lexists(abandoned_dir)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{recent}")
+        assert resp.status_code == 200, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_project_export_produces_valid_zip():
     temp_dir, client, server = _setup()
     try:

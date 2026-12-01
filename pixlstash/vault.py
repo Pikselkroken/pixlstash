@@ -265,6 +265,8 @@ class Vault:
         self.auth_service = None
 
         self._engine: InferenceEngine | None = None
+        # Two imports can both find no engine; one builds it, the other waits.
+        self._engine_build_lock = threading.Lock()
         self._force_cpu = force_cpu
         self._fast_captions = fast_captions
         self._insightface_model_pack = insightface_model_pack
@@ -2334,8 +2336,10 @@ class Vault:
             concurrent.futures.Future: Future set to True when completed.
         """
         if not self._engine and self._planner_finders is None:
-            self._engine = self._create_engine()
-            self._bind_engine_services()
+            with self._engine_build_lock:
+                if not self._engine:
+                    self._engine = self._create_engine()
+                    self._bind_engine_services()
 
         # Register the watcher BEFORE checking the DB to avoid a TOCTOU race where
         # the task completes (and fires _notify_planner_ids_processed) in the gap

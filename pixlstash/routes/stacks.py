@@ -710,7 +710,9 @@ def create_router(server) -> APIRouter:
             session.add(stack)
             session.commit()
 
-        if ordered_ids:
+        # A token may see only part of the stack, and stores nothing: its order
+        # is computed for this response only.
+        if ordered_ids and server.auth.is_unscoped_owner_request(request):
             server.vault.db.run_task(update_positions, stack_id, ordered_ids)
             # Stack routes fire no event; stack order feeds likeness rankings.
             server.vault.likeness_rankings.clear()
@@ -834,7 +836,7 @@ def create_router(server) -> APIRouter:
             if not pictures:
                 raise HTTPException(status_code=404, detail="Stack not found")
         # Only apply stack-position ordering when no explicit sort is active;
-        # this also persists positions for stacks that haven't been ordered yet.
+        # the owner's read also stores positions for a stack that has none.
         if sort_mech is None:
             pictures = _ensure_stack_positions(request, stack_id, pictures)
         rows = [

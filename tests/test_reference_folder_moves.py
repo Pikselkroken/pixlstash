@@ -844,6 +844,52 @@ def test_removing_a_folder_deletes_its_pictures_and_keeps_its_files(server, tmp_
     assert server.vault.db.run_task(lambda s: s.get(Picture, kept_id)) is not None
 
 
+def test_removing_a_folder_refuses_while_a_locked_set_freezes_its_pictures(
+    server, tmp_path
+):
+    """The removal deletes pictures for good, so a locked set's picture refuses
+    it as its soft delete does; once the set is unlocked the folder goes."""
+    folder_dir = str(tmp_path / "refs-locked")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "frozen.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = _pictures(server, folder_dir)[0].id
+
+    def _add_to_set(session: Session):
+        picture_set = PictureSet(name="Frozen folder set")
+        session.add(picture_set)
+        session.commit()
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture_id))
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_add_to_set)
+
+    def _set_locked(locked):
+        def _write(session: Session):
+            picture_set = session.get(PictureSet, set_id)
+            picture_set.locked = locked
+            session.add(picture_set)
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    _set_locked(True)
+    client = _owner(server)
+
+    refused = client.delete(f"/api/v1/reference-folders/{folder_id}")
+    assert refused.status_code == 423, refused.text
+    assert refused.json()["detail"]["code"] == "pictures_locked"
+    assert server.vault.db.run_task(lambda s: s.get(Picture, picture_id)) is not None
+    assert server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id))
+
+    _set_locked(False)
+    removed = client.delete(f"/api/v1/reference-folders/{folder_id}")
+    assert removed.status_code == 200, removed.text
+    assert server.vault.db.run_task(lambda s: s.get(Picture, picture_id)) is None
+    assert server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id)) is None
+
+
 # ---------------------------------------------------------------------------
 # Share links die the moment a sweep deletes their picture
 # ---------------------------------------------------------------------------

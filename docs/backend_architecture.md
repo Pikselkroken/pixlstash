@@ -4882,6 +4882,7 @@ The engine is built in `VaultDatabase.__init__` and rebuilt by the restore path 
 | `synchronous` | `NORMAL` | `init_database` | Safe with WAL; avoids an fsync per commit. |
 | `foreign_keys` | `ON` | `init_database` | SQLite defaults FK enforcement off. Relied on by e.g. `review_service`. |
 | `cache_size` | `SQLITE_CACHE_SIZE_KIB = -16384` (16 MiB) | `init_database` | SQLite's 2 MiB default holds almost nothing of a multi-GB vault, so the hot finder queries evict the pages the API endpoints need. **Per connection**: a single index scan fills it, so worst case is ~15 × 16 MiB of resident page cache. |
+| `journal_size_limit` | `SQLITE_JOURNAL_SIZE_LIMIT_BYTES` (4 MiB) | `init_database` | SQLite keeps the WAL at its high-water size, and a long read pins the checkpoint, so one burst's WAL stayed at that size until a clean close. The limit truncates it on the next reset; 4 MiB is just above the ~4 MB WAL that SQLite's 1000-page automatic checkpoint reaches at 4096-byte pages, so ordinary resets keep the file. It does not shorten the pin itself. |
 
 Deliberately **not** set:
 
@@ -5890,6 +5891,8 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 | Token candidate fetch (prefix-indexed) | `_token_from_value` → `fetch_candidates` |
 | Guest-session cookie → `GuestSession` row | `auth_middleware` → `_lookup_by_token` |
 
+**A token check that misses the cache runs on a worker thread.** It costs a `bcrypt.verify` per candidate row plus the candidate fetch, which on the event loop would stall every other request. The HTTP middleware (header and `?token=`) goes through `_token_from_value_off_loop`: a cached token is answered on the loop, and a miss runs `_token_from_value` through `anyio.to_thread.run_sync` on `_token_check_limiter`, at most four at once and apart from the threads that serve sync routes. WebSocket handshakes are checked two at once: a handshake takes a slot on `_websocket_check_limiter` before its library read lease, which a library switch waits to drain, so a burst of handshakes holds two leases and two of the threads that serve sync routes. Each limiter is one per event loop, held in an anyio `RunVar`, because a limiter shared by two loops can leave a waiter asleep. A value that matched no token is remembered for the same TTL as a matched one (`_unmatched_token_digests`, capped at 1000), so a client repeating a wrong or removed value costs one check per TTL; tokens are minted with fresh random values and legacy ones are copied in only at start-up, so a value that matches nothing will not match later in that process. Wrong values that differ each time still cost a check each, and are not throttled, for the reason `_verify_legacy_token` gives.
+
 **Writes stay on the writer queue.** Everything that mutates auth state — `ensure_user`, credential claims, `create_token`, `delete_token`, `update_token`, `revoke_tokens_for_resource` — still goes through `run_task` and is still awaited synchronously. The one exception is `last_used_at` (below).
 
 **Revocation is still immediate, and does not depend on the queue.** The property to preserve is *revoke → next request 401*. It rests on two things, neither of which is queue serialisation:
@@ -5910,6 +5913,7 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 | State | Purpose |
 |---|---|
 | `_token_cache` (5 min TTL) + `_token_cache_epoch` | Skips `bcrypt.verify` on repeat requests; invalidated only via `_flush_token_cache` (§16.4) |
+| `_unmatched_token_digests` (5 min TTL) | Skips the check for a value that recently matched no token; cleared by `_flush_token_cache` (§16.4) |
 | `active_session_ids` | `session_id` cookie → owner user id |
 | `_sessions_by_token_public_id` / `_token_public_id_by_session` | Which token minted which session, both directions, so `_drop_sessions_for_tokens` can end a session in O(1) when its token is revoked |
 | `_expires_at_by_session` | A token-derived session's token expiry, read by `_session_user_id` (§16, rule 4) |
@@ -6188,6 +6192,13 @@ Whether such a legacy file needs upgrading is decided by **schema currency, not 
 | `preview_full(snapshot_id)` | Dry-run diff. Classifies every picture across the whole vault via `metadata_hash` (revert / recreate / delete / missing-file / unchanged) and lists **only the changed** resources (capped at 200), so the preview spends its budget on what actually changes rather than the first 200 rows. Scans only id/path/hash columns — the retained embeddings are never loaded for the full set. |
 
 Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
+
+**The swap closes every handle on the live file before it touches one, or refuses.** `engine.dispose()` closes only connections checked *in* to the pool; one still checked out, or another connection on the file (another process), keeps `vault.db`, `-wal` and `-shm` open across the swap. POSIX would let the swap unlink them under that connection (its writes then go to files nobody reads again); Windows refuses the delete with WinError 32. So `_swap_database`, under `exclusive_engine_access()`:
+
+1. `_close_live_engine` refuses if `pool.checkedout()` is non-zero, runs `PRAGMA wal_checkpoint(TRUNCATE)` (refusing if it reports busy, i.e. another connection is inside a read transaction; `_SWAP_CHECKPOINT_BUSY_TIMEOUT_MS`), then disposes. The disposed pool's close is the last close, which is what makes SQLite delete `-wal`/`-shm` itself.
+2. `_remove_stale_sidecars` treats a sidecar that is *still there* as a handle somebody else holds, the same rule `LibrarySwitchService` applies before renaming a vault. One `gc.collect()` pass first (an unreachable connection awaiting collection). Then on POSIX it refuses: another connection has the database open. On Windows a non-SQLite handle (a scanner reading the file SQLite just wrote) can also block the delete and goes away by itself, so `_remove_held_sidecar` retries a sharing violation (`winerror == 32` only) over `_SIDECAR_REMOVE_RETRY_DELAYS_S` (~5 s), logging every retry, and refuses after that.
+
+Every refusal happens before `os.replace`, so the live file is the old database, intact. Authentication stays closed after any swap failure, as for every other swap or finalisation failure; production recovers by restarting. `tests/test_restore.py::test_full_restore_refuses_to_swap_under_an_open_connection` and `::test_full_restore_waits_out_a_windows_sharing_violation_on_the_wal` pin both halves, the second simulating the Windows error on Linux. The module's autouse fixture reopens authentication after a test that leaves it closed, so one failed restore does not turn every later sign-in on the shared server into a 503.
 
 ### 18.5 A restore always leaves the vault with no API tokens
 
