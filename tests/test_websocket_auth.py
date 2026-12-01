@@ -1418,14 +1418,23 @@ def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
     assert asyncio.run(run()), "a close that never returned kept the handler running"
 
 
-def test_a_scheduled_close_that_raises_is_logged():
+@pytest.mark.parametrize(
+    "credential, named",
+    [
+        ({"token_public_id": "tok-public"}, "203.0.113.7, token tok-public"),
+        ({"session_id": "session-cookie-value"}, "203.0.113.7, a session"),
+    ],
+)
+def test_a_scheduled_close_that_raises_is_logged(credential, named):
     """Nothing reads a scheduled close's future, so an error the close raises
-    other than its timeout must reach the log from there."""
+    other than its timeout must reach the log from there, naming the socket by
+    its peer and token but never by its session's cookie value."""
     auth = _auth_service(exit_seconds=0.05)
     failure = RuntimeError("send failed")
 
     class _FailingSocket:
         application_state = WebSocketState.CONNECTED
+        client = types.SimpleNamespace(host="203.0.113.7", port=5150)
 
         async def close(self, code, reason):
             raise failure
@@ -1435,6 +1444,7 @@ def test_a_scheduled_close_that_raises_is_logged():
             _FailingSocket(),
             asyncio.get_running_loop(),
             None,
+            WebSocketAuth(user_id=1, is_owner=False, **credential),
             code=1008,
             reason="Credential ended",
         )
@@ -1447,7 +1457,33 @@ def test_a_scheduled_close_that_raises_is_logged():
     auth._logger.error.assert_called_once()
     args, kwargs = auth._logger.error.call_args
     assert "Credential ended" in args
+    assert named in args
     assert kwargs["exc_info"] is failure
+
+
+def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():
+    """A socket whose loop has closed cannot have its close scheduled; the log
+    names the socket and keeps the traceback of why."""
+    auth = _auth_service(exit_seconds=0.05)
+    loop = asyncio.new_event_loop()
+    loop.close()
+    socket = types.SimpleNamespace(
+        client=types.SimpleNamespace(host="203.0.113.7", port=5150)
+    )
+
+    auth._schedule_websocket_termination(
+        socket,
+        loop,
+        None,
+        WebSocketAuth(user_id=1, is_owner=False, token_public_id="tok-public"),
+        code=1008,
+        reason="Credential ended",
+    )
+
+    auth._logger.error.assert_called_once()
+    args, kwargs = auth._logger.error.call_args
+    assert "203.0.113.7, token tok-public" in args
+    assert kwargs.get("exc_info") is True
 
 
 # ---------------------------------------------------------------------------
