@@ -2794,50 +2794,71 @@ class TestResourceScopedReadTokenIsolation:
     def test_a_link_reading_a_stack_stores_no_order(self, env):
         """A link that reads a stack with no stored order leaves it unordered.
 
-        The link sees only ``pic_a`` of the stack, so an order stored from its
-        read would make ``pic_a`` the owner's cover. The owner's read still
-        stores the order.
+        The link sees ``pic_a`` and ``pic_c`` of the stack but not ``pic_b``, so
+        an order stored from its read would rank the stack without ``pic_b``.
+        The owner's read still stores the order.
         """
 
-        def _stack_without_order(session: Session) -> int:
+        def _stack_without_order(session: Session) -> tuple[int, int]:
+            pic_c = Picture(file_path="/home/me/pictures/third.png")
             stack = PictureStack()
-            session.add(stack)
+            session.add_all([pic_c, stack])
             session.commit()
-            session.refresh(stack)
-            for picture_id in (env.pic_a, env.pic_b):
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=pic_c.id))
+            for picture_id in (env.pic_a, env.pic_b, pic_c.id):
                 pic = session.get(Picture, picture_id)
                 pic.stack_id = stack.id
                 pic.stack_position = None
                 session.add(pic)
             session.commit()
-            return stack.id
+            return stack.id, pic_c.id
+
+        def _remove_third(session: Session, picture_id: int):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id == picture_id
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id == picture_id))
+            session.commit()
+
+        stack_id, pic_c = env.server.vault.db.run_task(_stack_without_order)
+        members = [env.pic_a, env.pic_b, pic_c]
 
         def _positions(session: Session) -> dict:
             return {
                 pic.id: pic.stack_position
                 for pic in session.exec(
-                    select(Picture).where(Picture.id.in_([env.pic_a, env.pic_b]))
+                    select(Picture).where(Picture.id.in_(members))
                 ).all()
             }
 
-        stack_id = env.server.vault.db.run_task(_stack_without_order)
         client = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {env.token_a}"}
-        for path in (
-            f"/stacks/{stack_id}",
-            f"/stacks/{stack_id}/pictures",
-            f"/pictures/{env.pic_a}/stack",
-        ):
-            r = client.get(f"{API}{path}", headers=hdr)
-            assert r.status_code == 200, f"{path}: {r.text}"
-            assert env.server.vault.db.run_task(_positions) == {
-                env.pic_a: None,
-                env.pic_b: None,
-            }, f"a set link's read of {path} stored a stack order"
+        try:
+            for path in (
+                f"/stacks/{stack_id}",
+                f"/stacks/{stack_id}/pictures",
+                f"/pictures/{env.pic_a}/stack",
+            ):
+                r = client.get(f"{API}{path}", headers=hdr)
+                assert r.status_code == 200, f"{path}: {r.text}"
+                body = r.json()
+                ids = (
+                    body["picture_ids"]
+                    if isinstance(body, dict)
+                    else [row["id"] for row in body]
+                )
+                assert sorted(ids) == sorted([env.pic_a, pic_c]), f"{path}: {r.text}"
+                assert env.server.vault.db.run_task(_positions) == dict.fromkeys(
+                    members
+                ), f"a set link's read of {path} stored a stack order"
 
-        r = env.owner_client.get(f"{API}/stacks/{stack_id}")
-        assert r.status_code == 200, r.text
-        assert set(env.server.vault.db.run_task(_positions).values()) == {0, 1}
+            r = env.owner_client.get(f"{API}/stacks/{stack_id}")
+            assert r.status_code == 200, r.text
+            assert set(env.server.vault.db.run_task(_positions).values()) == {0, 1, 2}
+        finally:
+            env.server.vault.db.run_task(_remove_third, pic_c)
 
     def test_membership_names_only_the_sets_a_token_can_see(self, env):
         """A picture in a private set too does not name that set to a token."""
@@ -3151,7 +3172,6 @@ class TestResourceScopedReadTokenIsolation:
             ("/pictures/stream", {"fields": "grid"}),
             ("/pictures/search", {"query": "x"}),
             (f"/pictures/{env.pic_a}/metadata", {}),
-            (f"/stacks/{stack_id}/pictures", {}),
         ]
         set_path = f"/picture_sets/{env.set_a}"
         set_reads = [
@@ -3214,6 +3234,30 @@ class TestResourceScopedReadTokenIsolation:
             ]
             owner_sees = [{env.pic_a, env.pic_b}, set(), {env.pic_a}, {env.pic_b}]
             assert seen == (owner_sees if expected[0] else [{env.pic_a}] * 4), name
+
+        # Nor do the stack routes show it: to a link the stack id answers as a
+        # missing one does, and pic A's stack lookup answers as if unstacked.
+        for name, client, _paths, expected in cases:
+            missing = client.get(f"{API}/stacks/{stack_id + 1000}")
+            assert missing.status_code == 404, f"{name}: {missing.text}"
+            for path in (f"/stacks/{stack_id}", f"/stacks/{stack_id}/pictures"):
+                r = client.get(f"{API}{path}")
+                if expected[0]:
+                    assert r.status_code == 200, f"{name} {path}: {r.text}"
+                else:
+                    assert (r.status_code, r.json()) == (404, missing.json()), (
+                        f"{name} {path}: {r.text}"
+                    )
+            r = client.get(f"{API}/pictures/{env.pic_a}/stack")
+            assert r.status_code == 200, f"{name}: {r.text}"
+            shown = {key: value for key, value in r.json().items() if value is not None}
+            if expected[0]:
+                assert (shown["id"], shown["picture_ids"]) == (
+                    stack_id,
+                    [env.pic_a, env.pic_b],
+                ), name
+            else:
+                assert shown == {"picture_ids": []}, name
 
     def test_a_share_link_numbers_a_stack_by_the_members_it_sees(self, env):
         """Positions count only the stack members in scope, in the same order."""
