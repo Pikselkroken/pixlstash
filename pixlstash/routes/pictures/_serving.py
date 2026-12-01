@@ -185,12 +185,19 @@ def register_routes(router, server):
                     # silently lost its graph would be a worse bug than the one
                     # this branch exists to fix.
                     pil_img.load()
-                    png_text = dict(getattr(pil_img, "text", {}) or {})
                     # Turned FIRST, so anything composited below lands the right
                     # way up. `exif_transpose` also drops the orientation tag it
                     # has just applied, so the result cannot be turned twice.
                     if needs_transpose:
                         pil_img = ImageOps.exif_transpose(pil_img)
+                    # The text chunks are the str values of the image's info,
+                    # taken after the turn, which removes an orientation kept
+                    # in the XMP or a ``Raw profile type exif`` chunk.
+                    png_text = {
+                        key: value
+                        for key, value in pil_img.info.items()
+                        if isinstance(value, str)
+                    }
                     if apply_wm:
                         wm_bytes = _get_user_watermark_bytes()
                         if wm_bytes:

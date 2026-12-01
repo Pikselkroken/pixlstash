@@ -423,6 +423,42 @@ def test_plugin_output_drops_exif_orientation_so_it_is_not_rotated_twice():
         assert stored_size == (40, 20)
 
 
+def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
+    """A PNG output gets the source's text chunks but no EXIF block.
+
+    Pillow then reads an orientation from a ``Raw profile type exif`` chunk,
+    or failing that from the XMP, and either would turn the upright output
+    a second time. The rest of either is kept.
+    """
+    from PIL import PngImagePlugin
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "sideways.png")
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        raw = exif.tobytes()
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+        info.add_itxt(
+            "XML:com.adobe.xmp",
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+            'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+            'tiff:Orientation="6" xmp:Rating="4"/>'
+            "</rdf:RDF></x:xmpmeta>",
+        )
+        Image.new("RGB", (40, 20), color=(200, 30, 30)).save(source, pnginfo=info)
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert out.getexif().get(0x0112, 1) == 1, (
+                "output carried the source's orientation and will be double-rotated"
+            )
+            assert out.getexif().get(0x0110) == "PixlCam 9000"
+            assert 'xmp:Rating="4"' in out.text["XML:com.adobe.xmp"]
+
+
 def test_plugin_output_invents_no_metadata_when_the_source_has_none():
     with tempfile.TemporaryDirectory() as temp_dir:
         for name, fmt in (("plain.png", "PNG"), ("plain.jpg", "JPEG")):

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
 
-from PIL import ExifTags, Image, PngImagePlugin
+from PIL import ExifTags, Image, ImageOps, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -90,7 +90,14 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
         return None
     try:
         with Image.open(source_path) as src:
-            text = dict(getattr(src, "text", None) or {})
+            keys = list(getattr(src, "text", None) or {})
+            if keys:
+                # The output's pixels are upright (the loader turned them). The
+                # same turn here takes the orientation out of the XMP and a
+                # ``Raw profile type exif`` chunk, either of which would turn
+                # the output again.
+                ImageOps.exif_transpose(src, in_place=True)
+            text = {key: src.info[key] for key in keys}
     except Exception as exc:
         logger.warning(
             "Could not read PNG text chunks from %s; plugin output will carry no "

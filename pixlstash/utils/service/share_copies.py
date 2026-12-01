@@ -348,9 +348,11 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
         if not resized and not watermark_bytes:
             return None
         fmt = img.format if img.format in _REENCODE_FORMATS else "PNG"
-        info = dict(img.info)
         exif = img.getexif()
         out = ImageOps.exif_transpose(img)
+        # The turned image's: the turn also takes the orientation out of its
+        # XMP and a PNG's ``Raw profile type exif`` chunk.
+        info = dict(out.info)
     if resized:
         out.thumbnail((max_long_edge, max_long_edge), Image.LANCZOS)
     if watermark_bytes:
