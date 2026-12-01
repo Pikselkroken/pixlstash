@@ -606,10 +606,14 @@ def test_get_all_tags_with_counts():
         # A picture in the Scrapheap is not counted, and a tag only it
         # carries is not offered.
         binned_id = _upload_picture(client, "Bad2.png")
-        client.post(f"/pictures/{binned_id}/tags", json={"tag": "countabletag"})
-        client.post(f"/pictures/{binned_id}/tags", json={"tag": "binnedonlytag"})
-        assert client.delete(f"/pictures/{binned_id}").status_code == 200
-        counts = {t["tag"]: t["count"] for t in client.get("/tags").json()}
+        for tag in ("countabletag", "binnedonlytag"):
+            resp = client.post(f"/pictures/{binned_id}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+        resp = client.delete(f"/pictures/{binned_id}")
+        assert resp.status_code == 200, resp.text
+        resp = client.get("/tags")
+        assert resp.status_code == 200, resp.text
+        counts = {t["tag"]: t["count"] for t in resp.json()}
         assert counts["countabletag"] == 1
         assert "binnedonlytag" not in counts
     finally:
