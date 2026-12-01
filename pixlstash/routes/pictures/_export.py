@@ -137,7 +137,7 @@ def register_routes(router, server):
         cutoff_ms = int((time.time() - _UNCLAIMED_EXPORT_TTL_S) * 1000)
         for task_id, task in list(server.export_tasks.items()):
             ended_ms = task.get("ended_epoch_ms")
-            if ended_ms is not None and ended_ms < cutoff_ms:
+            if ended_ms is not None and ended_ms <= cutoff_ms:
                 discard_export(task_id, task)
 
     @router.get(
