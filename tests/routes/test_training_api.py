@@ -622,7 +622,10 @@ def test_a_stored_loss_curve_of_another_shape_does_not_break_the_run():
     temp_dir, owner, server, read_token = _setup()
     try:
         mixed = [0.5, {"step": 2, "loss": 0.4}]
-        cases = [('{"step": 1, "loss": 0.5}', None, []), (json.dumps(mixed), mixed, mixed)]
+        cases = [
+            ('{"step": 1, "loss": 0.5}', None, []),
+            (json.dumps(mixed), mixed, mixed),
+        ]
         for stored, detail, live in cases:
             job_id, _ = _seed_job(server, loss_curve=stored)
             for path, expected in (
