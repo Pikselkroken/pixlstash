@@ -254,6 +254,23 @@ def _log_install_detection_once(level: int, message: str, *args: object) -> None
     logger.log(level, message, *args, stacklevel=2)
 
 
+def _log_thread_exception(args: threading.ExceptHookArgs) -> None:
+    """Log an exception that escaped a thread, naming the thread.
+
+    The default hook prints to stderr only, which never reaches ``server.log``.
+    The root logger's console handler still writes this record to the console,
+    so the default hook is not called as well.
+    """
+    if issubclass(args.exc_type, SystemExit):
+        return  # the default hook ignores it too
+    thread_name = args.thread.name if args.thread is not None else "<unknown>"
+    logger.error(
+        "Unhandled exception in thread %s",
+        thread_name,
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+
 class VersionResponse(BaseModel):
     """Body of ``GET /version``.
 
@@ -1432,6 +1449,9 @@ class Server(
         bootstrap.hub.close()
 
     def run(self):
+        # Every start path comes through here; the hook covers threads already
+        # running, since a thread reads it when its exception escapes.
+        threading.excepthook = _log_thread_exception
         self._shutdown_on_lifespan = True
         version = self._get_version()
         host = self._server_config.get("host", "127.0.0.1")

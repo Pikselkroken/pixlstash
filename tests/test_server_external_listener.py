@@ -7,7 +7,9 @@ the listener-config construction without binding any sockets.
 """
 
 import json
+import logging
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -283,6 +285,8 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     """
     import uvicorn
 
+    # Server.run installs a process-wide thread hook; put pytest's back after.
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
     monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
     monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
@@ -315,3 +319,48 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     assert closed == ["vault", "hub"], (
         "an interrupted server must still close the vault and the hub"
     )
+
+
+def test_an_exception_escaping_a_thread_is_logged_with_its_name(monkeypatch, caplog):
+    """A running server logs a thread's uncaught exception, so it reaches server.log."""
+    import uvicorn
+
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
+    monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
+
+    def crash():
+        raise RuntimeError("test-thread-failure")
+
+    class _ListenerWithACrashingThread:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self):
+            worker = threading.Thread(target=crash, name="test-crashing-worker")
+            worker.start()
+            worker.join()
+
+    monkeypatch.setattr(uvicorn, "Server", _ListenerWithACrashingThread)
+    monkeypatch.setattr(uvicorn, "Config", lambda *a, **k: None)
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={},
+        vault=None,
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_hub=lambda: None,
+    )
+
+    with caplog.at_level(logging.ERROR, logger="pixlstash.server"):
+        Server.run(server)
+
+    logged = [
+        record
+        for record in caplog.records
+        if "test-crashing-worker" in record.getMessage()
+        and record.exc_info
+        and str(record.exc_info[1]) == "test-thread-failure"
+    ]
+    assert logged, "the thread's exception never reached the log"
