@@ -257,7 +257,10 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 
 import { useContextMenuAt } from "../../composables/useContextMenuAt";
-import { downloadModels } from "../../composables/useModelDownloads";
+import {
+  downloadModels,
+  modelBaseName,
+} from "../../composables/useModelDownloads";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
@@ -339,7 +342,12 @@ const downloadFiles = computed(() => {
       .filter((file) => !file.present && file.downloadable)
       .map((file) => file.name),
   );
-  return [...new Set(names)].filter(
+  const byName = new Map();
+  for (const name of names) {
+    const key = modelBaseName(name).toLowerCase();
+    if (!byName.has(key)) byName.set(key, name);
+  }
+  return [...byName.values()].filter(
     (name) => !tasksStore.runningDownload({ file: name }),
   );
 });

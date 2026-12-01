@@ -547,6 +547,7 @@ def register_routes(router, server):
         )
         normalized_set_mode = normalize_set_mode(set_mode)
 
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if set_filter_ids:
             candidate_ids = server.vault.db.run_immediate_read_task(
                 fetch_set_candidate_ids,
@@ -576,6 +577,8 @@ def register_routes(router, server):
                         assignment_project_id=assignment_project_id,
                         assignment_unassigned_project=assignment_unassigned_project,
                         unassigned_by=unassigned_by,
+                        session=session,
+                        stack_mate_ids=scope_allowed,
                     )
                     query = query.where(
                         *unassigned_conditions,
@@ -731,7 +734,6 @@ def register_routes(router, server):
 
         # Enforce token scope: scoped tokens must not see pictures outside
         # their authorised resource (picture_set, character, project).
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None:
             candidate_ids = candidate_ids & scope_allowed
 
@@ -824,6 +826,8 @@ def register_routes(router, server):
             stack_members_map = {}
             for pic_id, stack_id in stack_member_rows:
                 if not stack_id:
+                    continue
+                if scope_allowed is not None and pic_id not in scope_allowed:
                     continue
                 stack_members_map.setdefault(stack_id, set()).add(pic_id)
 

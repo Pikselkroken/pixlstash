@@ -40,13 +40,37 @@ from enum import Enum
 # that differ only above a separator must not become the same folder.
 _UNSAFE_FOLDER_CHARS_RE = re.compile(r'[\x00-\x1f\x7f<>:"|?*/\\]')
 
-# Names Windows refuses whatever the extension, so a project called ``CON`` has
-# to be written down as something else or its folder cannot exist.
+# Names Windows reads as a device whatever the extension, so a project called
+# ``CON`` has to be written down as something else or its folder cannot exist,
+# and a path naming one opens the device rather than a file.
 _WINDOWS_RESERVED = frozenset(
-    ["con", "prn", "aux", "nul"]
-    + [f"com{digit}" for digit in range(1, 10)]
-    + [f"lpt{digit}" for digit in range(1, 10)]
+    ["con", "prn", "aux", "nul", "conin$", "conout$"]
+    + [
+        f"{port}{digit}"
+        for port in ("com", "lpt")
+        for digit in "0123456789\u00b9\u00b2\u00b3"
+    ]
 )
+
+
+def is_windows_reserved_name(name: str) -> bool:
+    """Whether Windows reads path component *name* as a device (``NUL``,
+    ``COM1.js``, ``con .txt``, `` nul``), whatever its extension and case."""
+    return name.split(".")[0].strip(" ").lower() in _WINDOWS_RESERVED
+
+
+def names_windows_device(path: str) -> bool:
+    """Whether resolving request *path* on Windows could open a device.
+
+    True when any component is a reserved name or holds a colon (``nul:``,
+    ``C:NUL``, ``file:stream``). No file a build serves is named either way,
+    so a caller refuses such a path instead of resolving it.
+    """
+    return any(
+        ":" in part or is_windows_reserved_name(part)
+        for part in path.replace("\\", "/").split("/")
+    )
+
 
 # What a name collapses to when sanitising leaves nothing of it at all.
 _EMPTY_FOLDER_NAME = "_unnamed"
@@ -105,7 +129,7 @@ def folder_name(name: str) -> str:
     cleaned = _UNSAFE_FOLDER_CHARS_RE.sub("_", name).strip().rstrip(". ")
     if not cleaned:
         return _EMPTY_FOLDER_NAME
-    if cleaned.split(".")[0].lower() in _WINDOWS_RESERVED:
+    if is_windows_reserved_name(cleaned):
         return f"_{cleaned}"
     return cleaned
 
@@ -136,7 +160,7 @@ def refusal_for_folder_name(name: str) -> str | None:
         return "A folder name cannot end with a dot or a space; Windows drops them."
     if name != name.lstrip(" "):
         return "A folder name cannot start with a space."
-    if name.split(".")[0].lower() in _WINDOWS_RESERVED:
+    if is_windows_reserved_name(name):
         return (
             f"{name!r} is a name Windows reserves, so the folder could not exist there."
         )

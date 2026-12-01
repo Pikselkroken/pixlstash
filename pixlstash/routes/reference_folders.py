@@ -47,6 +47,7 @@ from pixlstash.utils.library_layout import (
 )
 from pixlstash.utils.reference_folder_validator import (
     validate_reference_folder_conflicts,
+    resolve_and_validate_folder_path,
     validate_reference_folder_path,
     validate_reference_folder_accessible,
 )
@@ -502,8 +503,7 @@ def create_router(server) -> APIRouter:
                 status_code=400,
                 detail="Reference folder relocation is not available in Docker mode.",
             )
-        new_root = os.path.realpath(os.path.normpath(destination_folder))
-        error = validate_reference_folder_path(new_root)
+        new_root, error = resolve_and_validate_folder_path(destination_folder)
         if error:
             raise HTTPException(status_code=400, detail=error)
         if new_root == old_root:
@@ -1731,6 +1731,7 @@ def create_router(server) -> APIRouter:
                 select(Picture).where(Picture.reference_folder_id == folder_id)
             ).all()
             file_paths = [p.file_path for p in pictures if p.file_path]
+            picture_ids = [p.id for p in pictures]
             for pic in pictures:
                 session.delete(pic)
             session.delete(rf)
@@ -1740,14 +1741,15 @@ def create_router(server) -> APIRouter:
                 folder_path,
                 len(pictures),
             )
-            return folder_path, file_paths
+            return folder_path, file_paths, picture_ids
 
-        folder_path, file_paths = server.vault.db.run_task(
+        folder_path, file_paths, picture_ids = server.vault.db.run_task(
             remove, priority=DBPriority.IMMEDIATE
         )
         # The deleted pictures' faces leave the likeness rankings; no event
         # announces them.
         server.vault.likeness_rankings.clear()
+        server.vault.revoke_share_links("picture", picture_ids)
         logger.info("Reference folder removed: %s", folder_path)
         server.vault.unwatch_reference_folder(folder_id)
 

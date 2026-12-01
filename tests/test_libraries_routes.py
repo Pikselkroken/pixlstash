@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -314,13 +315,20 @@ class TestListing:
     ):
         client = _owner(server)
         active = server.library_registry.active_library()
+        # A link is only minted for a set that exists.
+        set_ids = [
+            client.post(f"{API}/picture_sets", json={"name": name}).json()[
+                "picture_set"
+            ]["id"]
+            for name in ("counted shared set", "counted expired set")
+        ]
         created = client.post(
             f"{API}/users/me/token",
             json={
                 "description": "one shared set",
                 "scope": "READ",
                 "resource_type": "picture_set",
-                "resource_id": 1,
+                "resource_id": set_ids[0],
             },
         )
         assert created.status_code == 200, created.text
@@ -330,7 +338,7 @@ class TestListing:
                 "description": "expired shared set",
                 "scope": "READ",
                 "resource_type": "picture_set",
-                "resource_id": 2,
+                "resource_id": set_ids[1],
                 "expires_at": "2020-01-01T00:00:00",
             },
         )
@@ -506,6 +514,40 @@ class TestSwitching:
             )
             == old_count + 1
         )
+
+    def test_an_import_whose_worker_cannot_start_is_not_left_running(
+        self, server, monkeypatch
+    ):
+        """A switch refused for another reason must not name this import."""
+        from pixlstash.routes.pictures import _import as import_routes
+
+        class _Unstartable:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(
+            import_routes, "threading", SimpleNamespace(Thread=_Unstartable)
+        )
+        client = _owner(server)
+        encoded = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(encoded, format="PNG")
+        before = set(server.import_tasks)
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            client.post(
+                f"{API}/pictures/import",
+                files={"file": ("unstarted.png", encoded.getvalue(), "image/png")},
+            )
+        (task_id,) = set(server.import_tasks) - before
+
+        status = client.get(
+            f"{API}/pictures/import/status", params={"task_id": task_id}
+        )
+        assert status.status_code == 200, status.text
+        assert status.json()["status"] == "failed", status.json()
+        assert server.library_switch._what_is_holding_the_library() is None
 
     def test_a_local_owner_can_switch(self, server, spare_library):
         client = _owner(server)
@@ -1172,13 +1214,17 @@ class TestDetaching:
     ):
         library = added_libraries(_add(_owner(server), tmp_path / "shared"))
         client = _owner(server)
+        # A link is only minted for a set that exists in the active library.
+        shared_set = client.post(
+            f"{API}/picture_sets", json={"name": "set going inert"}
+        ).json()["picture_set"]["id"]
         minted = client.post(
             f"{API}/users/me/token",
             json={
                 "description": "one shared set",
                 "scope": "READ",
                 "resource_type": "picture_set",
-                "resource_id": 1,
+                "resource_id": shared_set,
             },
         )
         assert minted.status_code == 200, minted.text

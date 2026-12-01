@@ -28,7 +28,7 @@ from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.db_models import UserToken
 from pixlstash.server import Server
 from pixlstash.services.library_switch_service import SwitchState
-from tests.utils import reset_owner_auth
+from tests.utils import ensure_share_target, reset_owner_auth
 
 API = "/api/v1"
 
@@ -353,6 +353,7 @@ class TestTheTokenList:
         does, but the service can be built that way) must not go looking for
         sets in the hub."""
         owner = _owner_client(server)
+        ensure_share_target(server, "picture_set", 1)
         minted = owner.post(
             "/users/me/token",
             json={
@@ -544,6 +545,7 @@ class TestATokenThatCoversEveryLibrary:
 
     def test_a_share_link_cannot_be_widened(self, server, other_library):
         owner = _owner_client(server)
+        ensure_share_target(server, "picture_set", 1)
         minted = owner.post(
             "/users/me/token",
             json={

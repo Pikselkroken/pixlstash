@@ -164,6 +164,7 @@ def register_routes(router, server):
                 logger.error("Invalid sort mechanism for search: %s", ve)
                 raise HTTPException(status_code=400, detail=str(ve))
 
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if set_filter_ids:
             candidate_ids = server.vault.db.run_immediate_read_task(
                 fetch_set_candidate_ids,
@@ -192,6 +193,8 @@ def register_routes(router, server):
                         assignment_project_id=assignment_project_id,
                         assignment_unassigned_project=assignment_unassigned_project,
                         unassigned_by=unassigned_by,
+                        session=session,
+                        stack_mate_ids=scope_allowed,
                     )
                     query_stmt = select(Picture.id).where(
                         *unassigned_conditions,
@@ -373,7 +376,6 @@ def register_routes(router, server):
         # allowed by the token's resource scope.  This prevents a scoped
         # token (e.g. picture_set, project, character) from seeing pictures
         # outside its authorised scope by passing arbitrary filter params.
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None:
             candidate_ids = (
                 scope_allowed

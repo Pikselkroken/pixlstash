@@ -19,7 +19,7 @@ from sqlmodel import (
     Session,
     UTCDateTime,
 )
-from typing import ClassVar, Optional, List, Union, TYPE_CHECKING
+from typing import ClassVar, Iterable, Optional, List, Union, TYPE_CHECKING
 
 from .character import Character
 from .entity_project import (
@@ -1241,6 +1241,7 @@ class Picture(LibraryScoped, table=True):
         # stack_position == 0 in its stack.  This inline condition replaces the
         # former _get_stack_leader_ids() round-trip + IN(ids) approach, which
         # was unacceptably slow on large libraries.
+        leader_scope: list = []
         if stack_leaders_only:
             project_scope = search.get("project_id", _NO_PROJECT_SCOPE)
             id_scope: list[int] = []
@@ -1260,10 +1261,20 @@ class Picture(LibraryScoped, table=True):
             # grid silently dropped every stack whose cover sat in a sibling
             # folder. The predicates must be the same ones the outer query
             # applies, so each is compiled from the same source.
-            leader_scope: list = []
             if id_scope:
                 # An id filter (a picture set, a share token's scope, a split).
-                leader_scope.append(cls.id.in_(id_scope))
+                # Read from a temp table: the leader and ComfyUI member tests
+                # each repeat the scope, and bound inline every repeat would
+                # bind every id again.
+                from pixlstash.utils.service.scope_table import scope_id_subquery
+
+                leader_scope.append(
+                    cls.id.in_(
+                        scope_id_subquery(
+                            session, id_scope, name="_pixlstash_leader_scope_ids"
+                        )
+                    )
+                )
             if project_scope is not _NO_PROJECT_SCOPE and not isinstance(
                 project_scope, (list, tuple)
             ):
@@ -1298,7 +1309,10 @@ class Picture(LibraryScoped, table=True):
             else:
                 query = query.where(cls.stack_leader_filter(leader_scope))
         for clause in cls.comfyui_filter_clauses(
-            comfyui_models_filter, comfyui_loras_filter, stack_leaders_only
+            comfyui_models_filter,
+            comfyui_loras_filter,
+            stack_leaders_only,
+            leader_scope,
         ):
             query = query.where(clause)
 
@@ -1506,6 +1520,7 @@ class Picture(LibraryScoped, table=True):
         comfyui_loras_filter: Optional[List[str]] = None,
         workflow_structural_hashes: Optional[List[str]] = None,
         picture_ids: Optional[List[int]] = None,
+        stack_mate_ids: Optional[Iterable[int]] = None,
         guest_session_id: Optional[str] = None,
         guest_token_public_id: Optional[str] = None,
         count_only: bool = False,
@@ -1519,6 +1534,8 @@ class Picture(LibraryScoped, table=True):
             assignment_project_id=project_id,
             assignment_unassigned_project=only_unassigned_project,
             unassigned_by=unassigned_by,
+            session=session,
+            stack_mate_ids=stack_mate_ids,
         )
         query = query.where(
             *unassigned_conditions,
@@ -1580,18 +1597,23 @@ class Picture(LibraryScoped, table=True):
             workflow_structural_hashes=workflow_structural_hashes,
             apply_deleted_filter=False,
         ).apply(query)
-        for clause in cls.comfyui_filter_clauses(
-            comfyui_models_filter, comfyui_loras_filter, stack_leaders_only
-        ):
-            query = query.where(clause)
 
+        leader_scope: list = []
         if stack_leaders_only:
             # Same rule and same implementation as `find` - see
             # `stack_leader_filter`. This branch used to be a fourth private
             # copy of it, and the copy was the slow shape.
-            leader_scope: list = []
             if picture_ids is not None:
-                leader_scope.append(cls.id.in_(picture_ids))
+                # A temp table, as in `find`.
+                from pixlstash.utils.service.scope_table import scope_id_subquery
+
+                leader_scope.append(
+                    cls.id.in_(
+                        scope_id_subquery(
+                            session, picture_ids, name="_pixlstash_leader_scope_ids"
+                        )
+                    )
+                )
             if project_id is not None or only_unassigned_project:
                 project_members = select(PictureProjectMember.picture_id).where(
                     PictureProjectMember.picture_id == cls.id
@@ -1620,6 +1642,13 @@ class Picture(LibraryScoped, table=True):
                 )
             else:
                 query = query.where(cls.stack_leader_filter(leader_scope))
+        for clause in cls.comfyui_filter_clauses(
+            comfyui_models_filter,
+            comfyui_loras_filter,
+            stack_leaders_only,
+            leader_scope,
+        ):
+            query = query.where(clause)
 
         select_fields = metadata_fields or cls.metadata_fields()
         if count_only:
@@ -1700,6 +1729,7 @@ class Picture(LibraryScoped, table=True):
         models_filter: Optional[List[str]],
         loras_filter: Optional[List[str]],
         stack_leaders_only: bool,
+        leader_scope: list,
     ) -> list:
         """WHERE clauses for the ComfyUI checkpoint and LoRA filters.
 
@@ -1709,40 +1739,40 @@ class Picture(LibraryScoped, table=True):
         the only useful reading of two. Both list-reading paths (`find` and
         `find_unassigned`) take them from here, so a scope cannot drop them.
 
-        With ``stack_leaders_only`` a leader also matches when *any* member of
-        its stack does, not only when the leader row itself does.
+        With ``stack_leaders_only`` a leader also matches when a live member of
+        its stack does, not only when the leader row itself does. Only members
+        inside ``leader_scope``, the predicates the caller hands
+        `stack_leader_filter`, count: under a share link a member outside it
+        would tell the link what a picture it cannot see was made with.
         """
         # Imported lazily: predicate_filter imports Picture.
         from pixlstash.utils.query.predicate_filter import comfyui_leaf_parts
 
         clauses = []
         for models, loras in ((models_filter, None), (None, loras_filter)):
-            self_parts, member_parts, bind_params = comfyui_leaf_parts(models, loras)
+            self_parts, bind_params = comfyui_leaf_parts(models, loras)
             if not self_parts:
                 continue
-            self_where = " OR ".join(self_parts)
+            # ``text()`` is opaque, so SQLAlchemy adds no parentheses of its
+            # own, and SQL ``AND`` binds tighter than ``OR``.
+            self_match = text(f"({' OR '.join(self_parts)})").bindparams(**bind_params)
             if not stack_leaders_only:
-                clauses.append(text(f"({self_where})").bindparams(**bind_params))
+                clauses.append(self_match)
                 continue
-            member_where = " OR ".join(member_parts)
-            # The whole disjunction is wrapped in an extra outer pair of
-            # parentheses. ``text()`` is opaque, so SQLAlchemy adds none of its
-            # own, and SQL ``AND`` binds tighter than ``OR``: without the wrapper
-            # the stack-member branch escapes every other predicate (the deleted
-            # filter, the stack-leader collapse, any id or project scope) and
-            # returns each member of a matching stack as its own row. Same trap,
-            # same fix, as ``tags_confidence_above_filter`` in predicate_filter.py.
-            clauses.append(
-                text(
-                    f"(({self_where})"
-                    f" OR (picture.stack_id IS NOT NULL"
-                    f" AND EXISTS ("
-                    f"SELECT 1 FROM picture AS _m"
-                    f" WHERE _m.stack_id = picture.stack_id"
-                    f" AND ({member_where})"
-                    f")))"
-                ).bindparams(**bind_params)
+            # Uncorrelated, so SQLite lists the matching stacks once rather
+            # than probing the scope again for every candidate row; inside it,
+            # ``self_match`` and the scope test the member rows, not the leader.
+            matching_stacks = (
+                select(cls.stack_id)
+                .where(
+                    cls.stack_id.is_not(None),
+                    cls.deleted.is_(False),
+                    self_match,
+                    *leader_scope,
+                )
+                .correlate(None)
             )
+            clauses.append(or_(self_match, cls.stack_id.in_(matching_stacks)))
         return clauses
 
     @classmethod
@@ -1851,6 +1881,8 @@ class Picture(LibraryScoped, table=True):
         assignment_project_id: Optional[int] = None,
         assignment_unassigned_project: bool = False,
         unassigned_by: Optional[str] = None,
+        session: Optional[Session] = None,
+        stack_mate_ids: Optional[Iterable[int]] = None,
     ) -> list:
         """Build SQL predicates for pictures that should count as unassigned.
 
@@ -1862,6 +1894,12 @@ class Picture(LibraryScoped, table=True):
         live assigned member (character face or set membership) is treated as
         assigned, so all pictures in that stack are excluded from unassigned
         queries.
+
+        ``stack_mate_ids`` is a scoped token's pictures (``None`` for the
+        owner): only those stack members can make a stack assigned, so a
+        token cannot learn that a picture outside its scope is named or in a
+        set. The ids go into a temp table on ``session`` rather than bound
+        parameters, so a scope of any size stays under SQLite's limit.
 
         When assignment project scope is provided, assignment is evaluated only
         against characters/sets in that same project scope. Since issue #125 a
@@ -1942,6 +1980,19 @@ class Picture(LibraryScoped, table=True):
                 PictureSet,
                 PictureSet.id == PictureSetMember.set_id,
             ).where(set_scope)
+        if stack_mate_ids is not None:
+            # Imported lazily: the service package imports db_models.
+            from pixlstash.utils.service.scope_table import scope_id_subquery
+
+            mates = scope_id_subquery(
+                session, stack_mate_ids, name="_pixlstash_stack_mate_ids"
+            )
+            stack_assigned_face_query = stack_assigned_face_query.where(
+                stack_picture.id.in_(mates)
+            )
+            stack_assigned_set_query = stack_assigned_set_query.where(
+                stack_picture.id.in_(mates)
+            )
 
         if check_faces:
             conditions.append(~exists(stack_assigned_face_query))

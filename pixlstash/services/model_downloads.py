@@ -94,6 +94,14 @@ LIVE_HOP_DOMAINS = ("huggingface.co", "hf.co")
 _MAX_HOPS = 10
 
 _CHUNK_BYTES = 1 << 20
+# A fresh file or nothing: never through a symlink, never over what is there.
+_PARTIAL_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_BINARY", 0)
+)
 # Connect, then the longest silence between two reads.
 _TIMEOUT_SECONDS = (15, 120)
 
@@ -650,7 +658,7 @@ def _fetch(
             raise ValueError("The server did not say how large the file is.")
         entry["total"] = total
         require_space(os.path.dirname(partial), total)
-        with open(partial, "wb") as out:
+        with _create_partial(partial) as out:
             for chunk in response.iter_content(_CHUNK_BYTES):
                 if cancel.is_set():
                     raise _Cancelled()
@@ -666,6 +674,28 @@ def _fetch(
         if entry["received"] < total:
             raise ValueError("The link sent less than the size it gave.")
     return sha.hexdigest()
+
+
+def _create_partial(partial: str):
+    """Open *partial* as a new file, never through or over what is there.
+
+    Something already at the name is a leftover of a download a restart cut
+    short (the module docstring), or something planted there. Either way it is
+    removed and the create tried once more: ``unlink`` removes a symlink itself,
+    never its target, and the name is PixlStash's own (``PARTIAL_SUFFIX``, and
+    ``start_download`` refuses a second download of it). Anything put back in
+    between fails the second create rather than being followed.
+    """
+    try:
+        fd = os.open(partial, _PARTIAL_FLAGS, 0o666)
+    except FileExistsError:
+        logger.warning(
+            "Removing %s, left by an earlier download, before downloading again.",
+            partial,
+        )
+        os.unlink(partial)
+        fd = os.open(partial, _PARTIAL_FLAGS, 0o666)
+    return os.fdopen(fd, "wb")
 
 
 def _publish(

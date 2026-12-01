@@ -72,10 +72,14 @@ import {
   extractSupportedImportFilesFromDataTransfer,
   isFaceDrag,
   isFileDrag,
+  isImportOrModelFile,
   isInternalImageDrag,
+  isModelFile,
   isPictureDrag,
   readInternalDragPayload,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media.js";
+import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import {
   PROJECT_VIEW_MODE,
   characterCountUpdates,
@@ -4085,6 +4089,15 @@ function handleSetThumbnailError(setId) {
 }
 
 
+/** A file drop on a set or character row with nothing importable in it. The
+ * row says so itself: the window's importer leaves a drop on an element
+ * marked `data-owns-file-drop` to that element. */
+function warnNothingImportable() {
+  noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
+    key: "import-unsupported-files",
+  });
+}
+
 async function handleDropOnSet(setId, event) {
   dragOverSet.value = null;
   // An internal grid drag skips the file-import path: browsers also populate
@@ -4095,16 +4108,25 @@ async function handleDropOnSet(setId, event) {
     event?.dataTransfer?.files &&
     event.dataTransfer.files.length > 0
   ) {
+    // Our own drag-out dropped back: the window-level handler says so.
+    if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
+      { accept: isImportOrModelFile },
     );
-    if (!files.length) return;
+    if (!files.length) {
+      warnNothingImportable();
+      return;
+    }
+    // The window's handler puts the model files on the shelf.
+    const pictures = files.filter((file) => !isModelFile(file));
+    if (!pictures.length) return;
     // Thread the drop target into the staging session so the backend associates
     // every imported picture with this set on commit (no client-side results[]).
     const targetSet = pictureSets.value.find((s) => s.id === setId);
     const options = { setId };
     if (targetSet?.project_id != null) options.projectId = targetSet.project_id;
-    imageImporterRef.value?.startImport(files, options);
+    imageImporterRef.value?.startImport(pictures, options);
     return;
   }
   // Get the dragged image IDs from the drag event. A face drag is not a
@@ -4216,16 +4238,25 @@ async function onCharacterDrop(characterId, event) {
     event?.dataTransfer?.files &&
     event.dataTransfer.files.length > 0
   ) {
+    // Our own drag-out dropped back: the window-level handler says so.
+    if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
+      { accept: isImportOrModelFile },
     );
-    if (!files.length) return;
+    if (!files.length) {
+      warnNothingImportable();
+      return;
+    }
+    // The window's handler puts the model files on the shelf.
+    const pictures = files.filter((file) => !isModelFile(file));
+    if (!pictures.length) return;
     // Thread the drop target into the staging session so the backend associates
     // every imported picture with this character on commit (no client results[]).
     const options = { characterId };
     if (selectedProjectId.value != null)
       options.projectId = selectedProjectId.value;
-    imageImporterRef.value?.startImport(files, options);
+    imageImporterRef.value?.startImport(pictures, options);
     return;
   }
   // Accept faceIds or imageIds from drag event
@@ -5628,6 +5659,7 @@ defineExpose({
                         },
                       ]"
                       :ref="(el) => registerCharacterRef(char.id, el)"
+                      data-owns-file-drop
                       :data-tour-row="`character:${char.id}`"
                       role="button"
                       tabindex="0"
@@ -5778,6 +5810,7 @@ defineExpose({
                         '--tree-spacer': treeSpacerWidth(row.level),
                       }"
                       :ref="(el) => registerSetRef(row.set.id, el)"
+                      data-owns-file-drop
                       role="button"
                       tabindex="0"
                       :aria-pressed="
@@ -6063,6 +6096,7 @@ defineExpose({
                         '--tree-spacer': treeSpacerWidth(row.level),
                       }"
                       :ref="(el) => registerSetRef(row.set.id, el)"
+                      data-owns-file-drop
                       role="button"
                       tabindex="0"
                       :aria-pressed="
@@ -6290,6 +6324,9 @@ defineExpose({
               role="button"
               tabindex="0"
               :data-testid="`sidebar-folder-${row.kind}`"
+              :data-owns-file-drop="
+                row.kind === 'character' || row.kind === 'set' ? '' : undefined
+              "
               :aria-expanded="row.childCount ? String(row.open) : undefined"
               :aria-current="folderRowActive(row) ? 'page' : undefined"
               @click="openFolderRow(row, $event)"

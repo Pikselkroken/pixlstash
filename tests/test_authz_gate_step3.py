@@ -38,6 +38,7 @@ from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.authz.policy import AccessPolicy, RoutePolicy
 from pixlstash.server import Server
 from tests.authz_guard import no_spa_fallback  # noqa: F401
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 
@@ -86,8 +87,9 @@ def _owner_env():
         assert r.status_code == 200, r.text
         unscoped_read = r.json()["token"]
 
-        # create_token does not require the resource to exist - a resource-scoped
-        # READ token is enough to exercise the scoped-token branch.
+        # A resource-scoped READ token is enough to exercise the scoped-token
+        # branch; create_token needs the set to exist.
+        ensure_share_target(server, "picture_set", 1)
         r = client.post(
             f"{API}/users/me/token",
             json={

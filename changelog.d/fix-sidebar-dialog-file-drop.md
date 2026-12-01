@@ -1,0 +1,1 @@
+- Fixed: pictures dropped on a set or person in the sidebar, or on the Import photos drop area, could be imported without that set, person or chosen project, with a warning that another import was running.

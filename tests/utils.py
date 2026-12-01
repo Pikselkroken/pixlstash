@@ -382,6 +382,56 @@ def quiesce_background_work(server, timeout_s=60.0):
     )
 
 
+def let_next_insert_reuse_id(server, model, row_id: int) -> None:
+    """Make the next insert into *model*'s table take *row_id* once it is free.
+
+    Vault tables are AUTOINCREMENT (#2909), so SQLite no longer hands a
+    deleted row's id to the next insert; a library whose ``sqlite_sequence``
+    was rebuilt or cleared still does. Rewinding the sequence puts a test in
+    that state: the next id is ``max(seq, max(id)) + 1``.
+    """
+
+    def _rewind(session):
+        session.execute(
+            text("UPDATE sqlite_sequence SET seq = :seq WHERE name = :table"),
+            {"seq": row_id - 1, "table": model.__tablename__},
+        )
+        session.commit()
+
+    server.vault.db.run_task(_rewind)
+
+
+_SHARE_TARGET_MODELS = {
+    "picture_set": PictureSet,
+    "character": Character,
+    "project": Project,
+    "picture": Picture,
+}
+
+
+def ensure_share_target(server, resource_type: str, resource_id: int) -> None:
+    """Give a share link the object it names, when the test has none.
+
+    A link is only minted for an object the active library holds
+    (``AuthService.create_token`` answers 404 otherwise). A test that needs a
+    scoped token and nothing behind it gets a stand-in row at that id.
+    """
+    model = _SHARE_TARGET_MODELS[resource_type]
+
+    def _ensure(session):
+        if session.get(model, resource_id) is not None:
+            return
+        fields = (
+            {"file_path": f"share-target-{resource_id}.png"}
+            if model is Picture
+            else {"name": f"share target {resource_type} {resource_id}"}
+        )
+        session.add(model(id=resource_id, **fields))
+        session.commit()
+
+    server.vault.db.run_task(_ensure)
+
+
 def mint_read_token(owner_client, description: str, **restriction) -> str:
     """Mint a READ token as the owner and return its secret value.
 

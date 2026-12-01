@@ -414,8 +414,9 @@ number as its stack badge.
   announcement to `stack_count` would tell a client sorting by score that the
   change cannot affect its order, which is false.
 - **`stack_count` is the field name because it is the derived, listing-only
-  value the client re-reads.** The server computes it per stack over LIVE
-  members in the `fields=grid` projection (`_enrich_stack_counts`) and
+  value the client re-reads.** The server computes it per stack over the LIVE
+  members the caller can see, in the `fields=grid` projection
+  (`_enrich_stack_counts`), and
   `GET /pictures/{id}/metadata` does not carry it at all, so the per-card
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.

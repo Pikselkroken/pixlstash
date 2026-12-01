@@ -191,6 +191,7 @@ from pixlstash.tasks import TaskType
 from pixlstash.utils.accelerator import VALID_DEVICE_SETTINGS
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.path_mapper import PathMapper
+from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
@@ -203,6 +204,20 @@ from pixlstash.services.edit_copies import (
     reconcile_all as reconcile_edit_copies,
     sweep_edit_sessions,
 )
+
+
+class BuildAssets(StaticFiles):
+    """The build's ``/assets`` folder, never resolving a Windows device name.
+
+    ``StaticFiles.lookup_path`` resolves and stats the request path, and on
+    Windows a device name in it (``COM1.js``, ``nul:``) opens the device. No
+    build asset is named that way, so such a path is simply not found.
+    """
+
+    def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
+        if names_windows_device(path):
+            return "", None
+        return super().lookup_path(path)
 
 
 # Logging will be set up after config is loaded
@@ -876,6 +891,7 @@ class Server(
         # owner session so the local window opens straight into the library.
         # No-op for every other install type (env var unset).
         self.auth.seed_desktop_session()
+        self.auth.log_legacy_tokens()
         self.apply_user_settings_to_vault(self.vault)
         self.reconcile_library_settings(self.vault)
         self.vault.start()
@@ -1224,8 +1240,9 @@ class Server(
         tags say what someone collects and what they hide, and a library folder
         is made to be copied and handed to other people.
 
-        It also seeds the default tag groups this library is behind on (issue
-        #2469). That runs first, and on every open, startup and switch alike, so
+        It also revokes stale share links
+        (``AuthService.revoke_stale_resource_tokens``), and seeds the default
+        tag groups this library is behind on (issue #2469). That runs first, and on every open, startup and switch alike, so
         a library never opens without its defaults. A failure there is logged
         and the library still opens.
         """
@@ -1235,6 +1252,26 @@ class Server(
             logger.exception(
                 "Could not seed the default tag groups for library %s",
                 getattr(library, "name", None) or "(active)",
+            )
+        # Share links left by deletes from before deletes revoked them, so an
+        # old link cannot open a newer object that reused its id.
+        try:
+            self.auth.revoke_stale_resource_tokens(vault.db, vault.library_uuid)
+        except Exception:
+            logger.exception(
+                "Could not sweep stale share links for library %s; links to "
+                "deleted objects may still be live until the next open.",
+                vault.library_uuid,
+            )
+        # Set and person links from before this version, once per library: the
+        # sweep cannot tell a reused set or person id from the original.
+        try:
+            self.auth.revoke_set_and_person_links_once(vault.library_uuid)
+        except Exception:
+            logger.exception(
+                "Could not revoke the set and person share links made before "
+                "this version in library %s; retried on the next open.",
+                vault.library_uuid,
             )
         # The library is passed explicitly by the switch path, which reconciles
         # *before* it marks the target active: reading "the active library" there
@@ -1889,7 +1926,7 @@ class Server(
             if os.path.isdir(assets_dir):
                 self.api.mount(
                     "/assets",
-                    StaticFiles(directory=assets_dir),
+                    BuildAssets(directory=assets_dir),
                     name="frontend-assets",
                 )
 
@@ -2366,8 +2403,11 @@ class Server(
                 raise HTTPException(status_code=404, detail="Not Found")
 
             safe_path = os.path.normpath(full_path).lstrip(os.sep)
-            # realpath raises on a NUL byte, and no file name holds one.
-            if "\x00" not in safe_path:
+            # Never resolved: realpath raises on a NUL byte, and on Windows a
+            # device name in any component (NUL, COM1.js) opens the device,
+            # whatever folder it is under, as does a colon form (nul:, C:NUL,
+            # a drive-relative path). None names a file in the build.
+            if "\x00" not in safe_path and not names_windows_device(safe_path):
                 # Both resolved: a link inside the build must not lead the read
                 # out of it, and a build reached through a link still serves.
                 dist_root = os.path.realpath(dist_dir)

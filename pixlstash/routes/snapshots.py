@@ -9,6 +9,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.restore import (
     MissingDependenciesError,
     RestoreInProgressError,
+    ReusedIdError,
     SafetySnapshotFailedError,
 )
 
@@ -601,6 +602,10 @@ def create_router(server) -> APIRouter:
         ``confirm_restore_dependencies: true`` to also restore the missing
         parents from the snapshot first.
 
+        If one of the snapshot's ids now belongs to a different live object
+        (SQLite reuses a deleted row's id), the response is HTTP 409 with
+        ``{"code": "id_reused", "reused": {...}}`` and nothing is written.
+
         Authentication is required.
         """
         try:
@@ -621,6 +626,15 @@ def create_router(server) -> APIRouter:
                     "code": "missing_dependencies",
                     "message": str(exc),
                     "missing": exc.missing,
+                },
+            ) from exc
+        except ReusedIdError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "id_reused",
+                    "message": str(exc),
+                    "reused": exc.reused,
                 },
             ) from exc
         except Exception as exc:

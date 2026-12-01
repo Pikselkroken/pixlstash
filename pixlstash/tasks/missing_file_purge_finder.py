@@ -21,7 +21,7 @@ class MissingFilePurgeFinder(BaseTaskFinder):
 
     SCAN_COOLDOWN_S: float = 3600.0  # one full pass at most once per hour
 
-    def __init__(self, database, is_ready=None):
+    def __init__(self, database, is_ready=None, revoke_removed=None):
         """Initialise the finder.
 
         Args:
@@ -40,10 +40,12 @@ class MissingFilePurgeFinder(BaseTaskFinder):
                 deletes the row with ``file_removed=True`` - which
                 ``full_restore`` reads as *never resurrect*. There is no
                 ordering that makes both safe, so only one of them may delete.
+            revoke_removed: Handed to each task; see ``MissingFilePurgeTask``.
         """
         super().__init__()
         self._db = database
         self._is_ready = is_ready
+        self._revoke_removed = revoke_removed
         self._cursor_id: int = 0
         self._cooldown_start: float = 0.0
 
@@ -78,7 +80,9 @@ class MissingFilePurgeFinder(BaseTaskFinder):
             return None
 
         self._cursor_id = max(p.id for p in pictures)
-        return MissingFilePurgeTask(database=self._db, pictures=pictures)
+        return MissingFilePurgeTask(
+            database=self._db, pictures=pictures, revoke_removed=self._revoke_removed
+        )
 
     @staticmethod
     def _fetch_batch(

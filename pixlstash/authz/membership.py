@@ -48,7 +48,10 @@ from pixlstash.db_models import (
     TagSuggestion,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.service.filter_helpers import visible_project_ids
+from pixlstash.utils.service.filter_helpers import (
+    fetch_scope_allowed_set_ids,
+    visible_project_ids,
+)
 
 logger = get_logger(__name__)
 
@@ -513,6 +516,57 @@ def enforce_project_filter_scope(server, request: Request) -> None:
                 )
 
 
+# Query parameters that name a picture set to filter by. ``base_set_id`` only
+# reorders ids already named in these, and likeness-search checks its
+# ``source_set_id`` / ``exclude_set_id`` with :func:`enforce_set_scope`.
+SET_FILTER_QUERY_PARAMS: tuple[str, ...] = ("set_id", "set_ids")
+
+
+def enforce_set_filter_scope(server, request: Request) -> None:
+    """Raise 403 when a scoped token filters by a picture set it may not see.
+
+    The set counterpart of :func:`enforce_project_filter_scope`. The handlers
+    apply a set filter on top of the token's picture scope, so answering it for
+    a set outside :func:`fetch_scope_allowed_set_ids` would tell a picture,
+    character or project token which of its pictures are in that set. Such an
+    id, a non-numeric value included, is refused with the same 403 whether or
+    not the set exists. An owner / unscoped token is never restricted.
+
+    Args:
+        server: The server instance.
+        request: The current FastAPI request.
+    """
+    named = [
+        raw
+        for param in SET_FILTER_QUERY_PARAMS
+        for raw in request.query_params.getlist(param)
+        if raw != ""
+    ]
+    if not named:
+        return
+    visible = fetch_scope_allowed_set_ids(server, request)
+    if visible is None:
+        return
+    for raw in named:
+        try:
+            allowed = int(raw) in visible
+        except ValueError:
+            allowed = False
+        if not allowed:
+            logger.warning(
+                "enforce_set_filter_scope: scoped token filtered by set %r on "
+                "%s %s but may only see %s; refusing",
+                raw,
+                request.method,
+                request.url.path,
+                sorted(visible),
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Token is not authorised to filter by this set",
+            )
+
+
 # ---------------------------------------------------------------------------
 # Id resolvers: map a non-picture route id to the picture id it authorises on
 # ---------------------------------------------------------------------------
@@ -564,7 +618,9 @@ __all__ = [
     "enforce_character_scope",
     "enforce_project_scope",
     "enforce_project_filter_scope",
+    "enforce_set_filter_scope",
     "resolve_tag_suggestion_picture_id",
     "ID_RESOLVERS",
     "PROJECT_FILTER_QUERY_PARAMS",
+    "SET_FILTER_QUERY_PARAMS",
 ]

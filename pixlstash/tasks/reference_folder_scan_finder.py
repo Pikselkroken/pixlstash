@@ -53,7 +53,9 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
     paths before Phase-2 validation (isdir / readable check).
     """
 
-    def __init__(self, database, path_mapper, image_root=None) -> None:
+    def __init__(
+        self, database, path_mapper, image_root=None, revoke_removed=None
+    ) -> None:
         """Initialize the finder.
 
         Args:
@@ -64,9 +66,11 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             image_root: The library's own picture root, scanned like a
                 reference folder under the id ``None``. ``None`` disables the
                 root scan (tests that build the finder without a root).
+            revoke_removed: Handed to each task; see ``ReferenceFolderScanTask``.
         """
         super().__init__()
         self._db = database
+        self._revoke_removed = revoke_removed
         self._path_mapper = path_mapper
         self._image_root = os.path.abspath(image_root) if image_root else None
         # None means "due now": the first scan after boot follows whatever the
@@ -160,6 +164,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
 
             return ReferenceFolderScanTask(
                 database=self._db,
+                revoke_removed=self._revoke_removed,
                 folder_id=rf.id,
                 folder_path=rf.folder,
                 resolved_path=resolved,
@@ -194,6 +199,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
         self._root_last_scanned = now
         return ReferenceFolderScanTask(
             database=self._db,
+            revoke_removed=self._revoke_removed,
             folder_id=None,
             folder_path=self._image_root,
             resolved_path=self._image_root,
