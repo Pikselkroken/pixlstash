@@ -450,9 +450,9 @@ def test_a_face_value_past_float_range_is_not_a_server_error(env):
     assert r.json()["frame_index"] == 0
 
 
-def test_a_face_box_past_the_picture_or_back_to_front_is_refused(env):
+def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
     """A box is in the picture as shown, so it must lie within those pixels,
-    top-left corner first.
+    top-left corner first, with a width and a height.
 
     The file is 40x30 and carries a quarter turn (EXIF 6), so it shows as 30x40.
     """
@@ -468,7 +468,14 @@ def test_a_face_box_past_the_picture_or_back_to_front_is_refused(env):
     server.vault.db.run_task(turn)
     url = f"{API}/pictures/{target}/face"
 
-    for bbox in ([0, 0, 1e300, 10], [0, 0, 40, 30], [20, 0, 10, 10], [0, 20, 10, 10]):
+    for bbox in (
+        [0, 0, 1e300, 10],
+        [0, 0, 40, 30],
+        [20, 0, 10, 10],
+        [0, 20, 10, 10],
+        [10, 0, 10, 10],
+        [0, 10, 10, 10.4],
+    ):
         r = client.post(url, json={"bbox": bbox})
         assert r.status_code == 422, (bbox, r.text)
 

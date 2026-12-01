@@ -166,10 +166,10 @@ def register_routes(router, server):
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="bbox values must be numbers")
         x1, y1, x2, y2 = bbox_vals
-        if x2 < x1 or y2 < y1:
+        if x2 <= x1 or y2 <= y1:
             raise HTTPException(
                 status_code=422,
-                detail="bbox must be [x1, y1, x2, y2] with the top-left corner first",
+                detail="bbox must be [x1, y1, x2, y2], top-left corner first, with a width and a height",
             )
         try:
             frame_index = int(frame_index)
