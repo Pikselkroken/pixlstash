@@ -589,6 +589,28 @@ def test_import_records_the_orientation_up_front(tmp_path, stored, expected):
     assert picture.orientation == expected
 
 
+def test_a_turned_picture_backfilled_without_a_size_records_its_stored_size(tmp_path):
+    """The quality stage fills in a size an import left out, as an import reads it."""
+    from types import SimpleNamespace
+
+    from pixlstash.tasks.quality_task import QualityTask
+    from pixlstash.vault import Vault
+
+    path = tmp_path / "picture.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 60)).save(path, "JPEG", exif=exif.tobytes())
+    picture = SimpleNamespace(
+        id=1, file_path=str(path), format=None, width=None, height=None
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        task = QualityTask(database=vault.db, pictures=[picture])
+        task._backfill_missing_picture_metadata([picture])
+
+    assert (picture.width, picture.height) == (80, 60)
+
+
 def test_import_records_a_corrupt_orientation_as_normal(tmp_path):
     """An out-of-range tag must import as 1, not as itself or as NULL."""
     from pixlstash.utils.image_processing.image_utils import ImageUtils

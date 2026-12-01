@@ -333,7 +333,9 @@ class QualityTask(BaseTask):
                     )
                 continue
 
-            height, width = img.shape[:2]
+            # Not img.shape: the array is turned upright, which swaps the sides
+            # for orientations 5-8, and the columns hold the stored size.
+            height, width, _ = ImageUtils.load_metadata(file_path)
             ext = os.path.splitext(pic.file_path or "")[1].lstrip(".").upper()
             fmt = pic.format if pic.format is not None else (ext or None)
             if fmt is None:
