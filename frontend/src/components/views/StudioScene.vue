@@ -1280,9 +1280,10 @@ function selectLocation() {
 // one scene, so it is one number to tune.
 const SMALLEST_FOLLOWED_HEIGHT = 0.4;
 const SMALL_WARNING = "They'll likely come out bigger than this box. Frame closer so it can be taller.";
-// A lying or seated person's box is low by design and needs a rule of its
-// own; until it has one, their words keep them out of the warning.
-const NOT_STANDING = /\b(lie|lies|lying|laying|reclin\w*|sit|sits|sitting|sat|seated)\b/i;
+// A lying, seated, kneeling or crouching person's box is low by design and
+// needs a rule of its own; until it has one, their words keep them out of the
+// warning.
+const NOT_STANDING = /\b(lie|lies|lying|laying|reclin\w*|sit|sits|sitting|sat|seated|kneel\w*|knelt|crouch\w*|squat\w*)\b/i;
 
 /** Whether a person's *box* is too short for the engine to keep them that
  * small, said by their pose and doing *words*. */

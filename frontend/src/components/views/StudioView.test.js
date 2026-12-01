@@ -1194,6 +1194,8 @@ describe("a scene", () => {
     // A seated person's box is low by design.
     await wrapper.find("textarea[placeholder^='on her toes']").setValue("Seated on the kerb");
     expect(warning().exists()).toBe(false);
+    await wrapper.find("textarea[placeholder^='on her toes']").setValue("Crouching behind the bin");
+    expect(warning().exists()).toBe(false);
     await wrapper.find("textarea[placeholder^='on her toes']").setValue("");
     expect(warning().exists()).toBe(true);
     // Sized to the line, the engine follows it.

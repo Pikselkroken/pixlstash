@@ -8915,10 +8915,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   box said, so the chip says they will likely come out bigger and to frame
   closer. It shows on the selected box (being placed or sized) and on a
   person's drop preview, never on every box at once; a hidden `role="status"`
-  beside the stage says it to a screen reader. A
-  person whose pose or doing words say lying or seated (`NOT_STANDING`) is
-  left out: their box is low by design and wants a rule of its own. The 0.4
-  comes from one spot in one scene, so it is the one constant to tune.
+  beside the stage says it to a screen reader. A person whose pose or doing
+  words say lying, seated, kneeling or crouching (`NOT_STANDING`) is left
+  out: their box is low by design and wants a rule of its own. The 0.4 comes
+  from one spot in one scene, so it is the one constant to tune.
 - **A box holds its stand-in's picture** (an outfit's front angle, else a
   full-figure picture, else the headshot; a prop's first angle) at
   `--opacity-stand-in`. Every picture is drawn before every outline
