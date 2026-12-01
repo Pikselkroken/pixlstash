@@ -61,6 +61,14 @@ class PixelShaTask(BaseTask):
                     file_path,
                     exc,
                 )
+                # Held out of the finders until the file changes or its folder
+                # is back: a requested duplicate scan waits for this finder to
+                # run out of work.
+                registry = self._db.unprocessable_images
+                if not registry.mark_unreachable(pic.id, str(file_path)):
+                    registry.mark_unprocessable(
+                        pic.id, str(file_path), reason="file could not be read"
+                    )
                 continue
             updates.append((int(pic.id), digest))
 
@@ -92,12 +100,20 @@ class PixelShaTask(BaseTask):
         return changed
 
     @staticmethod
-    def find_pictures_missing_pixel_sha(session: Session, limit: int) -> list:
-        """Return non-deleted pictures with a file but no ``pixel_sha``."""
-        return session.exec(
+    def find_pictures_missing_pixel_sha(
+        session: Session, limit: int, suppressed_ids: set[int]
+    ) -> list:
+        """Return non-deleted pictures with a file but no ``pixel_sha``.
+
+        *suppressed_ids*, the pictures whose file could not be read, are left
+        out so they cannot fill the window.
+        """
+        stmt = (
             select(Picture)
             .where(Picture.pixel_sha.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-            .limit(limit)
-        ).all()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+        return session.exec(stmt.limit(limit)).all()

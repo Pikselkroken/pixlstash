@@ -23,7 +23,9 @@ class MissingPixelShaFinder(SimpleMissingFinder):
         return PixelShaTask.BATCH_SIZE
 
     def _fetch_candidates(self, session, limit: int) -> list:
-        return PixelShaTask.find_pictures_missing_pixel_sha(session, limit)
+        return PixelShaTask.find_pictures_missing_pixel_sha(
+            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+        )
 
     def _create_task(self, pictures: list):
         return PixelShaTask(database=self._db, pictures=pictures)

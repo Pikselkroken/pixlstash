@@ -23,6 +23,7 @@ touches CLIP) and the real suppression path (``_filter_and_claim`` /
 """
 
 import os
+import shutil
 from datetime import datetime, timezone
 
 from sqlmodel import Session
@@ -30,7 +31,9 @@ from sqlmodel import Session
 from pixlstash.db_models import Picture
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
@@ -334,3 +337,57 @@ def test_the_suppressed_set_is_built_once_per_window_and_drops_on_a_mark(tmp_pat
     registry.ACTIVE_CACHE_TTL_S = 0.0
     assert registry.active_suppressed_ids() == {1, 2}
     assert sorted(stats) == sorted([first, second])
+
+
+def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path):
+    """A file whose folder is gone cannot be stat'd, so it is held as unreachable."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    path = _write_corrupt_jpeg(drive / "a.jpg")
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        shutil.rmtree(drive)
+
+        _run_failed_decode(vault, pic_id, path)
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
+    tmp_path, monkeypatch
+):
+    """A requested duplicate scan waits until the pixel-hash finder has no work.
+
+    One picture is on a drive that is no longer mounted, and one path is not a
+    file it can read (a permission error takes the same branch). Each is handed
+    out once, and they do not keep the finder from the readable picture behind
+    them in its window of two.
+    """
+    monkeypatch.setattr(PixelShaTask, "BATCH_SIZE", 1)
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    (drive / "a.jpg").write_bytes(b"a")
+    (tmp_path / "folder.jpg").mkdir()
+    (tmp_path / "b.jpg").write_bytes(b"b")
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        unmounted = _seed_picture(vault, str(drive / "a.jpg"))
+        not_a_file = _seed_picture(vault, str(tmp_path / "folder.jpg"))
+        readable = _seed_picture(vault, str(tmp_path / "b.jpg"))
+        shutil.rmtree(drive)
+        finder = MissingPixelShaFinder(vault.db)
+
+        handed_out = []
+        for _ in range(6):
+            task = finder.find_task()
+            if task is None:
+                break
+            handed_out.extend(task.params["picture_ids"])
+            task.run()
+            finder.on_task_complete(task, None)
+
+        assert sorted(handed_out) == sorted([unmounted, not_a_file, readable])
+        assert vault.db.run_task(
+            lambda session: session.get(Picture, readable).pixel_sha
+        )
