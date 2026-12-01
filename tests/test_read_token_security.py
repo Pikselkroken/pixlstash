@@ -2503,6 +2503,21 @@ class TestResourceScopedReadTokenIsolation:
                 )
                 assert seen == dict.fromkeys(seen, expected), name
 
+        # Nor can a link filter the grid on the stored fields.
+        filters = [
+            ("stack_id", stack_id),
+            ("stack_id", stack_id + 1),
+            ("stack_position", 0),
+            ("stack_position", 1),
+        ]
+        for name, client, _paths, expected in cases:
+            seen = [
+                {row["id"] for row in client.get(f"{API}/pictures", params=[f]).json()}
+                for f in filters
+            ]
+            owner_sees = [{env.pic_a, env.pic_b}, set(), {env.pic_a}, {env.pic_b}]
+            assert seen == (owner_sees if expected[0] else [{env.pic_a}] * 4), name
+
     def test_a_share_link_numbers_a_stack_by_the_members_it_sees(self, env):
         """Positions count only the stack members in scope, in the same order."""
 

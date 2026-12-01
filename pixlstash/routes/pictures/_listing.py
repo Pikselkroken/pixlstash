@@ -798,6 +798,12 @@ def select_pictures_for_listing(
         "stack_leaders_only", None
     )  # already consumed as an explicit kwarg; must not leak into **query_params
     query_params.pop("stack_scope", None)  # server-side kwarg; must not leak either
+    if stack_scope is not None:
+        # The stored stack fields are global, so filtering on them would tell a
+        # link what its rows' narrowed stack fields hide; to it they filter
+        # nothing.
+        query_params.pop("stack_id", None)
+        query_params.pop("stack_position", None)
     _only_deleted_raw = query_params.pop("only_deleted", None)
     only_deleted = _only_deleted_raw == "true" or _only_deleted_raw is True
     set_mode = normalize_set_mode(set_mode_raw)
