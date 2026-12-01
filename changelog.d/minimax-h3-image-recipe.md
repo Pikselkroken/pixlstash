@@ -1,0 +1,1 @@
+- A MiniMax H3 Image recipe in the Train dialog, for LoRAs of the still-picture model (needs ai-toolkit 0.13.42 or later). The older "MiniMax H3 · from stills" recipe trains the H3 video model.

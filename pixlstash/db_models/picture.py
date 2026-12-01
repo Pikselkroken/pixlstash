@@ -12,7 +12,6 @@ from sqlalchemy.types import LargeBinary
 from sqlmodel import (
     Boolean,
     Column,
-    SQLModel,
     Field,
     Relationship,
     exists,
@@ -40,6 +39,7 @@ from .tag_prediction import TagPrediction
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.sql_chunking import chunked
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .character import Character
@@ -175,6 +175,9 @@ def _scope_predicates_for_leaders(
     file_path_prefix: Optional[str] = None,
     face_filter: Optional[str] = None,
     favourite_only: bool = False,
+    colour_filter: Optional[List[str]] = None,
+    created_from: Optional[datetime] = None,
+    created_before: Optional[datetime] = None,
 ) -> list:
     """The intrinsic narrowings a stack-leader collapse has to know about.
 
@@ -203,10 +206,19 @@ def _scope_predicates_for_leaders(
         predicates += PredicateFilter(face_filter=face_filter).face_predicates()
     if favourite_only:
         predicates += PredicateFilter(favourite_only=True).favourite_predicates()
+    if colour_filter:
+        # The same kind as the heart: the blue picture of a stack is often a
+        # variant, and its stack must still show, represented by it (#2151).
+        predicates += PredicateFilter(colour_filter=colour_filter).colour_predicates()
+    # The same kind again: a stack's members are often made on different days,
+    # and a stack with one inside the range must show, represented by it.
+    predicates += PredicateFilter(
+        created_from=created_from, created_before=created_before
+    ).created_predicates()
     return predicates
 
 
-class Picture(SQLModel, table=True):
+class Picture(LibraryScoped, table=True):
     ExportType: ClassVar[type["ExportType"]] = ExportType
     # Left out of ``metadata_fields()`` (#1197): a screenshot's words and boxes
     # run to kilobytes, which every metadata and search row would carry.
@@ -214,6 +226,11 @@ class Picture(SQLModel, table=True):
     # ``GET /pictures/{id}/{field}`` reader still returns the raw columns, under
     # the same picture scope.
     OCR_FIELDS: ClassVar[frozenset] = frozenset({"ocr_text", "ocr_words"})
+    # The import confirm's private cache (``import_dedup_service``), not a
+    # fact about the picture: left out of ``metadata_fields()`` so it rides no
+    # listing or metadata payload. The raw by-name field reader still serves
+    # it, like every column (``utils/field_allowlist.py``).
+    FULL_SHA_FIELDS: ClassVar[frozenset] = frozenset({"full_sha", "full_sha_stat"})
     id: int = Field(default=None, primary_key=True)
     file_path: Optional[str] = None
     description: Optional[str] = None
@@ -298,7 +315,23 @@ class Picture(SQLModel, table=True):
     # of the picture as displayed (orientation applied). NULL whenever
     # ``ocr_text`` is.
     ocr_words: Optional[str] = Field(default=None)
+    # The colour summary (#2151): a JSON array of 12 percentages in the swatch
+    # order of ``pixlstash.utils.image_processing.colour_shares.SWATCHES``, each
+    # to one decimal, summing to 100. NULL = not computed yet (``MissingColourSharesFinder``);
+    # A thumbnail that cannot be read leaves it NULL and the picture in the
+    # unprocessable-image registry until that file changes.
+    colour_shares: Optional[str] = Field(default=None)
     pixel_sha: Optional[str] = Field(default=None, index=True)
+    # Full-file SHA-256, cached so an import confirming a ``pixel_sha`` candidate
+    # need not re-read the library file. Trusted only while the file's
+    # ``full_sha_stat`` (``size:mtime_ns:ctime_ns:inode``, taken before the
+    # read) still matches; filled lazily, NULL means "read the file".
+    full_sha: Optional[str] = Field(default=None)
+    full_sha_stat: Optional[str] = Field(default=None)
+    # The drawn-face pass (``MissingDrawnFaceFinder``): the version of the anime
+    # face detector that has looked at this picture's faces, NULL = not yet.
+    # Set on videos too, which the pass skips.
+    drawn_faces_checked: Optional[int] = Field(default=None)
     deleted: bool = Field(default=False, index=True)
     # When the picture was soft-deleted to the scrapheap (UTC). Stamped on the
     # False -> True transition and cleared on restore, so it always describes the
@@ -678,6 +711,23 @@ class Picture(SQLModel, table=True):
                 "prompt_match IS NULL AND comfyui_positive_prompt IS NOT NULL"
             ),
         ),
+        # MissingColourSharesFinder: colour_shares IS NULL AND deleted IS 0. Same
+        # idle-probe shape and column order as the other ``*_missing`` indexes.
+        Index(
+            "ix_picture_colour_shares_missing",
+            "colour_shares",
+            "deleted",
+            "id",
+            sqlite_where=text("colour_shares IS NULL"),
+        ),
+        # MissingDrawnFaceFinder: drawn_faces_checked IS NULL AND deleted IS 0.
+        Index(
+            "ix_picture_drawn_faces_missing",
+            "drawn_faces_checked",
+            "deleted",
+            "id",
+            sqlite_where=text("drawn_faces_checked IS NULL"),
+        ),
         # "Favourites only": a few hundred rows out of tens of thousands, so
         # only the favourites are in the index.
         Index(
@@ -764,6 +814,9 @@ class Picture(SQLModel, table=True):
         max_score: Optional[int] = None,
         unscored: bool = False,
         favourite_only: bool = False,
+        colour_filter: Optional[List[str]] = None,
+        created_from: Optional[datetime] = None,
+        created_before: Optional[datetime] = None,
         smart_score_bucket: Optional[str] = None,
         resolution_bucket: Optional[str] = None,
         comfyui_models_filter: Optional[List[str]] = None,
@@ -927,6 +980,9 @@ class Picture(SQLModel, table=True):
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             comfyui_models_filter=comfyui_models_filter,
@@ -1071,6 +1127,9 @@ class Picture(SQLModel, table=True):
         max_score: Optional[int] = None,
         unscored: bool = False,
         favourite_only: bool = False,
+        colour_filter: Optional[List[str]] = None,
+        created_from: Optional[datetime] = None,
+        created_before: Optional[datetime] = None,
         smart_score_bucket: Optional[str] = None,
         resolution_bucket: Optional[str] = None,
         file_path_prefix: Optional[str] = None,
@@ -1157,6 +1216,9 @@ class Picture(SQLModel, table=True):
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             tags_filter=tags_filter,
@@ -1232,6 +1294,9 @@ class Picture(SQLModel, table=True):
                 file_path_prefix=file_path_prefix,
                 face_filter=face_filter,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
             )
 
             if not leader_scope:
@@ -1321,7 +1386,17 @@ class Picture(SQLModel, table=True):
         """
         Return a list of simple scalar fields
         """
-        return cls.scalar_fields() - cls.large_binary_fields() - cls.OCR_FIELDS
+        # colour_shares is left out for the same reason as the OCR columns: it is a
+        # raw JSON string here, and the metadata route serves it shaped as a list.
+        # drawn_faces_checked is the drawn-face pass's own bookkeeping, and
+        # library_id the vault's (pixlstash/library_scope.py).
+        return (
+            cls.scalar_fields()
+            - cls.large_binary_fields()
+            - cls.OCR_FIELDS
+            - cls.FULL_SHA_FIELDS
+            - {"colour_shares", "drawn_faces_checked", "library_id"}
+        )
 
     @classmethod
     def grid_fields(cls):
@@ -1422,6 +1497,9 @@ class Picture(SQLModel, table=True):
         max_score: Optional[int] = None,
         unscored: bool = False,
         favourite_only: bool = False,
+        colour_filter: Optional[List[str]] = None,
+        created_from: Optional[datetime] = None,
+        created_before: Optional[datetime] = None,
         smart_score_bucket: Optional[str] = None,
         resolution_bucket: Optional[str] = None,
         project_id: Optional[int] = None,
@@ -1500,6 +1578,9 @@ class Picture(SQLModel, table=True):
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             tags_filter=tags_filter,
@@ -1550,6 +1631,9 @@ class Picture(SQLModel, table=True):
                 file_path_prefix=file_path_prefix,
                 face_filter=face_filter,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
             )
 
             if not leader_scope:
@@ -1706,7 +1790,10 @@ class Picture(SQLModel, table=True):
         member that is itself in scope.** This is the single implementation of
         it. Before this there were three - the id-list branch here, the
         project branch here, and a fourth written for `find_unassigned` - and
-        only the first had been made fast.
+        only the first had been made fast. The likeness sort's stack collapse
+        (`_scoped_stack_leader_clause`) was a fifth, and now delegates here too:
+        its correlated copy cost 4.96 s for an Unassigned count on 12k pictures,
+        0.01 s through this filter (#2869).
 
         **The shape is the measured one, not the obvious one.** Comparing each
         candidate row against an aliased sibling re-evaluates the scope for

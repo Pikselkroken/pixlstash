@@ -261,3 +261,30 @@ describe("when the library is not known to be empty", () => {
     expect(emptyState(wrapper).exists()).toBe(false);
   });
 });
+
+describe("the library count", () => {
+  const summaryReads = () =>
+    apiGet.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes("/summary"));
+
+  it("is not read again for a sort change", async () => {
+    const wrapper = await settleEmpty(mountGrid());
+    const before = summaryReads().length;
+
+    useSortStore().selectedSort = "SCORE";
+    await settleEmpty(wrapper);
+
+    expect(summaryReads().slice(before)).toEqual([]);
+  });
+
+  it("is read again when the view moves to a person", async () => {
+    const wrapper = await settleEmpty(mountGrid());
+    const before = summaryReads().length;
+
+    useSelectionStore().selectedCharacter = "7";
+    await settleEmpty(wrapper);
+
+    expect(summaryReads().slice(before)).toContain("/characters/7/summary");
+  });
+});

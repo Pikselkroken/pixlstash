@@ -1,7 +1,10 @@
+import asyncio
 import os
 import sys
 import tempfile
+import threading
 import numpy as np
+import pytest
 
 from datetime import datetime, timezone
 from io import BytesIO
@@ -13,6 +16,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
+from pixlstash.services import plugin_service
 
 API_PREFIX = "/api/v1"
 
@@ -214,7 +218,7 @@ def test_picture_plugins_list_and_run_colour_filter():
 
 def test_create_picture_from_bytes_preserves_video_extension_format(monkeypatch):
     class _FakeVideoCapture:
-        def __init__(self, _path):
+        def __init__(self, *_args):
             self._read = False
 
         def read(self):
@@ -429,6 +433,148 @@ def test_plugin_output_invents_no_metadata_when_the_source_has_none():
                 assert not out.getexif()
 
 
+def test_an_output_alike_only_in_the_sampled_hash_windows_is_kept():
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    # 196,662 bytes: the sampled hash reads 8 KiB at 0 and next at 26,924, so
+    # a byte at 8,292 is outside every window it reads.
+    pixels = np.random.default_rng(7).integers(0, 256, (256, 256, 3), np.uint8)
+    buf = BytesIO()
+    Image.fromarray(pixels).save(buf, format="BMP")
+    first = buf.getvalue()
+    changed = bytearray(first)
+    changed[8292] ^= 0xFF
+    second = bytes(changed)
+    assert ImageUtils.calculate_hash_from_bytes(
+        first
+    ) == ImageUtils.calculate_hash_from_bytes(second)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            first_ids, _, _ = import_derived_outputs(
+                server, [source], [(first, ".bmp")], stack=False
+            )
+            new_ids, duplicate_ids, output_ids = import_derived_outputs(
+                server,
+                [source, source],
+                [(second, ".bmp"), (first, ".bmp")],
+                stack=False,
+            )
+
+            assert len(first_ids) == 1
+            assert len(new_ids) == 1
+            assert duplicate_ids == first_ids
+            assert output_ids == [new_ids[0], first_ids[0]]
+
+
+def test_identical_outputs_of_one_run_are_stored_once():
+    """Both sources link to the one picture, as they would to a match already
+    in the library, and no second copy is left unlinked."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((20, 120, 220))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            new_ids, duplicate_ids, output_ids = import_derived_outputs(
+                server,
+                [source, source],
+                [(output, ".png"), (output, ".png")],
+                stack=False,
+            )
+
+            assert len(new_ids) == 1
+            assert duplicate_ids == []
+            assert output_ids == [new_ids[0], new_ids[0]]
+            stored = server.vault.db.run_task(
+                lambda session: session.exec(select(Picture.id)).all()
+            )
+            assert sorted(stored) == sorted([source_id, new_ids[0]])
+
+
+def test_a_plugin_import_stores_the_full_hashes_it_knows():
+    """A new output stores its full hash, and a confirm that had to read a
+    library file stores the hash it read, so neither file is read again."""
+    from sqlalchemy import update
+
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((200, 40, 90))
+    expected = ImageUtils.calculate_full_hash_from_bytes(output)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            def stored_full_sha(picture_id: int):
+                return server.vault.db.run_task(
+                    lambda session: session.get(Picture, picture_id).full_sha
+                )
+
+            (output_id,), _, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert stored_full_sha(output_id) == expected
+
+            def forget(session: Session) -> None:
+                session.exec(update(Picture).values(full_sha=None, full_sha_stat=None))
+                session.commit()
+
+            server.vault.db.run_task(forget)
+            _, duplicate_ids, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert duplicate_ids == [output_id]
+            assert stored_full_sha(output_id) == expected
+
+
 def test_encoded_plugin_output_is_returned_untouched():
     """Video sources and pre-encoded bytes must not be re-muxed for metadata."""
     from pixlstash.image_plugins.service import _save_output_images
@@ -448,6 +594,95 @@ def test_encoded_plugin_output_is_returned_untouched():
             b"jpegbytes",
             ".jpg",
         )
+
+
+# ----------------------------------------------------------------------
+# Extract frame: one frame of a video as a dated JPEG
+# ----------------------------------------------------------------------
+
+
+def _mean_grey(image: Image.Image) -> float:
+    return float(np.asarray(image.convert("L")).mean())
+
+
+def test_extract_frame_takes_the_frame_on_screen_at_the_time():
+    """Frame i of the test clip is grey i * 20 at 12 fps: the frame shown at t
+    is the one that started at or before t, and a time past the end is the
+    last frame rather than an error."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("extract_frame")
+    assert plugin is not None
+    assert (plugin.supports_images, plugin.supports_videos) == (False, True)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "clip.mp4")
+        _write_test_video(source, 32, 24, 6)
+        for seconds, grey in ((0.0, 0), (3 / 12, 60), (0.24, 40), (99.0, 100)):
+            frame = plugin.run_video(source, {"time": seconds})
+            assert frame.size == (32, 24)
+            assert abs(_mean_grey(frame) - grey) < 8, (seconds, _mean_grey(frame))
+
+        # Refused, not guessed: a bad time and a still picture both fail.
+        for bad in ("soon", "nan", "inf", float("-inf")):
+            with pytest.raises(ValueError, match="number of seconds"):
+                plugin.run_video(source, {"time": bad})
+        with pytest.raises(ValueError, match="videos only"):
+            plugin.run([Image.new("RGB", (8, 8))])
+
+
+def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
+    """Through ``apply_plugin_to_pictures``: the still is a JPEG whose EXIF
+    date, read back the way import reads it, is the video's ``created_at``
+    (stored naive, meaning UTC)."""
+    from types import SimpleNamespace
+
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    video_date = datetime(2024, 5, 17, 18, 30, 5)
+    captured = {}
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "clip.mp4")
+        _write_test_video(source, 32, 24, 6)
+        video = SimpleNamespace(id=7, created_at=video_date, description="")
+        first_frame = Image.new("RGB", (32, 24))
+        monkeypatch.setattr(
+            service,
+            "_load_input_images",
+            lambda _server, _ids: [(video, first_frame, "MP4", source)],
+        )
+
+        def fake_import(_server, sources, entries, *, stack=True):
+            captured["entries"] = entries
+            captured["stack"] = stack
+            return [8], [], [8]
+
+        monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+        plugin = get_image_plugin_manager().get_plugin("extract_frame")
+        result = service.apply_plugin_to_pictures(None, plugin, [7], {"time": 0.25})
+
+    assert result["created_picture_ids"] == [8]
+    assert captured["stack"] is True
+    [(data, ext)] = captured["entries"]
+    assert ext == ".jpg"
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == "JPEG"
+        assert abs(_mean_grey(out) - 60) < 8
+    assert ImageUtils.extract_created_at_from_metadata(data) == video_date.replace(
+        tzinfo=timezone.utc
+    )
+
+
+def test_video_still_without_a_date_invents_none():
+    from pixlstash.image_plugins.service import _save_output_images
+
+    data, ext = _save_output_images(Image.new("RGB", (8, 8)), "MP4", None)
+    assert ext == ".jpg"
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == "JPEG"
+        assert not out.getexif()
 
 
 # ---------------------------------------------------------------------------
@@ -693,3 +928,60 @@ def test_two_user_plugins_with_one_name_keep_the_first_and_are_not_errors():
         # Sorted order: a_first.py claims the name, b_second.py is the duplicate.
         assert type(manager.get_plugin("twin")).__name__ == "A"
         assert manager.list_errors() == []
+
+
+def test_loading_image_plugins_does_not_wait_for_a_model_load():
+    """A model load holds MODEL_CONSTRUCTION_LOCK for the whole download; the
+    image plugins import no ML library, so loading them must not wait on it."""
+    from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        _write(
+            os.path.join(temp_dir, "user"),
+            "grain.py",
+            _CONCRETE_PLUGIN.format(cls="Grain", name="grain"),
+        )
+        manager = _manager(temp_dir)
+        reloaded = threading.Event()
+
+        def _reload():
+            manager.reload()
+            reloaded.set()
+
+        reloader = threading.Thread(target=_reload, daemon=True)
+        with MODEL_CONSTRUCTION_LOCK:
+            reloader.start()
+            finished = reloaded.wait(10)
+        reloader.join()
+
+        assert finished, "loading the plugins waited for the model lock"
+        assert type(manager.get_plugin("grain")).__name__ == "Grain"
+
+
+def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
+    """A reload runs every plugin module and get_plugin waits for a reload in
+    another thread; on the loop either stalls every request."""
+    ran_on = {}
+
+    class _Manager:
+        def reload(self):
+            ran_on["reload"] = threading.current_thread()
+
+        def get_plugin(self, name):
+            ran_on["get_plugin"] = threading.current_thread()
+            return None
+
+    def get_manager():
+        ran_on["get_image_plugin_manager"] = threading.current_thread()
+        return _Manager()
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", get_manager)
+    loop_thread = threading.current_thread()
+
+    with pytest.raises(ValueError, match="Plugin not found"):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(None, "example-plugin", [1], {})
+        )
+
+    assert sorted(ran_on) == ["get_image_plugin_manager", "get_plugin", "reload"]
+    assert [call for call, thread in ran_on.items() if thread is loop_thread] == []

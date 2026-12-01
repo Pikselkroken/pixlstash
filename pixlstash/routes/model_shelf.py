@@ -93,10 +93,11 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
-from typing import Annotated, Literal, Optional
+from typing import Annotated, BinaryIO, Iterator, Literal, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
@@ -189,7 +190,7 @@ from pixlstash.utils.known_base_models import (
     tile_canonical,
 )
 from pixlstash.utils.model_utils import canonical_quant, derive_model_name
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import open_unchanged, path_is_within
 
 logger = get_logger(__name__)
 
@@ -2002,6 +2003,13 @@ class CheckpointListResponse(BaseModel):
     )
 
 
+def _read_chunks(handle: BinaryIO) -> Iterator[bytes]:
+    """Yield *handle*'s bytes, closing it when done or abandoned."""
+    with handle:
+        while chunk := handle.read(1024 * 1024):
+            yield chunk
+
+
 def _present_copy(locations: list[dict]) -> Optional[str]:
     """The path of a readable copy, or ``None`` when there is none.
 
@@ -2454,7 +2462,7 @@ def create_router(server) -> APIRouter:
             "hash it asked by."
         ),
         tags=["model_shelf"],
-        response_class=FileResponse,
+        response_class=StreamingResponse,
         responses={200: {"content": {"application/octet-stream": {}}}},
     )
     def get_adapter_file(sha256: str, request: Request):
@@ -2471,8 +2479,20 @@ def create_router(server) -> APIRouter:
             )
 
         model_id = int(row["id"])
-        path = _present_copy(fetch_locations(server.hub, model_id).get(model_id, []))
-        if path is None:
+        for location in fetch_locations(server.hub, model_id).get(model_id, []):
+            path = _present_copy([location])
+            if path is None:
+                continue
+            # Streamed from the descriptor the scan's size and mtime were checked
+            # on, so a link repointed since the scan is not followed to another
+            # file.
+            try:
+                handle = open_unchanged(path, row["file_size"], location["file_mtime"])
+            except OSError as exc:
+                logger.warning("Not serving %s: %s", path, exc)
+                continue
+            break
+        else:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -2483,11 +2503,22 @@ def create_router(server) -> APIRouter:
         # `attachment`, and not because a browser is expected here. Nothing sets
         # X-Content-Type-Options on this app, so a served file is sniffable; a
         # disposition of `attachment` is what stops any of these bytes being
-        # rendered as a document on our own origin.
-        return FileResponse(
-            path,
+        # rendered as a document on our own origin. Spelled as Starlette's
+        # FileResponse spells it.
+        filename = row["filename"] or os.path.basename(path)
+        quoted = quote(filename)
+        disposition = (
+            f"attachment; filename*=utf-8''{quoted}"
+            if quoted != filename
+            else f'attachment; filename="{filename}"'
+        )
+        return StreamingResponse(
+            _read_chunks(handle),
             media_type="application/octet-stream",
-            filename=row["filename"] or os.path.basename(path),
+            headers={
+                "Content-Disposition": disposition,
+                "Content-Length": str(row["file_size"]),
+            },
         )
 
     @router.get(

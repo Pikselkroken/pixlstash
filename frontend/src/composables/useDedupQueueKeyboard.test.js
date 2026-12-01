@@ -260,6 +260,35 @@ describe("dedup keyboard - cover and exclusion", () => {
     handle(keyEvent("x"));
     expect(store.toggleExcluded).not.toHaveBeenCalled();
   });
+  // The review queue keeps a member cursor apart from the cover: X acts on
+  // it and pins it there, so a second X puts the same picture back.
+  it("X moves the unit under the member cursor and pins the cursor on it", () => {
+    store.cursorIdFor = vi.fn(() => 3);
+    store.setCursor = vi.fn();
+    handle(keyEvent("x"));
+    expect(store.setCursor).toHaveBeenCalledWith("g1", 3);
+    expect(store.toggleExcluded).toHaveBeenCalledWith(store.groups[0], 3);
+  });
+
+  // A left-out unit cannot be the cover, but the digit still has to reach it
+  // so X can put it back.
+  it("a digit on a left-out unit moves the cursor and leaves the cover alone", () => {
+    store.setCursor = vi.fn();
+    store.isUnitOut = vi.fn(() => true);
+    handle(keyEvent("3"));
+    expect(store.setCursor).toHaveBeenCalledWith("g1", 3);
+    expect(store.setCover).not.toHaveBeenCalled();
+  });
+
+  // X can never move a locked unit, so a digit must not park the cursor on
+  // one and turn the next X into a dead key.
+  it("a digit on a locked unit moves neither the cursor nor the cover", () => {
+    store.setCursor = vi.fn();
+    store.groups[0].candidates[2].stackable = false;
+    handle(keyEvent("3"));
+    expect(store.setCursor).not.toHaveBeenCalled();
+    expect(store.setCover).not.toHaveBeenCalled();
+  });
 });
 
 describe("dedup keyboard - Compare", () => {
