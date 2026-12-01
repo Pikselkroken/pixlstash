@@ -92,7 +92,6 @@ const libraries = useLibrariesStore();
 const operations = useOperationStore();
 
 const loading = ref(false);
-const loaded = ref(false);
 const error = ref("");
 /**
  * The initial read failed. Kept apart from `error` because it decides whether
@@ -162,9 +161,14 @@ async function load() {
   error.value = "";
   loadError.value = "";
   refused.value = false;
+  const seq = editSeq;
   try {
-    applySettings(await getLayoutSettings());
-    loaded.value = true;
+    const body = await getLayoutSettings();
+    // An edit whose save has not finished (debounced or in flight) outranks
+    // this read: applying it would snap the builder back to the stored layout.
+    // That save counts again when it lands.
+    if (seq !== editSeq || settledEditSeq !== editSeq) return;
+    applySettings(body);
     // A library with no layout opens on an empty slot, and the dialog writes
     // NOTHING until the owner picks a level.
     //
@@ -187,19 +191,6 @@ async function load() {
   }
 }
 
-// Vuetify dialogs stay mounted after the first open, so onMounted fires only
-// once - fetch on the open transition instead (the house pattern). `blocked` is
-// watched alongside it because the registry read that answers it is still in
-// flight when the dialog opens.
-watch(
-  [() => props.open, blocked],
-  ([isOpen, cannot]) => {
-    if (!isOpen || cannot || loaded.value) return;
-    load();
-  },
-  { immediate: true },
-);
-
 /**
  * Coalesce a burst of edits into one PATCH.
  *
@@ -213,6 +204,8 @@ const SAVE_DEBOUNCE_MS = 500;
 let saveTimer = null;
 /** Bumped per edit, so a response for a superseded edit is not applied. */
 let editSeq = 0;
+/** The last edit whose save has finished, stored or refused. */
+let settledEditSeq = 0;
 
 function scheduleSave(next) {
   // The one place the layout is frozen for the duration of a run, and it is
@@ -256,6 +249,7 @@ async function save(next, seq = ++editSeq) {
     // A newer edit is already queued: applying this response would snap the
     // builder back to the layout the owner has moved on from.
     if (seq !== editSeq) return;
+    settledEditSeq = seq;
     applySettings(body);
     await refreshPreview();
   } catch (err) {
@@ -268,6 +262,7 @@ async function save(next, seq = ++editSeq) {
     } catch {
       // Already covered by the error above.
     }
+    if (seq === editSeq) settledEditSeq = seq;
   }
 }
 
@@ -481,6 +476,24 @@ async function refreshPreview() {
     previewing.value = false;
   }
 }
+
+// Vuetify dialogs stay mounted after the first open, so onMounted fires only
+// once - fetch on the open transition instead (the house pattern). `blocked` is
+// watched alongside it because the registry read that answers it is still in
+// flight when the dialog opens.
+//
+// Every open reads again: pictures are imported and moved while the dialog is
+// closed, so the last visit's count is not the plan any more. A move or undo
+// still going owns the bar until it ends. Declared below the state it reads,
+// since `immediate` runs it during setup.
+watch(
+  [() => props.open, blocked],
+  ([isOpen, cannot]) => {
+    if (!isOpen || cannot || migrating.value) return;
+    load();
+  },
+  { immediate: true },
+);
 
 // The sweep changes the count, so toggling it is an edit as far as the bar is
 // concerned: stale until the new count lands.

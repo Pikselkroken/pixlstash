@@ -777,4 +777,67 @@ describe("LibraryLayoutDialog", () => {
     expect(buttonWith(wrapper, "Try again")).toBeTruthy();
     expect(wrapper.find(".layout-levels").exists()).toBe(false);
   });
+
+  // ---- reopening ------------------------------------------------------------
+
+  it("counts again every time it is reopened", async () => {
+    // Pictures are imported and moved while the dialog is closed. A count kept
+    // from the last visit would sit beside the Move button as the plan.
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+
+    getLayoutMigrationPreview.mockResolvedValue({
+      ...WOULD_MOVE,
+      picture_count: 5120,
+    });
+    await wrapper.setProps({ open: false });
+    await flushPromises();
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(getLayoutSettings).toHaveBeenCalledTimes(2);
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("5,120");
+  });
+
+  it("does not re-read under a move that is still running", async () => {
+    let finishPass;
+    runLayoutMigrationPass.mockReturnValue(
+      new Promise((resolve) => (finishPass = resolve)),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    await buttonWith(wrapper, "Move them now").trigger("click");
+    await flushPromises();
+    const counts = getLayoutMigrationPreview.mock.calls.length;
+
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(getLayoutSettings).toHaveBeenCalledTimes(1);
+    expect(getLayoutMigrationPreview.mock.calls.length).toBe(counts);
+    finishPass(PASS_DONE);
+    await flushPromises();
+  });
+
+  it("keeps an edit closed inside its debounce across the reopen's read", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountDialog();
+    await flushPromises();
+    editLevel(wrapper, 0, ["tag"]);
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    // The reopen read the stored layout, which still says `project`; the edit
+    // the server has not been sent yet is what stays on screen.
+    expect(getLayoutSettings).toHaveBeenCalledTimes(2);
+    const first = wrapper.findAllComponents({ name: "v-select" })[0];
+    expect(first.props("modelValue")).toEqual(["tag"]);
+
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+    expect(setLayoutSettings).toHaveBeenCalledTimes(1);
+  });
 });
