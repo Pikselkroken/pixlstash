@@ -31,6 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
+from PIL import Image
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, delete
 
@@ -42,6 +43,7 @@ import pixlstash.routes.pictures._misc as misc_module
 from pixlstash.db_models import Picture, UserToken
 from pixlstash.routes.pictures import _helpers as helpers_module
 from pixlstash.server import Server
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import (
     ensure_share_target,
@@ -482,6 +484,35 @@ def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
     r = client.post(url, json={"bbox": [0, 0, 30, 40]})
     assert r.status_code == 200, r.text
     assert r.json()["bbox"] == [0, 0, 30, 40]
+
+
+def test_a_face_box_is_bounded_as_shown_before_the_orientation_is_recorded(
+    env, tmp_path
+):
+    """A reference folder's pictures are stored before their orientation is,
+    so the route reads it from the file. This one is 40x30 with a quarter turn
+    (EXIF 6), so it shows as 30x40."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+    path = tmp_path / "turned.jpg"
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (40, 30)).save(path, exif=exif)
+
+    def unread(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height, pic.orientation = 40, 30, None
+        pic.file_path = str(path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(unread)
+    url = f"{API}/pictures/{target}/face"
+
+    r = client.post(url, json={"bbox": [0, 0, 30, 40]})
+    assert r.status_code == 200, r.text
+    r = client.post(url, json={"bbox": [0, 0, 40, 30]})
+    assert r.status_code == 400, r.text
 
 
 def test_delete_face_scoped_token_blocked(env, scoped):

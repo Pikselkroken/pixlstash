@@ -23,6 +23,8 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.serialization_utils import safe_model_dict
 
 
@@ -182,9 +184,17 @@ def register_routes(router, server):
                 return None
             if pic.width and pic.height:
                 # The box is in the picture as shown; a quarter turn (EXIF 5-8)
-                # swaps the file's width and height.
+                # swaps the file's width and height. A row stored before its
+                # orientation (a reference folder scan's) has it only in the file.
+                orientation = pic.orientation
+                if orientation is None:
+                    orientation = read_orientation(
+                        ImageUtils.resolve_picture_path(
+                            server.vault.image_root, pic.file_path
+                        )
+                    )
                 shown_w, shown_h = pic.width, pic.height
-                if pic.orientation in (5, 6, 7, 8):
+                if orientation in (5, 6, 7, 8):
                     shown_w, shown_h = shown_h, shown_w
                 if not (0 <= x1 <= shown_w and 0 <= x2 <= shown_w) or not (
                     0 <= y1 <= shown_h and 0 <= y2 <= shown_h
