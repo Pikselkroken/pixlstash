@@ -438,7 +438,7 @@ export function useGridRealtimeSync(deps) {
       enqueueAddPill(pictureIds);
       return { action: PILL, reason: `${originLabel}-added-during-load` };
     }
-    if (grid.isSearchResultsActive()) {
+    if (grid.isSearchResultsActive?.()) {
       // Search results hold only the matches, in the search's order, which an
       // insert cannot tell: the pill's click runs the search again.
       enqueueAddPill(pictureIds);
