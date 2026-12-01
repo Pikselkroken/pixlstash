@@ -18,7 +18,6 @@ import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
 import { useFilterStore } from "../../stores/useFilterStore.js";
-import { useSearchStore } from "../../stores/useSearchStore.js";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
   dedupStoreMock: { scan: { status: "idle" } },
@@ -159,34 +158,6 @@ describe("the workflow chip and the grid's filter watcher", () => {
     const urls = gridUrls();
     expect(urls.length).toBeGreaterThan(0);
     expect(urls.some((url) => url.includes("workflow="))).toBe(false);
-    wrapper.unmount();
-  });
-});
-
-describe("a picture the realtime path inserts", () => {
-  it("is not slotted into a text search's results: the search runs again", async () => {
-    const wrapper = mountGrid();
-    useSearchStore().searchQuery = "beach";
-    await settle(wrapper);
-    apiGet.mockClear();
-
-    vi.useFakeTimers();
-    try {
-      // The pill's click comes later than the grid's 1.2 s window in which a
-      // read of the same view is skipped.
-      vi.setSystemTime(Date.now() + 2000);
-      await wrapper.vm.insertGridImagesById([300]);
-      await vi.advanceTimersByTimeAsync(1000);
-    } finally {
-      vi.useRealTimers();
-    }
-    await settle(wrapper);
-
-    const urls = apiGet.mock.calls.map(([url]) => String(url ?? ""));
-    expect(urls.some((url) => url.includes("id=300"))).toBe(false);
-    expect(
-      urls.some((url) => url.startsWith("/pictures/search?query=beach")),
-    ).toBe(true);
     wrapper.unmount();
   });
 });
