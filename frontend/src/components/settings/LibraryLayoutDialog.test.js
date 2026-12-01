@@ -738,6 +738,21 @@ describe("LibraryLayoutDialog", () => {
     );
   });
 
+  it("counts again when the dialog is reopened after a count read failed", async () => {
+    getLayoutMigrationPreview.mockRejectedValueOnce(new Error("test-network"));
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe(
+      "count unavailable",
+    );
+
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
   it("keeps a newer count when an older count read fails after it", async () => {
     const wrapper = mountDialog();
     await flushPromises();

@@ -190,12 +190,14 @@ async function load() {
 // Vuetify dialogs stay mounted after the first open, so onMounted fires only
 // once - fetch on the open transition instead (the house pattern). `blocked` is
 // watched alongside it because the registry read that answers it is still in
-// flight when the dialog opens.
+// flight when the dialog opens. A count that failed is read again on the next
+// open, since nothing else retries it short of an edit.
 watch(
   [() => props.open, blocked],
   ([isOpen, cannot]) => {
-    if (!isOpen || cannot || loaded.value) return;
-    load();
+    if (!isOpen || cannot) return;
+    // `loaded` first: the immediate run comes before `countUnavailable` exists.
+    if (!loaded.value || countUnavailable.value) load();
   },
   { immediate: true },
 );
