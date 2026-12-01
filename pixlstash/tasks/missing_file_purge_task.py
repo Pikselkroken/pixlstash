@@ -58,7 +58,7 @@ class MissingFilePurgeTask(BaseTask):
     def _run_task(self):
         image_root = self._db.image_root
         missing = []
-        unreachable = 0
+        resolved_paths = {}
         for pic in self._pictures:
             if not pic.file_path:
                 continue
@@ -66,24 +66,7 @@ class MissingFilePurgeTask(BaseTask):
                 resolved = ImageUtils.resolve_picture_path(image_root, pic.file_path)
                 if os.path.isfile(resolved):
                     continue
-                if file_location_is_unreachable(resolved):
-                    # The file is absent because its LOCATION is absent - an
-                    # unmounted reference folder or a dropped network share -
-                    # not because it was deleted. Purging here would delete a
-                    # live picture's row AND write file_removed=True, so a later
-                    # restore would refuse to bring it back: permanent loss of a
-                    # file that never went anywhere. Skip until the volume is
-                    # back; the next pass will re-examine it.
-                    unreachable += 1
-                    logger.warning(
-                        "MissingFilePurgeTask: SKIPPING picture %s - its "
-                        "location is unreachable (parent directory missing at "
-                        "%s; unmounted reference folder or network vault?). Not "
-                        "purging, because the file may still exist.",
-                        pic.id,
-                        resolved,
-                    )
-                    continue
+                resolved_paths[pic.id] = resolved
                 missing.append(pic)
             except Exception as exc:
                 logger.debug(
@@ -92,17 +75,46 @@ class MissingFilePurgeTask(BaseTask):
                     exc,
                 )
 
+        if not missing:
+            return {"purged": 0, "repaired": 0, "deferred": 0}
+
+        # PixlStash's own recorded moves come before the location check:
+        # moving a folder's last file out leaves the folder empty, which reads
+        # as unreachable.
+        repairs, deferred, missing = self._separate_our_own_moves(missing)
+
+        unreachable = 0
+        reachable = []
+        for pic in missing:
+            resolved = resolved_paths[pic.id]
+            if file_location_is_unreachable(resolved):
+                # The file is absent because its LOCATION is absent - an
+                # unmounted reference folder or a dropped network share -
+                # not because it was deleted. Purging here would delete a
+                # live picture's row AND write file_removed=True, so a later
+                # restore would refuse to bring it back: permanent loss of a
+                # file that never went anywhere. Skip until the volume is
+                # back; the next pass will re-examine it.
+                unreachable += 1
+                logger.warning(
+                    "MissingFilePurgeTask: SKIPPING picture %s - its "
+                    "location is unreachable (parent directory missing or "
+                    "empty at "
+                    "%s; unmounted reference folder or network vault?). Not "
+                    "purging, because the file may still exist.",
+                    pic.id,
+                    resolved,
+                )
+                continue
+            reachable.append(pic)
+        missing = reachable
+
         if unreachable:
             logger.warning(
                 "MissingFilePurgeTask: %s picture(s) in this batch live at "
                 "unreachable locations and were left untouched.",
                 unreachable,
             )
-
-        if not missing:
-            return {"purged": 0, "repaired": 0, "deferred": 0}
-
-        repairs, deferred, missing = self._separate_our_own_moves(missing)
 
         repaired = 0
         if repairs:
@@ -158,7 +170,8 @@ class MissingFilePurgeTask(BaseTask):
           because an operation still in flight must not be read as a deletion.
           The journal expires after ``RETENTION_S``, so this defers rather than
           exempts;
-        * no journal row at all - a genuine deletion, purged as before.
+        * no journal row at all - handed back, and purged unless its location
+          is unreachable.
 
         Returns ``(repairs, deferred_count, still_missing)``, each repair a
         ``(picture_id, landed_path, came_back_to_our_source)`` triple - the flag

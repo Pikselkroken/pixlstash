@@ -953,6 +953,10 @@ def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_
     doomed = _make_image(os.path.join(folder_dir, "gone.png"), (40, 50, 60))
     _run_scan(server, folder_id, folder_dir)
     [pic] = _pictures(server, folder_dir)
+    # The folder still lists something, so the picture was deleted rather than
+    # left behind on an unplugged drive.
+    with open(os.path.join(folder_dir, "notes.txt"), "w") as handle:
+        handle.write("kept")
     link = _share(owner, pic.id)
     assert _link_status(server, link, pic.id) == 200
 
@@ -968,3 +972,25 @@ def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_
     assert _link_status(server, link, pic.id) in {401, 403}, (
         "the purged picture's link survived the purge"
     )
+
+
+def test_the_missing_file_purge_keeps_the_pictures_of_an_empty_mount_point(
+    server, tmp_path
+):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    away = _make_image(os.path.join(folder_dir, "away.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = _pictures(server, folder_dir)
+
+    os.remove(away)
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic.id - 1
+    task = finder.find_task()
+    assert task is not None
+    task._run_task()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is not None

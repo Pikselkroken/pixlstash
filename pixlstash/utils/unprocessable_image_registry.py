@@ -41,9 +41,9 @@ def _location_is_unreachable(file_path: str) -> bool:
 
     Local because the import is a cycle: ``database`` imports this registry and
     ``scrapheap_service`` imports ``database``. One definition of "the parent
-    directory is missing, so say nothing about the file" is worth the indirect
-    import - the two must never drift, because between them they decide whether
-    a picture is held or purged.
+    directory is missing or empty, so say nothing about the file" is worth the
+    indirect import - the two must never drift, because between them they
+    decide whether a picture is held or purged.
     """
     from pixlstash.services.scrapheap_service import file_location_is_unreachable
 
@@ -170,7 +170,7 @@ class UnprocessableImageRegistry:
         The other half of :meth:`mark_unprocessable`, which refuses a file it
         cannot ``stat`` and defers to the missing-file purge - and the purge
         deliberately refuses it too (``MissingFilePurgeTask`` skips a picture
-        whose parent directory is missing, because purging would write
+        whose parent directory is missing or empty, because purging would write
         ``file_removed=True`` and block a later restore). Between the two, a
         picture on an unplugged drive had no owner at all: every batch finder
         re-selected it on every sweep, produced nothing, and re-selected it
@@ -219,7 +219,7 @@ class UnprocessableImageRegistry:
             "directory is back. Nothing is deleted and no work is lost.",
             pid,
             file_path,
-            reason or "parent directory missing",
+            reason or "parent directory missing or empty",
         )
         return True
 

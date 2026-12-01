@@ -2004,6 +2004,34 @@ def test_unreachable_location_corrects_the_ledger_to_file_kept(server, tmp_path)
     assert os.path.isfile(str(tmp_path / "unmounted" / "on_a_usb_stick.png"))
 
 
+def test_a_file_behind_a_link_or_on_an_empty_mount_point_keeps_the_ledger(
+    server, tmp_path
+):
+    """The same for a file reached through a link into an unmounted drive, and
+    for one directly in a reference folder that is an empty mount point."""
+    client = _client(server)
+    linked_id, linked = _make_reference_picture(
+        server, str(tmp_path / "present"), "linked.png", allow_delete=True
+    )
+    away_id, away = _make_reference_picture(
+        server, str(tmp_path / "mount"), "away.png", allow_delete=True
+    )
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    shutil.move(linked, str(drive / "linked.png"))
+    os.symlink(str(drive / "linked.png"), linked)
+    for pic_id in (linked_id, away_id):
+        assert client.delete(f"/pictures/{pic_id}").status_code == 200
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+    shutil.move(away, str(tmp_path / "unmounted" / "away.png"))
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert (_ledger_flags_for(server, linked), _ledger_flags_for(server, away)) == (
+        [False],
+        [False],
+    )
+
+
 def test_missing_file_purge_task_skips_unreachable_locations(server, tmp_path):
     """The same trap in the orphan-row reaper: an unmounted folder is not a
     deleted file, so its rows must not be purged at all."""
@@ -2061,6 +2089,8 @@ def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tm
     pic_id, path = _make_reference_picture(
         server, str(folder), "really_gone.png", allow_delete=True
     )
+    # The folder still lists something, so it is not an empty mount point.
+    (folder / "notes.txt").write_text("kept")
     os.remove(path)  # file gone, directory still there
 
     pictures = server.vault.db.run_immediate_read_task(
@@ -2134,6 +2164,19 @@ def test_startup_cleanup_keeps_a_picture_on_an_unmounted_drive(server, tmp_path)
         server, str(folder), "away.png", allow_delete=True
     )
     shutil.move(str(folder), str(tmp_path / "unmounted"))
+
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, pic_id) is not None
+
+
+def test_startup_cleanup_keeps_a_picture_on_an_empty_mount_point(server, tmp_path):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures' rows."""
+    pic_id, path = _make_reference_picture(
+        server, str(tmp_path / "mount"), "away.png", allow_delete=True
+    )
+    os.remove(path)
 
     server._cleanup_missing_pictures()
 

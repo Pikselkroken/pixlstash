@@ -539,6 +539,9 @@ def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):
     linked_path = _create_file(server, "dead.jpg")
     os.remove(linked_path)
     os.symlink(str(tmp_path / "dead.jpg"), linked_path)
+    # The link's folder lists another file, so its file is gone rather than on
+    # an unplugged drive.
+    (tmp_path / "notes.txt").write_text("kept")
     dead = _add_picture(server, filename="dead.jpg")
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
@@ -617,6 +620,43 @@ def test_restore_batch_asks_for_a_missing_character_of_a_picture_on_an_unplugged
             cp.id, [{"type": "picture", "id": pic.id}]
         )
     assert character_id in exc_info.value.missing["characters"]
+
+
+def test_restores_keep_a_picture_on_an_empty_mount_point(server, tmp_path):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures through a restore."""
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    open(mount / "away.jpg", "wb").close()
+
+    def _add_folder(session):
+        session.add(ReferenceFolder(folder=str(mount), label="refs", status="active"))
+        session.commit()
+
+    server.vault.db.run_task(_add_folder)
+    pic = _add_picture(server, filename=str(mount / "away.jpg"))
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _del(session):
+        session.delete(session.get(Picture, pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_del)
+    os.remove(mount / "away.jpg")
+
+    restore = server.vault.restore_service
+    resource_preview = restore.preview_resource(cp.id, "picture", pic.id)
+    resource_report = restore.restore_resource(cp.id, "picture", pic.id)
+    full_preview = restore.preview_full(cp.id)
+    full_report = restore.restore_full(cp.id)
+
+    assert (
+        [w for w in resource_preview.warnings if "missing on disk" in w],
+        resource_report.missing_files_count,
+        full_preview.summary["missing_files"],
+        full_report.missing_files_count,
+        _get_picture(server, pic.id) is not None,
+    ) == ([], 0, 0, 0, True)
 
 
 # ---------------------------------------------------------------------------

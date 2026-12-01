@@ -1473,13 +1473,18 @@ def file_location_is_unreachable(file_path: str) -> bool:
     volume holding it is not currently mounted (an unplugged reference folder, a
     dropped network share). Treating the second case as "genuinely gone" is what
     lets the ledger assert ``file_removed=True`` for a file that still exists.
-    The parent directory tells them apart: if the directory is missing too, the
+    The parent directory tells them apart: if the directory is missing too, or
+    lists nothing, as the mount point an unplugged drive leaves behind does, the
     location is unreachable and we must not claim anything about the file. A
     link is judged by where it points, so a link into a drive that is not
     mounted is unreachable and a link to a deleted file is not.
     """
     parent = os.path.dirname(os.path.realpath(file_path))
-    return not os.path.isdir(parent)
+    try:
+        with os.scandir(parent) as entries:
+            return next(entries, None) is None
+    except OSError:
+        return True
 
 
 def picture_file_is_gone(file_path: str) -> bool:
@@ -1576,7 +1581,7 @@ def remove_picture_files(
             # Absent because the location is gone, not because the file is.
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
-                "path=%s (parent directory missing - unmounted reference "
+                "path=%s (parent directory missing or empty - unmounted reference "
                 "folder or network vault?) reference_protected=%s; the file may "
                 "still exist, so the ledger will be corrected to "
                 "file_removed=False rather than claiming it is gone",
