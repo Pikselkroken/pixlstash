@@ -6307,7 +6307,9 @@ and updates `file_path` on the existing row instead.
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
   never recorded, or a recorded one whose mtime moved since it was read or
   written (edited outside PixlStash), is left for the scan
-  (`writeback_target`), never replaced by an edit; a pending-description
+  (`writeback_target`), never replaced by an edit (the explicit
+  `POST /reference-folders/{folder_id}/metadata/export` does replace it: the
+  owner asked for the database's copy); a pending-description
   sentinel never reaches a file (`description_caption_content`); and one
   suffix for both kinds is refused everywhere a suffix is stored
   (`suffixes_collide`). **The root scan
