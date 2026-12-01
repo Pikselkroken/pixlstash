@@ -5890,6 +5890,8 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 | Token candidate fetch (prefix-indexed) | `_token_from_value` → `fetch_candidates` |
 | Guest-session cookie → `GuestSession` row | `auth_middleware` → `_lookup_by_token` |
 
+**A token check that misses the cache runs on a worker thread.** It costs a `bcrypt.verify` per candidate row plus the candidate fetch, which on the event loop would stall every other request. The HTTP middleware (header and `?token=`) goes through `_token_from_value_off_loop`: a cached token is answered on the loop, and a miss runs `_token_from_value` through `anyio.to_thread.run_sync` on `_token_check_limiter`, at most four at once and apart from the threads that serve sync routes. WebSocket handshakes are checked two at once: a handshake takes a slot on `_websocket_check_limiter` before its library read lease, which a library switch waits to drain, so a burst of handshakes holds two leases and two of the threads that serve sync routes. Each limiter is one per event loop, held in an anyio `RunVar`, because a limiter shared by two loops can leave a waiter asleep. A value that matched no token is remembered for the same TTL as a matched one (`_unmatched_token_digests`, capped at 1000), so a client repeating a wrong or removed value costs one check per TTL; tokens are minted with fresh random values and legacy ones are copied in only at start-up, so a value that matches nothing will not match later in that process. Wrong values that differ each time still cost a check each, and are not throttled, for the reason `_verify_legacy_token` gives.
+
 **Writes stay on the writer queue.** Everything that mutates auth state — `ensure_user`, credential claims, `create_token`, `delete_token`, `update_token`, `revoke_tokens_for_resource` — still goes through `run_task` and is still awaited synchronously. The one exception is `last_used_at` (below).
 
 **Revocation is still immediate, and does not depend on the queue.** The property to preserve is *revoke → next request 401*. It rests on two things, neither of which is queue serialisation:
@@ -5910,6 +5912,7 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 | State | Purpose |
 |---|---|
 | `_token_cache` (5 min TTL) + `_token_cache_epoch` | Skips `bcrypt.verify` on repeat requests; invalidated only via `_flush_token_cache` (§16.4) |
+| `_unmatched_token_digests` (5 min TTL) | Skips the check for a value that recently matched no token; cleared by `_flush_token_cache` (§16.4) |
 | `active_session_ids` | `session_id` cookie → owner user id |
 | `_sessions_by_token_public_id` / `_token_public_id_by_session` | Which token minted which session, both directions, so `_drop_sessions_for_tokens` can end a session in O(1) when its token is revoked |
 | `_expires_at_by_session` | A token-derived session's token expiry, read by `_session_user_id` (§16, rule 4) |
