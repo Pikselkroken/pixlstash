@@ -167,6 +167,10 @@ def register_routes(router, server):
             bbox_vals = [int(round(float(v))) for v in bbox]
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="bbox values must be numbers")
+        if any(abs(v) >= 2**31 for v in bbox_vals):
+            raise HTTPException(
+                status_code=400, detail="bbox values must be smaller than 2**31"
+            )
         x1, y1, x2, y2 = bbox_vals
         if x2 <= x1 or y2 <= y1:
             raise HTTPException(

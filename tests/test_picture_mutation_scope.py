@@ -499,6 +499,23 @@ def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
     assert r.json()["bbox"] == [0, 0, 30, 40]
 
 
+def test_a_face_box_value_past_32_bits_is_refused_without_a_size(env):
+    """With no recorded size there are no bounds to check, so a coordinate is
+    held below ``2**31`` rather than stored as a 301-digit number."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+
+    def unsized(session):
+        pic = session.get(Picture, target)
+        pic.width = pic.height = None
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(unsized)
+    r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [0, 0, 1e300, 10]})
+    assert r.status_code == 400, r.text
+
+
 def test_a_face_box_is_bounded_as_shown_before_the_orientation_is_recorded(
     env, tmp_path
 ):
