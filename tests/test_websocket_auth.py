@@ -333,6 +333,32 @@ def test_switch_cleanup_closes_and_forgets_every_live_websocket(server):
             server._ws_clients = saved
 
 
+def test_a_close_past_the_bound_goes_out_when_the_peer_reads_again(server, monkeypatch):
+    """The wait for a close to a peer that stopped reading gives up at the
+    per-socket bound, but the close itself goes out once the peer reads again,
+    so that tab still gets the reason that makes it reload."""
+
+    class _PausedWS:
+        def __init__(self):
+            self.reading = asyncio.Event()
+            self.closed = None
+
+        async def close(self, code, reason):
+            await self.reading.wait()
+            self.closed = (code, reason)
+
+    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", 0.25)
+
+    async def close_then_read_again():
+        paused = _PausedWS()
+        await server._close_websocket_clients([{"ws": paused}])
+        paused.reading.set()
+        await asyncio.sleep(0.05)
+        return paused.closed
+
+    assert asyncio.run(close_then_read_again()) == (1012, "Library switched")
+
+
 def test_switch_cleanup_closes_the_rest_when_some_closes_never_return(
     server, monkeypatch
 ):

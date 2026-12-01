@@ -93,20 +93,31 @@ class WsBroadcasterMixin:
     async def _close_websocket_clients(self, clients) -> None:
         """Close a group of clients on the event loop that owns their sockets.
 
-        The closes run together, each abandoned after the restore drain's
+        The closes run together, each waited for at most the restore drain's
         per-socket bound, so a peer that stopped reading cannot hold the rest.
+        The close itself is shielded from that bound: it waits behind the
+        peer's full buffer and goes out when the peer reads again, so the tab
+        still gets the reason that makes it reload.
         """
 
         async def close(client) -> None:
+            # Logs its own failure: once the wait below has given up, nothing
+            # else retrieves the shielded close's exception.
             try:
-                await asyncio.wait_for(
-                    client["ws"].close(code=1012, reason="Library switched"),
-                    timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
-                )
+                await client["ws"].close(code=1012, reason="Library switched")
             except Exception as exc:
                 logger.debug("WebSocket close during library switch failed: %s", exc)
 
-        await asyncio.gather(*(close(client) for client in clients))
+        async def close_within_bound(client) -> None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(close(client)),
+                    timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
+                )
+            except TimeoutError:
+                logger.debug("WebSocket close with 1012 still waits on its peer.")
+
+        await asyncio.gather(*(close_within_bound(client) for client in clients))
 
     def claim_websockets_for_switch(self) -> list:
         """Atomically remove and return the complete pre-publication socket set.
