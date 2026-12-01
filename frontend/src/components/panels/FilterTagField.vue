@@ -188,6 +188,7 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { groupToken, useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { formatCount, percent } from "../../utils/filterChips";
+import { isImeKey } from "../../utils/keyboard";
 import KeyCap from "../widgets/KeyCap.vue";
 
 const MAX_SUGGESTIONS = 4;
@@ -389,7 +390,7 @@ function groupAria(item) {
 
 function onEnter(event) {
   // Enter that commits an IME composition is not a pick.
-  if (event.isComposing) return;
+  if (isImeKey(event)) return;
   const item = items.value[highlight.value];
   if (item) activate(item, event.shiftKey);
 }
@@ -404,7 +405,7 @@ function onEnter(event) {
 // vocabulary arrived, or one with no match, closed the whole Filters menu.
 function onTab(event) {
   const item = suggestions.value[highlight.value];
-  if (!item || event.isComposing) return;
+  if (!item || isImeKey(event)) return;
   event.preventDefault();
   event.stopPropagation();
   activate(item, event.shiftKey);
