@@ -195,3 +195,38 @@ describe("the sibling category badges are unchanged", () => {
     wrapper.unmount();
   });
 });
+
+describe("the count passes", () => {
+  it("run one at a time, and calls during one owe a single pass after it", async () => {
+    // A pass reads its counts one after another, so one slow read holds a
+    // connection for the whole pass, and each pass beside it holds another.
+    const held = [];
+    apiGet.mockImplementation((url) => {
+      if (String(url).includes(`/characters/${ALL_ID}/summary`)) {
+        return new Promise((resolve) => held.push(resolve));
+      }
+      return Promise.resolve(respond(url));
+    });
+    const wrapper = mountSidebar();
+    await flushPromises();
+
+    wrapper.vm.refreshSidebar();
+    wrapper.vm.refreshSidebar();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    expect(held).toHaveLength(1);
+
+    held[0]({ data: { image_count: 10 } });
+    await flushPromises();
+    // The owed pass supersedes the running one, which therefore writes nothing.
+    expect(countTextFor(wrapper, "All media")).not.toBe("10");
+    expect(held).toHaveLength(2);
+
+    held[1]({ data: { image_count: 12 } });
+    await flushPromises();
+    expect(held).toHaveLength(2);
+    expect(countTextFor(wrapper, "All media")).toBe("12");
+
+    wrapper.unmount();
+  });
+});

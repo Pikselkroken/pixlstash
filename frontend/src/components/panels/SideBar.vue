@@ -3714,7 +3714,7 @@ function sidebarCountRequestKey() {
   });
 }
 
-async function fetchSidebarData() {
+async function readSidebarCounts() {
   const requestEpoch = (sidebarCountEpoch += 1);
   // The per-character and per-project counts arrive ON the shared lists
   // (`include_counts`), so this pass has to hold those lists before it can read
@@ -3813,6 +3813,31 @@ async function fetchSidebarData() {
     }
   }
   if (isCurrentRequest()) flashCountsNextFetch.value = false;
+}
+
+// One count pass at a time. A pass reads its counts one after another, so a
+// slow read holds a browser connection for as long as it takes, and passes run
+// side by side would each hold one. A call during a pass owes one pass after
+// it, shared by every call until it starts; its promise is what those callers
+// await, so each still reads counts taken after its own change. Owing a pass
+// supersedes the running one: that pass writes no more counts and does not
+// clear a flash the owed pass was asked for.
+let sidebarCountPass = null;
+let owedSidebarCountPass = null;
+
+function fetchSidebarData() {
+  if (!sidebarCountPass) {
+    sidebarCountPass = readSidebarCounts().finally(() => {
+      sidebarCountPass = null;
+    });
+    return sidebarCountPass;
+  }
+  sidebarCountEpoch += 1;
+  owedSidebarCountPass ??= sidebarCountPass.then(() => {
+    owedSidebarCountPass = null;
+    return fetchSidebarData();
+  });
+  return owedSidebarCountPass;
 }
 
 async function fetchCharacters() {
