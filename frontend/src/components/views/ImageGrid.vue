@@ -5899,6 +5899,9 @@ async function runEmptyScrapheap(includeProtected) {
     fetchAllGridImages().then(() => {
       updateVisibleThumbnails();
     });
+    // The fetch read the flag on entry; left set, the next view change would
+    // keep this scroll position too.
+    preserveScrollOnNextFetch.value = false;
     showSnapshotsWithDeleted(resp);
   } catch (e) {
     console.error("Failed to empty the scrapheap", e);

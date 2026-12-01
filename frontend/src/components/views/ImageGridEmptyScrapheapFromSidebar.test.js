@@ -272,6 +272,7 @@ describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
 
     await vi.waitFor(() => expect(answerCount).toBeTypeOf("function"));
     expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
+    expect(wrapper.vm.preserveScrollOnNextFetch).toBe(false);
     answerCount();
     await vi.waitFor(() =>
       expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([2]),
