@@ -196,6 +196,7 @@ runs:
             pkill -f '[S]implySignDesktop' || true
             for _ in $(seq 1 10); do pgrep -f '[S]implySignDesktop' >/dev/null || break; sleep 1; done
             pkill -9 -f '[S]implySignDesktop' || true
+            for _ in $(seq 1 10); do pgrep -f '[S]implySignDesktop' >/dev/null || break; sleep 1; done
             launch_ss
             continue
           fi
