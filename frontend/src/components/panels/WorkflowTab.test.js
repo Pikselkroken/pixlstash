@@ -2108,6 +2108,31 @@ describe("a VAE or text encoder row (#1596, #1850)", () => {
     }
   });
 
+  it("drops its automatic pick when the file lands named in another case", async () => {
+    // #2931: a download is named as whoever started it spelled the file.
+    readModelSwap.mockReset().mockImplementation(
+      replacementsByKind({
+        text_encoder: [{ id: 5, filename: "t5-xxl_fp8.safetensors", likely: true }],
+      }),
+    );
+    getWorkflowCard.mockResolvedValue(detail({ card: withSupport }));
+    preflightWorkflowRun.mockResolvedValue(
+      missing({ file: "t5/t5xxl_fp8.safetensors", folder: "text_encoders" }),
+    );
+    const { wrapper } = await mountWith([KEY], [withSupport]);
+    await settle(wrapper);
+    expect(waitingOnServer.models.map((m) => m.filename)).toEqual([
+      "t5-xxl_fp8.safetensors",
+    ]);
+    const tasks = useTasksStore();
+    tasks.modelDownloads = [
+      { id: "d1", file: "T5XXL_fp8.safetensors", status: "done" },
+    ];
+    tasks.downloadsLanded += 1;
+    await settle(wrapper);
+    expect(waitingOnServer.models).toEqual([]);
+  });
+
   it("offers a model still downloading to a missing row of its kind, marked", async () => {
     // Put in before it lands; the run refuses it until then (server side).
     readModelSwap.mockReset().mockImplementation(replacementsByKind({}));

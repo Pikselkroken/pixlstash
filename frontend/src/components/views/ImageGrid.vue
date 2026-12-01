@@ -1325,6 +1325,7 @@ import {
   isInternalImageDrag,
   isModelFile,
   isSupportedImportFile,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -7888,10 +7889,9 @@ function importChosenFiles(chosen) {
   const offered = Array.from(chosen ?? []);
   const files = offered.filter((file) => isSupportedImportFile(file));
   if (!files.length) {
-    noticeStore.warning(
-      "None of those files are a supported image, video or archive.",
-      { key: "import-unsupported-files" },
-    );
+    noticeStore.warning(UNSUPPORTED_FILES_NOTICE, {
+      key: "import-unsupported-files",
+    });
     return;
   }
   if (files.length !== offered.length) {

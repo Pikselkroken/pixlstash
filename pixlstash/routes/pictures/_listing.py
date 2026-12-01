@@ -881,8 +881,7 @@ def select_pictures_for_listing(
 
     # One of the person's face clusters, numbered as the cluster view numbers
     # them ("Cluster N" at a threshold). Narrows through ``query_params["id"]``
-    # like the scopes above; the likeness sort, which never reads it,
-    # intersects ``face_cluster_ids`` itself.
+    # like the scopes above.
     face_cluster_ids = _face_cluster_ids(
         server,
         request,
@@ -899,7 +898,13 @@ def select_pictures_for_listing(
         ]
 
     # Shared-only filter: restrict to pictures that have an active READ token for the current user.
-    if shared_only:
+    # What the owner has shared is not a token's to learn. ``token_scope`` is
+    # set for a library-wide READ token as well as a share link, and the
+    # shared-ids lookups refuse both, so under any token the filter matches
+    # nothing.
+    if shared_only and getattr(request.state, "token_scope", None) is not None:
+        query_params["id"] = []
+    elif shared_only:
         auth_user_id = getattr(request.state, "auth_user_id", None)
         if auth_user_id is not None:
 
@@ -1019,6 +1024,7 @@ def select_pictures_for_listing(
         impossible_sources_value: list[str] | None = None,
         import_source_folder_value: str | None = None,
         imported_since_value: datetime | None = None,
+        stack_mate_ids_value: set[int] | None = None,
     ):
         if deleted_only:
             query = select(Picture.id).where(
@@ -1042,6 +1048,8 @@ def select_pictures_for_listing(
                 assignment_project_id=assignment_project_id,
                 assignment_unassigned_project=assignment_unassigned_project,
                 unassigned_by=unassigned_by,
+                session=session,
+                stack_mate_ids=stack_mate_ids_value,
             )
             query = select(Picture.id).where(
                 *unassigned_conditions,
@@ -1181,6 +1189,11 @@ def select_pictures_for_listing(
             impossible_sources_value=impossible_sources,
             import_source_folder_value=query_params.get("import_source_folder"),
             imported_since_value=imported_since,
+            stack_mate_ids_value=(
+                fetch_scope_allowed_picture_ids(server, request)
+                if character_id == "UNASSIGNED"
+                else None
+            ),
         )
         if set_filter_ids:
             set_candidate_ids = server.vault.db.run_immediate_read_task(
@@ -1191,24 +1204,13 @@ def select_pictures_for_listing(
                 if candidate_ids is None
                 else set(candidate_ids) & set_candidate_ids
             )
-        # Token scope enforcement: a single-picture share token may only ever
-        # resolve that one picture id. Unlike set_filter_ids/character_id
-        # above, this sort branch never reads query_params["id"] (see the
-        # scope_picture_id comment earlier in this function), so
-        # scope_picture_id's narrowing has to be intersected into the
-        # candidate set here explicitly or a picture-scoped token can widen
-        # the result to every picture with a detected face.
-        if scope_picture_id is not None:
+        # The id scopes (``id``, a picture share token, a face cluster,
+        # "Shared only") all narrow ``query_params["id"]`` above: None is no
+        # scope, ``[]`` an empty one.
+        if query_params.get("id") is not None:
+            scope_ids = {int(i) for i in query_params["id"] if str(i).isdigit()}
             candidate_ids = (
-                {scope_picture_id}
-                if candidate_ids is None
-                else set(candidate_ids) & {scope_picture_id}
-            )
-        if face_cluster_ids is not None:
-            candidate_ids = (
-                face_cluster_ids
-                if candidate_ids is None
-                else set(candidate_ids) & face_cluster_ids
+                scope_ids if candidate_ids is None else set(candidate_ids) & scope_ids
             )
         if candidate_ids is not None and not candidate_ids:
             return _empty_result()
@@ -1251,7 +1253,7 @@ def select_pictures_for_listing(
         if return_ids_only:
             return [pic.get("id") for pic in pics if pic.get("id") is not None]
         if stack_leaders_only:
-            pics = _enrich_stack_counts(server, pics)
+            pics = _enrich_stack_counts(server, request, pics)
         if only_deleted:
             pics = _enrich_scrapheap_retention(server, pics)
         return pics
@@ -1336,6 +1338,7 @@ def select_pictures_for_listing(
                     if query_params.get("id")
                     else None
                 ),
+                stack_mate_ids=scope_allowed_ids,
             )
         pics = server.vault.db.run_immediate_read_task(
             Picture.find_unassigned,
@@ -1382,6 +1385,7 @@ def select_pictures_for_listing(
                 if query_params.get("id")
                 else None
             ),
+            stack_mate_ids=scope_allowed_ids,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
         )
@@ -1739,7 +1743,7 @@ def select_pictures_for_listing(
             ts = d.get("text_score")
             d["text_score"] = round(ts, 3) if ts is not None and ts >= 0 else None
     if stack_leaders_only:
-        result = _enrich_stack_counts(server, result)
+        result = _enrich_stack_counts(server, request, result)
     if only_deleted:
         # Scrapheap view: hand the client a server-computed deadline and the
         # protected-exempt flag so the countdown and the badge never re-derive

@@ -279,7 +279,9 @@ class MoveItemResult(BaseModel):
     status: str = Field(
         description=(
             "`moved`, `copied`, `skipped`, `failed`, or `cancelled` for the "
-            "queue behind a cancel. A `failed` item left its original untouched."
+            "queue behind a cancel. A `failed` item left its original untouched. "
+            "`source_kept` was copied and registered at the destination, but "
+            "its original changed or could not be removed and is still on disk."
         )
     )
     detail: Optional[str] = Field(
@@ -605,6 +607,16 @@ def _move_leftovers(source: str, destination: str) -> None:
         for name in files:
             origin = os.path.join(root, name)
             target = os.path.join(destination, os.path.relpath(origin, source))
+            if os.path.lexists(target):
+                # ``shutil.move`` would overwrite it, and across drives that
+                # is the registered copy: an original the mover kept because
+                # it changed mid-move has the same name (#2932).
+                logger.warning(
+                    "Left %s in the old download folder: %s already exists.",
+                    origin,
+                    target,
+                )
+                continue
             try:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.move(origin, target)
@@ -1141,7 +1153,11 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
         def _promote(report) -> None:
-            failed = [o for o in report.outcomes if o.status != "moved"]
+            # ``source_kept`` landed: the copy is registered at the new folder
+            # and only its original stayed behind (#2932).
+            failed = [
+                o for o in report.outcomes if o.status not in ("moved", "source_kept")
+            ]
             if failed or report.cancelled:
                 logger.warning(
                     "Relocation of %s to %s stopped with %d file(s) not moved. "

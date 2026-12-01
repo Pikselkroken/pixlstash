@@ -43,7 +43,7 @@ from pixlstash.services.project_membership_service import (
     picture_set_project_ids,
 )
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_project_assignments,
@@ -149,6 +149,33 @@ def create_router(server) -> APIRouter:
         )
         os.makedirs(path, exist_ok=True)
         return path
+
+    def _attachment_file(project_id: int, stored_path: str) -> str:
+        """Resolve a stored attachment path, inside that project's own folder.
+
+        An attachment row only ever names a file under its own project's
+        attachments folder; one naming anything else (another project's file,
+        a picture, a path out of the library) is refused rather than followed.
+
+        Raises:
+            ValueError: The path is outside the project's attachments folder.
+        """
+        own_dir = os.path.join(
+            server.vault.image_root, "projects", str(project_id), "attachments"
+        )
+        try:
+            full = resolve_path_within(server.vault.image_root, stored_path)
+            if not path_is_within(full, own_dir):
+                raise ValueError(f"{full!r} is not within {own_dir!r}")
+        except ValueError as exc:
+            logger.warning(
+                "Refusing attachment path %r of project %s: %s",
+                stored_path,
+                project_id,
+                exc,
+            )
+            raise
+        return full
 
     def _max_attachment_bytes() -> int:
         mb = server._server_config.get(
@@ -646,15 +673,13 @@ def create_router(server) -> APIRouter:
         attachment_paths = server.vault.db.run_task(
             do_delete, project_id, priority=DBPriority.IMMEDIATE
         )
+        server.vault.revoke_share_links("project", [project_id])
 
         # Remove attachment files from disk after the transaction commits.
         for stored_path in attachment_paths:
             try:
-                full_path = resolve_path_within(server.vault.image_root, stored_path)
+                full_path = _attachment_file(project_id, stored_path)
             except ValueError:
-                logger.warning(
-                    "Refusing to delete suspicious stored_path: %r", stored_path
-                )
                 continue
             try:
                 if os.path.isfile(full_path):
@@ -976,9 +1001,7 @@ def create_router(server) -> APIRouter:
                 used_attachment_names: set = set()
                 for att in attachments_data:
                     try:
-                        full = resolve_path_within(
-                            server.vault.image_root, att["stored_path"]
-                        )
+                        full = _attachment_file(project_id, att["stored_path"])
                     except ValueError:
                         continue
                     if not os.path.isfile(full):
@@ -1191,9 +1214,7 @@ def create_router(server) -> APIRouter:
             fetch, project_id, attachment_id, priority=DBPriority.IMMEDIATE
         )
         try:
-            full_path = resolve_path_within(
-                server.vault.image_root, attachment.stored_path
-            )
+            full_path = _attachment_file(project_id, attachment.stored_path)
         except ValueError:
             raise HTTPException(status_code=403, detail="Forbidden")
         if not os.path.isfile(full_path):
@@ -1228,11 +1249,8 @@ def create_router(server) -> APIRouter:
         )
         if stored_path:
             try:
-                full_path = resolve_path_within(server.vault.image_root, stored_path)
+                full_path = _attachment_file(project_id, stored_path)
             except ValueError:
-                logger.warning(
-                    "Refusing to delete suspicious stored_path: %r", stored_path
-                )
                 return {"status": "deleted", "id": attachment_id}
             try:
                 if os.path.isfile(full_path):

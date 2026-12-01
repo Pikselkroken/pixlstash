@@ -9,6 +9,7 @@ where the failures live (missing folder, corrupt database, a migration that will
 not apply), and until it succeeds nothing has been given up.
 """
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -17,8 +18,10 @@ import threading
 import time
 
 import pytest
+from PIL import Image
 from sqlmodel import delete, select
 
+from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
 from pixlstash.hub.registry import (
@@ -1096,3 +1099,247 @@ class TestDiscardingAFirstImport:
         )
         assert again.pending_import_at is not None
         server.library_registry.forget(again.id)
+
+
+class TestShareLinksStayInTheirLibrary:
+    """Ids repeat across libraries: project 1 here is not project 1 there.
+
+    Deleting an object, "stop sharing" and the share badge must all act on the
+    active library's links only, and leave another library's link for the same
+    number working when that library is open.
+    """
+
+    @staticmethod
+    def _owner(server):
+        from fastapi.testclient import TestClient
+
+        owner = TestClient(server.api, raise_server_exceptions=True)
+        r = owner.post(
+            "/api/v1/login",
+            json={"username": "owner", "password": "example-owner-password"},
+        )
+        assert r.status_code == 200, r.text
+        return owner
+
+    @staticmethod
+    def _project(owner, name):
+        r = owner.post("/api/v1/projects", json={"name": name})
+        assert r.status_code in {200, 201}, r.text
+        return r.json()["id"]
+
+    @staticmethod
+    def _link(owner, resource_type, resource_id):
+        r = owner.post(
+            "/api/v1/users/me/token",
+            json={
+                "description": "library link",
+                "scope": "READ",
+                "resource_type": resource_type,
+                "resource_id": resource_id,
+            },
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["token"]
+
+    @staticmethod
+    def _opens(server, token, project_id):
+        from fastapi.testclient import TestClient
+
+        return (
+            TestClient(server.api)
+            .get(
+                f"/api/v1/projects/{project_id}/summary",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            .status_code
+        )
+
+    @staticmethod
+    def _seed_picture(server):
+        # A real file, or the live missing-file purge takes the row mid-test.
+        Image.new("RGB", (4, 4), (90, 60, 30)).save(
+            os.path.join(server.vault.image_root, "library-link.png")
+        )
+
+        def _do(session):
+            picture = Picture(file_path="library-link.png")
+            session.add(picture)
+            session.commit()
+            session.refresh(picture)
+            return picture.id
+
+        return server.vault.db.run_task(_do)
+
+    def test_deletes_unsharing_and_the_badge_keep_to_the_active_library(
+        self, server, second_library
+    ):
+        owner = self._owner(server)
+        original = server.library_registry.active_library()
+        a_first = self._project(owner, "A first")
+        a_second = self._project(owner, "A second")
+        a_picture = self._seed_picture(server)
+        a_link = self._link(owner, "project", a_first)
+        try:
+            server.library_switch.switch_to(second_library.uuid)
+            b_first = self._project(owner, "B first")
+            b_second = self._project(owner, "B second")
+            b_picture = self._seed_picture(server)
+            assert (b_first, b_second, b_picture) == (a_first, a_second, a_picture), (
+                "precondition: both libraries number their objects alike"
+            )
+            b_first_link = self._link(owner, "project", b_first)
+            b_second_link = self._link(owner, "project", b_second)
+            self._link(owner, "picture", b_picture)
+            server.library_switch.switch_to(original.uuid)
+
+            # The badge: only this library's link, not B's for the same ids.
+            r = owner.get(
+                "/api/v1/users/me/shared-resource-ids",
+                params={"resource_type": "project"},
+            )
+            assert r.status_code == 200, r.text
+            assert sorted(r.json()["ids"]) == [a_first]
+            r = owner.post(
+                "/api/v1/users/me/shared-picture-ids/batch",
+                json={"picture_ids": [a_picture]},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["shared_ids"] == []
+
+            # Stop sharing A's second project: B's link for that number stays.
+            r = owner.delete(
+                "/api/v1/users/me/tokens/by-resource",
+                params={"resource_type": "project", "resource_id": a_second},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["deleted_count"] == 0
+
+            # Deleting A's first project ends A's link only.
+            assert self._opens(server, a_link, a_first) == 200
+            deleted = owner.delete(f"/api/v1/projects/{a_first}")
+            assert deleted.status_code == 200, deleted.text
+            assert self._opens(server, a_link, a_first) == 401
+
+            server.library_switch.switch_to(second_library.uuid)
+            assert self._opens(server, b_first_link, b_first) == 200, (
+                "a delete in library A revoked library B's link for the same id"
+            )
+            assert self._opens(server, b_second_link, b_second) == 200, (
+                "stop sharing in library A revoked library B's link"
+            )
+        finally:
+            server.library_switch.switch_to(original.uuid)
+            owner.delete(f"/api/v1/projects/{a_second}")
+
+
+class TestTheOneTimeSetAndPersonLinkReset:
+    """Set and person links from before this version are revoked once per
+    library, at its first open with this build. "Before this version" is
+    simulated by taking the library off the reset list, which is exactly the
+    state a library is in the first time this build opens it."""
+
+    _owner = staticmethod(TestShareLinksStayInTheirLibrary._owner)
+    _link = staticmethod(TestShareLinksStayInTheirLibrary._link)
+    _seed_picture = staticmethod(TestShareLinksStayInTheirLibrary._seed_picture)
+
+    @staticmethod
+    def _forget_reset(server, library_uuid):
+        done = server.auth._server_config.get(SHARE_LINK_RESET_KEY) or []
+        assert library_uuid in done, "precondition: the open already ran the pass"
+        server.auth._server_config[SHARE_LINK_RESET_KEY] = [
+            uuid for uuid in done if uuid != library_uuid
+        ]
+
+    @staticmethod
+    def _reopen(server):
+        server.reconcile_library_settings(server.vault)
+
+    @staticmethod
+    def _status(server, token, path):
+        from fastapi.testclient import TestClient
+
+        return (
+            TestClient(server.api)
+            .get(path, headers={"Authorization": f"Bearer {token}"})
+            .status_code
+        )
+
+    def _objects(self, owner, server, suffix):
+        set_id = owner.post(
+            "/api/v1/picture_sets", json={"name": f"Reset set {suffix}"}
+        ).json()["picture_set"]["id"]
+        person = owner.post(
+            "/api/v1/characters", json={"name": f"Reset person {suffix}"}
+        ).json()["character"]["id"]
+        project = owner.post(
+            "/api/v1/projects", json={"name": f"Reset project {suffix}"}
+        ).json()["id"]
+        return {
+            "set": (f"/api/v1/picture_sets/{set_id}", "picture_set", set_id),
+            "person": (f"/api/v1/characters/{person}", "character", person),
+            "project": (f"/api/v1/projects/{project}/summary", "project", project),
+        }
+
+    def _cleanup(self, owner, objects):
+        owner.delete(objects["set"][0])
+        owner.delete(objects["person"][0])
+        owner.delete(f"/api/v1/projects/{objects['project'][2]}")
+
+    def test_it_revokes_set_and_person_links_once_and_nothing_else(self, server):
+        owner = self._owner(server)
+        library = server.library_registry.active_library()
+        objects = self._objects(owner, server, "A")
+        picture = self._seed_picture(server)
+        try:
+            links = {
+                name: self._link(owner, rtype, rid)
+                for name, (_path, rtype, rid) in objects.items()
+            }
+            picture_link = self._link(owner, "picture", picture)
+            self._forget_reset(server, library.uuid)
+
+            self._reopen(server)
+            # Recorded on disk, so a restart does not run it again either.
+            with open(server.server_config_path, encoding="utf-8") as fh:
+                assert library.uuid in json.load(fh)[SHARE_LINK_RESET_KEY]
+            for name in ("set", "person"):
+                assert self._status(server, links[name], objects[name][0]) == 401, (
+                    f"the {name} link from before this version survived the reset"
+                )
+            assert self._status(server, links["project"], objects["project"][0]) == 200
+            picture_path = f"/api/v1/pictures/{picture}/metadata"
+            assert self._status(server, picture_link, picture_path) == 200
+
+            # Shared again after the reset: a reopen must leave it alone.
+            again = self._link(owner, "picture_set", objects["set"][2])
+            self._reopen(server)
+            assert self._status(server, again, objects["set"][0]) == 200, (
+                "the reset ran a second time and revoked a link made after it"
+            )
+        finally:
+            self._cleanup(owner, objects)
+
+    def test_a_library_opened_later_gets_its_own_reset(self, server, second_library):
+        owner = self._owner(server)
+        original = server.library_registry.active_library()
+        objects = self._objects(owner, server, "A2")
+        a_link = self._link(owner, "picture_set", objects["set"][2])
+        try:
+            server.library_switch.switch_to(second_library.uuid)
+            b_set = owner.post(
+                "/api/v1/picture_sets", json={"name": "Reset set B"}
+            ).json()["picture_set"]["id"]
+            b_link = self._link(owner, "picture_set", b_set)
+            # B as a library this build has not opened yet; A already has.
+            self._forget_reset(server, second_library.uuid)
+            server.library_switch.switch_to(original.uuid)
+            assert self._status(server, a_link, objects["set"][0]) == 200, (
+                "reopening A ran its reset again"
+            )
+            server.library_switch.switch_to(second_library.uuid)
+            assert (
+                self._status(server, b_link, f"/api/v1/picture_sets/{b_set}") == 401
+            ), "library B never got its own reset"
+        finally:
+            server.library_switch.switch_to(original.uuid)
+            self._cleanup(owner, objects)

@@ -46,7 +46,7 @@ from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.server import Server
 from pixlstash.tasks.task_type import TaskType
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import upload_pictures_and_wait
+from tests.utils import ensure_share_target, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures", "good")
 
@@ -84,9 +84,10 @@ def env():
         picture_ids = [p["id"] for p in r.json()]
         assert len(picture_ids) >= 2, "Need two pictures for the scope test"
 
-        # A real resource-scoped READ share token. create_token does not require
-        # the resource to exist - the point is exercising the scoped-token path
-        # through the middleware, which blocks it on every non-READ_SAFE POST.
+        # A real resource-scoped READ share token - the point is exercising the
+        # scoped-token path through the middleware, which blocks it on every
+        # non-READ_SAFE POST. create_token needs the set to exist.
+        ensure_share_target(server, "picture_set", 1)
         r = client.post(
             "/users/me/token",
             json={

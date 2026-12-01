@@ -611,6 +611,79 @@ def test_a_failed_pass_does_not_end_the_thread_waiting_leases_need(monkeypatch):
     lease.release()
 
 
+def end_loop(arb):
+    """Wake the loop after the last release, which leaves it to its poll, so
+    its thread ends with the test."""
+    loop = arb._thread
+    arb.kick()
+    if loop is not None:
+        loop.join(5)
+        assert not loop.is_alive()
+
+
+def test_a_release_grants_the_next_waiter_without_waiting_out_the_poll():
+    """The released holder's memory shows only in the next reading; the pass
+    that takes it runs on the release, not a poll later."""
+    arb, fake, _ = make(used_mb=4000)
+    real = fake.devices
+    read_by_pass = threading.Event()
+
+    def devices(*args, **kwargs):
+        reading = real(*args, **kwargs)
+        if threading.current_thread().name == "vram-arbiter":
+            read_by_pass.set()
+        return reading
+
+    fake.devices = devices
+    holder = arb.request(Tenant.AITOOLKIT, "holder", device=CARD, need_mb=16000)
+    assert holder.state is LeaseState.GRANTED
+    fake.used_mb = 20000
+    waiter = arb.request(Tenant.AITOOLKIT, "waiter", device=CARD, need_mb=16000)
+    assert waiter.state is LeaseState.WAITING
+    # The loop has read the loaded card, so it now sleeps out its poll.
+    assert read_by_pass.wait(5)
+    fake.used_mb = 4000
+    holder.release()
+    deadline = time.monotonic() + arbiter_module.POLL_S / 2
+    while waiter.state is LeaseState.WAITING and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert waiter.state is LeaseState.GRANTED
+    waiter.release()
+    end_loop(arb)
+
+
+def test_a_release_with_nothing_waiting_leaves_the_loop_to_its_poll():
+    """A light lease ends once per batch; with no lease waiting, its release
+    starts no pass that reads the card and the tenants."""
+    arb, fake, _ = make(used_mb=4000)
+    real = fake.devices
+    passes = []
+
+    def devices(*args, **kwargs):
+        reading = real(*args, **kwargs)
+        if threading.current_thread().name == "vram-arbiter":
+            passes.append(reading)
+        return reading
+
+    fake.devices = devices
+    holder = arb.request(Tenant.AITOOLKIT, "holder", device=CARD, need_mb=8000)
+    assert holder.state is LeaseState.GRANTED
+    # A granted heavy lease keeps the loop alive once it runs.
+    arb.kick()
+    deadline = time.monotonic() + 5
+    while not passes and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert passes
+    light = arb.try_light("Tagging", need_mb=0)
+    assert light is not None and light.state is LeaseState.GRANTED
+    read = len(passes)
+    light.release()
+    time.sleep(arbiter_module.POLL_S / 4)
+    assert len(passes) == read
+    holder.release()
+    end_loop(arb)
+
+
 def test_a_card_whose_use_keeps_moving_does_not_spin_the_poll(monkeypatch):
     """A model loading moves the reading every pass; the loop still pauses."""
     monkeypatch.setattr(arbiter_module, "POLL_S", 0.05)

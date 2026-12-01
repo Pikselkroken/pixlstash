@@ -1006,8 +1006,17 @@ def register_routes(router, server):
                 daemon=True,
             )
             worker.start()
-        except Exception:
+        except Exception as exc:
             server.library_coordinator.release_read(background_lease)
+            server.import_tasks[task_id]["status"] = "failed"
+            server.import_tasks[task_id]["stage"] = "failed"
+            server.import_tasks[task_id]["error"] = str(exc)
+            logger.error(
+                "Import task %s could not start its worker: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
             raise
         return {"task_id": task_id}
 

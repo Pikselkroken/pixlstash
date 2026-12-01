@@ -4938,10 +4938,10 @@ watch(
     const landed = new Set(
       tasksStore.modelDownloads
         .filter((download) => download.status === "done")
-        .map((download) => download.file),
+        .map((download) => String(download.file).toLowerCase()),
     );
     const stale = modelRows.value.filter(
-      (row) => row.fix && landed.has(fileName(row.missing)),
+      (row) => row.fix && landed.has(fileName(row.missing).toLowerCase()),
     );
     if (stale.length && canEdit.value) {
       edit((set) =>

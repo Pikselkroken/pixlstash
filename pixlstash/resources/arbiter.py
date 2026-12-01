@@ -550,7 +550,16 @@ class ResourceArbiter:
                     was.value,
                 )
             changes += self._evaluate_locked()
+            # The pass above used the last reading, which still shows what the
+            # released holder had loaded; a lease still waiting needs the
+            # loop's next pass, which reads the card. With none waiting, the
+            # loop keeps its poll: light leases end once per batch.
+            waiting = any(
+                other.state is LeaseState.WAITING for other in self._leases.values()
+            )
         lease._changed.set()
+        if waiting:
+            self._wake.set()
         self._announce(changes)
         return True
 

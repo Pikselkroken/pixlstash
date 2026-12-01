@@ -150,6 +150,7 @@ class MaintenanceMixin:
             return deleted_count
 
         deleted_count = self.vault.db.run_task(delete_rows, missing_ids)
+        self.vault.revoke_share_links("picture", missing_ids)
 
         thumbnails_removed = 0
         for rel_path in thumbnail_candidates:

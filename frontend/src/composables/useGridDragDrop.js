@@ -2,9 +2,12 @@ import { ref } from "vue";
 import {
   extractSupportedImportFilesFromDataTransfer,
   isFileDrag,
+  isImportOrModelFile,
   isInternalImageDrag,
+  isModelFile,
   isVideo,
   setInternalDragPayload,
+  UNSUPPORTED_FILES_NOTICE,
 } from "../utils/media.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -200,25 +203,28 @@ export function useGridDragDrop(
     const carriedFiles = isFileDrag(e.dataTransfer);
     const files = await extractSupportedImportFilesFromDataTransfer(
       e.dataTransfer,
+      { accept: isImportOrModelFile },
     );
     if (!files.length) {
       noticeStore.warning(
         carriedFiles
-          ? "None of those files are a supported image, video or archive."
+          ? UNSUPPORTED_FILES_NOTICE
           : "That drop carried no files. If you dragged a lot of files at once, drag fewer at a time, or use Import.",
         { key: "import-unsupported-files" },
       );
       return;
     }
+    // The window's handler puts the model files on the shelf.
+    const pictures = files.filter((file) => !isModelFile(file));
 
     dragSource.value = null;
     // Trigger import directly in ImageGrid
-    if (imageImporterRef.value && files.length) {
+    if (imageImporterRef.value && pictures.length) {
       // `startImport` reads `setId` / `characterId` and nothing else. This
       // used to pass `selectedCharacterId` (plus the two sentinel ids), none of
       // which it looks at, so a drop into a character or set view was filed
       // nowhere despite the comment above claiming it threaded the context.
-      imageImporterRef.value.startImport(files, {
+      imageImporterRef.value.startImport(pictures, {
         backendUrl: props.backendUrl,
         projectId: projectStore.selectedProjectId ?? null,
         ...resolveImportTarget(selectionStore),

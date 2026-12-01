@@ -18,6 +18,7 @@ from ._models import (
     RestoreInProgressError,
     RestorePreview,
     RestoreReport,
+    ReusedIdError,
     SafetySnapshotFailedError,
 )
 from .full_restore import FullRestoreMixin
@@ -97,4 +98,5 @@ __all__ = [
     "RestoreInProgressError",
     "SafetySnapshotFailedError",
     "MissingDependenciesError",
+    "ReusedIdError",
 ]

@@ -32,13 +32,15 @@ class MissingFilePurgeTask(BaseTask):
 
     BATCH_SIZE = 250
 
-    def __init__(self, database, pictures: list):
+    def __init__(self, database, pictures: list, revoke_removed=None):
         """Initialise the task.
 
         Args:
             database: The application database instance.
             pictures: Sequence of picture rows returned by the finder (must
                 expose ``id``, ``file_path``, and ``pixel_sha`` attributes).
+            revoke_removed: ``Vault.revoke_share_links``, called the moment
+                pictures are purged, before anything can take their ids.
         """
         picture_ids = [p.id for p in (pictures or []) if getattr(p, "id", None)]
         super().__init__(
@@ -47,6 +49,7 @@ class MissingFilePurgeTask(BaseTask):
         )
         self._db = database
         self._pictures = pictures or []
+        self._revoke_removed = revoke_removed
 
     @property
     def priority(self) -> TaskPriority:
@@ -121,7 +124,10 @@ class MissingFilePurgeTask(BaseTask):
             len(self._pictures),
         )
 
-        purged = self._db.run_task(self._purge_pictures, missing)
+        purged_ids = self._db.run_task(self._purge_pictures, missing)
+        if self._revoke_removed is not None:
+            self._revoke_removed("picture", purged_ids)
+        purged = len(purged_ids)
         logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
         return {"purged": purged, "repaired": repaired, "deferred": deferred}
 
@@ -309,9 +315,13 @@ class MissingFilePurgeTask(BaseTask):
         return repaired
 
     @staticmethod
-    def _purge_pictures(session: Session, pictures: list) -> int:
-        """Delete picture rows and log them to deleted_file_log."""
-        purged = 0
+    def _purge_pictures(session: Session, pictures: list) -> list[int]:
+        """Delete picture rows and log them to deleted_file_log.
+
+        Returns:
+            The ids of the rows deleted.
+        """
+        purged: list[int] = []
         now = datetime.now(timezone.utc)
 
         for pic in pictures:
@@ -347,7 +357,7 @@ class MissingFilePurgeTask(BaseTask):
             db_pic = session.get(Picture, pic.id)
             if db_pic is not None:
                 session.delete(db_pic)
-                purged += 1
+                purged.append(int(pic.id))
 
         session.commit()
         return purged

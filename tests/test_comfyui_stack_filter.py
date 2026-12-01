@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import sqlite3
 
 import pytest
 from sqlalchemy import event
@@ -141,6 +142,19 @@ def test_stack_expansion_does_not_leak_deleted_pictures(session):
     )
 
 
+def test_a_binned_member_does_not_match_its_stack(session):
+    """Only a live member can make its stack's cover match.
+
+    The cover was not made with the filtered model; its one match is in the
+    Scrapheap, so the stack has nothing live to show for the filter.
+    """
+    stack = _new_stack(session)
+    _add_picture(session, stack_id=stack, stack_position=0, models=["other"])
+    _add_picture(session, stack_id=stack, stack_position=1, models=["m1"], deleted=True)
+
+    _assert_found(session, set(), stack_leaders_only=True, comfyui_models_filter=["m1"])
+
+
 def test_stack_expansion_does_not_leak_outside_an_id_scope(session):
     """A picture set / share-token scope is an ``id IN (...)`` narrowing.
 
@@ -167,6 +181,24 @@ def test_stack_expansion_does_not_leak_outside_an_id_scope(session):
         comfyui_models_filter=["m1"],
         id=scope,
     )
+
+
+def test_an_id_scope_under_the_variable_limit_is_not_bound_past_it(session):
+    """The scope narrows the leader and member tests as well as the outer
+    filter, so its ids must be bound once: bound at each of them, a scope well
+    under SQLite's variable limit would go over it."""
+    stack = _new_stack(session)
+    cover = _add_picture(session, stack_id=stack, stack_position=0, models=["m1"])
+    _add_picture(session, stack_id=stack, stack_position=1, models=["m1"])
+    scope = [cover.id, *range(100_000, 100_600)]
+    # SQLite's default before 3.32. The 601 ids fit it once, not twice.
+    session.connection().connection.driver_connection.setlimit(
+        sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999
+    )
+
+    kwargs = dict(stack_leaders_only=True, comfyui_models_filter=["m1"])
+    _assert_found(session, {cover.id}, id=scope, **kwargs)
+    assert _unassigned_ids(session, picture_ids=scope, **kwargs) == {cover.id}
 
 
 def test_stack_expansion_does_not_leak_outside_a_project_scope(session):

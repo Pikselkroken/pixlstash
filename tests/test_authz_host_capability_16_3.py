@@ -54,6 +54,7 @@ from pixlstash.route_inventory import api_endpoint_set
 from pixlstash.services import node_pack_install_service
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.network_vectors import LAN_IPV4, PRIVATE_10_IPV4
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 
@@ -849,6 +850,7 @@ def test_tagger_diagnostics_is_local_and_the_any_token_routes_carry_no_host_path
             )
 
             # The actual threat model: a share link, from anywhere at all.
+            ensure_share_target(server, "picture_set", 1)
             minted = owner.post(
                 f"{API}/users/me/token",
                 json={
@@ -969,6 +971,7 @@ def test_owner_only_path_disclosing_gets_survive_the_documented_gate_rollback():
     """
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
+        ensure_share_target(server, "picture_set", 1)
         minted = owner.post(
             f"{API}/users/me/token",
             json={
@@ -1856,6 +1859,7 @@ def test_test_hooks_refuse_read_and_share_tokens():
             (_RESCAN_HOOK.format(folder_id=folder_id), None),
             (_FILE_HOOK, {"picture_ids": [picture_id], "workflow_id": "manual:a"}),
         )
+        ensure_share_target(server, "picture_set", 1)
         minted = {
             "read": {"description": "read", "scope": "READ"},
             "share": {

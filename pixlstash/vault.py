@@ -367,6 +367,9 @@ class Vault:
             # method rather than the vault, to keep the finders' surface to what
             # they actually use.
             notifier=self.notify,
+            # The two sweeps that delete pictures revoke their share links on
+            # the spot, before anything can take the ids.
+            revoke_share_links=self.revoke_share_links,
         )
         from pixlstash.tasks import (
             TaskType,
@@ -1042,6 +1045,50 @@ class Vault:
     def library_uuid(self) -> Optional[str]:
         """Which library this vault is, in the hub's registry, or None."""
         return self._library_uuid
+
+    def revoke_share_links(self, resource_type: str, resource_ids) -> None:
+        """Revoke this library's tokens scoped to objects that were just deleted.
+
+        Call after the delete commits, from every path that removes a picture
+        (for good, not to the Scrapheap), a set, a person or a project: SQLite
+        reuses the id, so a link left behind opens the next object to get it.
+
+        Never raises: the delete has already happened, and failing the request
+        or the task over the revoke would only hide that. A failure is logged
+        with the ids; the open-time sweep
+        (``AuthService.revoke_stale_resource_tokens``) retries what it can.
+
+        Args:
+            resource_type: The token ``resource_type`` of the deleted objects.
+            resource_ids: Their ids.
+        """
+        ids = [int(rid) for rid in resource_ids if rid is not None]
+        if not ids:
+            return
+        auth = self.auth_service
+        if auth is None:
+            logger.warning(
+                "No auth service attached; cannot revoke share links for %d "
+                "deleted %s row(s) %s in library %s. Links to them stay live "
+                "until revoked by hand.",
+                len(ids),
+                resource_type,
+                ids[:20],
+                self._library_uuid,
+            )
+            return
+        try:
+            auth.revoke_resource_tokens(resource_type, ids, self._library_uuid)
+        except Exception:
+            logger.exception(
+                "Could not revoke share links for %d deleted %s row(s) %s in "
+                "library %s. They stay live until the library is next opened "
+                "or they are revoked by hand.",
+                len(ids),
+                resource_type,
+                ids[:20],
+                self._library_uuid,
+            )
 
     def set_ghost_retention(self, retention: str) -> None:
         """Set the picture-ghost retention position at runtime.

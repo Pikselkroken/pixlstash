@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -42,11 +43,17 @@ from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
+from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
 )
-from tests.utils import delete_characters, delete_projects, wipe_tables
+from tests.utils import (
+    delete_characters,
+    delete_projects,
+    let_next_insert_reuse_id,
+    wipe_tables,
+)
 
 
 @pytest.fixture(scope="module")
@@ -95,6 +102,13 @@ def clean_db(server):
     if os.path.isdir(cp_dir):
         shutil.rmtree(cp_dir)
     yield
+    # A full restore that fails after closing authentication leaves it closed
+    # on purpose; production recovers by restarting. On this module-shared
+    # server that would turn one failed restore into a 503 in every later test
+    # that signs in, so recover here the way a restart would.
+    if server.auth.is_auth_closed_for_restore():
+        server.auth.reset_after_restore()
+        server.auth.reopen_auth_after_restore()
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +296,165 @@ def test_the_location_guard_is_released_before_the_restore_swap(server, monkeypa
         "an open location-guard fd survived to os.replace; "
         "that is WinError 5 on Windows"
     )
+
+
+# ---------------------------------------------------------------------------
+# The swap closes every handle on the live file before touching it
+# ---------------------------------------------------------------------------
+
+
+def _live_picture_paths(server) -> set:
+    return set(
+        server.vault.db.run_immediate_read_task(
+            lambda s: s.exec(select(Picture.file_path)).all()
+        )
+    )
+
+
+def _snapshot_then_add_a_later_picture(server, stem: str):
+    """Snapshot one picture, then add a second the snapshot does not hold.
+
+    The later picture is the witness: it is gone exactly when the swap ran.
+    """
+    _create_file(server, f"{stem}_kept.jpg")
+    _add_picture(server, filename=f"{stem}_kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _create_file(server, f"{stem}_later.jpg")
+    _add_picture(server, filename=f"{stem}_later.jpg")
+    return cp, f"{stem}_later.jpg"
+
+
+def _sharing_violation(path: str) -> PermissionError:
+    """The PermissionError Windows raises deleting a file another handle holds."""
+    exc = PermissionError(
+        13,
+        "The process cannot access the file because it is being used by "
+        "another process",
+        path,
+    )
+    exc.winerror = 32
+    return exc
+
+
+@pytest.mark.parametrize(
+    "holder_kind, refusal",
+    [
+        ("checked_out_pool_connection", "still checked out"),
+        ("foreign_read_transaction", "another connection is still reading"),
+        ("foreign_idle_connection", "still present|still held open"),
+    ],
+)
+def test_full_restore_refuses_to_swap_under_an_open_connection(
+    server, monkeypatch, holder_kind, refusal
+):
+    """No connection to the live database may outlive the swap's close.
+
+    ``engine.dispose()`` closes only pooled connections. One that is still
+    checked out, or another connection on the file, keeps ``vault.db-wal``
+    open: Windows then refuses its delete (WinError 32, the intermittent CI
+    failure), and POSIX deletes it under the connection. Either way the swap
+    must refuse before touching the file, leave the live database as it was,
+    and work again once the connection is gone.
+    """
+    cp, later = _snapshot_then_add_a_later_picture(server, holder_kind)
+    live_db = server.vault.db._db_path
+    monkeypatch.setattr(full_restore_module, "_SWAP_CHECKPOINT_BUSY_TIMEOUT_MS", 50)
+    monkeypatch.setattr(full_restore_module, "_SIDECAR_REMOVE_RETRY_DELAYS_S", (0.0,))
+
+    if holder_kind == "checked_out_pool_connection":
+        holder = server.vault.db._engine.connect()
+        holder.exec_driver_sql("SELECT count(*) FROM picture").one()
+    else:
+        holder = sqlite3.connect(live_db, timeout=1)
+        if holder_kind == "foreign_read_transaction":
+            holder.execute("BEGIN")
+        holder.execute("SELECT count(*) FROM picture").fetchall()
+    try:
+        with pytest.raises(RuntimeError, match=refusal):
+            server.vault.restore_service.restore_full(cp.id)
+        assert server.auth.is_auth_closed_for_restore(), (
+            "a failed swap must leave authentication closed (fail-closed)"
+        )
+    finally:
+        holder.close()
+        server.auth.reset_after_restore()
+        server.auth.reopen_auth_after_restore()
+
+    assert later in _live_picture_paths(server), (
+        "the swap replaced the live database although it refused"
+    )
+
+    report = server.vault.restore_service.restore_full(cp.id)
+    assert not report.errors, f"Restore errors: {report.errors}"
+    assert later not in _live_picture_paths(server)
+
+
+@pytest.mark.parametrize("handle_goes_away", [True, False])
+def test_full_restore_waits_out_a_windows_sharing_violation_on_the_wal(
+    server, monkeypatch, caplog, handle_goes_away
+):
+    """A handle that blocks deleting the old WAL is waited out, not fatal.
+
+    Windows refuses to delete a file any handle holds (WinError 32), and some
+    of those handles are not SQLite's and close by themselves. The swap
+    retries for a bounded time, logs every retry, and proceeds once the
+    handle is gone; one that never goes away refuses the swap with the live
+    database untouched. Simulated here: a second connection keeps the WAL
+    beside the file, and ``os.remove`` raises the Windows error until that
+    connection is closed.
+    """
+    cp, later = _snapshot_then_add_a_later_picture(
+        server, f"sharing_{handle_goes_away}"
+    )
+    live_wal = server.vault.db._db_path + "-wal"
+    monkeypatch.setattr(full_restore_module, "_SHARING_VIOLATION_BLOCKS_DELETE", True)
+    monkeypatch.setattr(
+        full_restore_module, "_SIDECAR_REMOVE_RETRY_DELAYS_S", (0.0, 0.0, 0.0)
+    )
+
+    # Closed from the writer thread mid-swap, where the handle "goes away".
+    holder = sqlite3.connect(
+        server.vault.db._db_path, timeout=1, check_same_thread=False
+    )
+    holder.execute("SELECT count(*) FROM picture").fetchall()
+    attempts = []
+    real_remove = os.remove
+
+    def remove_blocked_while_held(path, *args, **kwargs):
+        if str(path) == live_wal:
+            attempts.append(path)
+            if not handle_goes_away or len(attempts) < 2:
+                raise _sharing_violation(live_wal)
+            if len(attempts) == 2:
+                holder.close()
+                raise _sharing_violation(live_wal)
+        return real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", remove_blocked_while_held)
+    try:
+        with caplog.at_level(logging.WARNING, logger=full_restore_module.__name__):
+            if handle_goes_away:
+                report = server.vault.restore_service.restore_full(cp.id)
+            else:
+                with pytest.raises(RuntimeError, match="still held open"):
+                    server.vault.restore_service.restore_full(cp.id)
+    finally:
+        holder.close()
+        server.auth.reset_after_restore()
+        server.auth.reopen_auth_after_restore()
+
+    retries = [r for r in caplog.records if "; retrying in" in r.getMessage()]
+    if handle_goes_away:
+        assert not report.errors, f"Restore errors: {report.errors}"
+        assert len(attempts) == 3, attempts
+        assert len(retries) == 2, [r.getMessage() for r in retries]
+        assert later not in _live_picture_paths(server)
+    else:
+        assert len(attempts) == 4, attempts
+        assert len(retries) == 3, [r.getMessage() for r in retries]
+        assert later in _live_picture_paths(server), (
+            "the swap replaced the live database although the WAL stayed held"
+        )
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
@@ -4808,3 +4981,208 @@ def test_full_restore_neither_reinstates_nor_clears_the_ai_toolkit_python(
     effective = server.vault.training_config()
     assert effective["python"] == after_snapshot, effective
     assert effective["python"] != at_snapshot
+
+
+# ---------------------------------------------------------------------------
+# Restoring one object over an id a newer object holds (share links, F1)
+# ---------------------------------------------------------------------------
+
+
+def _owner(server):
+    from fastapi.testclient import TestClient
+
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    return owner
+
+
+def _share(owner, resource_type: str, resource_id: int) -> dict:
+    r = owner.post(
+        "/api/v1/users/me/token",
+        json={
+            "description": "restore reuse link",
+            "scope": "READ",
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def _imported_picture(server, filename: str) -> int:
+    _create_file(server, filename)
+
+    def _do(session):
+        pic = Picture(
+            file_path=filename,
+            filename=filename,
+            imported_at=datetime.now(timezone.utc),
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        return pic.id
+
+    return server.vault.db.run_task(_do)
+
+
+def _drop_picture(server, pic_id: int) -> None:
+    def _do(session):
+        session.exec(
+            delete(PictureSetMember).where(PictureSetMember.picture_id == pic_id)
+        )
+        session.exec(delete(Picture).where(Picture.id == pic_id))
+        session.commit()
+
+    server.vault.db.run_task(_do)
+
+
+def test_restoring_a_set_over_a_newer_set_with_its_id_ends_that_sets_links(server):
+    """The sign-off repro: Beta took deleted Alpha's id and was shared;
+    restoring Alpha writes over the id. A set records nothing that tells the two
+    apart, so Beta's link is ended rather than left opening Alpha."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    alpha = owner.post("/api/v1/picture_sets", json={"name": "Alpha private"})
+    alpha = alpha.json()["picture_set"]["id"]
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    deleted = owner.delete(f"/api/v1/picture_sets/{alpha}")
+    assert deleted.status_code == 200, deleted.text
+    let_next_insert_reuse_id(server, PictureSet, alpha)
+    beta = owner.post("/api/v1/picture_sets", json={"name": "Beta shared"})
+    beta = beta.json()["picture_set"]["id"]
+    assert beta == alpha, "precondition: the id was reused"
+    beta_link = _share(owner, "picture_set", beta)
+    anon = TestClient(server.api)
+    assert (
+        anon.get(f"/api/v1/picture_sets/{beta}", headers=beta_link).status_code == 200
+    )
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture_set/{alpha}", json={})
+    assert r.status_code == 200, r.text
+
+    r = anon.get(f"/api/v1/picture_sets/{beta}", headers=beta_link)
+    assert r.status_code in {401, 403}, f"Beta's link opens the restored set: {r.text}"
+
+
+def test_restoring_a_picture_over_a_newer_picture_with_its_id_is_refused(server):
+    """A picture records when it was imported, so a different picture holding
+    the id is told apart: 409, the newcomer untouched and its link still its own."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    old_id = _imported_picture(server, "reuse_old.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    _drop_picture(server, old_id)
+    let_next_insert_reuse_id(server, Picture, old_id)
+    new_id = _imported_picture(server, "reuse_new.jpg")
+    assert new_id == old_id, "precondition: the id was reused"
+    new_link = _share(owner, "picture", new_id)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{old_id}", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "id_reused"
+    assert r.json()["detail"]["reused"] == {"pictures": [new_id]}
+
+    assert _get_picture(server, new_id).file_path == "reuse_new.jpg"
+    r = TestClient(server.api).get(
+        f"/api/v1/pictures/{new_id}/metadata", headers=new_link
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["file_path"] == "reuse_new.jpg"
+
+
+def test_restoring_a_picture_into_a_newer_set_with_its_old_sets_id_ends_its_links(
+    server,
+):
+    """The parent sibling: the snapshot files the picture under a set id a
+    newer set now holds. Filing it there would show it through that set's link,
+    so the link is ended. Restoring a picture into its own set keeps the set's
+    link (the positive control)."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    anon = TestClient(server.api)
+    home = owner.post("/api/v1/picture_sets", json={"name": "Home"})
+    home = home.json()["picture_set"]["id"]
+    old_set = owner.post("/api/v1/picture_sets", json={"name": "Old"})
+    old_set = old_set.json()["picture_set"]["id"]
+    stays = _imported_picture(server, "reuse_stays.jpg")
+    moved = _imported_picture(server, "reuse_moved.jpg")
+    assert owner.post(f"/api/v1/picture_sets/{home}/members/{stays}").status_code in {
+        200,
+        201,
+        204,
+    }
+    assert owner.post(
+        f"/api/v1/picture_sets/{old_set}/members/{moved}"
+    ).status_code in {200, 201, 204}
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    deleted = owner.delete(f"/api/v1/picture_sets/{old_set}")
+    assert deleted.status_code == 200, deleted.text
+    let_next_insert_reuse_id(server, PictureSet, old_set)
+    newer = owner.post("/api/v1/picture_sets", json={"name": "Newer shared"})
+    newer = newer.json()["picture_set"]["id"]
+    assert newer == old_set, "precondition: the id was reused"
+    newer_link = _share(owner, "picture_set", newer)
+    home_link = _share(owner, "picture_set", home)
+
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", stays)
+    assert not report.errors, report.errors
+    assert (
+        anon.get(f"/api/v1/picture_sets/{home}", headers=home_link).status_code == 200
+    )
+
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", moved)
+    assert not report.errors, report.errors
+    r = anon.get(f"/api/v1/picture_sets/{newer}", headers=newer_link)
+    assert r.status_code in {401, 403}, (
+        f"the newer set's link shows a picture restored into it: {r.text}"
+    )
+    assert (
+        anon.get(f"/api/v1/picture_sets/{home}", headers=home_link).status_code == 200
+    )
+
+
+def test_restoring_a_picture_filed_under_a_project_id_a_newer_project_holds_is_refused(
+    server,
+):
+    """A project records when it was created, so a newer project holding the
+    snapshot's parent project id is told apart: 409 ``id_reused``, and the
+    newcomer's link sees nothing of the picture."""
+    from fastapi.testclient import TestClient
+
+    owner = _owner(server)
+    old_project = owner.post("/api/v1/projects", json={"name": "Old project"})
+    old_project = old_project.json()["id"]
+    pic = _imported_picture(server, "reuse_project_member.jpg")
+    r = owner.patch(
+        "/api/v1/pictures/project",
+        json={"picture_ids": [pic], "project_id": old_project, "mode": "set"},
+    )
+    assert r.status_code == 200, r.text
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    deleted = owner.delete(f"/api/v1/projects/{old_project}")
+    assert deleted.status_code == 200, deleted.text
+    let_next_insert_reuse_id(server, Project, old_project)
+    newer = owner.post("/api/v1/projects", json={"name": "Newer shared project"})
+    newer = newer.json()["id"]
+    assert newer == old_project, "precondition: the id was reused"
+    newer_link = _share(owner, "project", newer)
+
+    r = owner.post(f"/api/v1/snapshots/{cp.id}/restore/picture/{pic}", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "id_reused"
+    assert r.json()["detail"]["reused"] == {"projects": [newer]}
+
+    r = TestClient(server.api).get("/api/v1/pictures", headers=newer_link)
+    assert r.status_code == 200, r.text
+    assert [row["id"] for row in r.json()] == [], (
+        "the newer project's link sees a picture the restore filed into it"
+    )

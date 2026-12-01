@@ -34,7 +34,9 @@ from pixlstash.services.folder_structure_service import (
     load_existing_entities,
 )
 from pixlstash.utils.path_utils import resolve_path_within
-from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
+from pixlstash.utils.reference_folder_validator import (
+    resolve_and_validate_folder_path,
+)
 
 logger = get_logger(__name__)
 
@@ -236,13 +238,10 @@ def create_router(server) -> APIRouter:
                 status_code=403,
                 detail="The folder-structure read is not available in Docker mode.",
             )
-        if not os.path.isabs(path):
-            raise HTTPException(status_code=400, detail="Path must be absolute.")
-
-        resolved = os.path.realpath(os.path.normpath(path))
-        # Re-run the blocklist on the resolved path: a symlink is exactly how a
-        # restricted directory reaches a route that only checked the raw string.
-        error = validate_reference_folder_path(resolved)
+        # Resolved once, and the blocklist re-run on what it resolved to: a
+        # symlink is exactly how a restricted directory reaches a route that
+        # only checked the raw string.
+        resolved, error = resolve_and_validate_folder_path(path)
         if error:
             raise HTTPException(status_code=400, detail=error)
 
@@ -374,12 +373,25 @@ def create_router(server) -> APIRouter:
                 "started_epoch_s": time.time(),
             }
 
-        threading.Thread(
+        worker = threading.Thread(
             target=_run_read,
             args=(task_id, read),
             daemon=True,
             name="folder-structure-read",
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            logger.error(
+                "Folder-structure read %s could not start its worker: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
+            state = server.folder_structure_read
+            state["status"] = "failed"
+            state["error"] = f"{type(exc).__name__}: {exc}"
+            raise
         logger.info("Folder-structure read started: task_id=%s", task_id)
         return {"task_id": task_id}
 
@@ -943,6 +955,11 @@ def create_router(server) -> APIRouter:
                 status_code=409, detail="The read found nothing to map."
             )
         root_path = result["root"]["path"]
+        # A caller can hand the read's result back, root included, so it is
+        # validated like any path sent in.
+        resolved_root, error = resolve_and_validate_folder_path(root_path)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
         expected_pictures = result["picture_count"]
 
         # The library's own storage is indexed in place as MANAGED pictures
@@ -953,8 +970,7 @@ def create_router(server) -> APIRouter:
         # it here, where every client meets it, rather than in the wizard.
         if payload.mode == "reference":
             image_root = os.path.realpath(server.vault.image_root)
-            resolved = os.path.realpath(root_path)
-            if resolved == image_root or _within(image_root, resolved):
+            if resolved_root == image_root or _within(image_root, resolved_root):
                 raise HTTPException(
                     status_code=400,
                     detail=(
@@ -1050,7 +1066,7 @@ def create_router(server) -> APIRouter:
             captions=captions,
         )
 
-        threading.Thread(
+        worker = threading.Thread(
             target=_run_commit,
             args=(
                 task_id,
@@ -1063,7 +1079,23 @@ def create_router(server) -> APIRouter:
             ),
             daemon=True,
             name="folder-structure-commit",
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            # The pending record stays, as on every other commit failure: the
+            # next start-up tries again.
+            logger.error(
+                "Folder-structure commit %s could not start its worker: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
+            with server.folder_structure_commit_lock:
+                state = server.folder_structure_commit
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                state["status"] = "failed"
+            raise
         logger.info("Folder-structure commit started: task_id=%s", task_id)
         return {"task_id": task_id}
 

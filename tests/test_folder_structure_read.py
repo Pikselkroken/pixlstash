@@ -14,6 +14,7 @@ import os
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -56,6 +57,7 @@ from pixlstash.utils.library_layout import Facet, _match_key
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import named_pipe
+from tests.utils import ensure_share_target
 
 API = "/api/v1"
 
@@ -826,6 +828,52 @@ def test_a_relative_path_is_refused_before_anything_is_walked(owner_env):
     assert r.status_code == 400, r.text
 
 
+def _relocate_to(owner, env, value):
+    """Relocate a real reference folder: a missing one 404s before the path."""
+    source = os.path.join(env["tmp"], "relocate-source")
+    os.makedirs(source, exist_ok=True)
+    created = owner.post(f"{API}/reference-folders", json={"folder": source})
+    assert created.status_code in {200, 201}, created.text
+    folder_id = created.json()["id"]
+    try:
+        return owner.post(
+            f"{API}/reference-folders/{folder_id}/relocate",
+            json={"destination_folder": value},
+        )
+    finally:
+        owner.delete(f"{API}/reference-folders/{folder_id}")
+
+
+_NUL_PATH_REQUESTS = {
+    "model-folders": lambda o, e, v: o.post(f"{API}/model-folders", json={"path": v}),
+    "reference-folders": lambda o, e, v: o.post(
+        f"{API}/reference-folders", json={"folder": v}
+    ),
+    "folder-structure/read": lambda o, e, v: o.post(_READ, json={"path": v}),
+    "filesystem/browse": lambda o, e, v: o.get(
+        f"{API}/filesystem/browse", params={"path": v}
+    ),
+    "libraries": lambda o, e, v: o.post(f"{API}/libraries", json={"path": v}),
+    "export/folder": lambda o, e, v: o.post(
+        f"{API}/pictures/export/folder", params={"destination": v}
+    ),
+    "reference-folders/relocate": _relocate_to,
+    "folder-structure/commit": lambda o, e, v: o.post(
+        f"{API}/folder-structure/commit",
+        json={"read_result": {"root": {"path": v}, "picture_count": 0}},
+    ),
+}
+
+
+@pytest.mark.parametrize("route", sorted(_NUL_PATH_REQUESTS))
+def test_a_nul_byte_in_a_path_is_a_400_not_a_500(owner_env, route):
+    """No file name holds a NUL, and ``realpath`` raises on one: wrong if any
+    route answers 500 (raised here) instead of refusing the path."""
+    value = os.path.join(owner_env["tmp"], "a\x00b")
+    r = _NUL_PATH_REQUESTS[route](owner_env["owner"], owner_env, value)
+    assert r.status_code == 400, r.text
+
+
 def test_an_unknown_task_id_is_a_404_on_status_and_cancel(owner_env):
     owner = owner_env["owner"]
     assert owner.get(_STATUS, params={"task_id": "nope"}).status_code == 404
@@ -853,6 +901,36 @@ def test_a_read_completes_and_reports_its_result(owner_env):
     # in CI where the face one may not.
     shoot = _rows(body["result"], 2)["shoot"]
     assert shoot["proposal"]["kind"] == "set"
+
+
+def test_a_read_whose_worker_cannot_start_does_not_block_the_next(
+    owner_env, monkeypatch
+):
+    from pixlstash.routes import folder_structure as folder_routes
+
+    class _Unstartable:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "unstartable-read")
+    _make_tree(root, {"": ["a.jpg"]})
+    monkeypatch.setattr(
+        folder_routes, "threading", SimpleNamespace(Thread=_Unstartable)
+    )
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        owner.post(_READ, json={"path": root})
+    task_id = owner_env["server"].folder_structure_read["task_id"]
+    status = owner.get(_STATUS, params={"task_id": task_id})
+    assert status.json()["status"] == "failed", status.json()
+
+    monkeypatch.undo()
+    retried = owner.post(_READ, json={"path": root})
+    assert retried.status_code == 200, retried.text
+    _drain(owner, retried.json()["task_id"])
 
 
 def test_the_read_holds_the_planner_per_batch_and_releases_it(owner_env, monkeypatch):
@@ -942,6 +1020,7 @@ def test_a_share_token_is_refused_on_all_three_routes(owner_env):
     from starlette.testclient import TestClient
 
     server, owner = owner_env["server"], owner_env["owner"]
+    ensure_share_target(server, "picture_set", 1)
     minted = owner.post(
         f"{API}/users/me/token",
         json={

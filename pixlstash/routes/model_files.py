@@ -1244,8 +1244,8 @@ def create_router(server) -> APIRouter:
             "SELECT id, path, kind FROM model_folder WHERE kind <> ?",
             (DOWNLOADS_FOLDER_KIND,),
         ):
-            folder = os.path.normpath(row["path"])
-            if resolved == folder or resolved.startswith(folder + os.sep):
+            # normcase: on Windows the folder may be registered in another case.
+            if path_is_within(resolved, row["path"]):
                 raise HTTPException(
                     status_code=409,
                     detail=(

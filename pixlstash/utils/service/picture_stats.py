@@ -181,6 +181,8 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
     elif params.character_id_raw == "UNASSIGNED":
         unassigned_conditions = Picture.build_unassigned_conditions(
             enforce_stack_assignment=True,
+            session=session,
+            stack_mate_ids=params.scoped_picture_ids,
         )
         pic_q = pic_q.where(*unassigned_conditions)
     elif params.character_id_raw is not None and params.character_id_raw not in (

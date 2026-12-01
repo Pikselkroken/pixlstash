@@ -865,18 +865,19 @@ def create_router(server) -> APIRouter:
             pictures = _fetch_stack_pictures(session, pic.stack_id)
             return pic.stack_id, stack, pictures
 
+        # Scope guard (BOLA): a token not granted the queried picture must not
+        # learn its stack, or whether it has one; stack siblings outside the
+        # grant are filtered out.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        if scope_allowed is not None and picture_id not in scope_allowed:
+            raise HTTPException(status_code=404, detail="Stack not found")
+
         stack_id, stack, pictures = server.vault.db.run_task(
             fetch_stack_for_picture, picture_id
         )
         if not stack_id or not stack:
             return {"stack_id": None, "picture_ids": []}
-
-        # Scope guard (BOLA): a token not granted the queried picture must not
-        # learn its stack; stack siblings outside the grant are filtered out.
-        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None:
-            if picture_id not in scope_allowed:
-                raise HTTPException(status_code=404, detail="Stack not found")
             pictures = [pic for pic in pictures if pic.id in scope_allowed]
 
         pictures = _ensure_stack_positions(request, stack_id, pictures)

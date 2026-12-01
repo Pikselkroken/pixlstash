@@ -1521,15 +1521,14 @@ def test_scoped_token_filter_cannot_widen_to_other_set():
     try:
         bearer = TestClient(server.api)
         headers = {"Authorization": f"Bearer {token_a}"}
-        # The token holder asks for Set B (which it cannot see): the scope
-        # intersection wins and the out-of-scope suspect is NOT leaked.
-        rows = bearer.get(
+        # The token holder asks for Set B (which it cannot see): the gate
+        # refuses the filter, so the out-of-scope suspect is NOT leaked.
+        resp = bearer.get(
             f"{API}/tag_suggestions",
             params={"set_id": set_b},
             headers=headers,
-        ).json()
-        assert rows == []
-        assert all(r["picture_id"] != pic_b for r in rows)
+        )
+        assert resp.status_code == 403, resp.text
     finally:
         server.close()
         temp_dir.cleanup()

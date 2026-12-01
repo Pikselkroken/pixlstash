@@ -15,6 +15,7 @@ import json
 import os
 import tempfile
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -328,6 +329,40 @@ def test_a_second_commit_while_one_runs_is_a_409(owner_env, monkeypatch):
     finally:
         release["go"] = True
         _drain_commit(owner, first.json()["task_id"], timeout_s=60.0)
+
+
+def test_a_commit_whose_worker_cannot_start_is_not_left_running(owner_env, monkeypatch):
+    """A switch refused for another reason must not name this commit."""
+    import pixlstash.services.folder_structure_commit_service as svc
+    from pixlstash.routes import folder_structure as folder_routes
+
+    class _Unstartable:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    server = owner_env["server"]
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "unstartable-commit")
+    _make_tree(root, {"": ["a.jpg"]})
+    started = owner.post(_READ, json={"path": root})
+    read_task_id = started.json()["task_id"]
+    _drain_read(owner, read_task_id)
+
+    monkeypatch.setattr(
+        folder_routes, "threading", SimpleNamespace(Thread=_Unstartable)
+    )
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        owner.post(_COMMIT, json={"task_id": read_task_id, "assignments": []})
+    task_id = server.folder_structure_commit["task_id"]
+    try:
+        status = owner.get(_COMMIT_STATUS, params={"task_id": task_id})
+        assert status.json()["status"] == "failed", status.json()
+        assert server.library_switch._what_is_holding_the_library() is None
+    finally:
+        svc.settle_pending_commit(server, task_id, "abandoned")
 
 
 def test_a_commit_can_be_given_the_read_s_own_result(owner_env):
