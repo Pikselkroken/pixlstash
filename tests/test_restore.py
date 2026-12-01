@@ -510,6 +510,29 @@ def test_full_restore_drops_row_for_missing_file(server):
     )
 
 
+def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_path):
+    """A picture whose folder is gone, or behind a link into such a folder, is
+    on an unplugged drive: restore keeps its row, and its preview says so."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    away = _add_picture(server, filename=str(drive / "away.jpg"))
+    linked_path = _create_file(server, "linked.jpg")
+    os.remove(linked_path)
+    os.symlink(str(drive / "away.jpg"), linked_path)
+    linked = _add_picture(server, filename="linked.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert _get_picture(server, away.id) is not None
+    assert _get_picture(server, linked.id) is not None
+    assert report.missing_files_count == 0
+    assert preview.summary["missing_files"] == 0, preview.summary
+
+
 # ---------------------------------------------------------------------------
 # Full restore with dry_run=True: DB is not modified
 # ---------------------------------------------------------------------------

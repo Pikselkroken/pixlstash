@@ -2099,6 +2099,20 @@ def test_startup_cleanup_keeps_a_link_to_an_unmounted_drive(server, tmp_path):
     assert _get_picture(server, gone_id) is None
 
 
+def test_startup_cleanup_keeps_a_picture_on_an_unmounted_drive(server, tmp_path):
+    """A folder that is not there at all is an unplugged drive, not a deletion:
+    ``--cleanup-missing-pictures`` keeps its pictures' rows."""
+    folder = tmp_path / "drive"
+    pic_id, _ = _make_reference_picture(
+        server, str(folder), "away.png", allow_delete=True
+    )
+    shutil.move(str(folder), str(tmp_path / "unmounted"))
+
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, pic_id) is not None
+
+
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────
 
 

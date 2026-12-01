@@ -59,6 +59,7 @@ never import a picture, so they only pay the (cheap) boot.
 import asyncio
 import io
 import json
+import os
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
@@ -3105,6 +3106,12 @@ class TestShareLinkDiesWithItsObject:
     def test_the_start_up_missing_file_cleanup_ends_the_links_it_orphans(self, env):
         owner = env.owner_client
         pic_id = _seed_picture(env.server, deleted=False)  # no file on disk
+        # Its folder is there, so the file is gone; a missing folder reads as
+        # an unplugged drive, which the cleanup keeps.
+        os.makedirs(
+            os.path.join(env.server.vault.image_root, "share-link-reuse"),
+            exist_ok=True,
+        )
         link = mint_read_token(
             owner, "orphan link", resource_type="picture", resource_id=pic_id
         )

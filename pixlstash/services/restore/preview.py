@@ -31,6 +31,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -668,7 +669,11 @@ class PreviewMixin:
             if file_path:
                 try:
                     resolved = ImageUtils.resolve_picture_path(vault_root, file_path)
-                    file_ok = os.path.isfile(resolved)
+                    # As the restore judges it: a link into, or a folder on, a
+                    # drive that is not mounted is not a deleted file.
+                    file_ok = os.path.lexists(resolved) or file_location_is_unreachable(
+                        resolved
+                    )
                 except Exception:
                     file_ok = False
             if not file_ok:
