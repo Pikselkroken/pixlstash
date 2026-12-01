@@ -4882,6 +4882,7 @@ The engine is built in `VaultDatabase.__init__` and rebuilt by the restore path 
 | `synchronous` | `NORMAL` | `init_database` | Safe with WAL; avoids an fsync per commit. |
 | `foreign_keys` | `ON` | `init_database` | SQLite defaults FK enforcement off. Relied on by e.g. `review_service`. |
 | `cache_size` | `SQLITE_CACHE_SIZE_KIB = -16384` (16 MiB) | `init_database` | SQLite's 2 MiB default holds almost nothing of a multi-GB vault, so the hot finder queries evict the pages the API endpoints need. **Per connection**: a single index scan fills it, so worst case is ~15 × 16 MiB of resident page cache. |
+| `journal_size_limit` | `SQLITE_JOURNAL_SIZE_LIMIT_BYTES` (4 MiB) | `init_database` | SQLite keeps the WAL at its high-water size, and a long read pins the checkpoint, so one burst's WAL stayed at that size until a clean close. The limit truncates it on the next reset; 4 MiB is just above the ~4 MB WAL that SQLite's 1000-page automatic checkpoint reaches at 4096-byte pages, so ordinary resets keep the file. It does not shorten the pin itself. |
 
 Deliberately **not** set:
 
