@@ -122,9 +122,10 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
         if not params.scoped_picture_ids:
             return None
         pic_q = pic_q.where(Picture.id.in_(params.scoped_picture_ids))
-        stack_scope = Picture.id.in_(
-            scope_id_subquery(session, params.scoped_picture_ids)
-        )
+        if params.stack_state in ("stacked", "unstacked", "unresolved"):
+            stack_scope = Picture.id.in_(
+                scope_id_subquery(session, params.scoped_picture_ids)
+            )
 
     if params.set_filter_ids:
         candidate_ids = fetch_set_candidate_ids(
