@@ -1,4 +1,5 @@
 import base64
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from fastapi import (
@@ -18,7 +19,6 @@ from sqlalchemy import (
 from sqlmodel import Session, select
 from typing import Optional
 
-from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Detection,
     Picture,
@@ -42,6 +42,7 @@ from pixlstash.utils.field_allowlist import (
     PICTURE_EXTRA_SERVABLE_FIELDS,
     require_servable_field,
 )
+from pixlstash.utils.image_processing.colour_shares import shares_from_column
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ROTATE_180,
@@ -62,11 +63,10 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_picture_project_ids,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
-from pixlstash.utils.serialization_utils import safe_model_dict
-
-from ._helpers import (
-    _score_anchor_membership_changed,
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anchor_change,
 )
+from pixlstash.utils.serialization_utils import safe_model_dict
 
 
 logger = get_logger(__name__)
@@ -179,6 +179,15 @@ class PictureFullMetadataResponse(BaseModel):
             "the picture than its own prompt. A sanity check for total failures "
             "(noise, a blank frame, an unrelated picture), not a quality score. "
             "Null without a prompt or before it is scored, -1 when scoring failed."
+        ),
+    )
+    colour_shares: Optional[list[float]] = Field(
+        default=None,
+        description=(
+            "The colour summary: twelve percentages that add to 100, one per "
+            "swatch in the fixed order red, orange, yellow, green, teal, blue, "
+            "purple, pink, brown, white, grey, black. Null when not computed yet "
+            "or when the thumbnail could not be read."
         ),
     )
     looks_like_prompt: Optional[bool] = Field(
@@ -434,24 +443,22 @@ def scrapheap_pictures(server, request: Request, pic_ids: list[int]):
     # One bulk action, one operation row, one batch id - so the client can
     # offer a single "Undo" for the whole move, by batch id or by simply
     # popping the newest operation.
-    (deleted_ids, skipped_locked), _operation = (
-        operation_log_service.run_recorded_metadata_task(
-            vault,
-            delete_pics,
-            pic_ids,
-            op_type=operation_log_service.OP_SCRAPHEAP_MOVE,
-            picture_ids=pic_ids,
-            # Expand only the undo snapshot, not delete_pics' pic_ids argument:
-            # normalising positions can change siblings that remain live.
-            expand_stacks=True,
-            expand_stacks_include_deleted=True,
-            summary=operation_log_service.scrapheap_move_summary,
-            # Always batched: the caller's gesture id when it sent one, a
-            # server-minted ``srv-…`` otherwise.
-            **operation_log_service.request_context(
-                request, fallback_batch_id=operation_log_service.new_batch_id()
-            ),
-        )
+    (deleted_ids, skipped_locked), _ = operation_log_service.run_recorded_metadata_task(
+        vault,
+        delete_pics,
+        pic_ids,
+        op_type=operation_log_service.OP_SCRAPHEAP_MOVE,
+        picture_ids=pic_ids,
+        # Expand only the undo snapshot, not delete_pics' pic_ids argument:
+        # normalising positions can change siblings that remain live.
+        expand_stacks=True,
+        expand_stacks_include_deleted=True,
+        summary=operation_log_service.scrapheap_move_summary,
+        # Always batched: the caller's gesture id when it sent one, a
+        # server-minted ``srv-…`` otherwise.
+        **operation_log_service.request_context(
+            request, fallback_batch_id=operation_log_service.new_batch_id()
+        ),
     )
     # Soft-delete removes the cards from active grid views. Broadcast a single
     # ``removed`` event so other tabs drop the stale cards in one update.
@@ -643,7 +650,7 @@ def register_routes(router, server):
         # Project membership is stack-atomic, so the snapshot expands to whole
         # stacks - otherwise undo would restore the clicked picture and leave its
         # stack siblings on the new project.
-        (updated_ids, missing_ids), _operation = (
+        (updated_ids, missing_ids), _ = (
             operation_log_service.run_recorded_metadata_task(
                 server.vault,
                 update_picture_projects,
@@ -767,7 +774,6 @@ def register_routes(router, server):
             found_ids: set[int] = set()
             updated_ids: list[int] = []
             skipped_ids: list[int] = []
-            reset_triggered = False
             score_updates: dict[int, int] = {}
 
             for row in score_rows:
@@ -785,36 +791,30 @@ def register_routes(router, server):
                 if old_score == new_score:
                     continue
 
-                if _score_anchor_membership_changed(old_score, new_score):
-                    reset_triggered = True
-
                 score_updates[pic_id] = new_score
                 updated_ids.append(pic_id)
 
             missing_ids = [pid for pid in picture_ids if pid not in found_ids]
 
+            reset_triggered = False
             if score_updates:
-                session.exec(
-                    update(Picture)
-                    .where(Picture.id.in_(score_updates.keys()))
-                    .values(
-                        score=case(
-                            score_updates,
-                            value=Picture.id,
-                            else_=Picture.score,
+                # Smart scores are reset only when the rating moved the anchor
+                # lists the scorer learns from (#2875).
+                with invalidate_on_anchor_change(
+                    session, context="rating pictures"
+                ) as anchors:
+                    session.exec(
+                        update(Picture)
+                        .where(Picture.id.in_(score_updates.keys()))
+                        .values(
+                            score=case(
+                                score_updates,
+                                value=Picture.id,
+                                else_=Picture.score,
+                            )
                         )
                     )
-                )
-
-            if reset_triggered:
-                session.exec(
-                    update(Picture)
-                    .where(Picture.smart_score.is_not(None))
-                    .values(smart_score=None)
-                )
-
-            if updated_ids or reset_triggered:
-                session.flush()
+                reset_triggered = anchors["reset"]
 
             return (
                 sorted(updated_ids),
@@ -827,7 +827,7 @@ def register_routes(router, server):
         # rather than one picture at a time.
         (
             (updated_ids, skipped_ids, missing_ids, reset_triggered),
-            _operation,
+            _,
         ) = operation_log_service.run_recorded_metadata_task(
             server.vault,
             _apply_scores_batch,
@@ -1069,7 +1069,9 @@ def register_routes(router, server):
         id: str,
         smart_score: bool = Query(False),
     ):
-        metadata_fields = Picture.metadata_fields()
+        # colour_shares is outside metadata_fields (a raw JSON string there), but
+        # this route serves it shaped, so it is loaded explicitly.
+        metadata_fields = Picture.metadata_fields() | {"colour_shares"}
         pics = server.vault.db.run_immediate_read_task(
             Picture.find, id=id, select_fields=metadata_fields, include_deleted=True
         )
@@ -1113,6 +1115,7 @@ def register_routes(router, server):
         if smart_score:
             pic_dict["smartScore"] = pic.smart_score  # already stored in DB
         pic_dict["looks_like_prompt"] = looks_like_prompt(pic.prompt_match)
+        pic_dict["colour_shares"] = shares_from_column(pic.colour_shares, pic.id)
 
         embedded_metadata = {}
         file_path = None
@@ -1339,7 +1342,6 @@ def register_routes(router, server):
                 updated = True
 
         if updated:
-            old_score = pic.score if "score" in updated_fields else None
 
             def apply_picture_updates(session: Session, picture_id: int, fields: dict):
                 pic_db = session.get(Picture, picture_id)
@@ -1353,9 +1355,16 @@ def register_routes(router, server):
                     enforce_pictures_not_locked(
                         session, [picture_id], "edit a locked picture"
                     )
-                for field_name, field_value in fields.items():
-                    setattr(pic_db, field_name, field_value)
-                session.add(pic_db)
+                # A rating resets smart scores, in this transaction, only when
+                # it moved the scorer's anchor lists (#2875).
+                with (
+                    invalidate_on_anchor_change(session, context="rating a picture")
+                    if "score" in fields
+                    else nullcontext()
+                ):
+                    for field_name, field_value in fields.items():
+                        setattr(pic_db, field_name, field_value)
+                    session.add(pic_db)
                 session.flush()
                 session.refresh(pic_db)
                 return pic_db
@@ -1375,18 +1384,6 @@ def register_routes(router, server):
                 )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Picture not found")
-            if "score" in updated_fields:
-                new_score = updated_fields["score"]
-
-                if _score_anchor_membership_changed(old_score, new_score):
-
-                    def _reset_smart_scores(session: Session) -> None:
-                        session.exec(update(Picture).values(smart_score=None))
-                        session.commit()
-
-                    server.vault.db.run_task(
-                        _reset_smart_scores, priority=DBPriority.LOW
-                    )
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
                 {
@@ -1909,7 +1906,7 @@ def register_routes(router, server):
         context = operation_log_service.request_context(
             request, fallback_batch_id=operation_log_service.new_batch_id()
         )
-        (rotated_ids, unsupported_ids, skipped_ids), _operation = (
+        (rotated_ids, unsupported_ids, skipped_ids), _ = (
             operation_log_service.run_recorded_metadata_task(
                 server.vault,
                 rotate_pics,

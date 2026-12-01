@@ -1,3 +1,5 @@
+from sqlmodel import SQLModel
+
 from .adapter_attachment import (  # noqa: F401
     ENTITY_CHARACTER,
     ENTITY_SET,
@@ -74,6 +76,8 @@ from .import_folder import ImportFolder  # noqa: F401
 from .reference_folder import ReferenceFolder, ReferenceFolderStatus  # noqa: F401
 from .user import User  # noqa: F401
 from .user_token import UserToken  # noqa: F401
+from .video_copy import VideoCopy  # noqa: F401
+from .studio import Scene, SceneTake, StudioFavourite, StudioItem  # noqa: F401
 from .guest_session import GuestSession  # noqa: F401
 from .library_settings import LibrarySettings  # noqa: F401
 from .pending_score_invalidation import PendingScoreInvalidation  # noqa: F401
@@ -82,3 +86,12 @@ from .snapshot import Snapshot  # noqa: F401
 from .picture_move import PictureMove  # noqa: F401
 from .external_move_review import ExternalMoveReview  # noqa: F401
 from .folder_mapping_commit import FolderMappingCommit  # noqa: F401
+from .library import LibraryScoped, VaultLibrary  # noqa: F401
+
+# No library row id is ever handed out twice: a bare INTEGER PRIMARY KEY reuses
+# a deleted newest row's id, and anything that remembered it (a project's
+# attachment folder, a snapshot, the frontend) then names another row. SQLite
+# only honours this on a single integer key that is not a foreign key; migration
+# 0156 rebuilt existing vaults the same way.
+for _table in SQLModel.metadata.tables.values():
+    _table.dialect_kwargs["sqlite_autoincrement"] = True

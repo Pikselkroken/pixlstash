@@ -562,7 +562,10 @@ server so its length is not knowable from the source.
 - **`Segmented`** for two to five short options, which is fifteen of the
   sixteen. Four icon variants: label only, icon plus label, icon only at
   32 x 24px, and **stacked**, a 40px media box above the label at 76px in an
-  84px track, for a picker whose icon draws the shape of the outcome. It
+  84px track, for a picker whose icon draws the shape of the outcome. A fifth,
+  **media**, is a 28px picture alone in a 32px segment on a 40px track, named
+  "<track>: <value>" in its tooltip and to a screen reader (the Studio's
+  camera band). It
   absorbs both sets of bespoke option cards, `.folder-type-option`,
   `.rs-dialog-order-btn`, `.remix-seg-btn`, `.dc-zv`, `.shelf-viewseg`, the
   `v-btn-toggle`, and the shelf's folder-layout and group-by rows.
@@ -875,7 +878,7 @@ name loses its own name to the ellipsis and the user reads "Settings".
 **One dialog has no visible way out.** `ShortcutsDialog` is 480px of `v-card`
 holding a table: no close button, no footer, no button of any kind, no key
 handler of its own. Escape and a scrim click work and its own content lists
-`?` / `F1` as the toggle, so a keyboard user is told; a pointer user is given
+`?` as the toggle, so a keyboard user is told; a pointer user is given
 nothing to aim at. Six of the 18 have no action bar; this is one of the two
 with no button anywhere.
 

@@ -1,12 +1,13 @@
 import math
-import sys
 import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources import cuda_checkpoint
 from pixlstash.task_runner import TaskCancelledError
+from pixlstash.utils.model_utils import loaded_module
 
 if TYPE_CHECKING:
     from pixlstash.tasks.task_type import TaskType
@@ -100,7 +101,11 @@ class WorkPlanner:
         from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
         from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
         from pixlstash.tasks.missing_orientation_finder import MissingOrientationFinder
+        from pixlstash.tasks.missing_colour_shares_finder import (
+            MissingColourSharesFinder,
+        )
         from pixlstash.tasks.dedup_scan_finder import DedupScanFinder
+        from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
         from pixlstash.tasks.missing_stack_cohesion_finder import (
             MissingStackCohesionFinder,
         )
@@ -122,6 +127,10 @@ class WorkPlanner:
                 engine_getter=engine_getter,
             ),
             TaskType.FACE_MODEL_REFRESH: MissingFaceModelRefreshFinder(
+                database=database,
+                engine_getter=engine_getter,
+            ),
+            TaskType.DRAWN_FACES: MissingDrawnFaceFinder(
                 database=database,
                 engine_getter=engine_getter,
             ),
@@ -196,6 +205,9 @@ class WorkPlanner:
                 database=database,
             ),
             TaskType.ORIENTATION: MissingOrientationFinder(
+                database=database,
+            ),
+            TaskType.COLOUR_SHARES: MissingColourSharesFinder(
                 database=database,
             ),
             TaskType.DEDUP_SCAN: DedupScanFinder(
@@ -693,7 +705,7 @@ class WorkPlanner:
             active = list(self._pass_stats.values())
         if not active or self._gpu_util_unavailable:
             return
-        torch = sys.modules.get("torch")
+        torch = loaded_module("torch")
         if torch is None:
             # Not sticky: torch arrives with the first model load, and a burst
             # that started before it simply has fewer samples.
@@ -718,7 +730,14 @@ class WorkPlanner:
                     "device (any other accelerator is unaffected and still used)"
                 )
                 return
-            utilization = float(torch.cuda.utilization())
+            # torch reads NVML itself, which blocks until the training run
+            # ends while the CUDA context is suspended: no sample then.
+            if not cuda_checkpoint.enter_device_call():
+                return
+            try:
+                utilization = float(torch.cuda.utilization())
+            finally:
+                cuda_checkpoint.leave_device_call()
         except Exception as exc:
             # ModuleNotFoundError when pynvml is not installed, or an NVML
             # error; either way the fraction is reported as n/a for the run.

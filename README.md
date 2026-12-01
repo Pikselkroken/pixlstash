@@ -685,6 +685,12 @@ from a different pack and refreshes those embeddings in place, in the background
 keeping each face's identity intact. New imports are always processed first, so a
 refresh sweep never starves brand-new pictures.
 
+Drawn faces (anime, cartoon) are found by a second detector,
+[`deepghs/anime_face_detection`](https://huggingface.co/deepghs/anime_face_detection)
+`face_detect_v1.4_n` (YOLOv8 nano, **MIT licensed**), whichever pack is
+selected. It only adds boxes where no face was found; those faces carry no
+recognition embedding, so they are not grouped into people automatically.
+
 To remove stale database records for missing source files at startup, run:
 
 ```bash
@@ -1214,6 +1220,16 @@ docker run --rm -p 9537:9537 -v pixlstash_data:/home/pixlstash pixlstash:cpu
 
 # GPU
 docker run --rm --gpus all -p 9537:9537 -v pixlstash_data:/home/pixlstash pixlstash:gpu
+```
+
+Or with Docker Compose:
+
+```bash
+# CPU
+docker compose up -d --build
+
+# GPU (needs the NVIDIA Container Toolkit)
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 ```
 
 ### First-run setup in Docker

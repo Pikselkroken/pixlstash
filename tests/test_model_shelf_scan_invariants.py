@@ -17,6 +17,7 @@ pinned here as an accepted blind spot and has since been closed by comparing
 import hashlib
 import json
 import os
+from pathlib import Path
 import sqlite3
 import struct
 import threading
@@ -32,6 +33,7 @@ from pixlstash.services.model_folder_scanner import (
 )
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
+from tests.test_checkpoint_hash_finder import queued
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -426,7 +428,7 @@ class TestScanCostAndIdentity:
             (first_id, "a.safetensors"),
             (second_id, "a.safetensors"),
         }
-        expected = hashlib.sha256(open(path, "rb").read()).hexdigest()
+        expected = hashlib.sha256(Path(path).read_bytes()).hexdigest()
         assert digest_at(hub, second_id, "a.safetensors") == expected
 
     def test_a_size_preserving_edit_is_caught_by_the_mtime(
@@ -454,7 +456,7 @@ class TestScanCostAndIdentity:
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        on_disk = hashlib.sha256(open(path, "rb").read()).hexdigest()
+        on_disk = hashlib.sha256(Path(path).read_bytes()).hexdigest()
         assert on_disk != stale
         assert digest_at(hub, folder_id, "a.safetensors") == on_disk
 
@@ -520,7 +522,7 @@ class TestScanCostAndIdentity:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda path: hashed.append(path) or "",
+            lambda path, *_: hashed.append(path) or "",
         )
 
         results = [
@@ -586,19 +588,21 @@ class TestCheckpointCollision:
         failures = []
         start = threading.Barrier(2)
 
-        def hash_one(model_id, path):
+        def hash_one(entry):
             try:
                 start.wait(10)
-                CheckpointHashTask(hub, [(model_id, str(path))]).run()
+                CheckpointHashTask(hub, [entry]).run()
             except Exception as exc:  # noqa: BLE001 - the whole point is to see it
                 failures.append(repr(exc))
 
         workers = [
             threading.Thread(
-                target=hash_one, args=(ids[0], first / "sdxl.safetensors")
+                target=hash_one,
+                args=(queued(hub, ids[0], first / "sdxl.safetensors"),),
             ),
             threading.Thread(
-                target=hash_one, args=(ids[1], second / "sdxl.safetensors")
+                target=hash_one,
+                args=(queued(hub, ids[1], second / "sdxl.safetensors"),),
             ),
         ]
         for worker in workers:
@@ -638,7 +642,7 @@ class TestCheckpointCollision:
         os.remove(first / "sdxl.safetensors")
 
         result = CheckpointHashTask(
-            hub, [(doomed, str(second / "sdxl.safetensors"))]
+            hub, [queued(hub, doomed, second / "sdxl.safetensors")]
         ).run()
 
         assert result["merged"] == 1
@@ -716,3 +720,42 @@ class TestFinderBookkeeping:
         task = finder.find_task()
 
         assert len(task.params["checkpoint_ids"]) == CheckpointHashTask.BATCH_SIZE
+
+    def test_a_checkpoint_changed_before_its_read_is_hashed_after_a_rescan(
+        self, hub, scanner, tmp_path
+    ):
+        # The rescan keeps each row's id, so the deferral has to follow the
+        # size and mtime the scan recorded rather than the id.
+        folder_id = register_folder(hub, tmp_path)
+        rewritten = tmp_path / "rewritten.safetensors"
+        touched = tmp_path / "touched.safetensors"
+        write_checkpoint(rewritten)
+        _write_safetensors(touched, {"model.weight": _tensor([40000, 40001])})
+        scanner.scan_folder(folder_id, str(tmp_path), "user")
+        finder = MissingCheckpointHashFinder(hub)
+        task = finder.find_task()
+
+        _write_safetensors(
+            rewritten, {"model.weight": _tensor([40000, 40000])}, {"v": "2"}
+        )
+        status = touched.stat()
+        os.utime(touched, ns=(status.st_atime_ns, status.st_mtime_ns + 10**9))
+        task.run()
+        finder.on_task_complete(task, None)
+        assert sorted(task.result["deferred"]) == sorted(task.params["checkpoint_ids"])
+        assert finder.find_task() is None
+
+        scanner.scan_folder(folder_id, str(tmp_path), "user")
+        again = finder.find_task()
+
+        assert again is not None, "a rescan did not re-queue the changed files"
+        assert sorted(again.params["checkpoint_ids"]) == sorted(
+            task.params["checkpoint_ids"]
+        )
+        again.run()
+        finder.on_task_complete(again, None)
+        for path in (rewritten, touched):
+            assert (
+                digest_at(hub, folder_id, path.name)
+                == hashlib.sha256(path.read_bytes()).hexdigest()
+            )

@@ -848,6 +848,31 @@ kbd {
   flex-shrink: 0;
 }
 
+/* ── Colour mark ──────────────────────────────────────────────────────────── */
+/* One colour-search swatch beside its words (#2151): a token, a strip chip,
+   the Filters menu's Colour row, a picture's colour legend. The fill is the
+   swatch's own content colour, set as `--swatch`; the hairline keeps black
+   readable on a dark surface and white on a light one. */
+.colour-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  width: var(--badge-size-dot);
+  height: var(--badge-size-dot);
+  border-radius: calc(var(--radius-sm) / 2);
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-panel), 0.28);
+}
+
+/* Picking a colour from the window (utils/screenColour.js): the next click is
+   the sample, so nothing under the pointer reacts to it, not even a hover. */
+.colour-picking {
+  cursor: crosshair;
+}
+.colour-picking body,
+.colour-picking body * {
+  pointer-events: none !important;
+}
+
 /* ── Text input ───────────────────────────────────────────────────────────── */
 .tbm-input-wrap {
   position: relative;
@@ -1287,6 +1312,34 @@ kbd .mdi-subdirectory-arrow-left {
   text-align: center;
   line-height: 15px;
   pointer-events: none;
+}
+
+/* A create verb's "+" (AppBarButton `createMark`): one amber mark, the same
+   on every sibling of a footer band's key action. Drawn, not a glyph, so the
+   + is amber while the shape around it keeps the bar's ink. Inside a shape it
+   is centred on the point the button names; on a solid shape it sits
+   top-right and the glyph shrinks toward bottom-left to make room. */
+.bar-create-mark {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  transform: translate(-50%, -50%);
+  background:
+    linear-gradient(rgb(var(--v-theme-accent)) 0 0) center / 100% 2px no-repeat,
+    linear-gradient(rgb(var(--v-theme-accent)) 0 0) center / 2px 100% no-repeat;
+  pointer-events: none;
+}
+
+.bar-create-mark--corner {
+  left: 81%;
+  top: 19%;
+  width: 8px;
+  height: 8px;
+}
+
+.bar-btn-glyph--cornered {
+  transform: scale(0.82);
+  transform-origin: 0 100%;
 }
 
 .bar-separator {

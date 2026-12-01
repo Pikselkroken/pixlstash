@@ -25,11 +25,14 @@
 //                         row. A read gesture, so it stays live in a read-only
 //                         session, and a DISCLOSURE rather than a mode, the
 //                         verdict keys keep working unchanged while it is open
-//   1 - 9                 point at that UNIT (a loose picture or a whole deck)
-//                         and make it the cover; on a deck that resolves to the
-//                         stack's leader
-//   X                     leave the UNIT under the cursor out of the stack
-//                         (refused, and said out loud, once only two are left:
+//   1 - 9                 put the member cursor on that UNIT (a loose picture
+//                         or a whole deck) and, when it is in the stack, make
+//                         it the cover; on a deck that resolves to the stack's
+//                         leader. The number is the unit's own: it does not
+//                         change when the unit moves lanes
+//   X                     move the UNIT under the cursor between "Into one
+//                         stack" and "Stays separate" (leaving one out is
+//                         refused, and said out loud, once only two are left:
 //                         a stack needs two units and the server refuses one)
 //   Ctrl+Z / Cmd+Z        undo, through the shared operation store
 //   Escape                close Compare, otherwise hand control back to the
@@ -236,9 +239,17 @@ export function createDedupKeyHandler({
   function handleCoverKeys(event, key, group) {
     if (key === "x") {
       claim(event);
-      const coverId = store.coverIdFor(group);
-      if (coverId !== null && coverId !== undefined) {
-        const applied = store.toggleExcluded(group, coverId);
+      // The member cursor when the store keeps one (the review queue), the
+      // cover otherwise (the Mixed stacks adapter answers its cursor there).
+      const targetId = store.cursorIdFor
+        ? store.cursorIdFor(group)
+        : store.coverIdFor(group);
+      if (targetId !== null && targetId !== undefined) {
+        // Pinned before the move: a cursor that merely followed the cover
+        // would jump to the next cover, and a second X would leave that out
+        // instead of putting this one back.
+        store.setCursor?.(signatureOf(group), targetId);
+        const applied = store.toggleExcluded(group, targetId);
         // The store refuses an exclusion that would drop the group below the
         // two members a stack needs. Refusing silently is how a one-key action
         // reads as a dead key, so the refusal is handed to the view to say out
@@ -260,8 +271,12 @@ export function createDedupKeyHandler({
       // rule applied to a different row.
       const unit = unitsOf(group)[Number(key) - 1];
       // A locked unit cannot lead a stack it is not in, exactly as a click on
-      // it does not set the cover.
+      // it does not set the cover; nor can X move it, so the cursor stays put.
       if (!unit || !unit.stackable) return true;
+      // The cursor goes to a left-out unit too: that is how `X` reaches it to
+      // put it back.
+      store.setCursor?.(signatureOf(group), unit.coverPictureId);
+      if (store.isUnitOut?.(group, unit)) return true;
       store.setCover(signatureOf(group), unit.coverPictureId);
       return true;
     }

@@ -48,6 +48,41 @@ _BUILTIN_MIN_GOOD = 10
 _BUILTIN_MIN_BAD = 10
 
 
+def smart_score_anchor_selects(*columns):
+    """Build the scorer's good- and bad-anchor statements over ``columns``.
+
+    The scorer and the reset check
+    (:func:`pixlstash.utils.service.smart_score_invalidation.anchor_set_signature`)
+    both read anchors through these statements, so the check sees exactly the
+    pictures the scorer learns from. Ties break on id so the lists are
+    deterministic.
+
+    Args:
+        *columns: Columns to select, e.g. ``Picture.image_embedding, Picture.score``.
+
+    Returns:
+        ``(good_stmt, bad_stmt)``: up to 200 pictures rated 4-5 and 1 each.
+    """
+    good = (
+        select(*columns)
+        .where(Picture.score >= 4)
+        .where(Picture.image_embedding.is_not(None))
+        .where(Picture.deleted.is_(False))
+        .order_by(desc(Picture.score), desc(Picture.created_at), desc(Picture.id))
+        .limit(200)
+    )
+    bad = (
+        select(*columns)
+        .where(Picture.score <= 1)
+        .where(Picture.score > 0)
+        .where(Picture.image_embedding.is_not(None))
+        .where(Picture.deleted.is_(False))
+        .order_by(Picture.score, desc(Picture.created_at), desc(Picture.id))
+        .limit(200)
+    )
+    return good, bad
+
+
 @dataclass
 class _BuiltinAnchor:
     """Thin wrapper so built-in numpy embeddings look like DB anchor rows."""
@@ -463,24 +498,11 @@ def fetch_smart_score_data(
 
     def fetch_data(session: Session):
         # Anchors
-        good = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score >= 4)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(desc(Picture.score), desc(Picture.created_at))
-            .limit(200)
-        ).all()
-
-        bad = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score <= 1)
-            .where(Picture.score > 0)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(Picture.score, desc(Picture.created_at))
-            .limit(200)
-        ).all()
+        good_stmt, bad_stmt = smart_score_anchor_selects(
+            Picture.image_embedding, Picture.score
+        )
+        good = session.exec(good_stmt).all()
+        bad = session.exec(bad_stmt).all()
 
         # Candidates - join to picture-level quality rows.
         query = select(Picture, Quality).outerjoin(

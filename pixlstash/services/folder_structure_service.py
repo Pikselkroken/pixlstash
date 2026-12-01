@@ -75,6 +75,7 @@ from pixlstash.utils.media_files import (
     is_pixlstash_thumbnail,
     is_supported_media_file,
 )
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.reference_folder_validator import (
     validate_reference_folder_path,
 )
@@ -1413,6 +1414,7 @@ def _load_sample(path: str, decode: bool):
     read is the only reason to open the file then).
     """
     try:
+        require_regular_file(path)
         with Image.open(path) as img:
             try:
                 day = _capture_day(img.getexif())

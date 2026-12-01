@@ -87,11 +87,15 @@ def _split(filename: str) -> tuple[str, str | None]:
 
 
 def _entries(folder: str) -> list[str]:
-    """The workflow files in *folder*, skipping dotfiles (temp saves)."""
+    """The workflow files in *folder*, skipping dotfiles (temp saves) and
+    anything but a regular file: opening a named pipe to read waits for a
+    writer."""
     return sorted(
         entry
         for entry in os.listdir(folder)
-        if entry.lower().endswith(".json") and not entry.startswith(".")
+        if entry.lower().endswith(".json")
+        and not entry.startswith(".")
+        and os.path.isfile(os.path.join(folder, entry))
     )
 
 
