@@ -772,6 +772,25 @@ describe("LibraryLayoutDialog", () => {
     expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
   });
 
+  it("keeps a newer count when an older count read lands after it", async () => {
+    const wrapper = mountDialog();
+    await flushPromises();
+    let finishOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOlder = resolve;
+      }),
+    );
+    const sweep = wrapper.find(".layout-unfiled input[type=checkbox]");
+    await sweep.setValue(true);
+    await sweep.setValue(false);
+    await flushPromises();
+    finishOlder({ ...WOULD_MOVE, picture_count: 17 });
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
   // ---- the consequence bar --------------------------------------------------
 
   it("puts both exits side by side, and only the move changes colour", async () => {
