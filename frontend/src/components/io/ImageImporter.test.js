@@ -178,6 +178,18 @@ describe("ImageImporter staging", () => {
     expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(false);
   });
 
+  it("gives up on an attempt that has sent nothing after a minute", async () => {
+    api.stageFiles.mockImplementation(({ signal }) => hanging(signal));
+    wrapper = mount(ImageImporter);
+    const file = new File([new Uint8Array(1)], "big.zip");
+    // 3 GB, for which the batch's size-scaled deadline is five minutes.
+    Object.defineProperty(file, "size", { value: 3000 * 1024 * 1024 });
+    wrapper.vm.startImport([file]);
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(true);
+  });
+
   it("still retries an upload that stalls before its last byte", async () => {
     hangAfter(50);
     await startImport();
