@@ -65,6 +65,7 @@ from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.serialization_utils import safe_model_dict
 
 from ._helpers import (
+    _narrow_stack_fields,
     _score_anchor_membership_changed,
 )
 
@@ -1089,6 +1090,7 @@ def register_routes(router, server):
         # `Picture.project_id` rides along; re-derive it from the narrowed
         # membership before it is serialised (issue #719, §16.6).
         narrow_picture_project_ids(server, request, [pic_dict])
+        _narrow_stack_fields(server, request, [pic_dict])
         pic_dict["tags"] = serialize_tag_objects(pic_tags)
         # Locked sets freezing this picture, so the overlay can show the reason
         # without a second request.
@@ -1234,6 +1236,10 @@ def register_routes(router, server):
             payload = {"id": int(pic.id), "project_id": pic.project_id}
             narrow_picture_project_ids(server, request, [payload])
             return {"project_id": payload["project_id"]}
+        if field in ("stack_id", "stack_position"):
+            payload = {"id": int(pic.id), field: getattr(pic, field)}
+            _narrow_stack_fields(server, request, [payload])
+            return {field: payload[field]}
         return {field: safe_model_dict(getattr(pic, field))}
 
     @router.patch(

@@ -64,6 +64,7 @@ from pixlstash.utils.query.predicate_filter import PredicateFilter
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
+    _narrow_stack_fields,
 )
 
 
@@ -1036,6 +1037,7 @@ def register_routes(router, server):
         # response model with `extra="allow"`, so the raw `Picture.project_id`
         # survives to the wire unless it is narrowed here (issue #719, §16.6).
         narrow_picture_project_ids(server, request, response)
+        _narrow_stack_fields(server, request, response)
         return response
 
     @router.post(

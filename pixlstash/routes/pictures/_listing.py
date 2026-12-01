@@ -58,6 +58,7 @@ from ._helpers import (
     _enrich_scrapheap_retention,
     _enrich_stack_counts,
     _face_cluster_ids,
+    _narrow_stack_fields,
     _get_hidden_tags_from_request,
 )
 
@@ -1795,7 +1796,7 @@ def register_routes(router, server):
             if token_scope is not None and token_scope.resource_type == "picture"
             else None
         )
-        return select_pictures_for_listing(
+        pictures = select_pictures_for_listing(
             server=server,
             request=request,
             sort=sort,
@@ -1810,6 +1811,8 @@ def register_routes(router, server):
             scope_character_id=scope_character_id,
             scope_picture_id=scope_picture_id,
         )
+        _narrow_stack_fields(server, request, pictures)
+        return pictures
 
     @router.get(
         "/pictures/stream",
@@ -1926,6 +1929,7 @@ def register_routes(router, server):
             scope_picture_id=scope_picture_id,
             stream_state=stream_state,
         )
+        _narrow_stack_fields(server, request, pictures)
         sql_count = int(stream_state.get("sql_count", 0))
         oneshot = bool(stream_state.get("oneshot", False))
         # `done` is decided purely on the pre-post-filter SQL row count. This

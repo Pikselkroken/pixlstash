@@ -33,6 +33,7 @@ from ._helpers import (
     MAX_LISTING_PAGINATION,
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
+    _narrow_stack_fields,
 )
 
 
@@ -532,4 +533,5 @@ def register_routes(router, server):
         # `extra="allow"` so the response model filters nothing (issue #719,
         # §16.6).
         narrow_picture_project_ids(server, request, rows)
+        _narrow_stack_fields(server, request, rows)
         return rows

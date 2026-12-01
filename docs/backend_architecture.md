@@ -7836,7 +7836,8 @@ soft-deleted to the Scrapheap.
 
   `stack_count` is the field name because it is the **derived, listing-only**
   value the client re-reads: computed per stack over the live members the
-  caller can see by `_enrich_stack_counts` in the `fields=grid` projection and
+  caller can see by `_enrich_stack_counts` in the `fields=grid` projection (a
+  share link that sees fewer than two gets 0) and
   absent from `GET /pictures/{id}/metadata`, so the SPA's per-card metadata
   refresh cannot repair a badge. The SPA routes it to a targeted stack read of
   its own.

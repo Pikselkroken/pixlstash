@@ -8,6 +8,7 @@ from sqlalchemy import case
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack, SortMechanism
+from pixlstash.routes.pictures._helpers import _narrow_stack_fields
 from pixlstash.services import (
     keep_cover_only_service,
     operation_log_service,
@@ -839,6 +840,7 @@ def create_router(server) -> APIRouter:
         # `metadata_fields()`, which does, and the route's `list[dict]` response
         # model filters nothing (issue #719, §16.6).
         narrow_picture_project_ids(server, request, rows)
+        _narrow_stack_fields(server, request, rows)
         return rows
 
     @router.get(

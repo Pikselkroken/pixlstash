@@ -70,6 +70,7 @@ from PIL import Image
 from sqlmodel import Session, delete, select, update
 
 import pixlstash.routes.pictures._character_likeness as likeness_module
+import pixlstash.routes.picture_sets as picture_sets_module
 import pixlstash.routes.pictures._listing as listing_module
 import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
@@ -2296,6 +2297,8 @@ class TestResourceScopedReadTokenIsolation:
             assert {p["id"] for p in r.json()} == {env.pic_a, pic_c}, (
                 "likeness groups leaked the out-of-set stack sibling"
             )
+            stack_ids = {p["id"]: p["stack_id"] for p in r.json()}
+            assert stack_ids[env.pic_a] is None, "the stack of one showed"
         finally:
             env.server.vault.db.run_task(_remove_look_alike, pic_c)
 
@@ -2325,9 +2328,9 @@ class TestResourceScopedReadTokenIsolation:
         grid = {"fields": "grid", "stack_leaders_only": "true"}
         assert _counts(None, set_path) == {env.pic_a: 2}
         assert _counts(None, "/pictures", **grid) == {env.pic_a: 2}
-        assert _counts(env.token_a, set_path) == {env.pic_a: 1}
-        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 1}
-        assert _counts(pic_token, "/pictures", **grid) == {env.pic_a: 1}
+        assert _counts(env.token_a, set_path) == {env.pic_a: 0}
+        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 0}
+        assert _counts(pic_token, "/pictures", **grid) == {env.pic_a: 0}
 
         # Positive control: once the sibling joins set A, the link counts it.
         r = env.owner_client.post(f"{API}/picture_sets/{env.set_a}/members/{env.pic_b}")
@@ -2393,13 +2396,167 @@ class TestResourceScopedReadTokenIsolation:
         try:
             env.server.vault.db.run_task(_cover, env.pic_a)
             for kind, token in tokens.items():
-                assert _counts(token) == {env.pic_a: 1}, kind
+                assert _counts(token) == {env.pic_a: 0}, kind
             # Positive control: once the sibling is covered too, both links count it.
             env.server.vault.db.run_task(_cover, env.pic_b)
             for kind, token in tokens.items():
                 assert _counts(token) == {env.pic_a: 2}, kind
         finally:
             env.server.vault.db.run_task(_uncover)
+
+    def test_a_share_link_sees_no_stack_it_holds_one_member_of(self, env):
+        """A stack with one member in scope reads as no stack to a share link.
+
+        Its ``stack_id`` would tell the link that its picture is stacked with
+        one it cannot see. Each read that emits the stack fields is checked;
+        search and the sort branches are stubbed to echo their candidates.
+        """
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        stack_id = env.server.vault.db.run_task(
+            lambda session: session.get(Picture, env.pic_a).stack_id
+        )
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        ref = r.json()["character"]["id"]
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+
+        def echo_search(session, *_args, candidate_ids=None, select_fields=None, **_kw):
+            ids = candidate_ids or [env.pic_a, env.pic_b]
+            pics = Picture.find(session, id=ids, select_fields=select_fields)
+            return [(pic, 1.0) for pic in pics]
+
+        def echo_rows(*_args, candidate_ids=None, **_kw):
+            def _rows(session):
+                query = select(Picture)
+                if candidate_ids is not None:
+                    query = query.where(Picture.id.in_(candidate_ids))
+                return [
+                    {
+                        "id": p.id,
+                        "stack_id": p.stack_id,
+                        "stack_position": p.stack_position,
+                    }
+                    for p in session.exec(query)
+                ]
+
+            return env.server.vault.db.run_task(_rows)
+
+        likeness = {"sort": "CHARACTER_LIKENESS", "reference_character_id": ref}
+        reads = [
+            ("/pictures", {}),
+            ("/pictures", {"fields": "grid"}),
+            ("/pictures", likeness),
+            ("/pictures/stream", {"fields": "grid"}),
+            ("/pictures/search", {"query": "x"}),
+            (f"/pictures/{env.pic_a}/metadata", {}),
+            (f"/stacks/{stack_id}/pictures", {}),
+        ]
+        set_path = f"/picture_sets/{env.set_a}"
+        set_reads = [
+            (set_path, {}),
+            (set_path, {"sort": "SMART_SCORE"}),
+            (set_path, likeness),
+        ]
+        hidden = (None, None)
+        cases = [("owner", env.owner_client, reads + set_reads, (stack_id, 0))]
+        for name, token, paths in (
+            ("set token", env.token_a, reads + set_reads),
+            ("picture token", pic_token, reads),
+        ):
+            client = TestClient(env.server.api)
+            client.headers["Authorization"] = f"Bearer {token}"
+            cases.append((name, client, paths, hidden))
+
+        def pic_a_fields(client, path, params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path} {params}: {r.text}"
+            body = r.json()
+            rows = body.get("pictures", [body]) if isinstance(body, dict) else body
+            (row,) = [row for row in rows if row["id"] == env.pic_a]
+            return row["stack_id"], row["stack_position"]
+
+        with (
+            patch.object(Picture, "semantic_search", echo_search),
+            patch.object(
+                listing_module, "find_pictures_by_character_likeness_sql", echo_rows
+            ),
+            patch.object(
+                picture_sets_module, "find_pictures_by_smart_score", echo_rows
+            ),
+            patch.object(
+                picture_sets_module, "find_pictures_by_character_likeness", echo_rows
+            ),
+        ):
+            for name, client, paths, expected in cases:
+                seen = {
+                    f"{path} {params}": pic_a_fields(client, path, params)
+                    for path, params in paths
+                }
+                seen["field route"] = tuple(
+                    client.get(f"{API}/pictures/{env.pic_a}/{field}").json()[field]
+                    for field in ("stack_id", "stack_position")
+                )
+                assert seen == dict.fromkeys(seen, expected), name
+
+    def test_a_share_link_numbers_a_stack_by_the_members_it_sees(self, env):
+        """Positions count only the stack members in scope, in the same order."""
+
+        def _add_third(session: Session) -> int:
+            pic = Picture(file_path="/home/me/pictures/third.png")
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=pic.id))
+            session.commit()
+            return pic.id
+
+        def _remove_third(session: Session, picture_id: int):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id == picture_id
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id == picture_id))
+            session.commit()
+
+        pic_c = env.server.vault.db.run_task(_add_third)
+        try:
+            self._stack_after_membership(env.server, [env.pic_b, env.pic_a, pic_c])
+            stack_id = env.server.vault.db.run_task(
+                lambda session: session.get(Picture, pic_c).stack_id
+            )
+            client = TestClient(env.server.api)
+            client.headers["Authorization"] = f"Bearer {env.token_a}"
+            for http, expected in (
+                (env.owner_client, {env.pic_b: 0, env.pic_a: 1, pic_c: 2}),
+                (client, {env.pic_a: 0, pic_c: 1}),
+            ):
+                for path in ("/pictures", f"/stacks/{stack_id}/pictures"):
+                    r = http.get(f"{API}{path}")
+                    assert r.status_code == 200, r.text
+                    rows = r.json()
+                    assert {row["stack_id"] for row in rows} == {stack_id}, path
+                    positions = {row["id"]: row["stack_position"] for row in rows}
+                    assert positions == expected, path
+
+            # A scrapheaped member no longer counts, so one live one is no stack.
+            env.server.vault.db.run_task(
+                lambda session: (
+                    session.exec(
+                        update(Picture).where(Picture.id == pic_c).values(deleted=True)
+                    ),
+                    session.commit(),
+                )
+            )
+            rows = client.get(f"{API}/pictures").json()
+            assert [(row["id"], row["stack_id"]) for row in rows] == [(env.pic_a, None)]
+        finally:
+            env.server.vault.db.run_task(_remove_third, pic_c)
 
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.

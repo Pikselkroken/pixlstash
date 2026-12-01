@@ -42,7 +42,10 @@ from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.routes.pictures._helpers import _enrich_stack_counts
+from pixlstash.routes.pictures._helpers import (
+    _enrich_stack_counts,
+    _narrow_stack_fields,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
@@ -1434,6 +1437,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1460,6 +1464,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1505,6 +1510,7 @@ def create_router(server) -> APIRouter:
         # raw `Picture.project_id` from `metadata_fields()` and need the same
         # treatment, one payload shape at a time (issue #719, §16.6).
         narrow_picture_project_ids(server, request, pictures)
+        _narrow_stack_fields(server, request, pictures)
         set_payload = safe_model_dict(picture_set)
         narrow_project_fields(set_payload, set_project_ids, visible_projects)
         return {"pictures": pictures, "set": set_payload}
