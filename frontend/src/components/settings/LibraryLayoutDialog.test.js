@@ -683,6 +683,25 @@ describe("LibraryLayoutDialog", () => {
     expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
   });
 
+  it("keeps a newer count when an older count read fails after it", async () => {
+    const wrapper = mountDialog();
+    await flushPromises();
+    let failOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failOlder = reject;
+      }),
+    );
+    const sweep = wrapper.find(".layout-unfiled input[type=checkbox]");
+    await sweep.setValue(true);
+    await sweep.setValue(false);
+    await flushPromises();
+    failOlder(new Error("test-network"));
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
   // ---- the consequence bar --------------------------------------------------
 
   it("puts both exits side by side, and only the move changes colour", async () => {
