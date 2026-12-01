@@ -382,6 +382,22 @@ def test_a_selection_in_the_scrapheap_exports_the_selected_pictures():
         gc.collect()
 
 
+def test_the_whole_scrapheap_view_exports_its_pictures():
+    """With nothing selected the grid exports its view, which the Scrapheap
+    names with ``only_deleted=true``."""
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client, "Bad1.png")
+        binned = _upload_picture(client, "Bad2.png")
+        assert client.delete(f"/pictures/{binned}").status_code == 200
+
+        assert _exported_stems(client, [("only_deleted", "true")]) == ["Bad2"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # Export to folder (#291): writes straight onto the host disk instead of
 # packaging a ZIP to download, then opens the destination in the host file

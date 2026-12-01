@@ -557,7 +557,10 @@ class ExportUtils:
         if export_type_d != Picture.ExportType.FULL:
             bbox_mode_d = "none"
 
-        only_deleted = request.query_params.get("character_id") == "SCRAPHEAP"
+        only_deleted = (
+            request.query_params.get("only_deleted") == "true"
+            or request.query_params.get("character_id") == "SCRAPHEAP"
+        )
         picture_ids = request.query_params.getlist("id")
 
         select_fields = Picture.metadata_fields()

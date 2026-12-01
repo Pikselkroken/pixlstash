@@ -1,2 +1,2 @@
-- Fixed: exporting a selection made in the Scrapheap failed with nothing
-  exported.
+- Fixed: exporting from the Scrapheap, whether a selection or the whole view,
+  failed with nothing exported.
