@@ -270,6 +270,30 @@ def test_deleted_file_is_still_removed(server, tmp_path):
     ]
 
 
+def test_a_dangling_folder_link_keeps_its_pictures(server, tmp_path):
+    """A folder link whose drive is unplugged keeps its rows; a deleted folder does not."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _make_image(os.path.join(folder_dir, "ext", "away.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "gone", "deleted.png"), (7, 200, 90))
+    _run_scan(server, folder_id, folder_dir)
+    assert len(_pictures(server, folder_dir)) == 3
+
+    # `ext` becomes a link to a drive that is then unplugged.
+    drive = str(tmp_path / "drive" / "ext")
+    os.renames(os.path.join(folder_dir, "ext"), drive)
+    os.symlink(drive, os.path.join(folder_dir, "ext"))
+    os.rename(str(tmp_path / "drive"), str(tmp_path / "unplugged"))
+    os.remove(os.path.join(folder_dir, "gone", "deleted.png"))
+    os.rmdir(os.path.join(folder_dir, "gone"))
+    _run_scan(server, folder_id, folder_dir)
+
+    assert sorted(
+        os.path.relpath(p.file_path, folder_dir) for p in _pictures(server, folder_dir)
+    ) == [os.path.join("ext", "away.png"), "kept.png"]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     """A named pipe named like a picture is not read: opening one waits for a

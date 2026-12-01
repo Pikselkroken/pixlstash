@@ -376,6 +376,11 @@ class ReferenceFolderScanTask(BaseTask):
                 if is_hidden_entry(file_name) or file_name.endswith(_thumb_suffix):
                     continue
                 full_path = os.path.join(root, file_name)
+                if os.path.islink(full_path) and not os.path.exists(full_path):
+                    # os.walk sorts entries with is_dir(), which follows links,
+                    # so a link whose target is missing lands here even when it
+                    # is a folder on an unplugged drive.
+                    unscanned_roots.append(full_path)
                 if _is_supported_file(full_path):
                     disk_paths.add(full_path)
                     if self._is_root:
