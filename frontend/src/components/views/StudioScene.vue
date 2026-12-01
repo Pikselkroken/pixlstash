@@ -2535,7 +2535,7 @@ onBeforeUnmount(() => {
   position: absolute;
   top: calc(100% + var(--space-2));
   left: -2px;
-  z-index: 1;
+  z-index: var(--z-raised);
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
