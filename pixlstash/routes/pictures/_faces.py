@@ -163,11 +163,11 @@ def register_routes(router, server):
             raise HTTPException(status_code=400, detail="bbox must be [x1, y1, x2, y2]")
         try:
             bbox_vals = [int(round(float(v))) for v in bbox]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="bbox values must be numbers")
         try:
             frame_index = int(frame_index)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             frame_index = 0
 
         def create_face(session: Session):

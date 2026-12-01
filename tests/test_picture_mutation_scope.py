@@ -433,6 +433,23 @@ def test_create_face_scoped_token_blocked(env, scoped):
     assert r.status_code == 200, r.text
 
 
+def test_a_face_value_past_float_range_is_not_a_server_error(env):
+    """JSON reads ``1e999`` as infinity, which ``int()`` cannot convert, so a
+    value that large takes the route's not-a-number answer: 400 for a
+    coordinate, frame 0 for a frame index."""
+    _, client, picture_ids, _ = env
+    url = f"{API}/pictures/{picture_ids[1]}/face"
+    headers = {"Content-Type": "application/json"}
+    r = client.post(url, content=b'{"bbox": [0, 0, 1e999, 10]}', headers=headers)
+    assert r.status_code == 400, r.text
+
+    r = client.post(
+        url, content=b'{"bbox": [0, 0, 1, 1], "frame_index": 1e999}', headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["frame_index"] == 0
+
+
 def test_delete_face_scoped_token_blocked(env, scoped):
     server, client, picture_ids, _ = env
     anon, tok = scoped
