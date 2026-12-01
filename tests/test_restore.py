@@ -533,6 +533,25 @@ def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_p
     assert preview.summary["missing_files"] == 0, preview.summary
 
 
+def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):
+    """A link into a folder that is there, to a file that is not, is a deleted
+    file: the link is judged by what it points at."""
+    linked_path = _create_file(server, "dead.jpg")
+    os.remove(linked_path)
+    os.symlink(str(tmp_path / "dead.jpg"), linked_path)
+    dead = _add_picture(server, filename="dead.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert (
+        preview.summary["missing_files"],
+        report.missing_files_count,
+        _get_picture(server, dead.id),
+    ) == (1, 1, None)
+
+
 # ---------------------------------------------------------------------------
 # Full restore with dry_run=True: DB is not modified
 # ---------------------------------------------------------------------------

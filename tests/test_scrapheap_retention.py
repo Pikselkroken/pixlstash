@@ -2077,14 +2077,38 @@ def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tm
     assert _ledger_flags_for(server, path) == [True]
 
 
+def test_missing_file_purge_task_reaps_a_link_whose_file_was_deleted(server, tmp_path):
+    """A link into a folder that is there, to a file that is not, is a deleted
+    file: the link is judged by what it points at."""
+    from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+
+    pic_id, path = _make_reference_picture(
+        server, str(tmp_path / "present"), "linked.png", allow_delete=True
+    )
+    os.remove(path)
+    os.symlink(str(tmp_path / "linked.png"), path)
+
+    pictures = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, pic_id)]
+    )
+    result = MissingFilePurgeTask(
+        database=server.vault.db, pictures=pictures
+    )._run_task()
+    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
+
+
 def test_startup_cleanup_keeps_a_link_to_an_unmounted_drive(server, tmp_path):
     """``--cleanup-missing-pictures`` judges a file present as the purge does:
-    the picture behind a link to an unmounted drive stays, a deleted one goes."""
+    the picture behind a link to an unmounted drive stays, a deleted one goes,
+    and so does one whose link points at a deleted file."""
     linked_id, linked = _make_reference_picture(
         server, str(tmp_path / "present"), "linked.png", allow_delete=True
     )
     gone_id, gone = _make_reference_picture(
         server, str(tmp_path / "present"), "gone.png", allow_delete=True
+    )
+    dead_id, dead = _make_reference_picture(
+        server, str(tmp_path / "present"), "dead.png", allow_delete=True
     )
     drive = tmp_path / "drive"
     drive.mkdir()
@@ -2092,11 +2116,14 @@ def test_startup_cleanup_keeps_a_link_to_an_unmounted_drive(server, tmp_path):
     os.symlink(str(drive / "linked.png"), linked)
     shutil.move(str(drive), str(tmp_path / "unmounted"))
     os.remove(gone)
+    os.remove(dead)
+    os.symlink(str(tmp_path / "dead.png"), dead)
 
     server._cleanup_missing_pictures()
 
     assert _get_picture(server, linked_id) is not None
     assert _get_picture(server, gone_id) is None
+    assert _get_picture(server, dead_id) is None
 
 
 def test_startup_cleanup_keeps_a_picture_on_an_unmounted_drive(server, tmp_path):

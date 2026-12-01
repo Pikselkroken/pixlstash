@@ -14,7 +14,7 @@ from sqlmodel import select
 
 from pixlstash.db_models import Picture, VideoCopy
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
+from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.utils.image_processing.ffmpeg_utils import COPY_TMP_PREFIX
 from pixlstash.utils.image_processing.image_utils import (
     VIDEO_COPY_DIR,
@@ -127,11 +127,7 @@ class MaintenanceMixin:
                 resolved = ImageUtils.resolve_picture_path(
                     self.vault.image_root, file_path
                 )
-            # A link into, or a folder on, a drive that is not mounted is not
-            # a deleted file.
-            if not resolved or not (
-                os.path.lexists(resolved) or file_location_is_unreachable(resolved)
-            ):
+            if not resolved or picture_file_is_gone(resolved):
                 missing_ids.append(pic_id)
                 if file_path:
                     thumbnail_candidates.append(file_path)

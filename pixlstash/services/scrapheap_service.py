@@ -1474,10 +1474,19 @@ def file_location_is_unreachable(file_path: str) -> bool:
     dropped network share). Treating the second case as "genuinely gone" is what
     lets the ledger assert ``file_removed=True`` for a file that still exists.
     The parent directory tells them apart: if the directory is missing too, the
-    location is unreachable and we must not claim anything about the file.
+    location is unreachable and we must not claim anything about the file. A
+    link is judged by where it points, so a link into a drive that is not
+    mounted is unreachable and a link to a deleted file is not.
     """
-    parent = os.path.dirname(file_path) or os.curdir
+    parent = os.path.dirname(os.path.realpath(file_path))
     return not os.path.isdir(parent)
+
+
+def picture_file_is_gone(file_path: str) -> bool:
+    """Whether a picture's file was really deleted: it is not there, and
+    neither its folder nor a link's target is on a drive that is not mounted.
+    """
+    return not os.path.isfile(file_path) and not file_location_is_unreachable(file_path)
 
 
 def remove_picture_files(

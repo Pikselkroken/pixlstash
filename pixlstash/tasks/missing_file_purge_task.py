@@ -64,10 +64,7 @@ class MissingFilePurgeTask(BaseTask):
                 continue
             try:
                 resolved = ImageUtils.resolve_picture_path(image_root, pic.file_path)
-                # lexists, not isfile: a link whose target is on a drive that
-                # is not mounted is still the picture's file, as the
-                # reference-folder scan, which lists the link, sees it.
-                if os.path.lexists(resolved):
+                if os.path.isfile(resolved):
                     continue
                 if file_location_is_unreachable(resolved):
                     # The file is absent because its LOCATION is absent - an
