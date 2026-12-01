@@ -133,7 +133,7 @@ describe("DedupGroupRow - what assistive tech is told", () => {
     expect(labels).toEqual([
       "Picture 1 of 3",
       "Picture 2 of 3, cover",
-      "Picture 3 of 3, not in the stack",
+      "Picture 3 of 3, stays separate",
     ]);
   });
 
@@ -395,11 +395,13 @@ describe("DedupGroupRow - hover score overlays", () => {
     expect(wrapper.emitted("compare")).toHaveLength(1);
   });
 
-  it("keeps the excluded treatment with the overlays mounted", () => {
+  it("moves an excluded unit to Stays separate with the overlays mounted", () => {
     const wrapper = mountRow({ group: scored, excludedIds: [2] });
-    const units = wrapper.findAll(".gunit");
-    expect(units[1].find(".gthumb").classes()).toContain("gthumb--out");
-    expect(units[1].findComponent({ name: "StarRatingOverlay" }).exists()).toBe(
+    const unit = wrapper.find('[data-testid="dedup-lane-out"] .gunit');
+    expect(unit.find(".gthumb").attributes("aria-label")).toContain(
+      "Picture 2",
+    );
+    expect(unit.findComponent({ name: "StarRatingOverlay" }).exists()).toBe(
       true,
     );
   });
@@ -494,17 +496,19 @@ describe("DedupGroupRow: the thumbnail's badge corners and its fade", () => {
   // chips that explain why the picture is dimmed. Structurally, the chips are
   // siblings of the image and not its descendants, so an opacity on the image
   // can never reach them.
-  it("fades only the picture, leaving the chips that explain it at full strength", () => {
+  it("fades only the locked picture, leaving the chips that explain it at full strength", () => {
     const units = mountMixed().findAll(".gunit");
     const excluded = units[0];
     const locked = units[1];
 
-    expect(excluded.find(".gthumb").classes()).toContain("gthumb--out");
+    // The user's exclusion keeps full brightness: its lane already says out.
+    expect(excluded.find(".gthumb").classes()).not.toContain("gthumb--out");
+    expect(excluded.find(".gx").exists()).toBe(false);
     expect(locked.find(".gthumb").classes()).toContain("gthumb--locked");
 
     // The explanatory marks are present and none of them is inside .gt.
     for (const [unit, selectors] of [
-      [excluded, [".gx", ".gnum", ".gstars", ".gsmart"]],
+      [excluded, [".gnum", ".gstars", ".gsmart"]],
       [locked, [".glock", ".gnum", ".gstars"]],
     ]) {
       const image = unit.find(".gt").element;
@@ -786,7 +790,13 @@ describe("DedupGroupRow: cover and exclusion over units", () => {
       coverId: 700,
       excludedIds: [503],
     });
-    expect(out.findAll(".gthumb")[0].classes()).toContain("gthumb--out");
+    const lane = out.find('[data-testid="dedup-lane-out"]');
+    expect(lane.findAll(".gthumb")).toHaveLength(1);
+    expect(lane.find(".gthumb").attributes("aria-label")).toContain(
+      "a stack of 4 pictures",
+    );
+    // A deck counts its whole stack.
+    expect(lane.attributes("aria-label")).toBe("Stays separate, 4 pictures");
   });
 
   // Compare counts units: the dialog opens over the things a verdict moves.
@@ -805,7 +815,8 @@ describe("DedupGroupRow: cover and exclusion over units", () => {
     frozen.stacks[12].stackable = false;
     frozen.stacks[12].blocked_by_sets = [{ id: 7, name: "Portfolio" }];
     const wrapper = mountRow({ group: frozen, coverId: 700, focused: true });
-    const tile = wrapper.findAll(".gthumb")[0];
+    // A unit that cannot be stacked stays separate.
+    const tile = wrapper.find('[data-testid="dedup-lane-out"] .gthumb');
     expect(tile.classes()).toContain("gthumb--locked");
     expect(tile.find(".glock").exists()).toBe(true);
     expect(tile.attributes("aria-label")).toContain("Portfolio");
@@ -935,8 +946,17 @@ describe("DedupGroupRow: the composition and the accessible names", () => {
     const tiles = wrapper.findAll(".gthumb");
     const tipOf = (tile) => tile.find(".tip").attributes("data-tip");
     expect(tipOf(tiles[0])).toContain("this stack's cover");
-    expect(tipOf(tiles[0])).toContain("leave this stack out");
-    expect(tipOf(tiles[1])).toContain("leave this picture out");
+    expect(tipOf(tiles[0])).toContain("Leave out");
+    expect(
+      mountRow({
+        group: stackedGroup(),
+        coverId: 700,
+        excludedIds: [503],
+        focused: true,
+      })
+        .find('[data-testid="dedup-lane-out"] .gthumb .tip')
+        .attributes("data-tip"),
+    ).toContain("This stack stays separate");
   });
 });
 
@@ -1260,5 +1280,94 @@ describe("DedupGroupRow: the mixed-stack chip", () => {
       expansionMembers: [{ id: 501 }],
     });
     expect(wrapper.find(".gexp-flag").exists()).toBe(false);
+  });
+});
+
+describe("DedupGroupRow: two lanes, into one stack and stays separate", () => {
+  const lane = (wrapper, key) =>
+    wrapper.find(`[data-testid="dedup-lane-${key}"]`);
+
+  it("frames the stack and moves a left-out picture beside it", () => {
+    const wrapper = mountRow({ group: group(4), excludedIds: [2] });
+    expect(lane(wrapper, "in").attributes("aria-label")).toBe(
+      "Into one stack, 3 pictures",
+    );
+    expect(lane(wrapper, "in").findAll(".gthumb")).toHaveLength(3);
+    expect(lane(wrapper, "out").attributes("aria-label")).toBe(
+      "Stays separate, 1 picture",
+    );
+    expect(lane(wrapper, "out").find(".glh").text()).toBe("Stays separate · 1");
+  });
+
+  // The digit keys address units by their own number, so a moved picture
+  // keeps it and the frame reads 1, 3, 4.
+  it("keeps each picture's number when it changes lanes", () => {
+    const wrapper = mountRow({
+      group: group(4),
+      excludedIds: [2],
+      focused: true,
+    });
+    expect(
+      lane(wrapper, "in")
+        .findAll(".gnum")
+        .map((n) => n.text()),
+    ).toEqual(["1", "3", "4"]);
+    expect(lane(wrapper, "out").find(".gnum").text()).toBe("2");
+  });
+
+  it("shows where X sends a picture only on the focused row", () => {
+    expect(mountRow({ focused: true }).find(".gghost").text()).toContain(
+      "to move a picture here",
+    );
+    expect(mountRow({ focused: false }).find(".gghost").exists()).toBe(false);
+    expect(lane(mountRow({ focused: false }), "out").exists()).toBe(false);
+  });
+
+  it("offers Leave out and Put back, and the cursor follows the move", async () => {
+    const wrapper = mountRow({
+      group: group(4),
+      excludedIds: [2],
+      focused: true,
+    });
+    const back = lane(wrapper, "out").find('[data-testid="dedup-move"]');
+    expect(back.text()).toContain("Put back");
+    await back.trigger("click");
+    expect(wrapper.emitted("set-cursor")).toEqual([[2]]);
+    expect(wrapper.emitted("toggle-excluded")).toEqual([[2]]);
+    const leave = lane(wrapper, "in").find('[data-testid="dedup-move"]');
+    expect(leave.text()).toContain("Leave out");
+  });
+
+  // At the floor the store refuses the move, so it must not be offered.
+  it("offers no Leave out at the stack floor", () => {
+    const wrapper = mountRow({ group: group(2), focused: true });
+    expect(wrapper.find('[data-testid="dedup-move"]').exists()).toBe(false);
+    expect(wrapper.find(".gghost").exists()).toBe(false);
+  });
+
+  // A click on a left-out picture moves the cursor but cannot make it the
+  // cover: it is not in the stack.
+  it("does not make a left-out picture the cover", async () => {
+    const wrapper = mountRow({ group: group(4), excludedIds: [2] });
+    await lane(wrapper, "out").find(".gthumb").trigger("click");
+    expect(wrapper.emitted("set-cursor")).toEqual([[2]]);
+    expect(wrapper.emitted("set-cover")).toBeUndefined();
+  });
+
+  it("draws the member cursor and its X chip on the focused row only", () => {
+    const focused = mountRow({ group: group(4), focused: true, cursorId: 3 });
+    const units = lane(focused, "in").findAll(".gunit");
+    expect(units[2].classes()).toContain("gunit--cursor");
+    expect(units[2].find(".app-btn__key").text()).toBe("X");
+    expect(units[0].find(".app-btn__key").exists()).toBe(false);
+    const idle = mountRow({ group: group(4), cursorId: 3 });
+    expect(idle.find(".gunit--cursor").exists()).toBe(false);
+  });
+
+  it("keeps the single unframed strip on a decided row", () => {
+    const wrapper = mountRow({ verdict: "stacked" });
+    expect(lane(wrapper, "in").exists()).toBe(false);
+    expect(wrapper.find('[data-testid="dedup-move"]').exists()).toBe(false);
+    expect(wrapper.findAll(".gthumb")).toHaveLength(3);
   });
 });

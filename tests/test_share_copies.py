@@ -26,6 +26,7 @@ from pixlstash.services.edit_copies import (
 )
 from pixlstash.utils import open_with
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.share_copies import (
     METADATA_KEPT,
     METADATA_REMOVED,
@@ -637,18 +638,26 @@ _GIMP = open_with.OpenWithApp(
 
 
 @pytest.fixture
-def opened(env, monkeypatch):
-    """A fresh picture opened with a stand-in app: nothing real is launched."""
+def opened(env, monkeypatch, request):
+    """A fresh picture opened with a stand-in app: nothing real is launched.
+
+    Parametrize it indirectly with ``(file name, bytes, mime type)`` to open
+    something other than a small PNG.
+    """
     launches = []
     monkeypatch.setattr(open_with, "list_apps", lambda path: [_GIMP])
     monkeypatch.setattr(
         open_with, "launch", lambda app, path: launches.append((app.id, path))
     )
     client = env["client"]
-    # A colour no other test uses, so every run gets its own picture.
-    original = _png_bytes((time.time_ns() // 1000) % 2**24)
+    if hasattr(request, "param"):
+        name, original, mime = request.param
+    else:
+        # A colour no other test uses, so every run gets its own picture.
+        name, mime = "sunset.png", "image/png"
+        original = _png_bytes((time.time_ns() // 1000) % 2**24)
     result = upload_pictures_and_wait(
-        client, [("file", ("sunset.png", BytesIO(original), "image/png"))]
+        client, [("file", (name, BytesIO(original), mime))]
     )
     picture_id = result["results"][0]["picture_id"]
     resp = client.post(
@@ -673,6 +682,13 @@ def _png_bytes(seed: int) -> bytes:
     Image.new("RGB", (16, 16), (seed & 255, (seed >> 8) & 255, seed >> 16)).save(
         buf, format="PNG"
     )
+    return buf.getvalue()
+
+
+def _large_tiff() -> bytes:
+    """Random noise, so every call is its own picture, well past 128 KiB."""
+    buf = BytesIO()
+    Image.effect_noise((320, 320), 50).convert("RGB").save(buf, format="TIFF")
     return buf.getvalue()
 
 
@@ -745,7 +761,52 @@ def test_a_saved_edit_comes_back_on_top_of_the_original_once(env, opened):
     assert edit.source_picture_id == opened.picture_id
     assert edit.stack_id is not None and edit.stack_id == original.stack_id
     assert (edit.stack_position, original.stack_position) == (0, 1)
-    assert read_session(session_dir)["seen"]["sunset.png"] == edit.pixel_sha
+    assert read_session(session_dir)["seen"][
+        "sunset.png"
+    ] == ImageUtils.calculate_full_hash_from_bytes(edited)
+
+
+@pytest.mark.parametrize(
+    "opened", [("scan.tiff", _large_tiff(), "image/tiff")], indirect=True
+)
+def test_a_same_size_retouch_of_a_large_picture_comes_back_on_top(env, opened):
+    server = env["server"]
+    session_dir = os.path.dirname(opened.path)
+    retouched = bytearray(opened.original)
+    retouched[len(retouched) // 2] ^= 0xFF
+    retouched = bytes(retouched)
+    # Same size, and the changed byte lies between the chunks the sampled
+    # import hash reads, so that hash cannot tell the two apart.
+    assert ImageUtils.calculate_hash_from_bytes(
+        retouched
+    ) == ImageUtils.calculate_hash_from_bytes(opened.original)
+
+    with open(opened.path, "wb") as fh:
+        fh.write(retouched)
+    (new_id,) = process_session(server, session_dir)
+
+    original, edit = _row(server, opened.picture_id), _row(server, new_id)
+    assert edit.source_picture_id == opened.picture_id
+    assert edit.stack_id is not None and edit.stack_id == original.stack_id
+    assert (edit.stack_position, original.stack_position) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "opened", [("scan.tiff", _large_tiff(), "image/tiff")], indirect=True
+)
+def test_an_unchanged_copy_in_a_session_from_an_older_build_is_not_imported(
+    env, opened
+):
+    server = env["server"]
+    session_dir = os.path.dirname(opened.path)
+    # Older builds recorded the sampled import hash, which differs from the
+    # hash of every byte once a file is past 128 KiB.
+    session = read_session(session_dir)
+    session["seen"]["scan.tiff"] = ImageUtils.calculate_hash_from_bytes(opened.original)
+    write_session(session_dir, session)
+
+    assert process_session(server, session_dir) == []
+    assert _row(server, opened.picture_id).stack_id is None
 
 
 def test_an_editor_that_saves_by_renaming_over_the_copy_imports_once(env, opened):

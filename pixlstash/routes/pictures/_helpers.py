@@ -8,12 +8,16 @@ from fastapi import (
     Request,
 )
 from sqlalchemy import (
+    exists,
+    false,
     func,
 )
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    Face,
     Picture,
+    PictureSetMember,
     Tag,
 )
 from pixlstash.pixl_logging import get_logger
@@ -23,29 +27,10 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
+from pixlstash.utils.service.filter_helpers import project_membership_exists_clause
 
 
 logger = get_logger(__name__)
-
-
-def _score_is_good_anchor(score_value: int | None) -> bool:
-    """Return True if score belongs to the good-anchor class used by smart-score seeding."""
-    return score_value is not None and score_value >= 4
-
-
-def _score_is_bad_anchor(score_value: int | None) -> bool:
-    """Return True if score belongs to the bad-anchor class used by smart-score seeding."""
-    return score_value is not None and 0 < score_value <= 1
-
-
-def _score_anchor_membership_changed(
-    old_score: int | None,
-    new_score: int | None,
-) -> bool:
-    """Return True when a score change crosses either smart-score anchor boundary."""
-    return _score_is_good_anchor(old_score) != _score_is_good_anchor(
-        new_score
-    ) or _score_is_bad_anchor(old_score) != _score_is_bad_anchor(new_score)
 
 
 # The largest `offset`/`limit` a picture listing accepts: SQLite binds LIMIT and
@@ -204,9 +189,11 @@ def _create_picture_imports(
         import_dedup_service.load_match_candidates_in_session,
         [(sampled, size) for sampled, size, _full in fingerprints],
     )
+    learned: import_dedup_service.LearnedShas = {}
     existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
-        candidates, fingerprints, server.vault.image_root
+        candidates, fingerprints, server.vault.image_root, learned
     )
+    import_dedup_service.save_full_shas(server.vault.db, learned)
 
     # Placement on write (v1.11 Phase 4b). Resolved once for the batch: every
     # file in it goes to the same folder, and `None` means this library has no
@@ -233,6 +220,9 @@ def _create_picture_imports(
                 pixel_sha=sampled_sha,
                 original_file_name=original_name,
                 subfolder=subfolder,
+            )
+            import_dedup_service.stamp_full_sha(
+                new_picture_map[fingerprint], fingerprint, dest_folder
             )
             if progress_callback is not None:
                 progress_callback()
@@ -361,11 +351,42 @@ def _enrich_scrapheap_retention(server, pics: list[dict]) -> list[dict]:
     return pics
 
 
-def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
+def _token_scope_clause(request: Request):
+    """Return the SQL test for a picture inside the request's token scope.
+
+    The same rule as ``fetch_scope_allowed_picture_ids``, as a clause a query
+    can filter on instead of an id set loaded first. ``None`` for an owner or
+    unscoped token.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    if token_scope is None or token_scope.resource_type is None:
+        return None
+    resource_id = token_scope.resource_id
+    if token_scope.resource_type == "picture_set":
+        return exists().where(
+            PictureSetMember.picture_id == Picture.id,
+            PictureSetMember.set_id == resource_id,
+        )
+    if token_scope.resource_type == "character":
+        return exists().where(
+            Face.picture_id == Picture.id,
+            Face.character_id == resource_id,
+        )
+    if token_scope.resource_type == "project":
+        return project_membership_exists_clause(resource_id, Picture)
+    if token_scope.resource_type == "picture":
+        return Picture.id == int(resource_id)
+    return false()
+
+
+def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dict]:
     """Add stack_count field to each dict in pics by querying the DB.
+
+    A resource-scoped token counts only the stack members inside its scope.
 
     Args:
         server: The application server with vault.db access.
+        request: The current request, whose token scope bounds the count.
         pics: List of picture dicts to enrich.
 
     Returns:
@@ -380,6 +401,7 @@ def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
     ]
     if not picture_ids:
         return pics
+    scope_clause = _token_scope_clause(request)
 
     def fetch_stack_info(session: Session, ids: list[int]):
         id_stack_rows = session.exec(
@@ -397,15 +419,17 @@ def _enrich_stack_counts(server, pics: list[dict]) -> list[dict]:
         )
         if not stack_ids:
             return id_stack_rows, []
-        stack_count_rows = session.exec(
+        count_query = (
             select(Picture.stack_id, func.count(Picture.id))
             .where(
                 Picture.stack_id.in_(stack_ids),
                 Picture.deleted.is_(False),
             )
             .group_by(Picture.stack_id)
-        ).all()
-        return id_stack_rows, stack_count_rows
+        )
+        if scope_clause is not None:
+            count_query = count_query.where(scope_clause)
+        return id_stack_rows, session.exec(count_query).all()
 
     id_stack_rows, stack_count_rows = server.vault.db.run_immediate_read_task(
         fetch_stack_info, picture_ids

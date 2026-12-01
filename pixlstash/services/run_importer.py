@@ -60,13 +60,14 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial,
     file_digest,
+    file_signature,
     publish_no_clobber,
     require_space,
     unlink_source,
 )
 from pixlstash.utils.adapter_header import FILE_ADAPTER, describe_adapter
 from pixlstash.utils.path_utils import resolve_path_within
-from pixlstash.utils.aitoolkit_run import Checkpoint, read_run
+from pixlstash.utils.training_run_folder import Checkpoint, read_run
 
 logger = get_logger(__name__)
 
@@ -288,7 +289,7 @@ class RunImporter:
             relpath = f"{subfolder}/{name}" if subfolder else name
             try:
                 # Containment (#776) on the write path, and **reachable**:
-                # ``basename`` flattens the name and ``aitoolkit_run`` only ever
+                # ``basename`` flattens the name and ``training_run_folder`` only ever
                 # yields ``scandir`` entry names, but ``resolve_path_within``
                 # calls ``realpath``, so a *symlink standing at the destination
                 # filename* is refused here. A dangling one is refused **only**
@@ -350,8 +351,14 @@ class RunImporter:
     ) -> ImportOutcome:
         """copy → verify → register and commit → then unlink. No other order."""
         partial = target + PARTIAL_SUFFIX
+        copied = file_signature(checkpoint.path)
         try:
-            written = copy_and_digest(checkpoint.path, partial)
+            # Resolved again here: the run was listed when the import was asked
+            # for, and a link in it may lead outside the run by now.
+            source = resolve_path_within(
+                os.path.dirname(checkpoint.path), checkpoint.filename
+            )
+            written = copy_and_digest(source, partial)
             if file_digest(partial) != written:
                 raise OSError(
                     f"Copy of {checkpoint.path} did not verify; the copy was "
@@ -366,7 +373,7 @@ class RunImporter:
             # appeared at the name is refused too: publication never replaces an
             # existing name, whatever kind of thing is standing at it.
             publish_no_clobber(partial, target)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             discard_partial(partial)
             logger.error(
                 "Importing %s into %s failed: %s. The run's file is untouched.",
@@ -413,8 +420,13 @@ class RunImporter:
             return ImportOutcome(
                 checkpoint.filename, checkpoint.step, STATUS_FAILED, detail=str(exc)
             )
-        if delete_source:
-            unlink_source(checkpoint.path)
+        if delete_source and not unlink_source(checkpoint.path, copied):
+            logger.warning(
+                "%s changed while it was being imported to %s; the run keeps it, "
+                "and the copy is on the shelf.",
+                checkpoint.path,
+                target,
+            )
         return ImportOutcome(
             checkpoint.filename, checkpoint.step, STATUS_IMPORTED, model_id=model_id
         )

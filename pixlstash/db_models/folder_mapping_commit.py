@@ -31,7 +31,8 @@ and there are only ever a handful.
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 #: Written, not yet finished. The only state a start-up resumes.
 STATE_PENDING = "pending"
@@ -55,7 +56,7 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class FolderMappingCommit(SQLModel, table=True):
+class FolderMappingCommit(LibraryScoped, table=True):
     """One accepted folder mapping, durable from the moment it is accepted.
 
     Attributes:

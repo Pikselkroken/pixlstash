@@ -135,6 +135,13 @@ export const MIN_STACK_MEMBERS = 2;
 const MIXED_STACK_PAGE_SIZE = 100;
 
 /**
+ * Groups per auto-stack request. Small enough that the bar moves every few
+ * seconds on a slow library, large enough that a thousand groups is forty
+ * requests rather than a thousand.
+ */
+const AUTO_STACK_PAGE_SIZE = 25;
+
+/**
  * The tier ids the server publishes, mapped to the copy the menu renders.
  *
  * Labels are the client's business: the server names its tiers and the client
@@ -437,6 +444,8 @@ export const useDedupStore = defineStore("dedup", () => {
   const loadingMore = ref(false);
   const error = ref(null);
   const busy = ref(false);
+  /** `{ done, total }` while the bulk auto-stack runs, else null. */
+  const autoStackProgress = ref(null);
   const stackedCount = ref(0);
   const separatedCount = ref(0);
 
@@ -493,6 +502,10 @@ export const useDedupStore = defineStore("dedup", () => {
   // --- Per-group user choices, keyed by signature --------------------------
   const coverChoices = ref({});
   const exclusions = ref({});
+  // The member cursor: the unit `X` acts on. Separate from the cover because a
+  // left-out picture cannot be the cover, yet it is exactly what `X` has to
+  // reach to put it back.
+  const cursorChoices = ref({});
 
   const isScoped = computed(() => scopeType.value !== GLOBAL_SCOPE);
   const isScanning = computed(() => RUNNING_STATUSES.has(scan.value.status));
@@ -713,20 +726,66 @@ export const useDedupStore = defineStore("dedup", () => {
   function coverIdFor(group) {
     if (!group) return null;
     const units = unitsFor(group);
+    const excluded = excludedFor(group.signature);
     const chosen = coverChoices.value[group.signature];
     if (chosen !== undefined) {
       const unit = unitForPictureId(units, chosen);
       // A locked-out unit cannot lead a stack it is not in. The server would
       // move the cover for us and report where it landed, but doing it here
       // keeps the row's "Cover" label truthful before Stack is ever pressed.
-      if (unit?.stackable) {
+      // Nor can a unit the user left out: it is not in the stack either.
+      if (unit?.stackable && !isUnitExcluded(unit, excluded)) {
         return unit.kind === "deck" && chosen !== unit.coverPictureId
           ? chosen
           : unit.coverPictureId;
       }
       if (!unit) return chosen;
     }
-    return pickCoverForUnits(group, units, []);
+    return pickCoverForUnits(group, units, excluded);
+  }
+
+  /**
+   * The picture id of the unit the member cursor is on: the one `X` toggles.
+   *
+   * It defaults to the cover and stays on a unit after `X` moves it to "Stays
+   * separate", so a second `X` puts that same picture back rather than leaving
+   * out whichever unit became the cover next.
+   *
+   * @param {Object} group
+   * @returns {number|null}
+   */
+  function cursorIdFor(group) {
+    if (!group) return null;
+    const chosen = cursorChoices.value[group.signature];
+    const unit =
+      chosen === undefined ? null : unitForPictureId(unitsFor(group), chosen);
+    // A choice made before the unit was locked out does not survive the lock:
+    // X can never move a locked unit, so the cursor falls back to the cover.
+    return unit?.stackable ? unit.coverPictureId : coverIdFor(group);
+  }
+
+  /**
+   * Whether the user left a unit out of a group's stack.
+   * @param {Object} group
+   * @param {Object} unit
+   * @returns {boolean}
+   */
+  function isUnitOut(group, unit) {
+    return Boolean(group) && isUnitExcluded(unit, excludedFor(group.signature));
+  }
+
+  /**
+   * Move a group's member cursor onto the unit one picture belongs to.
+   * @param {string} signature
+   * @param {number} pictureId
+   */
+  function setCursor(signature, pictureId) {
+    // A locked unit cannot be stacked and X can never move it, so the cursor
+    // never parks on one, whichever gesture (row, digits, Compare) asks.
+    const group = groups.value.find((g) => g.signature === signature);
+    const unit = group ? unitForPictureId(unitsFor(group), pictureId) : null;
+    if (unit && !unit.stackable) return;
+    cursorChoices.value = { ...cursorChoices.value, [signature]: pictureId };
   }
 
   /**
@@ -803,6 +862,12 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number} pictureId
    */
   function setCover(signature, pictureId) {
+    // A left-out unit cannot lead the stack. Refused here, where every gesture
+    // (row, digits, Compare's card and zoom, the expansion band) arrives, so a
+    // stored choice never springs back as the cover on Put back.
+    const group = groups.value.find((g) => g.signature === signature);
+    const unit = group ? unitForPictureId(unitsFor(group), pictureId) : null;
+    if (unit && isUnitOut(group, unit)) return;
     coverChoices.value = { ...coverChoices.value, [signature]: pictureId };
   }
 
@@ -1921,6 +1986,8 @@ export const useDedupStore = defineStore("dedup", () => {
     coverChoices.value = restCovers;
     const { [signature]: _out, ...restExclusions } = exclusions.value;
     exclusions.value = restExclusions;
+    const { [signature]: _cursor, ...restCursors } = cursorChoices.value;
+    cursorChoices.value = restCursors;
     // The row left the client's list and the server's unresolved set at once,
     // so the offset the next page starts from moves with it. A keyset cursor
     // needs no such correction: it names a position in the ordering rather than
@@ -2766,36 +2833,90 @@ export const useDedupStore = defineStore("dedup", () => {
   }
 
   /**
-   * Run the bulk auto-stack for real.
+   * Run the bulk auto-stack for real, a page of groups per request.
    *
-   * The whole run coalesces into one operation batch, so the receipt it raises
-   * reverses every stack it created with a single undo.
+   * One request for the whole tier held the dialog on a dead button for as
+   * long as the server took, minutes on a large library. Paging lets
+   * `autoStackProgress` move after every page. Every page carries the same
+   * client batch id, so the whole run is still one operation batch and one
+   * undo, exactly as the single request was.
    *
-   * @returns {Promise<Object|null>} the run report, carrying `batch_id` and any
-   *   `failures`.
+   * A refused group stays unresolved, so each page skips the earlier pages'
+   * failures; otherwise they would head every page and the run would never
+   * reach the rest.
+   *
+   * @param {Object} [options]
+   * @param {number} [options.total=0] - the dry run's group count, for the bar.
+   * @returns {Promise<Object|null>} the run report, carrying `batch_id`, the
+   *   summed `groups` / `pictures`, every page's `results` and `failures`, and
+   *   `interrupted: true` when a page failed after earlier pages had applied.
+   *   Null when nothing was applied and the run failed.
    */
-  async function runAutoStack() {
+  async function runAutoStack({ total = 0 } = {}) {
     busy.value = true;
+    const batchId = newOperationBatchId();
+    const report = {
+      batch_id: batchId,
+      groups: 0,
+      pictures: 0,
+      results: [],
+      failures: [],
+    };
+    const seen = new Set();
+    autoStackProgress.value = { done: 0, total };
     try {
-      const result = await autoStackExact({
-        dryRun: false,
-        scopeType: scopeType.value,
-        scopeId: scopeId.value,
-      });
-      invalidateScopeCounts();
-      // The whole run is one operation batch; the same response-driven
-      // narration as a single verdict raises its one receipt.
-      if (result?.batch_id) narrateVerdictOperation();
-      await loadFirstPage();
-      await refreshCounts();
-      return result;
+      for (;;) {
+        const page = await autoStackExact({
+          dryRun: false,
+          scopeType: scopeType.value,
+          scopeId: scopeId.value,
+          batchId,
+          limit: AUTO_STACK_PAGE_SIZE,
+          skipSignatures: report.failures.map((f) => f.signature),
+        });
+        const results = page?.results ?? [];
+        const failures = page?.failures ?? [];
+        report.groups += Number(page?.groups) || 0;
+        report.pictures += Number(page?.pictures) || 0;
+        report.results.push(...results);
+        report.failures.push(...failures);
+        const done = report.results.length + report.failures.length;
+        autoStackProgress.value = { done, total: Math.max(total, done) };
+        // A short page is the last one. The seen-set stops a page that only
+        // repeats groups already handled, which would otherwise loop forever.
+        const fresh = [...results, ...failures].filter(
+          (item) => !seen.has(item.signature),
+        );
+        fresh.forEach((item) => seen.add(item.signature));
+        if (results.length + failures.length < AUTO_STACK_PAGE_SIZE) break;
+        if (!fresh.length) break;
+      }
     } catch (err) {
       error.value = err;
       console.warn("[dedup] failed to run the auto-stack", err);
-      return null;
+      if (!report.groups) {
+        busy.value = false;
+        autoStackProgress.value = null;
+        return null;
+      }
+      // Earlier pages committed; the caller still needs their undo handle.
+      report.interrupted = true;
+    }
+    try {
+      invalidateScopeCounts();
+      // The whole run is one operation batch; the same response-driven
+      // narration as a single verdict raises its one receipt.
+      if (report.groups) narrateVerdictOperation();
+      await loadFirstPage();
+      await refreshCounts();
+    } catch (err) {
+      // The run itself landed; only the reload after it failed.
+      console.warn("[dedup] failed to reload after the auto-stack", err);
     } finally {
       busy.value = false;
+      autoStackProgress.value = null;
     }
+    return report;
   }
 
   // ── Mixed stacks (design D5) ─────────────────────────────────────────────
@@ -3284,6 +3405,7 @@ export const useDedupStore = defineStore("dedup", () => {
 
     coverChoices.value = {};
     exclusions.value = {};
+    cursorChoices.value = {};
 
     selectedSignatures.value = new Set();
     selectionAnchor = null;
@@ -3392,6 +3514,9 @@ export const useDedupStore = defineStore("dedup", () => {
     coverChoices,
     exclusions,
     coverIdFor,
+    cursorIdFor,
+    setCursor,
+    isUnitOut,
     excludedFor,
     effectiveExcludedFor,
     stackSizeFor,
@@ -3408,6 +3533,7 @@ export const useDedupStore = defineStore("dedup", () => {
     stopScanPoll,
     previewAutoStack,
     runAutoStack,
+    autoStackProgress,
     // mixed stacks (the third page)
     showingMixed,
     mixedStacks,

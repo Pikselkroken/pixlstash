@@ -12,6 +12,7 @@ import {
   isGroupToken,
   useTagGroupsStore,
 } from "../stores/useTagGroupsStore";
+import { colourChipValue, colourSwatch } from "./colourSwatches";
 
 // Pick-one Picture kinds. "Any" is deliberately not a choice: removing the chip
 // is how you get back to any.
@@ -148,6 +149,26 @@ export function scoreChipValue(min, max, unscored) {
   return range ? `${range} or unscored` : "unscored";
 }
 
+// "15 Jan 2026" for a "YYYY-MM-DD" day, read as the user's local day.
+function dayLabel(day) {
+  const [y, m, d] = day.split("-").map(Number);
+  const at = new Date(2000, 0, 1);
+  at.setFullYear(y, m - 1, d); // the constructor reads a year below 100 as 19xx
+  return at.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+/** The Date chip's words: "from X", "until Y" or "X – Y"; "" for no filter. */
+export function dateChipValue(from, to) {
+  if (from && to) return `${dayLabel(from)} – ${dayLabel(to)}`;
+  if (from) return `from ${dayLabel(from)}`;
+  if (to) return `until ${dayLabel(to)}`;
+  return "";
+}
+
 function without(list, value) {
   return (list || []).filter((v) => v !== value);
 }
@@ -159,9 +180,9 @@ function without(list, value) {
  * @param {{ allPicturesView?: boolean }} [view] "No character" and "In no
  *   set" only exist in All Pictures, so a stale flag elsewhere is not shown
  *   as a filter.
- * @returns {Array<{ key: string, kind: string, value: string, term: ?string, remove: Function }>}
+ * @returns {Array<{ key: string, kind: string, value: string, term: ?string, swatch?: object, remove: Function }>}
  *   `term` is the raw tag filter value of a tag chip (a group term included),
- *   null for every other chip.
+ *   null for every other chip. A Colour chip carries its `swatch`.
  */
 /** The Workflows Filters panel's two Source answers (v1.12 F7). */
 export const WORKFLOW_SOURCE_LABELS = Object.freeze({
@@ -318,6 +339,14 @@ export function filterChips(store, { allPicturesView = true } = {}) {
     });
   }
 
+  const dates = dateChipValue(store.dateFromFilter, store.dateToFilter);
+  if (dates) {
+    push("date", "Date", dates, () => {
+      store.dateFromFilter = "";
+      store.dateToFilter = "";
+    });
+  }
+
   const score = scoreChipValue(
     store.minScoreFilter,
     store.maxScoreFilter,
@@ -372,6 +401,21 @@ export function filterChips(store, { allPicturesView = true } = {}) {
       },
       tag,
     );
+  }
+  // One chip per picked swatch, each saying the shared amount: a chip that hid
+  // it would describe a different filter once the slider moved. `swatch` is
+  // the fill the strip and the search field draw beside the words.
+  for (const id of store.colourFilter || []) {
+    chips.push({
+      key: `colour:${id}`,
+      kind: "Colour",
+      value: colourChipValue(id, store.colourAmountFilter),
+      term: null,
+      swatch: colourSwatch(id),
+      remove: () => {
+        store.colourFilter = without(store.colourFilter, id);
+      },
+    });
   }
   for (const entry of store.tagConfidenceAboveFilter || []) {
     const { tag, threshold } = parseConfidenceEntry(entry);

@@ -587,6 +587,24 @@ describe("FilterMenu", () => {
       .trigger("keydown", { key: "ArrowLeft" });
     expect(wrapper.find(".fm-sub").exists()).toBe(true);
   });
+
+  it("sets Date's From and To, each capping the other, and keeps ← in the field", async () => {
+    const store = useFilterStore();
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Date");
+    const [from, to] = wrapper.findAll(".fm-sub input[type='date']");
+    await from.setValue("2026-01-15");
+    expect(store.dateFromFilter).toBe("2026-01-15");
+    expect(to.attributes("min")).toBe("2026-01-15");
+    await to.setValue("2026-03-31");
+    expect(store.dateToFilter).toBe("2026-03-31");
+    expect(from.attributes("max")).toBe("2026-03-31");
+    // ← moves between the day, month and year, so it must not leave.
+    await from.trigger("keydown", { key: "ArrowLeft" });
+    expect(wrapper.find(".fm-sub").exists()).toBe(true);
+    await wrapper.find(".fm-sub .tbm-ghost").trigger("click");
+    expect([store.dateFromFilter, store.dateToFilter]).toEqual(["", ""]);
+  });
 });
 
 describe("FilterMenu: tag groups in the Tags menu (#2469)", () => {

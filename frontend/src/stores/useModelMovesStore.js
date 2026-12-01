@@ -35,13 +35,14 @@ const MOVE_RUNNING_REASON =
  *
  * `moved` and `copied` are the same outcome by two mechanisms - a same-drive
  * `rename()` versus copy-verify-repoint-unlink - and the reader does not care
- * which, so they are counted together. The other three are each their own
+ * which, so they are counted together. `source_kept` landed as well and is
+ * counted with them, with its own note: the original is still on disk. The other three are each their own
  * piece of news and are never merged: `skipped` means the file was already
  * where it was being sent, `cancelled` means the queue stopped before reaching
  * it and nothing happened to it, and `failed` means it was attempted and left
  * its original untouched.
  */
-const MOVED_STATUSES = new Set(["moved", "copied"]);
+const MOVED_STATUSES = new Set(["moved", "copied", "source_kept"]);
 
 /**
  * Say what a move did, in the order the reader needs it.
@@ -81,6 +82,16 @@ export function moveReceipt(results, cancelled = false) {
   if (withoutSamples) {
     notes.push(
       `${files(withoutSamples)} moved without ${withoutSamples === 1 ? "its" : "their"} training previews.`,
+    );
+  }
+  // `source_kept` landed too, but its original is still on disk: it changed
+  // while it was being moved, or could not be removed (#2932). Said, because
+  // the reader otherwise finds two copies and no reason.
+  const kept = tally((r) => r.status === "source_kept");
+  if (kept) {
+    const one = kept === 1;
+    notes.push(
+      `${files(kept)} also stayed in ${one ? "its" : "their"} old folder, because ${one ? "it" : "they"} changed or ${one ? "was" : "were"} in use during the move. Delete the old copy once you have checked it.`,
     );
   }
   // Named rather than folded into "not moved": the queue never reached these,

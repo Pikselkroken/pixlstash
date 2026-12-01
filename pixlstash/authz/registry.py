@@ -348,6 +348,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # #2458: the Folders tree, read from where pictures are filed. Names
     # folders relative to the library root, never a host path.
     ("GET", "/api/v1/library/folders"): RoutePolicy(_OWNER),
+    # #2807: the open library's playable video copies, counted and cleared
+    # from Settings. Regenerable caches; no host path in either answer.
+    ("GET", "/api/v1/library/video-copies"): RoutePolicy(_OWNER),
+    ("DELETE", "/api/v1/library/video-copies"): RoutePolicy(_OWNER),
     ("GET", "/api/v1/server-config/captions"): RoutePolicy(
         _LOCAL,
         justification=(
@@ -1012,6 +1016,16 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # derived from the picture's own pixels, nothing is written.
     ("POST", "/api/v1/pictures/{id}/mask"): RoutePolicy(_PIC, id_param="id"),
     ("GET", "/api/v1/pictures/thumbnails/{id}.webp"): RoutePolicy(_PIC, id_param="id"),
+    ("GET", "/api/v1/pictures/storyboards/{id}.webp"): RoutePolicy(_PIC, id_param="id"),
+    ("GET", "/api/v1/pictures/waveforms/{id}.json"): RoutePolicy(_PIC, id_param="id"),
+    # #2807: a browser-playable copy of the picture's own video. The POST starts
+    # an ffmpeg job: one per picture (deduplicated), one at a time server-wide.
+    # READ tokens are refused the POST by the middleware (not in READ_SAFE).
+    ("GET", "/api/v1/pictures/video-copies/{id}/status"): RoutePolicy(
+        _PIC, id_param="id"
+    ),
+    ("POST", "/api/v1/pictures/video-copies/{id}"): RoutePolicy(_PIC, id_param="id"),
+    ("GET", "/api/v1/pictures/video-copies/{id}.mp4"): RoutePolicy(_PIC, id_param="id"),
     ("PATCH", "/api/v1/pictures/{id}"): RoutePolicy(_PIC, id_param="id"),
     ("POST", "/api/v1/pictures/{id}/face"): RoutePolicy(_PIC, id_param="id"),
     ("DELETE", "/api/v1/pictures/{id}/face/{index}"): RoutePolicy(_PIC, id_param="id"),
@@ -1151,7 +1165,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("DELETE", "/api/v1/pictures/import/staging/{staging_id}"): RoutePolicy(
         _OWNER,
-        justification="Cancel an uncommitted staging session; owner only",
+        justification="Cancel a staging session or stop its import; owner only",
     ),
     ("POST", "/api/v1/pictures/score_character_likeness"): RoutePolicy(
         _OWNER, justification="Owner scoring op; POST not in READ_SAFE; owner only"
@@ -1548,6 +1562,79 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("POST", "/api/v1/characters/{character_id}/sheets/use"): RoutePolicy(
         _OWNER,
         justification="Cut sheets into pictures; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/rank"): RoutePolicy(
+        _OWNER,
+        justification="Rank drawn outfit, location or prop sheets; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/use"): RoutePolicy(
+        _OWNER,
+        justification="Cut outfit, location or prop sheets into pictures; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/shots/prompt"): RoutePolicy(
+        _OWNER,
+        justification="Write a location's shots prompt; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/shots"): RoutePolicy(
+        _OWNER,
+        justification="Take a location's new views out of its shots video; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/prompt/embellish"): RoutePolicy(
+        _OWNER,
+        justification="Run a workflow's LLM text encoder on the owner's ComfyUI to rewrite a prompt; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/shots/things"): RoutePolicy(
+        _OWNER,
+        justification="Name the things in a location's picture; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/item-sheets/shots/check"): RoutePolicy(
+        _OWNER,
+        justification="Check a location's restored views; POST blocked for READ tokens; owner only",
+    ),
+    # ── studio.py ───────────────────────────────────────────────────────────
+    ("GET", "/api/v1/studio/overview"): RoutePolicy(
+        _OWNER,
+        justification="The Studio's scenes, cast, outfits, locations and props; owner only. Under READ_BLOCKED_GET_PREFIXES too",
+    ),
+    ("POST", "/api/v1/studio/scenes"): RoutePolicy(
+        _OWNER,
+        justification="Make a scene; POST blocked for READ tokens; owner only",
+    ),
+    ("GET", "/api/v1/studio/scenes/{scene_id}"): RoutePolicy(
+        _OWNER,
+        justification="A scene, its takes and its shoots; owner only. Under READ_BLOCKED_GET_PREFIXES too",
+    ),
+    ("PATCH", "/api/v1/studio/scenes/{scene_id}"): RoutePolicy(
+        _OWNER,
+        justification="Change a scene; PATCH blocked for READ tokens; owner only",
+    ),
+    ("DELETE", "/api/v1/studio/scenes/{scene_id}"): RoutePolicy(
+        _OWNER,
+        justification="Delete a scene; DELETE blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/studio/scenes/{scene_id}/shot"): RoutePolicy(
+        _OWNER,
+        justification="Write a scene's shot prompt; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/studio/scenes/{scene_id}/runs"): RoutePolicy(
+        _OWNER,
+        justification="Follow a scene's shoots; POST blocked for READ tokens; owner only",
+    ),
+    ("DELETE", "/api/v1/studio/scenes/{scene_id}/takes/{picture_id}"): RoutePolicy(
+        _OWNER,
+        justification="Take a picture out of a scene's takes; DELETE blocked for READ tokens; owner only",
+    ),
+    ("PUT", "/api/v1/studio/items/{set_id}"): RoutePolicy(
+        _OWNER,
+        justification="Use a set as an outfit, location or prop; PUT blocked for READ tokens; owner only",
+    ),
+    ("DELETE", "/api/v1/studio/items/{set_id}"): RoutePolicy(
+        _OWNER,
+        justification="Stop using a set in the Studio; DELETE blocked for READ tokens; owner only",
+    ),
+    ("PUT", "/api/v1/studio/favourites"): RoutePolicy(
+        _OWNER,
+        justification="Star a Studio item; PUT blocked for READ tokens; owner only",
     ),
     # ── picture_sets.py ─────────────────────────────────────────────────────
     ("GET", "/api/v1/picture_sets"): _LIST_AWARE,
@@ -2141,6 +2228,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("POST", "/api/v1/workflows/{workflow_id}/sheet-copy"): RoutePolicy(
         _OWNER,
         justification="Store a copy of a workflow's graph that draws at a canvas size of its own; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/workflows/{workflow_id}/outpaint-copy"): RoutePolicy(
+        _OWNER,
+        justification="Store an outpaint copy of a workflow's graph; POST blocked for READ tokens; owner only",
     ),
     ("POST", "/api/v1/workflows/{workflow_id}/fixed-copy"): RoutePolicy(
         _OWNER,

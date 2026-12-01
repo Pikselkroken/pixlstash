@@ -43,7 +43,11 @@ from pixlstash.db_models import Picture, UserToken
 from pixlstash.routes.pictures import _helpers as helpers_module
 from pixlstash.server import Server
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
-from tests.utils import quiesce_background_work, upload_pictures_and_wait
+from tests.utils import (
+    ensure_share_target,
+    quiesce_background_work,
+    upload_pictures_and_wait,
+)
 
 API = "/api/v1"
 
@@ -270,6 +274,7 @@ def fresh_state(_shared_env):
     assert r.status_code == 200, r.text
     character_id = r.json()["character"]["id"]
 
+    ensure_share_target(shared.server, "picture_set", 1)
     r = shared.client.post(
         f"{API}/users/me/token",
         json={

@@ -130,8 +130,8 @@ describe("Lightbox filmstrip scrolls independently", () => {
       { id: 4, tags: [], width: 100, height: 1000 },
       { id: 5, tags: [], width: 4000, height: 500 },
     ]);
-    expect(strip(wrapper).props("widths")).toEqual([100, 56, 32, 24, 140]);
-    expect(strip(wrapper).props("offsets")).toEqual([0, 102, 160, 194, 220]);
+    expect(strip(wrapper).props("widths")).toEqual([171, 96, 54, 40, 240]);
+    expect(strip(wrapper).props("offsets")).toEqual([0, 173, 271, 327, 369]);
   });
 
   it("lays the members of a stack opened here flush, so the run reads as one", async () => {
@@ -157,7 +157,7 @@ describe("Lightbox filmstrip scrolls independently", () => {
     await flush();
     expect(drawn(wrapper)).toEqual([0, 1, 2, 3]);
     // 2px between pictures, none inside the stack.
-    expect(strip(wrapper).props("offsets")).toEqual([0, 58, 114, 172]);
+    expect(strip(wrapper).props("offsets")).toEqual([0, 98, 194, 292]);
   });
 
   it("only asks the strip to keep a clicked thumb in view", async () => {
@@ -237,5 +237,68 @@ describe("Lightbox stack chip", () => {
     await flush();
     expect(activeId(wrapper)).toBe(4);
     expect(chipText(wrapper)).toBe("3 of 3 in this stack");
+  });
+
+  const arrow = async (key) => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    await flush();
+  };
+
+  it("steps over a folded stack at its cover, even after the chip opened it", async () => {
+    const wrapper = await openLightboxOn(1, STACK);
+    await arrow("ArrowRight");
+    expect(activeId(wrapper)).toBe(2);
+    // Into the stack with the chip: unfolded to show the member.
+    await step(wrapper, 1);
+    await flush();
+    expect(activeId(wrapper)).toBe(3);
+    expect(strip(wrapper).props("offsets")).toHaveLength(5);
+    // → leaves the stack rather than walking it, and folds it again.
+    await arrow("ArrowRight");
+    expect(activeId(wrapper)).toBe(9);
+    expect(strip(wrapper).props("offsets")).toHaveLength(3);
+    // ← comes back in at the cover.
+    await arrow("ArrowLeft");
+    expect(activeId(wrapper)).toBe(2);
+    // ← from a member reached by the chip goes before the stack.
+    await step(wrapper, 0);
+    await flush();
+    expect(activeId(wrapper)).toBe(4);
+    await arrow("ArrowLeft");
+    expect(activeId(wrapper)).toBe(1);
+    expect(strip(wrapper).props("offsets")).toHaveLength(3);
+  });
+
+  it("does not step when a stack opened by the chip is the whole strip", async () => {
+    const wrapper = await openLightboxOn(2, STACK.slice(1, 4));
+    await step(wrapper, 1);
+    await flush();
+    expect(activeId(wrapper)).toBe(3);
+    await arrow("ArrowLeft");
+    expect(activeId(wrapper)).toBe(3);
+    await arrow("ArrowRight");
+    expect(activeId(wrapper)).toBe(3);
+  });
+
+  it("walks a stack the reader opened, member by member", async () => {
+    const wrapper = await openLightboxOn(1, STACK);
+    await arrow("ArrowRight");
+    // Unfolded by the chip, folded and opened again by the reader: theirs now.
+    await step(wrapper, 1);
+    await flush();
+    strip(wrapper).vm.$emit("toggle-expand", STACK[1]);
+    await flush();
+    expect(activeId(wrapper)).toBe(2);
+    strip(wrapper).vm.$emit("toggle-expand", STACK[1]);
+    await flush();
+    await arrow("ArrowRight");
+    expect(activeId(wrapper)).toBe(3);
+    await arrow("ArrowRight");
+    await arrow("ArrowRight");
+    expect(activeId(wrapper)).toBe(9);
+    // Still open: ← comes back in at its last member.
+    expect(strip(wrapper).props("offsets")).toHaveLength(5);
+    await arrow("ArrowLeft");
+    expect(activeId(wrapper)).toBe(4);
   });
 });

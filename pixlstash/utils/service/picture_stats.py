@@ -70,7 +70,10 @@ class PictureStatsParams:
     penalised_cooc_both: bool
     scoped_picture_ids: list[int] | None = None
     favourite_only: bool = False
+    colour_filter: list[str] | None = None
     imported_since: datetime | None = None
+    created_from: datetime | None = None
+    created_before: datetime | None = None
 
 
 def _empty_stats() -> dict:
@@ -178,6 +181,8 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
     elif params.character_id_raw == "UNASSIGNED":
         unassigned_conditions = Picture.build_unassigned_conditions(
             enforce_stack_assignment=True,
+            session=session,
+            stack_mate_ids=params.scoped_picture_ids,
         )
         pic_q = pic_q.where(*unassigned_conditions)
     elif params.character_id_raw is not None and params.character_id_raw not in (
@@ -216,12 +221,15 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
         max_score=params.max_score,
         unscored=params.unscored,
         favourite_only=params.favourite_only,
+        colour_filter=params.colour_filter or None,
         smart_score_bucket=params.smart_score_bucket,
         resolution_bucket=params.resolution_bucket,
         file_path_prefix=params.file_path_prefix or None,
         file_path_prefix_children_only=False,
         import_source_folder=params.import_source_folder or None,
         imported_since=params.imported_since,
+        created_from=params.created_from,
+        created_before=params.created_before,
         tags_filter=params.tags_filter or None,
         tags_rejected_filter=params.rejected_tags or None,
         tags_confidence_above_filter=params.confidence_above or None,

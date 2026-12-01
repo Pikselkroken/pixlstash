@@ -32,6 +32,7 @@ from pixlstash.db_models.guest_score import GuestScore
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import (
+    character_likeness_ranking,
     count_pictures_by_character_likeness,
     find_pictures_by_character_likeness_sql,
 )
@@ -51,6 +52,8 @@ from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
     inbox_cutoff,
     is_truthy_flag,
+    parse_colour_entry,
+    parse_instant,
 )
 
 from ._helpers import (
@@ -327,6 +330,16 @@ class PictureListFilters:
         favourite: bool = Query(
             False, description="Only the owner's favourite pictures."
         ),
+        colour: list[str] = Query(
+            [],
+            description=(
+                "Repeatable colour filter, ANDed: <swatch>:<min_percent>, e.g. "
+                "blue:10 keeps pictures at least 10% blue. Swatches: red, orange, "
+                "yellow, green, teal, blue, purple, pink, brown, white, grey, black. "
+                "Pictures with no colour summary yet never match."
+            ),
+            examples=["blue:10"],
+        ),
         smart_score_bucket: str | None = Query(
             None, description="unscored | 1-2 | 2-3 | 3-4 | 4-5"
         ),
@@ -402,6 +415,23 @@ class PictureListFilters:
         ),
         import_source_folder: str | None = Query(
             None, description="Filter by import source folder."
+        ),
+        created_from: str | None = Query(
+            None,
+            description=(
+                "Only pictures created at or after this ISO 8601 date or time "
+                "(a bare date or naive time is UTC). Pictures with no creation "
+                "date never match."
+            ),
+            examples=["2026-01-01T00:00:00Z"],
+        ),
+        created_before: str | None = Query(
+            None,
+            description=(
+                "Only pictures created strictly before this ISO 8601 date or "
+                "time. With created_from, the range between them."
+            ),
+            examples=["2026-02-01T00:00:00Z"],
         ),
         inbox: Literal["24h", "7d", "14d", "30d", "90d", "all"] | None = Query(
             None,
@@ -774,6 +804,18 @@ def select_pictures_for_listing(
     # key that is not a Picture column, so the filter would do nothing at all.
     unscored = is_truthy_flag(query_params.pop("unscored", None))
     favourite_only = is_truthy_flag(query_params.pop("favourite", None))
+    # Repeatable ``colour=<swatch>:<min_percent>``; read with getlist because
+    # ``dict(request.query_params)`` keeps only the last value of a repeated key.
+    # Validated here so a malformed entry is a 422 from the route itself.
+    colour_filter = request.query_params.getlist("colour") or None
+    query_params.pop("colour", None)
+    for _colour_entry in colour_filter or []:
+        parse_colour_entry(_colour_entry)
+    # The date filter's bounds, popped for the same reason as ``unscored``.
+    created_from = parse_instant("created_from", query_params.pop("created_from", None))
+    created_before = parse_instant(
+        "created_before", query_params.pop("created_before", None)
+    )
     smart_score_bucket = query_params.pop("smart_score_bucket", None) or None
     resolution_bucket = query_params.pop("resolution_bucket", None) or None
     project_id_raw = query_params.pop("project_id", None)
@@ -839,8 +881,7 @@ def select_pictures_for_listing(
 
     # One of the person's face clusters, numbered as the cluster view numbers
     # them ("Cluster N" at a threshold). Narrows through ``query_params["id"]``
-    # like the scopes above; the likeness sort, which never reads it,
-    # intersects ``face_cluster_ids`` itself.
+    # like the scopes above.
     face_cluster_ids = _face_cluster_ids(
         server,
         request,
@@ -857,7 +898,13 @@ def select_pictures_for_listing(
         ]
 
     # Shared-only filter: restrict to pictures that have an active READ token for the current user.
-    if shared_only:
+    # What the owner has shared is not a token's to learn. ``token_scope`` is
+    # set for a library-wide READ token as well as a share link, and the
+    # shared-ids lookups refuse both, so under any token the filter matches
+    # nothing.
+    if shared_only and getattr(request.state, "token_scope", None) is not None:
+        query_params["id"] = []
+    elif shared_only:
         auth_user_id = getattr(request.state, "auth_user_id", None)
         if auth_user_id is not None:
 
@@ -959,6 +1006,9 @@ def select_pictures_for_listing(
         max_score_value: int | None = None,
         unscored_value: bool = False,
         favourite_only_value: bool = False,
+        colour_filter_value: list[str] | None = None,
+        created_from_value: datetime | None = None,
+        created_before_value: datetime | None = None,
         smart_score_bucket_value: str | None = None,
         resolution_bucket_value: str | None = None,
         tags_filter_value: list[str] | None = None,
@@ -974,6 +1024,7 @@ def select_pictures_for_listing(
         impossible_sources_value: list[str] | None = None,
         import_source_folder_value: str | None = None,
         imported_since_value: datetime | None = None,
+        stack_mate_ids_value: set[int] | None = None,
     ):
         if deleted_only:
             query = select(Picture.id).where(
@@ -997,6 +1048,8 @@ def select_pictures_for_listing(
                 assignment_project_id=assignment_project_id,
                 assignment_unassigned_project=assignment_unassigned_project,
                 unassigned_by=unassigned_by,
+                session=session,
+                stack_mate_ids=stack_mate_ids_value,
             )
             query = select(Picture.id).where(
                 *unassigned_conditions,
@@ -1010,6 +1063,9 @@ def select_pictures_for_listing(
                 and max_score_value is None
                 and not unscored_value
                 and not favourite_only_value
+                and not colour_filter_value
+                and created_from_value is None
+                and created_before_value is None
                 and smart_score_bucket_value is None
                 and resolution_bucket_value is None
                 and not tags_filter_value
@@ -1067,6 +1123,9 @@ def select_pictures_for_listing(
             max_score=max_score_value,
             unscored=unscored_value,
             favourite_only=favourite_only_value,
+            colour_filter=colour_filter_value,
+            created_from=created_from_value,
+            created_before=created_before_value,
             smart_score_bucket=smart_score_bucket_value,
             resolution_bucket=resolution_bucket_value,
             tags_filter=tags_filter_value,
@@ -1108,6 +1167,9 @@ def select_pictures_for_listing(
             max_score_value=max_score,
             unscored_value=unscored,
             favourite_only_value=favourite_only,
+            colour_filter_value=colour_filter,
+            created_from_value=created_from,
+            created_before_value=created_before,
             smart_score_bucket_value=smart_score_bucket,
             resolution_bucket_value=resolution_bucket,
             tags_filter_value=query_params.get("tags_filter"),
@@ -1127,6 +1189,11 @@ def select_pictures_for_listing(
             impossible_sources_value=impossible_sources,
             import_source_folder_value=query_params.get("import_source_folder"),
             imported_since_value=imported_since,
+            stack_mate_ids_value=(
+                fetch_scope_allowed_picture_ids(server, request)
+                if character_id == "UNASSIGNED"
+                else None
+            ),
         )
         if set_filter_ids:
             set_candidate_ids = server.vault.db.run_immediate_read_task(
@@ -1137,34 +1204,36 @@ def select_pictures_for_listing(
                 if candidate_ids is None
                 else set(candidate_ids) & set_candidate_ids
             )
-        # Token scope enforcement: a single-picture share token may only ever
-        # resolve that one picture id. Unlike set_filter_ids/character_id
-        # above, this sort branch never reads query_params["id"] (see the
-        # scope_picture_id comment earlier in this function), so
-        # scope_picture_id's narrowing has to be intersected into the
-        # candidate set here explicitly or a picture-scoped token can widen
-        # the result to every picture with a detected face.
-        if scope_picture_id is not None:
+        # The id scopes (``id``, a picture share token, a face cluster,
+        # "Shared only") all narrow ``query_params["id"]`` above: None is no
+        # scope, ``[]`` an empty one.
+        if query_params.get("id") is not None:
+            scope_ids = {int(i) for i in query_params["id"] if str(i).isdigit()}
             candidate_ids = (
-                {scope_picture_id}
-                if candidate_ids is None
-                else set(candidate_ids) & {scope_picture_id}
-            )
-        if face_cluster_ids is not None:
-            candidate_ids = (
-                face_cluster_ids
-                if candidate_ids is None
-                else set(candidate_ids) & face_cluster_ids
+                scope_ids if candidate_ids is None else set(candidate_ids) & scope_ids
             )
         if candidate_ids is not None and not candidate_ids:
             return _empty_result()
+        candidate_list = list(candidate_ids) if candidate_ids is not None else None
         if count_only:
+            if reference_character_id:
+                # The count ranks once and warms the cache, so the pages
+                # that follow it are slices of the same list (#2870).
+                return len(
+                    character_likeness_ranking(
+                        server,
+                        character_id,
+                        reference_character_id,
+                        descending,
+                        candidate_ids=candidate_list,
+                        deleted_only=only_deleted,
+                        stack_leaders_only=stack_leaders_only,
+                    )
+                )
             return count_pictures_by_character_likeness(
                 server,
                 character_id,
-                candidate_ids=list(candidate_ids)
-                if candidate_ids is not None
-                else None,
+                candidate_ids=candidate_list,
                 deleted_only=only_deleted,
                 stack_leaders_only=stack_leaders_only,
             )
@@ -1175,15 +1244,16 @@ def select_pictures_for_listing(
             offset,
             effective_limit,
             descending,
-            candidate_ids=list(candidate_ids) if candidate_ids is not None else None,
+            candidate_ids=candidate_list,
             deleted_only=only_deleted,
             stack_leaders_only=stack_leaders_only,
+            use_cache=True,
         )
         pics = _record_sql_count(pics)
         if return_ids_only:
             return [pic.get("id") for pic in pics if pic.get("id") is not None]
         if stack_leaders_only:
-            pics = _enrich_stack_counts(server, pics)
+            pics = _enrich_stack_counts(server, request, pics)
         if only_deleted:
             pics = _enrich_scrapheap_retention(server, pics)
         return pics
@@ -1238,6 +1308,9 @@ def select_pictures_for_listing(
                 max_score=max_score,
                 unscored=unscored,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
@@ -1265,6 +1338,7 @@ def select_pictures_for_listing(
                     if query_params.get("id")
                     else None
                 ),
+                stack_mate_ids=scope_allowed_ids,
             )
         pics = server.vault.db.run_immediate_read_task(
             Picture.find_unassigned,
@@ -1278,6 +1352,9 @@ def select_pictures_for_listing(
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             project_id=unassigned_project_id,
@@ -1308,6 +1385,7 @@ def select_pictures_for_listing(
                 if query_params.get("id")
                 else None
             ),
+            stack_mate_ids=scope_allowed_ids,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
         )
@@ -1325,6 +1403,9 @@ def select_pictures_for_listing(
                 max_score=max_score,
                 unscored=unscored,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
@@ -1349,6 +1430,9 @@ def select_pictures_for_listing(
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             face_filter=face_filter,
@@ -1611,6 +1695,9 @@ def select_pictures_for_listing(
                 max_score=max_score,
                 unscored=unscored,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 file_path_prefix=file_path_prefix,
@@ -1633,6 +1720,9 @@ def select_pictures_for_listing(
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             file_path_prefix=file_path_prefix,
@@ -1653,7 +1743,7 @@ def select_pictures_for_listing(
             ts = d.get("text_score")
             d["text_score"] = round(ts, 3) if ts is not None and ts >= 0 else None
     if stack_leaders_only:
-        result = _enrich_stack_counts(server, result)
+        result = _enrich_stack_counts(server, request, result)
     if only_deleted:
         # Scrapheap view: hand the client a server-computed deadline and the
         # protected-exempt flag so the countdown and the badge never re-derive
