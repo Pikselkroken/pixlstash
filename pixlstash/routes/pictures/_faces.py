@@ -177,6 +177,8 @@ def register_routes(router, server):
             frame_index = int(frame_index)
         except (TypeError, ValueError, OverflowError):
             frame_index = 0
+        if not 0 <= frame_index < 2**31:
+            frame_index = 0
 
         def create_face(session: Session):
             pic = session.get(Picture, pic_id)

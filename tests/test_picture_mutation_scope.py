@@ -452,6 +452,19 @@ def test_a_face_value_past_float_range_is_not_a_server_error(env):
     assert r.json()["frame_index"] == 0
 
 
+@pytest.mark.parametrize("frame_index", [1e300, -1])
+def test_a_frame_index_out_of_range_is_frame_zero(env, frame_index):
+    """Outside ``0 <= frame_index < 2**31`` a frame index takes the route's
+    answer for one that is not a number."""
+    _, client, picture_ids, _ = env
+    r = client.post(
+        f"{API}/pictures/{picture_ids[1]}/face",
+        json={"bbox": [0, 0, 1, 1], "frame_index": frame_index},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["frame_index"] == 0
+
+
 def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
     """A box is in the picture as shown, so it must lie within those pixels,
     top-left corner first, with a width and a height.
