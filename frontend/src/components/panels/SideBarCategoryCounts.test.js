@@ -68,6 +68,7 @@ vi.mock("vue-router", () => ({
 
 
 import SideBar from "./SideBar.vue";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 
 const SCRAPHEAP_ID = "SCRAPHEAP";
 const ALL_ID = "ALL";
@@ -226,6 +227,31 @@ describe("the count passes", () => {
     await flushPromises();
     expect(held).toHaveLength(2);
     expect(countTextFor(wrapper, "All media")).toBe("12");
+
+    wrapper.unmount();
+  });
+
+  it("still run the owed pass when the running one fails", async () => {
+    const wrapper = mountSidebar();
+    await flushPromises();
+    let failFirst;
+    vi.spyOn(useEntityListsStore(), "refresh").mockImplementationOnce(
+      () => new Promise((_, reject) => (failFirst = reject)),
+    );
+    apiGet.mockImplementation((url) =>
+      String(url).includes(`/characters/${ALL_ID}/summary`)
+        ? Promise.resolve({ data: { image_count: 7 } })
+        : Promise.resolve(respond(url)),
+    );
+
+    const first = wrapper.vm.fetchSidebarData();
+    const owed = wrapper.vm.fetchSidebarData();
+    failFirst(new Error("test-pass-failed"));
+
+    await expect(first).rejects.toThrow("test-pass-failed");
+    await expect(owed).resolves.toBeUndefined();
+    await flushPromises();
+    expect(countTextFor(wrapper, "All media")).toBe("7");
 
     wrapper.unmount();
   });

@@ -3833,11 +3833,14 @@ function fetchSidebarData() {
     return sidebarCountPass;
   }
   sidebarCountEpoch += 1;
-  owedSidebarCountPass ??= sidebarCountPass.then(() => {
-    owedSidebarCountPass = null;
-    return fetchSidebarData();
-  });
+  // Owed on either outcome: a pass that fails rejects only its own callers.
+  owedSidebarCountPass ??= sidebarCountPass.then(runOwedPass, runOwedPass);
   return owedSidebarCountPass;
+}
+
+function runOwedPass() {
+  owedSidebarCountPass = null;
+  return fetchSidebarData();
 }
 
 async function fetchCharacters() {
