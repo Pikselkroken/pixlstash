@@ -6,6 +6,7 @@ import hashlib
 import os
 import piexif
 import piexif.helper
+import re
 import tempfile
 import uuid
 
@@ -29,6 +30,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -49,6 +51,43 @@ THUMBNAIL_WEBP_METHOD = 2
 # cap (extreme panoramas). The bitmap is never upscaled beyond the source.
 THUMBNAIL_SHORT_EDGE = 384
 THUMBNAIL_LONG_EDGE_CAP = 1024
+#: How far above the thumbnail the cheap integer shrink (JPEG ``draft``,
+#: ``Image.reduce``) stops before LANCZOS finishes the job. Pillow documents
+#: 3.0 as indistinguishable from resampling the full frame in most cases.
+_THUMBNAIL_REDUCING_GAP = 3.0
+#: EXIF orientation -> the transpose that makes the frame upright, as in
+#: ``ImageOps.exif_transpose``; the last four swap width and height.
+_EXIF_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+_SWAPPING_TRANSPOSES = frozenset(
+    _EXIF_TRANSPOSE[orientation] for orientation in (5, 6, 7, 8)
+)
+#: A video's storyboard: this many evenly spaced frames, first to last, laid
+#: left to right in one WebP, each scaled to this height (2x for an ~80 CSS px
+#: strip). The lightbox mirrors the count.
+STORYBOARD_FRAMES = 11
+STORYBOARD_TILE_HEIGHT = 160
+#: Files derived from a picture's file and kept beside its thumbnail, keyed by
+#: the same path hash: kind -> (file-name suffix, folder under the library
+#: root). Deleting and moving a picture handle every kind listed here.
+DERIVED_MEDIA_KINDS = {
+    "storyboard": ("_storyboard.webp", THUMBNAIL_DIR_NAME),
+    "waveform": ("_waveform.json", THUMBNAIL_DIR_NAME),
+}
+#: Playable copies of videos the browser refuses (#2807), one per picture and
+#: named by its id, so they are not a derived kind: a move needs no carry. Kept
+#: out of backups; their ``video_copy`` rows say which are still fresh.
+VIDEO_COPY_DIR = os.path.join(THUMBNAIL_DIR_NAME, "video-copies")
+#: A finished copy's file name. Nothing else in the folder is ever deleted as
+#: a copy, so a stray file the owner put there is left alone.
+VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 
 
 class ImageUtils:
@@ -230,9 +269,125 @@ class ImageUtils:
 
     @staticmethod
     def _hashed_thumbnail_name(file_path: str) -> str:
+        return ImageUtils._hashed_name(file_path, f"_thumb{THUMBNAIL_EXTENSION}")
+
+    @staticmethod
+    def _hashed_name(file_path: str, suffix: str) -> str:
         path_hash = hashlib.sha256(file_path.encode()).hexdigest()[:16]
         stem = os.path.splitext(os.path.basename(file_path))[0]
-        return f"{stem}_{path_hash}_thumb{THUMBNAIL_EXTENSION}"
+        return f"{stem}_{path_hash}{suffix}"
+
+    @staticmethod
+    def derived_media_path(
+        image_root: Optional[str], file_path: Optional[str], kind: str
+    ) -> Optional[str]:
+        """Where the *kind* file derived from *file_path* is cached, or ``None``.
+
+        Named like the thumbnail (:meth:`get_thumbnail_path`) with the kind's
+        suffix from ``DERIVED_MEDIA_KINDS``, so it is keyed on the STORED path
+        too and has to be carried when a picture moves
+        (:meth:`carry_derived_media`). ``None`` without a library root: the
+        caller then works in memory and caches nothing.
+        """
+        if not file_path or not image_root:
+            return None
+        suffix, folder = DERIVED_MEDIA_KINDS[kind]
+        return os.path.join(
+            image_root, folder, ImageUtils._hashed_name(file_path, suffix)
+        )
+
+    @staticmethod
+    def video_copy_path(image_root: str, picture_id: int) -> str:
+        """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
+        return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
+
+    @staticmethod
+    def remove_video_copy(image_root: str, picture_id: int) -> int:
+        """Delete a picture's playable copy; its size in bytes, 0 if none.
+
+        A failure is logged, not raised: the copy is only a cache, and the
+        start-up sweep removes a copy file that has no row.
+        """
+        path = ImageUtils.video_copy_path(image_root, picture_id)
+        try:
+            size = os.path.getsize(path)
+            os.remove(path)
+            return size
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            logger.warning("Failed to delete the video copy %s: %s", path, exc)
+            return 0
+
+    @staticmethod
+    def carry_derived_media(
+        image_root: Optional[str], old_stored: str, new_stored: str
+    ) -> None:
+        """Rename every derived file of a moved picture to its new path's name.
+
+        Best effort, per kind: a file that is not there is skipped and a rename
+        that fails is logged, because a derived file is regenerated on demand
+        and nothing sweeps one stranded at the old name.
+        """
+        for kind in DERIVED_MEDIA_KINDS:
+            old = ImageUtils.derived_media_path(image_root, old_stored, kind)
+            new = ImageUtils.derived_media_path(image_root, new_stored, kind)
+            if not old or not new or old == new or not os.path.isfile(old):
+                continue
+            try:
+                os.makedirs(os.path.dirname(new), exist_ok=True)
+                os.replace(old, new)
+            except OSError as exc:
+                logger.warning(
+                    "Could not carry the %s %s -> %s (%s); it will be made again "
+                    "and %s may be left behind.",
+                    kind,
+                    old,
+                    new,
+                    exc,
+                    old,
+                )
+
+    @staticmethod
+    def carry_thumbnail(
+        image_root: Optional[str], old_stored: str, new_stored: str
+    ) -> bool:
+        """Move a moved picture's thumbnail and derived files to its new name.
+
+        **Both arguments are the STORED form of the path, never the absolute
+        one**, because every cached file's name is a hash of exactly that
+        string: a library picture is keyed by its root-relative path and a
+        reference-folder picture by its absolute one, and handing over the
+        other form looks for a name nobody wrote and strands the bitmap at the
+        old name, where nothing ever collects it. ``find_thumbnail`` also
+        brings a pre-#1164 sibling bitmap home before the rename.
+
+        Returns:
+            ``True`` when the new path now has the thumbnail, so the caller can
+            keep the stored dimensions; ``False`` when there was nothing to
+            carry or the rename failed, and the thumbnail is regenerated.
+        """
+        ImageUtils.carry_derived_media(image_root, old_stored, new_stored)
+        old_thumb = ImageUtils.find_thumbnail(image_root, old_stored)
+        new_thumb = ImageUtils.get_thumbnail_path(image_root, new_stored)
+        if not old_thumb or not new_thumb:
+            return False
+        if old_thumb == new_thumb:
+            return os.path.exists(new_thumb)
+        try:
+            os.makedirs(os.path.dirname(new_thumb), exist_ok=True)
+            os.replace(old_thumb, new_thumb)
+            return True
+        except OSError as exc:
+            logger.warning(
+                "Could not carry the thumbnail %s -> %s (%s); it will be "
+                "regenerated and %s may be left behind.",
+                old_thumb,
+                new_thumb,
+                exc,
+                old_thumb,
+            )
+            return False
 
     @staticmethod
     def get_thumbnail_path(
@@ -329,7 +484,8 @@ class ImageUtils:
     def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
-        Both the current home and every legacy location, so deleting a picture
+        Its derived files (``DERIVED_MEDIA_KINDS``) go with it. Both the
+        current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
         folder. Failures are logged, not raised: the picture is already gone
         and a stray bitmap is the lesser problem.
@@ -337,6 +493,10 @@ class ImageUtils:
         removed = 0
         candidates = [ImageUtils.get_thumbnail_path(image_root, file_path)]
         candidates += ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        candidates += [
+            ImageUtils.derived_media_path(image_root, file_path, kind)
+            for kind in DERIVED_MEDIA_KINDS
+        ]
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue
@@ -365,35 +525,53 @@ class ImageUtils:
         if not thumbnail:
             return None
         thumb_path = ImageUtils.get_thumbnail_path(image_root, file_path)
-        if not thumb_path:
+        return ImageUtils._write_atomic(thumb_path, thumbnail)
+
+    @staticmethod
+    def write_derived_media_bytes(
+        image_root: Optional[str], file_path: Optional[str], kind: str, data: bytes
+    ) -> Optional[str]:
+        """Write a derived file atomically and return its path, or None."""
+        if not data:
             return None
-        thumb_dir = os.path.dirname(thumb_path)
+        path = ImageUtils.derived_media_path(image_root, file_path, kind)
+        return ImageUtils._write_atomic(path, data)
+
+    @staticmethod
+    def _write_atomic(path: Optional[str], data: bytes) -> Optional[str]:
+        """Write *data* to *path* through a temp file and ``os.replace``.
+
+        Returns the path, or ``None`` (logged) when the write failed.
+        """
+        if not path:
+            return None
+        directory = os.path.dirname(path)
         tmp_path = None
         try:
-            os.makedirs(thumb_dir, exist_ok=True)
+            os.makedirs(directory, exist_ok=True)
             # delete=False so we can os.replace it; same dir guarantees the
             # rename stays on one filesystem (a cross-device rename is not
             # atomic and would raise).
             with tempfile.NamedTemporaryFile(
-                dir=thumb_dir,
+                dir=directory,
                 prefix=".thumb-",
-                suffix=THUMBNAIL_EXTENSION,
+                suffix=os.path.splitext(path)[1],
                 delete=False,
             ) as handle:
                 tmp_path = handle.name
-                handle.write(thumbnail)
+                handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_path, thumb_path)
-            return thumb_path
+            os.replace(tmp_path, path)
+            return path
         except Exception as exc:
-            logger.warning("Failed to write thumbnail %s: %s", thumb_path, exc)
+            logger.warning("Failed to write %s: %s", path, exc)
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
                 except OSError as rm_err:
                     logger.warning(
-                        "Failed to remove temp thumbnail %s: %s", tmp_path, rm_err
+                        "Failed to remove temp file %s: %s", tmp_path, rm_err
                     )
             return None
 
@@ -692,7 +870,9 @@ class ImageUtils:
         sized by :meth:`thumbnail_bitmap_size`, plus the face-weighted square-crop
         rectangle *within* that bitmap for clients that render a square cell.
 
-        Accepts either a PIL Image or a numpy array (OpenCV BGR image).
+        Accepts either a PIL Image or a numpy array (OpenCV BGR image). A PIL
+        JPEG that is not loaded yet is drafted in place (decoded at reduced
+        scale), so its ``size`` afterwards is not the file's: read it first.
         ``face_bboxes`` are ``[x1, y1, x2, y2]`` boxes in the SOURCE image's pixel
         space (optional); when omitted the square crop is landscape-centred and
         portrait-top-anchored.
@@ -705,23 +885,47 @@ class ImageUtils:
         from pixlstash.utils.image_processing.face_utils import FaceUtils
 
         try:
+            transpose = None
             if isinstance(img, Image.Image):
-                pil_img = img.copy()
-                pil_img = ImageOps.exif_transpose(pil_img)
+                pil_img = img
+                # The same tag ``ImageOps.exif_transpose`` reads; applied to the
+                # small bitmap at the end instead of to the full frame up front.
+                transpose = _EXIF_TRANSPOSE.get(
+                    pil_img.getexif().get(ORIENTATION_TAG, 1)
+                )
             else:
                 pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-            if pil_img.mode not in ("RGB", "L"):
-                pil_img = pil_img.convert("RGB")
 
-            src_w, src_h = pil_img.width, pil_img.height
+            # Size from the upright frame, shrink in the stored one: every
+            # full-resolution step left before the resize costs ~0.1-0.3 s on a
+            # phone photo, a transpose of the thumbnail almost nothing (#2843).
+            swap = transpose in _SWAPPING_TRANSPOSES
+            raw_w, raw_h = pil_img.size
+            src_w, src_h = (raw_h, raw_w) if swap else (raw_w, raw_h)
             dims = ImageUtils.thumbnail_bitmap_size(
                 src_w, src_h, short_edge, long_edge_cap
             )
             if dims is None:
                 return None
             bmp_w, bmp_h = dims
-            if (bmp_w, bmp_h) != (src_w, src_h):
-                pil_img = pil_img.resize((bmp_w, bmp_h), resample=Image.LANCZOS)
+            raw_target = (bmp_h, bmp_w) if swap else (bmp_w, bmp_h)
+            if raw_target != (raw_w, raw_h):
+                # An unloaded JPEG decodes at 1/2-1/8 scale, never below
+                # _THUMBNAIL_REDUCING_GAP x the target; a no-op for anything
+                # else. It changes the caller's ``img.size``, so read it first.
+                pil_img.draft(
+                    None, tuple(_THUMBNAIL_REDUCING_GAP * s for s in raw_target)
+                )
+            if pil_img.mode not in ("RGB", "L"):
+                pil_img = pil_img.convert("RGB")
+            if pil_img.size != raw_target:
+                pil_img = pil_img.resize(
+                    raw_target,
+                    resample=Image.LANCZOS,
+                    reducing_gap=_THUMBNAIL_REDUCING_GAP,
+                )
+            if transpose is not None:
+                pil_img = pil_img.transpose(transpose)
 
             thumbnail_bytes = ImageUtils._encode_thumbnail(pil_img)
             if thumbnail_bytes is None:
@@ -744,6 +948,35 @@ class ImageUtils:
         except Exception as e:
             logger.error(f"Error rendering thumbnail: {e}")
             return None
+
+    @staticmethod
+    def render_storyboard(
+        frames: list, tile_height: int = STORYBOARD_TILE_HEIGHT
+    ) -> Optional[bytes]:
+        """Lay *frames* left to right, each scaled to *tile_height*, as WebP.
+
+        Every frame of a clip shares one size, so the tiles are equal and the
+        client can address tile ``i`` as ``i / (count - 1)`` of the sprite's
+        width. Returns ``None`` (logged) for no frames or a failed encode.
+        """
+        if not frames:
+            return None
+        first = frames[0]
+        # WebP holds at most 16383 px a side: a very wide clip gets lower tiles,
+        # and one so wide that even 1px tiles overflow gets narrower ones.
+        tile_height = max(
+            1, min(tile_height, (16383 * first.height) // (first.width * len(frames)))
+        )
+        tile_w = max(
+            1, min(16383 // len(frames), first.width * tile_height // first.height)
+        )
+        sheet = Image.new("RGB", (tile_w * len(frames), tile_height))
+        for i, frame in enumerate(frames):
+            tile = frame.convert("RGB").resize(
+                (tile_w, tile_height), resample=Image.LANCZOS
+            )
+            sheet.paste(tile, (i * tile_w, 0))
+        return ImageUtils._encode_thumbnail(sheet)
 
     @staticmethod
     def generate_thumbnail_bytes(
@@ -803,6 +1036,7 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
+        require_regular_file(file_path)
         file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
 
@@ -1036,44 +1270,6 @@ class ImageUtils:
             raise ValueError("Failed to generate thumbnail for image bytes")
 
         if is_video:
-            # Use the real extension as the temp-file suffix so that cv2 picks
-            # the correct demuxer/codec (e.g. QuickTime for .mov).
-            video_suffix = f".{inferred_ext}" if inferred_ext else ".mp4"
-            tmp_path = None
-            cap = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=video_suffix
-                ) as tmp:
-                    tmp.write(image_bytes)
-                    tmp_path = tmp.name
-                cap = cv2.VideoCapture(tmp_path)
-                ret, frame = cap.read()
-                if not ret:
-                    logger.error("Could not read first frame from video for thumbnail.")
-                    raise ValueError("Failed to read first frame from video")
-                height, width = frame.shape[:2]
-                rendered = ImageUtils.render_thumbnail(frame)
-                if rendered is None:
-                    raise ValueError("Failed to generate thumbnail for video")
-                thumbnail_bytes, bmp_w, bmp_h, crop = rendered
-                thumb_cols = {
-                    "thumbnail_width": bmp_w,
-                    "thumbnail_height": bmp_h,
-                    "square_crop_x": crop["x"],
-                    "square_crop_y": crop["y"],
-                    "square_crop_side": crop["side"],
-                }
-            finally:
-                if cap is not None:
-                    cap.release()
-                if tmp_path is not None and os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except OSError as rm_err:
-                        logger.warning(
-                            "Failed to remove video temp file %s: %s", tmp_path, rm_err
-                        )
             if inferred_ext:
                 img_format = inferred_ext.upper()
             else:
@@ -1099,13 +1295,48 @@ class ImageUtils:
         else:
             full_path = os.path.join(image_root_path, file_name)
             picture_file_path = file_name
+        wrote_file = False
         if os.path.exists(full_path):
             size_bytes = os.path.getsize(full_path)
         else:
             os.makedirs(os.path.dirname(full_path), exist_ok=True)
             with open(full_path, "wb") as f:
                 f.write(image_bytes)
+            wrote_file = True
             size_bytes = len(image_bytes)
+
+        if is_video:
+            # The first frame comes from the library copy just written rather
+            # than from a second, temporary copy of the same bytes (#2844).
+            frame = VideoUtils.read_first_video_frame_bgr(full_path)
+            rendered = ImageUtils.render_thumbnail(frame) if frame is not None else None
+            if rendered is None:
+                logger.error(
+                    "Could not render a thumbnail from the first frame of %s "
+                    "(frame read: %s)",
+                    full_path,
+                    frame is not None,
+                )
+                # Leave the library as a rejected import always has: without it.
+                if wrote_file:
+                    try:
+                        os.remove(full_path)
+                    except OSError as rm_err:
+                        logger.warning(
+                            "Failed to remove unreadable video %s: %s",
+                            full_path,
+                            rm_err,
+                        )
+                raise ValueError("Failed to read first frame from video")
+            height, width = frame.shape[:2]
+            thumbnail_bytes, bmp_w, bmp_h, crop = rendered
+            thumb_cols = {
+                "thumbnail_width": bmp_w,
+                "thumbnail_height": bmp_h,
+                "square_crop_x": crop["x"],
+                "square_crop_y": crop["y"],
+                "square_crop_side": crop["side"],
+            }
 
         if thumbnail_bytes:
             saved_thumb = ImageUtils.write_thumbnail_bytes(

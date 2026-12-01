@@ -14,6 +14,7 @@ import os
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -55,6 +56,7 @@ from pixlstash.services.folder_structure_service import (
 from pixlstash.utils.library_layout import Facet, _match_key
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
+from tests.utils import named_pipe
 from tests.utils import ensure_share_target
 
 API = "/api/v1"
@@ -252,6 +254,18 @@ def test_our_own_thumbnails_are_not_counted_or_sampled():
 
     assert result["root"]["picture_count"] == 2, "two pictures and their thumbnails"
     assert _rows(result, 2)["Trip"]["direct_picture_count"] == 2
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_is_not_sampled():
+    """Opening a named pipe to read waits for a writer, so sampling one named
+    like a picture would hold the read."""
+    pictures = [f"{i}.jpg" for i in range(MIN_FACE_SAMPLE)]
+    with _tree({"": [], "Shoot": pictures}) as root:
+        with named_pipe(os.path.join(root, "Shoot", "pipe.jpg")) as freed:
+            FolderStructureRead(root).run()
+
+    assert freed == [], "the read opened the named pipe"
 
 
 def test_a_row_never_carries_an_absolute_path():
@@ -887,6 +901,36 @@ def test_a_read_completes_and_reports_its_result(owner_env):
     # in CI where the face one may not.
     shoot = _rows(body["result"], 2)["shoot"]
     assert shoot["proposal"]["kind"] == "set"
+
+
+def test_a_read_whose_worker_cannot_start_does_not_block_the_next(
+    owner_env, monkeypatch
+):
+    from pixlstash.routes import folder_structure as folder_routes
+
+    class _Unstartable:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "unstartable-read")
+    _make_tree(root, {"": ["a.jpg"]})
+    monkeypatch.setattr(
+        folder_routes, "threading", SimpleNamespace(Thread=_Unstartable)
+    )
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        owner.post(_READ, json={"path": root})
+    task_id = owner_env["server"].folder_structure_read["task_id"]
+    status = owner.get(_STATUS, params={"task_id": task_id})
+    assert status.json()["status"] == "failed", status.json()
+
+    monkeypatch.undo()
+    retried = owner.post(_READ, json={"path": root})
+    assert retried.status_code == 200, retried.text
+    _drain(owner, retried.json()["task_id"])
 
 
 def test_the_read_holds_the_planner_per_batch_and_releases_it(owner_env, monkeypatch):

@@ -949,6 +949,37 @@ describe("useDedupStore - cover and exclusion", () => {
     store.toggleExcluded(g, first);
     expect(store.coverIdFor(g)).toBe(idsOf(g)[1]);
   });
+  // A digit or Compare can name a left-out unit; it must not become a cover
+  // the label hides and the server refuses.
+  it("never answers a left-out unit as the cover", async () => {
+    servePage([group("g1", 3)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    store.toggleExcluded(g, idsOf(g)[2]);
+    store.setCover(g.signature, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+    // Nor does the refused choice come back once the unit is put back.
+    store.toggleExcluded(g, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+  });
+
+  // X acts on the member cursor, which stays on a unit after it moves out, so
+  // a second X puts that unit back rather than leaving out the next cover.
+  it("keeps the member cursor on a unit after it is left out", async () => {
+    servePage([group("g1", 4)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    const first = idsOf(g)[0];
+    expect(store.cursorIdFor(g)).toBe(first);
+    store.setCursor(g.signature, first);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.cursorIdFor(g)).toBe(first);
+    expect(store.isUnitOut(g, store.unitsFor(g)[0])).toBe(true);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.excludedFor(g.signature)).toEqual([]);
+  });
 });
 
 describe("useDedupStore - verdicts and auto-advance", () => {
@@ -2438,13 +2469,76 @@ describe("useDedupStore - scans and bulk auto-stack", () => {
   // caller that narrates it.
   it("returns the batch id from a real run and reloads the queue", async () => {
     servePage([]);
-    autoStackExact.mockResolvedValue({ batch_id: "b-9", groups: 1204 });
+    autoStackExact.mockResolvedValue({ groups: 12 });
     const store = useDedupStore();
     listGroups.mockClear();
     const result = await store.runAutoStack();
-    expect(result.batch_id).toBe("b-9");
+    expect(result.batch_id).toMatch(/^cli-/);
+    expect(autoStackExact).toHaveBeenCalledWith(
+      expect.objectContaining({ batchId: result.batch_id }),
+    );
     expect(listGroups).toHaveBeenCalledTimes(1);
     expect(getCounts).toHaveBeenCalled();
+  });
+
+  // One request for 845 groups held the dialog on a dimmed button for
+  // minutes. The run pages, moves the bar after each page, keeps one batch id
+  // so it is still one undo, and skips what an earlier page failed on.
+  it("pages the real run under one batch id and reports progress", async () => {
+    servePage([]);
+    const applied = (from, n) =>
+      Array.from({ length: n }, (_, i) => ({ signature: `s${from + i}` }));
+    const pages = [
+      { groups: 24, pictures: 48, results: applied(0, 24),
+        failures: [{ signature: "bad", outcome: "blocked" }] },
+      { groups: 25, pictures: 50, results: applied(24, 25), failures: [] },
+      { groups: 3, pictures: 6, results: applied(49, 3), failures: [] },
+    ];
+    const store = useDedupStore();
+    const seenProgress = [];
+    autoStackExact.mockImplementation(async () => {
+      seenProgress.push({ ...store.autoStackProgress });
+      return pages.shift();
+    });
+    const result = await store.runAutoStack({ total: 53 });
+
+    expect(autoStackExact).toHaveBeenCalledTimes(3);
+    const calls = autoStackExact.mock.calls.map(([options]) => options);
+    expect(new Set(calls.map((c) => c.batchId)).size).toBe(1);
+    expect(calls.every((c) => c.dryRun === false && c.limit === 25)).toBe(true);
+    expect(calls[0].skipSignatures).toEqual([]);
+    expect(calls[1].skipSignatures).toEqual(["bad"]);
+    expect(seenProgress.map((p) => p.done)).toEqual([0, 25, 50]);
+    expect(seenProgress.every((p) => p.total === 53)).toBe(true);
+    expect(result.groups).toBe(52);
+    expect(result.pictures).toBe(104);
+    expect(result.failures).toHaveLength(1);
+    expect(store.autoStackProgress).toBe(null);
+    expect(store.busy).toBe(false);
+  });
+
+  it("stops a page that only repeats groups it already handled", async () => {
+    servePage([]);
+    const full = Array.from({ length: 25 }, (_, i) => ({ signature: `s${i}` }));
+    autoStackExact.mockResolvedValue({ groups: 25, results: full, failures: [] });
+    const store = useDedupStore();
+    await store.runAutoStack();
+    expect(autoStackExact).toHaveBeenCalledTimes(2);
+  });
+
+  // Earlier pages committed, so their undo handle must reach the caller.
+  it("keeps the batch of a run that fails part way", async () => {
+    servePage([]);
+    const full = Array.from({ length: 25 }, (_, i) => ({ signature: `s${i}` }));
+    autoStackExact
+      .mockResolvedValueOnce({ groups: 25, results: full, failures: [] })
+      .mockRejectedValueOnce(new Error("boom"));
+    const store = useDedupStore();
+    const result = await store.runAutoStack();
+    expect(result.interrupted).toBe(true);
+    expect(result.groups).toBe(25);
+    expect(result.batch_id).toMatch(/^cli-/);
+    expect(useOperationStore().refresh).toHaveBeenCalledTimes(1);
   });
 
   it("reports nothing when the bulk run fails", async () => {
@@ -2640,6 +2734,26 @@ describe("locked-set candidates", () => {
     store.setCover("g1", idsOf(g)[0]);
     expect(store.coverIdFor(g)).not.toBe(idsOf(g)[0]);
     expect(idsOf(g).slice(1)).toContain(store.coverIdFor(g));
+  });
+
+  // X can never move a locked unit, so no gesture (Compare included) may park
+  // the member cursor on one and turn the next X into a dead key.
+  it("keeps the member cursor off a locked candidate", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    store.setCursor("g1", idsOf(g)[2]);
+    expect(store.cursorIdFor(g)).toBe(idsOf(g)[1]);
+  });
+
+  // A cursor set before the lock arrived must not survive it either.
+  it("drops a member cursor whose unit has since been locked", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    const relocked = withLocked("g1", 3, 1);
+    expect(store.cursorIdFor(relocked)).toBe(store.coverIdFor(relocked));
+    expect(store.cursorIdFor(relocked)).not.toBe(idsOf(g)[1]);
   });
 
   it("refuses to re-include a locked candidate, and says which refusal it was", async () => {

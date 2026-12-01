@@ -59,7 +59,7 @@
              leading with it keeps the whole strip's indices on one line, which
              is the only reason the index exists. -->
         <div v-if="focused || lockChipOn(tile)" class="gtl">
-          <span v-if="focused" class="gnum">{{ i + 1 }}</span>
+          <span v-if="focused" class="gnum">{{ tile.number ?? i + 1 }}</span>
           <!-- The server's exclusion, not the user's, so it gets its own
                marker. Same chip as ReviewBinaryCard's .rs-thumb-lock, so the
                app has one lock chip. -->
@@ -79,17 +79,6 @@
         <span v-else-if="tile.markIcon" class="gmark">
           <v-icon size="12">{{ tile.markIcon }}</v-icon>
         </span>
-        <!-- Bottom-right, hover-only: the smart score in the queue, the
-             strongest match in the Mixed row. Decorative, because the same
-             facts are readable in Compare. -->
-        <span
-          v-if="loadThumbnails && tile.chip"
-          class="gsmart"
-          aria-hidden="true"
-        >
-          <v-icon size="12">{{ tile.chip.icon }}</v-icon>
-          {{ tile.chip.text }}
-        </span>
         <v-icon v-if="tile.centreIcon" class="gx" size="20">{{
           tile.centreIcon
         }}</v-icon>
@@ -104,6 +93,21 @@
            column itself never moves; only what sits beneath it does. -->
       <div v-if="hasTopRight" class="gtr">
         <slot name="top-right" :tile="tile" :index="i"></slot>
+      </div>
+      <!-- The bottom-right column, a sibling for the same reason: the row's
+           move control is a <button>. The hover-only chip (the smart score in
+           the queue, the strongest match in the Mixed row) leads, decorative
+           because the same facts are readable in Compare. -->
+      <div v-if="(loadThumbnails && tile.chip) || hasBottomRight" class="gbr">
+        <span
+          v-if="loadThumbnails && tile.chip"
+          class="gsmart"
+          aria-hidden="true"
+        >
+          <v-icon size="12">{{ tile.chip.icon }}</v-icon>
+          {{ tile.chip.text }}
+        </span>
+        <slot name="bottom-right" :tile="tile" :index="i"></slot>
       </div>
     </div>
   </div>
@@ -151,6 +155,9 @@ const MAX_THUMB_RATIO = 2.4;
  * @typedef {Object} StripTile
  * @property {string} key - stable `v-for` key.
  * @property {string} src - the thumbnail URL.
+ * @property {number} [number] - the index chip, when it is not the tile's
+ *   position in this strip: the queue row splits its units over two lanes and
+ *   each keeps its own number.
  * @property {string} ariaLabel - the tile's accessible name. The image is
  *   decorative (the strip deliberately carries no metadata), so without this
  *   every tile reaches a screen reader as the same unlabelled control.
@@ -229,6 +236,8 @@ const tileEls = ref([]);
 
 /** Whether any row filled the top-right column, so an empty one is not drawn. */
 const hasTopRight = computed(() => Boolean(slots["top-right"]));
+/** Whether the row fills the bottom-right column. */
+const hasBottomRight = computed(() => Boolean(slots["bottom-right"]));
 
 /**
  * The strip's measurements as CSS variables, so ONE number drives the box, the
@@ -570,15 +579,26 @@ watch(
   opacity: 1;
 }
 
+/* The bottom-right column, mirroring `.gtr`: a sibling of the tile, painted
+   over it, pointer-inert except for a member that is itself a control. */
+.gbr {
+  position: absolute;
+  bottom: var(--space-2);
+  right: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  pointer-events: none;
+  z-index: var(--z-raised);
+}
+
 /* The bottom-right chip. The grid has NO thumbnail smart-score overlay to reuse
    (it shows the number in the info row under the card), so this mirrors the
    closest shipped recipes instead: this strip's own photo-chip treatment
    (.gnum and .gcv: --scrim-photo fill, --radius-sm, --text-2xs on
    on-dark-surface) and the metadata panel's two-decimal precision. */
 .gsmart {
-  position: absolute;
-  bottom: var(--space-2);
-  right: var(--space-2);
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);

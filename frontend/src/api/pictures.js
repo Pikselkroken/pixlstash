@@ -39,6 +39,77 @@ export function pictureThumbnailUrl(id, { version } = {}) {
 }
 
 /**
+ * The URL a browser loads a video's storyboard from: its frames, first to
+ * last, laid left to right in one WebP. An `<img src>` or a CSS background,
+ * so the share token is appended by hand as for the thumbnail.
+ *
+ * @param {number|string} id
+ * @param {Object} [options]
+ * @param {number|string} [options.version] - the thumbnail's cache-buster,
+ *   so a rewritten file is fetched again.
+ * @returns {string}
+ */
+export function pictureStoryboardUrl(id, { version } = {}) {
+  const query =
+    version === undefined || version === null
+      ? ""
+      : `?v=${encodeURIComponent(version)}`;
+  return appendShareToken(
+    `${API_BASE_URL}/pictures/storyboards/${id}.webp${query}`,
+  );
+}
+
+/**
+ * The URL a `<video>` plays a clip's playable copy from (#2807): an H.264 MP4
+ * the server makes for a file this browser refuses. 404 until one is ready.
+ *
+ * @param {number|string} id
+ * @returns {string}
+ */
+export function pictureVideoCopyUrl(id) {
+  return appendShareToken(`${API_BASE_URL}/pictures/video-copies/${id}.mp4`);
+}
+
+/**
+ * Read a video's audio waveform (#2807).
+ *
+ * @param {number|string} id
+ * @returns {Promise<{duration: number|null, peaks: number[]|null}>} 512 peaks
+ *   in [0, 1] over the AUDIO track's `duration` seconds; both null for a clip
+ *   with no audio. 404 for a non-video, 503 with no ffmpeg.
+ */
+export async function fetchWaveform(id) {
+  return unwrap(apiClient.get(`/pictures/waveforms/${id}.json`));
+}
+
+/**
+ * Where a clip's playable copy stands. Never starts one.
+ *
+ * @param {number|string} id
+ * @returns {Promise<Object>} `{ state, format, estimate_seconds,
+ *   remaining_seconds, duration_seconds, detail }`; `state` is one of
+ *   none | offered | preparing | ready | failed | unavailable.
+ */
+export async function fetchVideoCopyStatus(id) {
+  return unwrap(apiClient.get(`/pictures/video-copies/${id}/status`));
+}
+
+/**
+ * Ask for a clip's playable copy. Unconfirmed, the server starts it only when
+ * it is quick (and otherwise answers `offered`); confirmed, it starts anyway.
+ *
+ * @param {number|string} id
+ * @param {Object} options
+ * @param {boolean} options.confirm
+ * @returns {Promise<Object>} the status, as {@link fetchVideoCopyStatus}.
+ */
+export async function requestVideoCopy(id, { confirm }) {
+  return unwrap(
+    apiClient.post(`/pictures/video-copies/${id}`, { confirm: Boolean(confirm) }),
+  );
+}
+
+/**
  * The URL a browser loads a picture's own file from, by its format ("png",
  * "mp4"). Like the thumbnail URL, an `<img src>` or `<video src>`.
  *
@@ -983,12 +1054,14 @@ export async function clearGuestScoreSession() {
  * @param {Object} [options]
  * @param {string} [options.fields] - projection, e.g. `"grid"`; omitted for
  *   the full record.
+ * @param {boolean} [options.onlyDeleted] - read them from the Scrapheap.
  * @returns {Promise<Array<Object>>} the pictures (the response body).
  */
-export async function listPicturesByIds(ids, { fields } = {}) {
+export async function listPicturesByIds(ids, { fields, onlyDeleted } = {}) {
   const params = new URLSearchParams();
   ids.forEach((id) => params.append("id", String(id)));
   if (fields) params.append("fields", fields);
+  if (onlyDeleted) params.append("only_deleted", "true");
   return unwrap(apiClient.get(`/pictures?${params.toString()}`));
 }
 

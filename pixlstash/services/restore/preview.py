@@ -1000,6 +1000,10 @@ class PreviewMixin:
             "text_score",
             "ocr_text",
             "ocr_words",
+            "colour_shares",
+            "full_sha",
+            "full_sha_stat",
+            "drawn_faces_checked",
             "metadata_hash",
         }
         changed: list[str] = []

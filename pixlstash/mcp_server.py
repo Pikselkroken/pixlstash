@@ -391,6 +391,13 @@ _RUN_SCHEMA = {
             "prompt.sampler_choice is true where it applies). lcm, or left "
             "out, runs the workflow as it is.",
         },
+        "lightning": {
+            "type": "boolean",
+            "description": "Turns the workflow's speed LoRA switch on or "
+            "off for this run (a group's prompt.lightning is true where it "
+            "has one, such as an 'Enable Lightning LoRA' boolean): on draws "
+            "in a few steps. Omitted runs the switch as saved.",
+        },
         "prompt_assist": {
             "type": "object",
             "description": "Curated photography text added after prompt "

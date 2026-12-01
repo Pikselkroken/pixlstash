@@ -163,12 +163,17 @@ afterEach(() => {
  * The composable registers an `onUnmounted` cleanup, so calling it bare would
  * both warn and leave the socket open between cases.
  */
-function connect({ openModel } = {}) {
+function connect({
+  openModel,
+  refreshSidebar = vi.fn(),
+  refreshSidebarDebounced = vi.fn(),
+} = {}) {
   host = mount({
     setup() {
       useUpdatesSocket({
         gridContainer: ref(null),
-        refreshSidebar: vi.fn(),
+        refreshSidebar,
+        refreshSidebarDebounced,
         refreshSidebarPicturesDebounced: vi.fn(),
         openModel,
       }).connectUpdatesSocket();
@@ -257,6 +262,20 @@ describe("useUpdatesSocket: the Inbox counts follow arrivals and filings", () =>
     connect();
     receive({ type: "picture_imported", picture_ids: [7] });
     expect(refreshSoon).not.toHaveBeenCalled();
+  });
+});
+
+// Each sidebar refresh is a full pass of its counts, and the server sends a
+// face auto-assignment as two `characters_changed` frames back to back.
+describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
+  it("through the debounced refresh, so back-to-back frames cost one pass", () => {
+    const refreshSidebar = vi.fn();
+    const refreshSidebarDebounced = vi.fn();
+    connect({ refreshSidebar, refreshSidebarDebounced });
+    receive({ type: "characters_changed" });
+    receive({ type: "characters_changed" });
+    expect(refreshSidebar).not.toHaveBeenCalled();
+    expect(refreshSidebarDebounced).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -66,10 +66,12 @@ from pixlstash.auth import (
 )
 from pixlstash.authz.membership import (
     ID_RESOLVERS,
+    SET_FILTER_QUERY_PARAMS,
     enforce_character_scope,
     enforce_picture_scope,
     enforce_project_filter_scope,
     enforce_project_scope,
+    enforce_set_filter_scope,
     enforce_set_scope,
 )
 from pixlstash.authz.policy import (
@@ -479,7 +481,9 @@ class AuthzGate:
         makes it inherited - a new route that accepts ``project_id`` is covered
         the day it is mounted, with no declaration to remember (the omission class
         of §16.2). It resolves project ids against the server, so it must run
-        *after* the library checks have settled which vault is being read.
+        *after* the library checks have settled which vault is being read. The
+        set-filter check follows it for the same reason, for a scoped token's
+        ``set_id`` / ``set_ids``.
         """
         self._admit_comfyui_scope(request)
 
@@ -504,6 +508,11 @@ class AuthzGate:
         self._enforce_library_pin(request, route_policy)
 
         enforce_project_filter_scope(self._server, request)
+        if _is_resource_scoped(request) and any(
+            param in request.query_params for param in SET_FILTER_QUERY_PARAMS
+        ):
+            # A project token's sets are a database read (D1).
+            await run_in_threadpool(enforce_set_filter_scope, self._server, request)
 
         policy = route_policy.policy
         if policy in (AccessPolicy.PUBLIC, AccessPolicy.ANY_TOKEN):

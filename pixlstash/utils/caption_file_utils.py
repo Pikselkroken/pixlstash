@@ -23,6 +23,7 @@ from collections.abc import Collection
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -169,6 +170,7 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
     """
     name = os.path.basename(path)
     try:
+        require_regular_file(path)
         with open(path, "rb") as fh:
             head = fh.read(_SNIFF_BYTES)
     except OSError as exc:
@@ -458,13 +460,15 @@ def write_sidecar(path: str, content: str) -> float | None:
     file's mtime untouched.
     """
     try:
+        require_regular_file(path)
         with open(path, "r", encoding="utf-8") as fh:
             if fh.read() == content:
                 return get_sidecar_mtime(path)
     except OSError as exc:
-        # Missing or unreadable - fall through and (re)write it. Logged at DEBUG
-        # so it satisfies the no-silent-failure policy without noising up a
-        # normal first-time write (there is nothing to read yet).
+        # Missing, unreadable or not a regular file - fall through and (re)write
+        # it. Logged at DEBUG so it satisfies the no-silent-failure policy
+        # without noising up a normal first-time write (there is nothing to
+        # read yet).
         logger.debug(
             "Could not read sidecar %s for compare (will rewrite): %s", path, exc
         )
