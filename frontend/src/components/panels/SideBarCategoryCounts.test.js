@@ -284,4 +284,35 @@ describe("the count passes", () => {
 
     wrapper.unmount();
   });
+
+  it("give the owed pass a flash asked for during the running pass", async () => {
+    let ada = { id: 7, name: "Ada", image_count: 3, project_image_count: 3 };
+    const held = [];
+    let holdNextAll = false;
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes(`/characters/${ALL_ID}/summary`) && holdNextAll) {
+        holdNextAll = false;
+        return new Promise((resolve) => held.push(resolve));
+      }
+      if (u.includes("/summary")) return Promise.resolve(respond(url));
+      if (u.includes("/characters")) return Promise.resolve({ data: [ada] });
+      return Promise.resolve(respond(url));
+    });
+    const wrapper = mountSidebar();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+
+    holdNextAll = true;
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    ada = { ...ada, image_count: 5, project_image_count: 5 };
+    wrapper.vm.refreshSidebar({ flashCounts: true });
+    held[0]({ data: { image_count: 0 } });
+    await flushPromises();
+
+    expect(wrapper.findAll(".sidebar-new-tag")).toHaveLength(1);
+
+    wrapper.unmount();
+  });
 });
