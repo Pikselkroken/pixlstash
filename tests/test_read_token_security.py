@@ -62,6 +62,7 @@ import json
 import os
 import tempfile
 import time
+import zipfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1586,6 +1587,72 @@ class TestResourceScopedReadTokenIsolation:
         owner_again = env.owner_client.get(url)
         assert owner_again.status_code == 200, owner_again.text
         assert owner_again.content == owner_first.content
+
+    def test_project_token_exports_no_picture_outside_its_project(self, env):
+        """A project link's export packages only the project's pictures.
+
+        Both sets and a character are filed under the project, but only
+        ``pic_a`` is in it. Set B holds ``pic_b``, and the character has a face
+        on each picture. The two pictures differ in size, which tells them apart
+        in the archive.
+        """
+
+        def _file(session: Session):
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            for set_id in (env.set_a, env.set_b):
+                session.add(
+                    PictureSetProjectMember(set_id=set_id, project_id=env.project)
+                )
+            character = Character(name="Ref")
+            session.add(character)
+            session.flush()
+            session.add(
+                CharacterProjectMember(
+                    character_id=character.id, project_id=env.project
+                )
+            )
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    Face(
+                        picture_id=picture_id,
+                        face_index=90,
+                        character_id=character.id,
+                    )
+                )
+            session.commit()
+
+        env.server.vault.db.run_task(_file)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        assert _prove_token_reads(env.server, token) == {env.pic_a}
+
+        def _exported(client, headers=None):
+            r = client.get(f"{API}/projects/{env.project}/export", headers=headers)
+            assert r.status_code == 200, r.text
+            seen = {}
+            with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                for name in zf.namelist():
+                    if "/pictures/" not in name:
+                        continue
+                    folder = name.split("/")[1]
+                    with Image.open(io.BytesIO(zf.read(name))) as img:
+                        size = img.size[0]
+                    seen.setdefault(folder, []).append(size)
+            return {folder: sorted(sizes) for folder, sizes in seen.items()}
+
+        assert _exported(
+            TestClient(env.server.api), {"Authorization": f"Bearer {token}"}
+        ) == {"characters": [64], "picture_sets": [64]}
+        assert _exported(env.owner_client) == {
+            "characters": [48, 64],
+            "picture_sets": [48, 64],
+        }
 
     def test_person_and_set_tokens_filter_by_no_foreign_set(self, env):
         """A person token sees no set, as a picture token does. A set token may
