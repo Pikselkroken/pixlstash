@@ -183,6 +183,30 @@ describe("DedupAutoStackDialog: the confirmation", () => {
     expect(button.text()).toContain(`Create ${(1240).toLocaleString()} stacks`);
 
     button.find("button").trigger("click");
-    expect(wrapper.emitted("confirm")).toHaveLength(1);
+    // The count rides along so the run's bar has a total to fill toward.
+    expect(wrapper.emitted("confirm")).toEqual([[1240]]);
+  });
+});
+
+describe("DedupAutoStackDialog: the run", () => {
+  // A thousand groups take minutes. Without the bar the dialog sat on a dimmed
+  // button and looked frozen.
+  it("shows how far the run has got", () => {
+    const wrapper = mountDialog({
+      busy: true,
+      progress: { done: 300, total: 1240 },
+    });
+    expect(wrapper.find(".as-progress-line").text()).toContain(
+      `Stacking 300 of ${(1240).toLocaleString()} groups`,
+    );
+    const bar = wrapper.find("[role='progressbar']");
+    expect(bar.attributes("aria-valuenow")).toBe("24");
+    expect(wrapper.find(".as-progress-fill").attributes("style")).toContain(
+      "width: 24%",
+    );
+  });
+
+  it("shows no bar before the run starts", () => {
+    expect(mountDialog().find(".as-progress").exists()).toBe(false);
   });
 });

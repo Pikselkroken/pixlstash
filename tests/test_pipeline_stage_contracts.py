@@ -128,6 +128,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     for rel, number, window in sites:
         by_file.setdefault(rel, []).append((number, window))
     assert set(by_file) == {
+        "inference/anime_face_detector.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
     }, sorted(by_file)
@@ -152,6 +153,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         for rel, entries in by_file.items()
     }
     assert kinds["tagger_plugins/wd14.py"] == ["ladder"], kinds
+    assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
@@ -170,6 +172,11 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "the budget's options have to reach the ladder, or WD14's arena is "
         "unbounded with nothing at the session to show it"
     )
+    # The drawn-face detector's one site goes through the same ladder, handed
+    # the engine's budget.
+    anime_source = (PACKAGE / "inference" / "anime_face_detector.py").read_text()
+    assert "providers = onnx_execution_providers(" in anime_source
+    assert "cuda_options=engine.vram_budget.ort_cuda_provider_options(" in anime_source
     # And the ladder puts them on the CUDA provider rather than swallowing them.
     from pixlstash.utils.accelerator import onnx_execution_providers
 
@@ -291,7 +298,7 @@ def test_a_face_task_that_raises_leaves_its_pictures_to_the_face_stage(
         broken_a, broken_b, sibling = _seed_pending(
             vault, tmp_path, ["a.png", "b.png", "c.png"]
         )
-        finder = MissingFaceExtractionFinder(vault.db, lambda: _Engine())
+        finder = MissingFaceExtractionFinder(vault.db, _Engine)
 
         def boom(self):
             raise RuntimeError("model pack download failed")
@@ -326,7 +333,7 @@ def test_a_finished_face_batch_is_not_re_selected_while_its_rows_are_in_flight(
 ):
     with Vault(image_root=str(tmp_path)) as vault:
         ids = _seed_pending(vault, tmp_path, ["a.png", "b.png"])
-        finder = MissingFaceExtractionFinder(vault.db, lambda: _Engine())
+        finder = MissingFaceExtractionFinder(vault.db, _Engine)
         task = finder.find_task()
         assert task is not None and set(task.params["picture_ids"]) == set(ids)
 

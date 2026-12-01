@@ -56,6 +56,8 @@ import { useReviewSessionsStore } from "./useReviewSessionsStore";
 import { useOperationStore } from "./useOperationStore";
 import { useLibrariesStore } from "./useLibrariesStore";
 import { useModelShelfStore } from "./useModelShelfStore";
+import { useStudioStore } from "./useStudioStore";
+import { useGuideStore } from "./useGuideStore";
 import { useModelFoldersStore } from "./useModelFoldersStore";
 import { useFolderMappingStore } from "./useFolderMappingStore";
 import { useModelMovesStore } from "./useModelMovesStore";
@@ -71,12 +73,58 @@ import { useUpscaleStore } from "./useUpscaleStore";
 import { useNewBatchStore } from "./useNewBatchStore";
 import { useTagClipboardStore } from "./useTagClipboardStore";
 import { useTagGroupsStore } from "./useTagGroupsStore";
+import { useLocationDrawStore } from "./useLocationDrawStore";
+import { useSheetDrawsStore } from "./useSheetDrawsStore";
 
 /**
  * The matrix. One row per store that holds server-sourced data: how to fill it
  * with a previous credential's rows, and what "dropped" means for it.
  */
 const STORES = [
+  {
+    // Sheet draws closed mid-way (#2819): their runs and sheets are the
+    // library's, and a person's id means another person in another one.
+    name: "useSheetDrawsStore",
+    use: useSheetDrawsStore,
+    seed: (s) => {
+      s.keep("5", { name: "Mira", kind: "character", snapshot: { phase: "drawing", runs: [] } });
+    },
+    isEmpty: (s) => s.saved.size === 0,
+  },
+  {
+    // The location draw under way (#2819): it names a location of the
+    // library, and its pictures and runs are that library's.
+    name: "useLocationDrawStore",
+    use: useLocationDrawStore,
+    seed: (s) => {
+      s.job = { locationId: 30, name: "The pub", status: "Filming", fraction: 0.5 };
+      s.dialogOpen = true;
+      s.dialogLocation = { id: 30 };
+    },
+    isEmpty: (s) => s.job === null && !s.dialogOpen && s.dialogLocation === null,
+  },
+  {
+    // What the library holds, read for the Guide's greying (#2825): another
+    // library's answer would grey (or light) the wrong concepts.
+    name: "useGuideStore",
+    use: useGuideStore,
+    seed: (s) => {
+      s.met = { picture: true, person: false };
+      s.readAt = 1;
+    },
+    isEmpty: (s) => Object.keys(s.met).length === 0 && s.readAt === 0,
+  },
+  {
+    // The owner's scenes, cast, outfits, locations and props (#2819): every
+    // /studio route is owner-only, so a session change must not keep them.
+    name: "useStudioStore",
+    use: useStudioStore,
+    seed: (s) => {
+      s.overview = { scenes: [{ id: 1 }], cast: [], outfits: [], locations: [], props: [] };
+      s.loaded = true;
+    },
+    isEmpty: (s) => s.overview.scenes.length === 0 && !s.loaded,
+  },
   {
     // The model rows are hub-side facts about this machine, but each one
     // carries the characters and sets in the ACTIVE LIBRARY that use it, so
@@ -610,9 +658,6 @@ describe("the store matrix is complete", () => {
       "the owner's own preferences, re-hydrated from /config on login; " +
       "clearing them mid-transition would flash the theme (see the issue)",
     "useViewStore.js": "which view is open",
-    "useWhatsChangedStore.js":
-      "the owner's own What's changed progress, re-hydrated from /config; " +
-      "every surface is hidden in a read-only session",
     "useWsStore.js": "the per-tab client id and socket status",
   };
 

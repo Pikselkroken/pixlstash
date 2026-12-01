@@ -35,6 +35,7 @@ from .db_models import (
 )
 from .pixl_logging import get_logger
 from .scoring import match_faces_to_characters
+from .scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
@@ -48,6 +49,7 @@ from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from .tasks.base_task import TaskStatus
 from .tasks.device_release_task import DeviceReleaseTask
 from .task_runner import TaskRunner
+from .resources import cuda_checkpoint
 from .resources.aitoolkit_tenant import AiToolkitProbe
 from .resources.arbiter import Lease, LeaseKind, Tenant, arbiter
 from .resources.comfyui_tenant import probe as comfyui_probe
@@ -79,7 +81,8 @@ from pixlstash.services.stack_detector import set_cover
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
-from pixlstash.utils.aitoolkit_run import read_run
+from pixlstash.utils.training_run_folder import read_run
+from pixlstash.training.registry import DEFAULT_TRAINER
 from pixlstash.services.managed_model_store import find_download_folder
 from pixlstash.services.model_shelf_service import (
     fetch_attachments,
@@ -104,6 +107,10 @@ logger = get_logger(__name__)
 #: flight to end and the models to unload; past it they unload when the batch
 #: ends, without the arbiter waiting.
 YIELD_WAIT_S = 2.0
+
+#: The GPU worker task that unloads the models and suspends the CUDA context
+#: while a training run has the card (#2557).
+CUDA_SUSPEND_TASK = "SuspendCuda"
 
 
 def _move_trained_attachment(
@@ -310,6 +317,9 @@ class Vault:
         self._changed_tags_flush_delay_s = 2.0
         self._event_listeners = []
         self._event_listeners_lock = threading.Lock()
+        # Character-likeness rankings shared by the pages of one grid load
+        # (#2870). Every event in notify() may invalidate it.
+        self.likeness_rankings = LikenessRankingCache()
         self._path_mapper = path_mapper
         # Bridges an interactive tag edit that NULLs a smart_score to the immediate,
         # origin-stamped grid refresh emitted when its background rescore lands - so the
@@ -339,6 +349,7 @@ class Vault:
         self._arbiter.set_pixlstash_on_gpu(not force_cpu)
         # Lease ids PixlStash made room for, each holding the planner.
         self._yield_holds: set[str] = set()
+        self._cuda_suspend_task: Optional[DeviceReleaseTask] = None
         self._task_runner = TaskRunner(
             name="vault-task-runner",
             num_workers=worker_config.NUM_WORKERS,
@@ -553,6 +564,7 @@ class Vault:
         self._work_planner.start()
         self._arbiter.add_yielder(self._yield_gpu)
         self._arbiter.add_listener(self._on_resource_lease)
+        self._arbiter.set_suspender(self._queue_cuda_suspend)
         self._ref_folder_watcher.start()
         self._start_existing_folder_watches()
         if self._model_folder_watcher is not None:
@@ -653,6 +665,7 @@ class Vault:
             and self._work_planner.is_running()
         ):
             self._work_planner.wake()
+        self.likeness_rankings.on_event(event_type, data)
         with self._event_listeners_lock:
             listeners = list(self._event_listeners)
         for listener in listeners:
@@ -944,6 +957,7 @@ class Vault:
             if self._task_runner is not None:
                 self._arbiter.remove_yielder(self._yield_gpu)
                 self._arbiter.remove_listener(self._on_resource_lease)
+                self._arbiter.set_suspender(None)
             if self._work_planner is not None:
                 self._work_planner.stop()
             if self._task_runner is not None:
@@ -960,11 +974,14 @@ class Vault:
                 "leaving the models loaded rather than flushing the device under "
                 "it. They stay resident until the process exits."
             )
-        if not self._disable_background_workers and not worker_alive:
+        # Suspended for a training run, releasing a model is a CUDA call that
+        # blocks until the run ends; they were unloaded before the suspend.
+        keep_off_device = worker_alive or cuda_checkpoint.suspended()
+        if not self._disable_background_workers and not keep_off_device:
             FaceExtractionTask.release_detection_models()
             ImageEmbeddingTask.release_models()
         if self._engine:
-            if not worker_alive:
+            if not keep_off_device:
                 self._engine.close()
             del self._engine
             self._engine = None
@@ -1179,24 +1196,30 @@ class Vault:
             request_gpu=self._request_training_gpu,
             import_run=self._import_training_run,
             notify=self.notify,
-            config_provider=self._training_config_provider,
+            config_provider=self.training_config,
             dataset_builder=dataset_builder,
             disable_background_workers=disable_background_workers,
             adopt_gpu=self._adopt_training_gpu,
             tenant=tenant,
         )
 
-    def _training_config_provider(self) -> dict:
-        """Read the owner's ai-toolkit config from the hub-backed owner row.
+    def training_config(self, trainer_name: str = DEFAULT_TRAINER) -> dict:
+        """Read the owner's settings for a training plugin from the owner row.
 
-        The ai-toolkit paths and pinned commit are owner-level machine settings,
-        so they live on the hub's ``user`` row (the AuthService reads it), not
-        on this vault's legacy ``user`` table.
+        The ai-toolkit paths are owner-level machine settings, so they live on
+        the hub's ``user`` row (the AuthService reads it), not on this vault's
+        legacy ``user`` table. No other plugin has settings yet.
+
+        Args:
+            trainer_name: The training plugin's registry name.
 
         Returns:
-            ``{"repo_path", "python"}`` (empty values if unset, or
-            ``{}`` when no owner row or AuthService is attached yet).
+            For ai-toolkit ``{"repo_path", "python"}`` (empty values if unset,
+            or ``{}`` when no owner row or AuthService is attached yet); ``{}``
+            for any other plugin.
         """
+        if trainer_name != DEFAULT_TRAINER:
+            return {}
         auth = self.auth_service
         if auth is None:
             return {}
@@ -1907,6 +1930,16 @@ class Vault:
 
         result = task.result if isinstance(task.result, dict) else {}
 
+        # These commit face or picture writes that no event below announces;
+        # the likeness rankings must not outlive them.
+        if (
+            (task.type == "ReferenceFolderScanTask" and result.get("removed_count"))
+            or (task.type == "MissingFilePurgeTask" and result.get("purged"))
+            or (task.type == "SourceFaceLikenessTask" and result.get("assigned"))
+            or (task.type == "FaceModelRefreshTask" and result.get("picture_ids"))
+        ):
+            self.likeness_rankings.clear()
+
         if task.type == "ReferenceFolderScanTask":
             imported_ids = result.get("imported_picture_ids") or []
             if imported_ids:
@@ -2051,6 +2084,20 @@ class Vault:
                 )
             return
 
+        if task.type == "DrawnFaceTask":
+            picture_ids = result.get("picture_ids") or []
+            if picture_ids:
+                # "faces" is card content: the grid re-reads the boxes in place.
+                self.notify(
+                    EventType.CHANGED_PICTURES,
+                    {
+                        "picture_ids": picture_ids,
+                        "change_kind": "updated",
+                        "fields": ["faces"],
+                    },
+                )
+            return
+
         if task.type == "FaceModelRefreshTask" and task.params.get("redetect"):
             picture_ids = result.get("picture_ids") or []
             if picture_ids:
@@ -2093,6 +2140,12 @@ class Vault:
             return
 
         if task.type == "FaceExtractionTask":
+            # New faces join the Unassigned and All likeness rankings, and this
+            # branch fires no event for them, so drop the rankings here and
+            # again as each of the task's deferred face writes lands.
+            self.likeness_rankings.clear()
+            for future in getattr(task, "pending_writes", None) or []:
+                future.add_done_callback(lambda _future: self.likeness_rankings.clear())
             self._notify_worker_ids_processed(TaskType.FACE_EXTRACTION, changed)
             picture_ids = result.get("picture_ids") or []
             if picture_ids:
@@ -2387,6 +2440,13 @@ class Vault:
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.DRAWN_FACES:
+                # A whole-library backfill; `planner_managed` would read finished.
+                missing = int(
+                    self.db.run_immediate_read_task(self._count_missing_drawn_faces)
+                    or 0
+                )
+                label = "drawn_faces"
             elif worker_type == TaskType.TEXT_EMBEDDING:
                 described = int(
                     self.db.run_immediate_read_task(self._count_total_described) or 0
@@ -2618,6 +2678,14 @@ class Vault:
                     or 0
                 )
                 label = "orientations_read"
+            elif worker_type == TaskType.COLOUR_SHARES:
+                # The colour backfill (#2151) walks the whole library once; in
+                # `planner_managed` it would read finished all the way through.
+                missing = int(
+                    self.db.run_immediate_read_task(self._count_missing_colour_shares)
+                    or 0
+                )
+                label = "colours_counted"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
@@ -2688,6 +2756,42 @@ class Vault:
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         ).one()
+        if isinstance(result, (tuple, list)):
+            return result[0]
+        return result or 0
+
+    def _count_missing_colour_shares(self, session: Session) -> int:
+        """Mirrors ``MissingColourSharesFinder._fetch_candidates``, so the row can reach 0."""
+        stmt = (
+            select(func.count())
+            .select_from(Picture)
+            .where(Picture.colour_shares.is_(None))
+            .where(Picture.deleted.is_(False))
+            .where(Picture.thumbnail_width.is_not(None))
+            .where(Picture.file_path.is_not(None))
+        )
+        suppressed = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed:
+            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+        result = session.exec(stmt).one()
+        if isinstance(result, (tuple, list)):
+            return result[0]
+        return result or 0
+
+    def _count_missing_drawn_faces(self, session: Session) -> int:
+        """Mirrors ``MissingDrawnFaceFinder._fetch_candidates``, so the row can reach 0."""
+        stmt = (
+            select(func.count())
+            .select_from(Picture)
+            .where(Picture.drawn_faces_checked.is_(None))
+            .where(Picture.deleted.is_(False))
+            .where(Picture.file_path.is_not(None))
+            .where(Picture.faces.any())
+        )
+        suppressed = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed:
+            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
@@ -2952,7 +3056,9 @@ class Vault:
         batch makes it return nothing for every picture in it, and on Metal
         the flush at the end kills the process beside a running model.
         """
-        if not self._engine:
+        if not self._engine or cuda_checkpoint.suspended():
+            # Suspended (#2557), they were unloaded before it and a CUDA call
+            # would block until the training run ends.
             return
         try:
             self._engine.aggressive_unload()
@@ -3028,6 +3134,42 @@ class Vault:
                 lease.label,
             )
         return stopped
+
+    def _queue_cuda_suspend(self) -> None:
+        """Have the GPU worker unload the models and suspend the CUDA context.
+
+        Called by the arbiter's poll thread while a training run has the card
+        to itself (#2557). On the GPU worker, nothing of PixlStash's is using
+        the device when the context goes; one request at a time.
+        """
+        runner = self._task_runner
+        pending = self._cuda_suspend_task
+        if (
+            self._closed
+            or runner is None
+            or not runner.gpu_worker_alive()
+            or (pending is not None and not pending.wait(0))
+        ):
+            return
+        task = DeviceReleaseTask(
+            CUDA_SUSPEND_TASK,
+            self._unload_and_suspend,
+            # Checked on the worker: no unload under PixlStash's own GPU work.
+            when=lambda: self._arbiter.wants_suspend(CUDA_SUSPEND_TASK),
+        )
+        try:
+            runner.submit(task)
+        except RuntimeError as exc:
+            logger.warning(
+                "Could not queue the CUDA suspend, the task runner is stopped: %s",
+                exc,
+            )
+            return
+        self._cuda_suspend_task = task
+
+    def _unload_and_suspend(self) -> None:
+        self.unload_models()
+        self._arbiter.suspend_pixlstash(CUDA_SUSPEND_TASK)
 
     def _release_yield_hold(self, lease_id: str) -> None:
         if lease_id in self._yield_holds:

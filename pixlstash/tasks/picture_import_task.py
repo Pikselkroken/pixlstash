@@ -1,5 +1,6 @@
 import os
 import shutil
+import statistics
 import threading
 import time
 from datetime import datetime, timezone
@@ -41,6 +42,12 @@ logger = get_logger(__name__)
 # seconds after its first, whichever comes first.
 _INSERT_BATCH = 32
 _INSERT_EVERY_S = 10.0
+
+# While an import runs it holds the work planner, so background lanes stop
+# submitting work and leave the CPU to it (#2842). A lease renewed per file,
+# the same pattern as ``_WORKER_HOLD_S`` in ``routes/folder_structure.py``: an
+# import that hangs or dies hands the workers back on its own.
+IMPORT_YIELD_LEASE_S = 60.0
 
 
 def _sidecar_stem(name: str) -> str:
@@ -160,6 +167,8 @@ class PictureImportTask(BaseTask):
         self._processed_count = 0
         self.outcomes: list[dict] = []
         self._stop_event = threading.Event()
+        # The planner this import holds, so a renewal reaches the same one.
+        self._yield_planner = None
 
     @property
     def priority(self) -> TaskPriority:
@@ -190,6 +199,32 @@ class PictureImportTask(BaseTask):
         )
 
     def _run_task(self):
+        planner = getattr(self._vault, "_work_planner", None)
+        if planner is None:
+            return self._import_staged_files()
+        owner = f"import:{self.id}"
+        self._yield_planner = planner
+        planner.hold(owner, IMPORT_YIELD_LEASE_S)
+        logger.info(
+            "import yield: holding background work (owner=%s staging_id=%s)",
+            owner,
+            self._staging_id,
+        )
+        try:
+            return self._import_staged_files()
+        finally:
+            planner.release(owner)
+            logger.info("import yield: released (owner=%s)", owner)
+
+    def _renew_yield(self) -> None:
+        """Renew this import's hold on the work planner for another lease."""
+        if self._yield_planner is not None:
+            self._yield_planner.hold(f"import:{self.id}", IMPORT_YIELD_LEASE_S)
+
+    def _import_staged_files(self):
+        started = time.monotonic()
+        # Seconds each new picture took to build, for the [IMPORT_TIMING] line.
+        create_s: list[float] = []
         # New pictures built but not yet saved, and when the first was built.
         pending: list[Picture] = []
         pending_since = 0.0
@@ -209,6 +244,9 @@ class PictureImportTask(BaseTask):
         # byte-identical staged files in one batch would both pass the DB check.
         # Track them here so an intra-batch duplicate is counted, not imported.
         seen_fingerprints: set[tuple[int, str]] = set()
+        # Library-file full hashes this run had to read to confirm a match,
+        # stored in one write at the end so the next import need not read them.
+        learned: import_dedup_service.LearnedShas = {}
 
         # Placement on write (v1.11 Phase 4b): where the library's layout says
         # a picture with these assignments belongs. Resolved once for the whole
@@ -227,6 +265,7 @@ class PictureImportTask(BaseTask):
             )
 
         for index, entry in enumerate(self._staged_files):
+            self._renew_yield()
             if pending and (
                 len(pending) >= _INSERT_BATCH
                 or time.monotonic() - pending_since >= _INSERT_EVERY_S
@@ -303,7 +342,7 @@ class PictureImportTask(BaseTask):
             # already visible.
             candidates = self._db.run_task(find_candidates, content_key)
             match = import_dedup_service.confirmed_match(
-                candidates, fingerprint, self._db.image_root
+                candidates, fingerprint, self._db.image_root, learned
             )
             if match is not None and match.deleted:
                 logger.info(
@@ -341,15 +380,20 @@ class PictureImportTask(BaseTask):
                 original_file_name = entry.get(
                     "original_file_name"
                 ) or os.path.basename(file_path)
+                create_started = time.perf_counter()
                 pic = ImageUtils.create_picture_from_file(
                     image_root_path=self._db.image_root,
                     source_file_path=file_path,
                     pixel_sha=pixel_sha,
                     subfolder=subfolder,
                 )
+                create_s.append(time.perf_counter() - create_started)
                 pic.imported_at = datetime.now(timezone.utc)
                 if original_file_name:
                     pic.original_file_name = original_file_name
+                import_dedup_service.stamp_full_sha(
+                    pic, fingerprint, self._db.image_root
+                )
                 if not pending:
                     pending_since = time.monotonic()
                 pending.append(pic)
@@ -371,6 +415,8 @@ class PictureImportTask(BaseTask):
 
         if pending:
             imported_ids.extend(self._insert_batch(pending))
+
+        import_dedup_service.save_full_shas(self._db, learned)
 
         if scrapheaped_picture_ids:
             matched_ids = scrapheaped_picture_ids
@@ -401,6 +447,7 @@ class PictureImportTask(BaseTask):
             cancelled_count,
             self._total_count,
         )
+        self._log_timing(create_s, time.monotonic() - started)
         # The five buckets are disjoint and describe every staged file. Each is
         # counted where it happens; none is derived by subtracting the others
         # from the total. If they ever disagree with the staged total the
@@ -442,6 +489,36 @@ class PictureImportTask(BaseTask):
             "candidate_count": self._total_count,
             "origin_client_id": self._origin_client_id,
         }
+
+    def _log_timing(self, create_s: list[float], wall_s: float) -> None:
+        """Log how long each new picture took to build (#2842).
+
+        Creation time follows contention with background work, not the file,
+        so this line is how an import's speed is compared across builds.
+
+        Args:
+            create_s: Seconds per new picture; duplicates never reach it.
+            wall_s: Seconds the whole import took.
+        """
+        if len(create_s) < 2:
+            logger.info(
+                "[IMPORT_TIMING] staging_id=%s new=%d create_s=%s wall_s=%.1f",
+                self._staging_id,
+                len(create_s),
+                ",".join(f"{s:.2f}" for s in create_s) or "-",
+                wall_s,
+            )
+            return
+        logger.info(
+            "[IMPORT_TIMING] staging_id=%s new=%d create_s_p50=%.2f "
+            "create_s_p90=%.2f create_s_max=%.2f wall_s=%.1f",
+            self._staging_id,
+            len(create_s),
+            statistics.median(create_s),
+            statistics.quantiles(create_s, n=10)[-1],
+            max(create_s),
+            wall_s,
+        )
 
     def _insert_batch(self, pictures: list[Picture]) -> list[int]:
         """Save one batch of new pictures and give them the drop targets.

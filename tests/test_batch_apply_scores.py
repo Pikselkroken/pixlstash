@@ -1,14 +1,19 @@
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 from io import BytesIO
+from sqlalchemy import update
 from sqlmodel import select
 
 from pixlstash.db_models.picture import Picture
+from pixlstash.scoring import fetch_smart_score_data
 from pixlstash.server import Server
+from pixlstash.tasks.smart_score_task import SmartScoreTask
+from pixlstash.utils.service.smart_score_invalidation import anchor_set_signature
 from tests.utils import upload_pictures_and_wait
 
 
@@ -109,6 +114,8 @@ def test_batch_apply_scores_resets_smart_scores_for_anchor_transitions():
                     pic = session.get(Picture, pid)
                     assert pic is not None
                     pic.smart_score = 4.0
+                    # Only an embedded picture can be an anchor (#2875).
+                    pic.image_embedding = np.ones(4, dtype=np.float32).tobytes()
                     session.add(pic)
                 session.commit()
 
@@ -183,3 +190,109 @@ def test_batch_apply_scores_accepts_zero_score_value():
             meta = client.get(f"/pictures/{pic_id}/metadata")
             assert meta.status_code == 200
             assert meta.json().get("score") == 0
+
+
+def test_rating_resets_smart_scores_only_when_the_anchor_lists_move():
+    """#2875: a rating resets the library only when the scorer's anchors change.
+
+    205 good anchors (200 rated 5, five older ones rated 4) fill the scorer's
+    top-200 list, so rating an even older picture 4 crosses the anchor
+    boundary without changing what the scorer learns from.
+    """
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            # Nothing may rescore (or null) smart scores behind the test.
+            server.vault._work_planner.stop()
+            client = TestClient(server.api)
+            login_resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert login_resp.status_code == 200
+
+            now = datetime.now(timezone.utc)
+
+            def seed(session):
+                def picture(name, score, age_days, embedded=True):
+                    pic = Picture(
+                        file_path=f"{name}.png",
+                        score=score,
+                        created_at=now - timedelta(days=age_days),
+                        image_embedding=(
+                            np.full(4, age_days, dtype=np.float32).tobytes()
+                            if embedded
+                            else None
+                        ),
+                    )
+                    session.add(pic)
+                    session.flush()
+                    return int(pic.id)
+
+                fives = [picture(f"five-{i}", 5, i) for i in range(200)]
+                fours = [picture(f"four-{i}", 4, 300 + i) for i in range(5)]
+                older = picture("older", 0, 400)
+                bare = picture("bare", 0, 1, embedded=False)
+                session.commit()
+                return fives, fours, older, bare
+
+            fives, fours, older, bare = server.vault.db.run_task(seed)
+
+            def seed_smart_scores(session):
+                session.exec(update(Picture).values(smart_score=4.0))
+                session.commit()
+
+            def smart_scores(session):
+                return set(session.exec(select(Picture.smart_score)).all())
+
+            def rate(picture_id, score):
+                resp = client.post(
+                    "/pictures/apply-scores",
+                    json={"scores": {str(picture_id): score}, "only_unscored": False},
+                )
+                assert resp.status_code == 200, resp.text
+                return resp.json()["reset_triggered"]
+
+            def patch(picture_id, score):
+                resp = client.patch(f"/pictures/{picture_id}", json={"score": score})
+                assert resp.status_code == 200, resp.text
+
+            # The scorer and the check read the same anchors.
+            good, _bad, _candidates, _config = fetch_smart_score_data(
+                server, None, candidate_ids=[], penalised_tags={}
+            )
+            task_good = server.vault.db.run_immediate_read_task(
+                SmartScoreTask._fetch_score_data, []
+            )[0]
+            signature_good, _ = server.vault.db.run_immediate_read_task(
+                anchor_set_signature
+            )
+            assert len(good) == len(task_good) == len(signature_good) == 200
+            assert [bytes(row[0]) for row in good] == [
+                bytes(row[0]) for row in task_good
+            ]
+            assert [pid for pid, _score in signature_good] == fives
+
+            server.vault.db.run_task(seed_smart_scores)
+
+            # Boundary crossed, anchor lists unchanged: no reset.
+            assert rate(older, 4) is False
+            # No embedding, so never an anchor: no reset.
+            assert rate(bare, 5) is False
+            patch(bare, 4)
+            assert server.vault.db.run_task(smart_scores) == {4.0}
+
+            # A new bad anchor: reset, inside the rating's own request.
+            patch(older, 1)
+            assert server.vault.db.run_task(smart_scores) == {None}
+
+            # Undoing it removes that anchor again: reset.
+            server.vault.db.run_task(seed_smart_scores)
+            undo = client.post("/operations/undo")
+            assert undo.status_code == 200, undo.text
+            assert server.vault.db.run_task(smart_scores) == {None}
+
+            # An in-list anchor's score change (5 -> 4) moves the list: reset.
+            server.vault.db.run_task(seed_smart_scores)
+            assert rate(fives[0], 4) is True
+            assert server.vault.db.run_task(smart_scores) == {None}

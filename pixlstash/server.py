@@ -107,6 +107,7 @@ from pixlstash.routes.character_sheets import (
     create_router as create_character_sheets_router,
 )
 from pixlstash.routes.characters import create_router as create_characters_router
+from pixlstash.routes.studio import create_router as create_studio_router
 from pixlstash.routes.characters_faces import (
     create_router as create_characters_faces_router,
 )
@@ -195,6 +196,7 @@ from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
+from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
     EditCopyWatcher,
     edit_copies_root,
@@ -846,6 +848,9 @@ class Server(
         self._ws_clients = []
         self._ws_clients_lock = threading.Lock()
         self._ws_loop = None
+        # Smart sets (#2148) refresh after library events; handle_vault_event
+        # feeds it, for this vault and every one a switch opens.
+        self.smart_set_refresher = SmartSetRefresher(self)
         self.vault.add_event_listener(self.handle_vault_event)
 
         # Identity comes from the hub, never from the active vault. Pointing this
@@ -1086,6 +1091,11 @@ class Server(
         if vault is None:
             return
         image_root = vault.image_root
+        # Cancels queued playable copies and stops the running ffmpeg, which is
+        # its own process and would outlive us.
+        clear_route_caches = getattr(self, "_clear_thumbnail_runtime_cache", None)
+        if clear_route_caches is not None:
+            clear_route_caches()
         try:
             vault.close()
         finally:
@@ -1110,6 +1120,9 @@ class Server(
         if watcher is not None:
             self._workflow_inbox_watcher = None
             watcher.stop()
+        refresher = getattr(self, "smart_set_refresher", None)
+        if refresher is not None:
+            refresher.close()
         # Before the vault closes, so a late debounce cannot write into it.
         watcher = getattr(self, "_edit_copy_watcher", None)
         if watcher is not None:
@@ -1490,6 +1503,7 @@ class Server(
             self._ws_loop = loop
         if Server.DEFAULT_CLEANUP_MISSING_PICTURES:
             await loop.run_in_executor(None, self._cleanup_missing_pictures)
+        await loop.run_in_executor(None, self._sweep_video_copies)
         # Thumbnail generation is NOT run here anymore. It used to block startup
         # (awaited before vault.start()), which on a large library - or after the
         # v1.8.0 upgrade reset thumbnails to NULL - held the server unusable for
@@ -2036,6 +2050,12 @@ class Server(
             create_character_sheets_router(self),
             prefix=API_V1_PREFIX,
             tags=["characters"],
+            dependencies=gate,
+        )
+        self.api.include_router(
+            create_studio_router(self),
+            prefix=API_V1_PREFIX,
+            tags=["studio"],
             dependencies=gate,
         )
         self.api.include_router(

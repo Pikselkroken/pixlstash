@@ -53,6 +53,7 @@ import importlib
 import json
 import os
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Union
 
@@ -97,6 +98,7 @@ from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.service.label_ledger import MANUAL_MODEL_VERSION, UNKNOWN
 from pixlstash.utils.service.smart_score_invalidation import (
     InteractiveRescoreRegistry,
+    invalidate_on_anchor_change,
     invalidate_on_anomaly_change,
 )
 from pixlstash.utils.service.picture_stats import clear_stats_cache
@@ -1634,12 +1636,20 @@ def apply_state_in_session(
     # above is what makes every sink below safe, and extracting the loop would
     # move those sinks into a helper the locked-set guardrail can no longer see
     # as guarded (tests/test_architecture_guardrails.py, guardrail 7).
-    with invalidate_on_anomaly_change(
-        session,
-        label_ids,
-        context=action,
-        registry=registry,
-        origin_client_id=origin_client_id,
+    # A restored rating resets smart scores when it moves the scorer's anchor
+    # lists, exactly as the forward rating write does (#2875).
+    restores_a_rating = any(FACET_SCORE in (f or {}) for f in (state or {}).values())
+    with (
+        invalidate_on_anomaly_change(
+            session,
+            label_ids,
+            context=action,
+            registry=registry,
+            origin_client_id=origin_client_id,
+        ),
+        invalidate_on_anchor_change(session, context=action)
+        if restores_a_rating
+        else nullcontext(),
     ):
         for picture_id_raw, facets in (state or {}).items():
             picture_id = int(picture_id_raw)

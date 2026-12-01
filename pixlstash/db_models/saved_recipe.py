@@ -42,10 +42,11 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import sqlalchemy as sa
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class SavedRecipe(SQLModel, table=True):
+class SavedRecipe(LibraryScoped, table=True):
     """One saved recipe: a named look that runs on a workflow's stack.
 
     Attributes:

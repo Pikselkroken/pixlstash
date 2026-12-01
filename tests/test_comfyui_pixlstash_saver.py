@@ -22,6 +22,7 @@ import pixlstash.services.comfyui_service as comfyui_service
 from pixlstash.services import comfyui_recipe_service
 from pixlstash.services import workflow_run_service
 from pixlstash.event_types import EventType
+from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 
 CKPT = "PixlStashCheckpointLoader"
 
@@ -756,6 +757,7 @@ class TestHistoryExtraction:
 class _FakeVault:
     def __init__(self):
         self.events = []
+        self.likeness_rankings = LikenessRankingCache()
 
     def notify(self, event_type, payload):
         self.events.append((event_type, payload))

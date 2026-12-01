@@ -5,10 +5,13 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash.server import Server
 from pixlstash.db_models.picture import Picture
+from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
+from tests.utils import named_pipe
 
 API_PREFIX = "/api/v1"
 
@@ -690,3 +693,16 @@ def test_watch_folder_listing_refuses_rather_than_reporting_none():
                 # And it recovers: the refusal is about this read, not a latch.
                 again = client.get(f"{API_PREFIX}/server-config/watch-folders")
                 assert again.status_code == 200, again.text
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
+    """The finder hands over any name it can stat, and opening a named pipe to
+    read waits for a writer, which would hold the import task for good."""
+    pipe = str(tmp_path / "pipe.png")
+    with named_pipe(pipe) as freed:
+        task = WatchFolderImportTask(None, [{"file_path": pipe}], total_candidates=1)
+        result = task.run()
+
+    assert freed == [], "the import opened the named pipe"
+    assert result["imported_picture_ids"] == []

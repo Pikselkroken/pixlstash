@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from pixlstash.event_types import EventType
-from pixlstash.services import character_sheet
+from pixlstash.services import character_sheet, location_angles
 
 # A run draws at most a handful of sheets; "Draw more" adds to them.
 MAX_SHEETS = 32
@@ -34,8 +34,16 @@ _TEXT = 2000
 
 
 class SheetPromptRequest(BaseModel):
-    """What the sheet shows: the character, the build, the outfit and the framing."""
+    """What the sheet shows: the character, the build, the outfit and the
+    framing; or, with another `kind`, the outfit, location or prop."""
 
+    kind: character_sheet.Kind = Field(
+        "character",
+        description="`character` is a person's six-photo sheet; `outfit`, "
+        "`location` and `prop` are four angles of one item, always as prose "
+        "from `description` and `size` alone (every other field is ignored "
+        "for them).",
+    )
     description: str = Field("", max_length=_TEXT)
     body: str = Field("", max_length=_TEXT)
     top: str = Field("", max_length=_TEXT)
@@ -81,6 +89,13 @@ class SheetPromptRequest(BaseModel):
         '(`prompt_assist` on `POST /workflows/run`): "photorealistic" is '
         "left out and no look is appended, whatever `photo_look` says. The "
         "`moss` and `regions` layouts ignore it.",
+    )
+    single: bool = Field(
+        False,
+        description="`location` only: one wide photograph of the place at "
+        f"{character_sheet.LOCATION_VIEW_SIZE[0]}x"
+        f"{character_sheet.LOCATION_VIEW_SIZE[1]} instead of a four-view "
+        "sheet, the picture More angles films the other views from.",
     )
 
 
@@ -201,10 +216,117 @@ class SheetIds(BaseModel):
     )
 
 
+class ItemSheetRankRequest(BaseModel):
+    kind: character_sheet.ItemKind
+    picture_ids: list[int] = Field(min_length=1, max_length=MAX_SHEETS)
+
+
+class ItemPanelScore(BaseModel):
+    """One panel of an item sheet, scored against the other three."""
+
+    panel: int = Field(description="Which panel, 0-3, row by row.")
+    box: list[float] = Field(
+        description="The panel's cut, `[left, top, right, bottom]` fractions."
+    )
+    agreement: float = Field(
+        description="Mean colour overlap with the other panels, 0..1."
+    )
+    agrees: bool
+
+
+class RankedItemSheet(BaseModel):
+    """One drawn outfit, location or prop sheet, scored by its panels."""
+
+    picture_id: int
+    format: str | None
+    readable: bool = Field(
+        description="The file could be read; an unreadable one is unscored."
+    )
+    agreement: float | None
+    agreement_words: str
+    cuts_cleanly: bool | None
+    cells: list[list[float]] = Field(default_factory=list)
+    panels: list[ItemPanelScore] = Field(default_factory=list)
+
+
+class ItemSheetRanking(BaseModel):
+    sheets: list[RankedItemSheet]
+
+
+class ItemSheetIds(BaseModel):
+    kind: character_sheet.ItemKind
+    picture_ids: list[int] = Field(min_length=1, max_length=MAX_SHEETS)
+    boxes: dict[int, list[list[float]]] | None = Field(
+        None,
+        description="Cuts drawn by hand, keyed by sheet picture id: four "
+        "`[left, top, right, bottom]` fractions of the sheet, row by row. A "
+        "sheet with no entry is cut automatically.",
+    )
+
+
 class UsedSheets(BaseModel):
     """The panels the chosen sheets became: six a sheet, passport photos first."""
 
     picture_ids: list[int]
+
+
+class LocationShot(BaseModel):
+    preset: str = Field("closer", pattern="^(closer|opposite|reverse|left|right)$")
+    words: str = Field("", max_length=500)
+
+
+class LocationShotsPromptRequest(BaseModel):
+    description: str = Field("", max_length=2000)
+    layout: str = Field("", max_length=2000)
+    light: str = Field("plain daylight", max_length=200)
+    shots: list[LocationShot] = Field(min_length=1, max_length=4)
+    last_picture: bool = Field(
+        False, description="A second picture is the video's last frame and shot."
+    )
+
+
+class LocationShotsPrompt(BaseModel):
+    prompt: str
+    seconds: int
+
+
+class LocationShotsRequest(BaseModel):
+    video_picture_id: int
+    shots: int = Field(ge=1, le=4, description="New shots, the picture's own left out.")
+    ends_on_picture: bool = Field(
+        False, description="The last shot is a second picture, not a new view."
+    )
+
+
+class PictureThingsRequest(BaseModel):
+    picture_id: int
+
+
+class PictureThings(BaseModel):
+    things: list[str]
+
+
+class LocationRestorePair(BaseModel):
+    frame_id: int
+    restored_id: int
+
+
+class LocationRestoreCheckRequest(BaseModel):
+    original_id: int
+    pairs: list[LocationRestorePair] = Field(min_length=1, max_length=8)
+
+
+class LocationRestoreCheck(BaseModel):
+    frame_id: int
+    restored_id: int
+    ok: bool
+    reason: str
+    frame_match: float
+    original_match: float
+
+
+class LocationRestoreChecks(BaseModel):
+    views: list[LocationRestoreCheck]
 
 
 def create_router(server) -> APIRouter:
@@ -223,11 +345,34 @@ def create_router(server) -> APIRouter:
         response_model=SheetPrompt,
     )
     def sheet_prompt(payload: SheetPromptRequest):
+        if payload.single:
+            if payload.kind != "location":
+                raise HTTPException(
+                    status_code=422,
+                    detail="Only a location is drawn as a single wide picture.",
+                )
+            width, height = character_sheet.LOCATION_VIEW_SIZE
+            return SheetPrompt(
+                prompt=character_sheet.location_view_prompt(payload.description),
+                negative=character_sheet.NEGATIVE_PROMPT,
+                width=width,
+                height=height,
+            )
+        width, height = character_sheet.item_canvas(payload.kind, payload.size)
+        fields = payload.model_dump()
+        fields.pop("single")
+        kind = fields.pop("kind")
+        if kind == "character":
+            prompt = character_sheet.sheet_prompt(**fields)
+        else:
+            prompt = character_sheet.item_sheet_prompt(
+                kind=kind, description=payload.description
+            )
         return SheetPrompt(
-            prompt=character_sheet.sheet_prompt(**payload.model_dump()),
+            prompt=prompt,
             negative=character_sheet.NEGATIVE_PROMPT,
-            width=character_sheet.SIZES[payload.size][0],
-            height=character_sheet.SIZES[payload.size][1],
+            width=width,
+            height=height,
         )
 
     @router.post(
@@ -294,5 +439,162 @@ def create_router(server) -> APIRouter:
             EventType.CHANGED_CHARACTERS, {"origin_client_id": origin_client_id}
         )
         return UsedSheets(picture_ids=panel_ids)
+
+    @router.post(
+        "/item-sheets/rank",
+        summary="Rank drawn outfit, location or prop sheets",
+        description=(
+            "Scores each sheet by how its four panels agree in colour, each "
+            "panel against the other three, and returns where it cuts. Item "
+            "sheets have no faces, so nothing is waited for."
+        ),
+        response_model=ItemSheetRanking,
+    )
+    def rank_item_sheets(payload: ItemSheetRankRequest):
+        try:
+            sheets = character_sheet.rank_item_sheets(
+                server.vault, payload.kind, payload.picture_ids
+            )
+        except character_sheet.SheetNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return ItemSheetRanking(sheets=sheets)
+
+    @router.post(
+        "/item-sheets/use",
+        summary="Use outfit, location or prop sheets",
+        description=(
+            "Cuts each sheet into its four panels (an outfit's side by side, "
+            "a location's or prop's two by two, row by row) and imports each "
+            "as a picture made from its sheet, filed on nobody. A sheet in "
+            "`boxes` is cut at the four boxes given for it. 422 for a bad box "
+            "as with character sheets."
+        ),
+        response_model=UsedSheets,
+    )
+    def use_item_sheets(request: Request, payload: ItemSheetIds):
+        try:
+            panel_ids = character_sheet.use_item_sheets(
+                server, payload.kind, payload.picture_ids, payload.boxes
+            )
+        except character_sheet.SheetNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except character_sheet.SheetBoxesInvalid as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except character_sheet.SheetUnreadable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": panel_ids,
+                "source": "ui",
+                "origin_client_id": getattr(request.state, "origin_client_id", None),
+                "change_kind": "added",
+            },
+        )
+        return UsedSheets(picture_ids=panel_ids)
+
+    @router.post(
+        "/item-sheets/shots/prompt",
+        summary="Write a location's shots prompt",
+        description=(
+            "The prompt for *MiniMax H3 Location Shots*: the picture as shot 1, "
+            "then one static shot per row (`closer`, `opposite`, `reverse`, "
+            "`left`, `right`, with words for what it shows), joined by hard "
+            "cuts. `seconds` is the video's length, two a shot."
+        ),
+        response_model=LocationShotsPrompt,
+    )
+    def location_shots_prompt(payload: LocationShotsPromptRequest):
+        shots = [shot.model_dump() for shot in payload.shots]
+        return LocationShotsPrompt(
+            prompt=location_angles.location_shots_prompt(
+                payload.description,
+                payload.layout,
+                shots,
+                payload.light,
+                last_picture=payload.last_picture,
+            ),
+            seconds=location_angles.shots_seconds(len(shots), payload.last_picture),
+        )
+
+    @router.post(
+        "/item-sheets/shots",
+        summary="Take a location's new views out of its shots video",
+        description=(
+            "Finds the hard cuts in the video and imports the sharpest frame "
+            "of each new shot as a picture made from it, in shot order. The "
+            "video model may film fewer or more shots than `shots`; every one "
+            "it made is returned. 409 when the video has no cut (no new view) "
+            "or cannot be read; 404 for a picture that is not there."
+        ),
+        response_model=UsedSheets,
+    )
+    def location_shots(request: Request, payload: LocationShotsRequest):
+        try:
+            frame_ids = location_angles.frames_of_video(
+                server,
+                payload.video_picture_id,
+                payload.shots,
+                ends_on_picture=payload.ends_on_picture,
+            )
+        except character_sheet.SheetNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (character_sheet.SheetUnreadable, location_angles.ShotsNotFound) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": frame_ids,
+                "source": "ui",
+                "origin_client_id": getattr(request.state, "origin_client_id", None),
+                "change_kind": "added",
+            },
+        )
+        return UsedSheets(picture_ids=frame_ids)
+
+    @router.post(
+        "/item-sheets/shots/things",
+        summary="The things in a location's picture, for its new views",
+        description=(
+            "Florence-2's region captions of the picture, as phrases a new "
+            'view can show ("the brick fireplace on the left"), biggest '
+            f"first, at most {location_angles.THINGS_MAX}. A picture in the "
+            "Scrapheap counts. 404 for a picture that is not there; 409 when "
+            "it cannot be read or the describer is not running."
+        ),
+        response_model=PictureThings,
+    )
+    def location_picture_things(payload: PictureThingsRequest):
+        try:
+            things = location_angles.things_in_picture(server, payload.picture_id)
+        except character_sheet.SheetNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except character_sheet.SheetUnreadable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return PictureThings(things=things)
+
+    @router.post(
+        "/item-sheets/shots/check",
+        summary="Check a location's restored views",
+        description=(
+            "Whether each restored view is still the frame it was restored "
+            "from (grey correlation at 128 px of at least "
+            f"{location_angles.RESTORE_KEEPS}) and has not turned back into "
+            "the original picture. 404 for a picture that is not there."
+        ),
+        response_model=LocationRestoreChecks,
+    )
+    def location_shots_check(payload: LocationRestoreCheckRequest):
+        try:
+            views = location_angles.check_restored(
+                server,
+                payload.original_id,
+                [(p.frame_id, p.restored_id) for p in payload.pairs],
+            )
+        except character_sheet.SheetNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except character_sheet.SheetUnreadable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return LocationRestoreChecks(views=views)
 
     return router

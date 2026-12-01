@@ -220,7 +220,7 @@ class ImagePlugin(ABC):
         parameters: dict[str, Any] | None = None,
         progress_callback: ProgressCallback | None = None,
         error_callback: ErrorCallback | None = None,
-    ) -> bytes | tuple[bytes, str]:
+    ) -> bytes | tuple[bytes, str] | Image.Image:
         """Apply the plugin transform to a video file.
 
         Override this method when ``supports_videos = True``. The default
@@ -235,7 +235,9 @@ class ImagePlugin(ABC):
 
         Returns:
             Encoded video bytes, or a ``(bytes, extension)`` tuple where
-            ``extension`` is the output file extension (e.g. ``".mp4"``).
+            ``extension`` is the output file extension (e.g. ``".mp4"``), or
+            a PIL image: a still taken from the video, which is saved as a
+            JPEG dated like the video.
         """
         raise NotImplementedError(
             f"Plugin '{self.name or self.__class__.__name__}' does not support video processing"

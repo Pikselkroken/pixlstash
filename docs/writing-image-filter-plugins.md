@@ -174,7 +174,8 @@ assume an event loop.
 
 Set `supports_videos = True` and override `run_video(source_path, parameters, ...)`. It
 receives a **path**, not frames, and returns either encoded `bytes` or a `(bytes,
-extension)` tuple.
+extension)` tuple, or a PIL image when the output is a still taken from the video
+(the built-in `extract_frame` does this): that is saved as a JPEG dated like the video.
 
 Do not write the decode/encode loop. `base.py` has it:
 
