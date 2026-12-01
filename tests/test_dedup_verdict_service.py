@@ -607,6 +607,29 @@ def test_auto_stack_respects_a_limit(server):
     assert _run(server, tiers.count_unresolved_in_session, None, None) == 1
 
 
+def test_auto_stack_leaves_out_skipped_signatures(server):
+    """A paged run skips the groups an earlier page failed on, or each page
+    would pick them first again and never reach the rest."""
+    _seed_two_exact_groups(server)
+    _scan(server)
+    skipped = _one_signature(server)
+    report = _run(
+        server,
+        verdicts.bulk_auto_stack_in_session,
+        None,
+        None,
+        False,
+        1,
+        None,
+        "external",
+        None,
+        [skipped],
+    )
+    assert report["groups"] == 1
+    assert skipped not in {item["signature"] for item in report["results"]}
+    assert _one_signature(server) == skipped
+
+
 def test_no_verdict_ever_deletes_a_picture(server):
     ids = _seed_two_exact_groups(server)
     _scan(server)

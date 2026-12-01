@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import Column, ForeignKey, Index, Integer, String
-from sqlmodel import Field, SQLModel, UTCDateTime
+from sqlmodel import Field, UTCDateTime
+from .library import LibraryScoped
 
 # ``DedupGroup.tier`` / scan tier values. Ordered loosest-last: tier 1 is exact
 # and always on, each looser tier is an opt-in that requires the tier above it.
@@ -44,7 +45,7 @@ SCAN_PARTIAL = "partial"
 SCAN_FAILED = "failed"
 
 
-class DedupGroup(SQLModel, table=True):
+class DedupGroup(LibraryScoped, table=True):
     """One detected duplicate group awaiting (or carrying) a verdict.
 
     A group is identified by its :attr:`signature` rather than its id, so the
@@ -98,7 +99,7 @@ class DedupGroup(SQLModel, table=True):
     )
 
 
-class DedupGroupMember(SQLModel, table=True):
+class DedupGroupMember(LibraryScoped, table=True):
     """Membership of a picture in a :class:`DedupGroup`.
 
     ``picture_id`` is indexed because the scoped counts (project / set /
@@ -129,7 +130,7 @@ class DedupGroupMember(SQLModel, table=True):
     position: int = Field(default=0)
 
 
-class DedupVerdict(SQLModel, table=True):
+class DedupVerdict(LibraryScoped, table=True):
     """A remembered decision about one group signature.
 
     This is what makes the sidebar count trustworthy: a rescan re-derives the
@@ -194,7 +195,7 @@ class DedupVerdict(SQLModel, table=True):
     )
 
 
-class DedupScan(SQLModel, table=True):
+class DedupScan(LibraryScoped, table=True):
     """Progress of one scan, keyed on its scope.
 
     One row per scope key ("global", "project:3", "set:9", ...), reused across

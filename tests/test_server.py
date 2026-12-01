@@ -76,6 +76,7 @@ from pixlstash.inference.cpu_query_encoders import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.server import BuildAssets, Server
 from tests.utils import (
     bearer_client,
@@ -1725,6 +1726,7 @@ def test_character_likeness_query_respects_project_filter(client, monkeypatch):
         candidate_ids=None,
         deleted_only=False,
         stack_leaders_only=False,
+        use_cache=False,
     ):
         ids = sorted(set(candidate_ids or []))
         return [
@@ -1767,6 +1769,75 @@ def test_character_likeness_query_respects_project_filter(client, monkeypatch):
     unassigned_ids = {item.get("id") for item in unassigned_resp.json()}
     assert pic_b in unassigned_ids
     assert pic_a not in unassigned_ids
+
+
+def test_the_likeness_sort_narrows_a_person_to_the_id_scope(server, client):
+    """Under the likeness sort, "Shared only" lists and counts only the shared
+    picture of a person, and ``id`` only the named one, as under every other
+    sort."""
+    shared, other = (
+        result["picture_id"]
+        for result in upload_pictures_and_wait(
+            client,
+            [
+                ("file", ("likeness-shared.png", random_images[14], "image/png")),
+                ("file", ("likeness-other.png", random_images[15], "image/png")),
+            ],
+        )["results"]
+    )
+    person = client.post("/characters", json={"name": "Likeness Scope"}).json()[
+        "character"
+    ]["id"]
+
+    def create_faces(session):
+        for picture in (shared, other):
+            session.add(
+                Face(
+                    picture_id=picture,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=person,
+                    bbox=[0, 0, 16, 16],
+                    features=np.ones(8, np.float32).tobytes(),
+                    # The current pack: any other makes the model-refresh sweep
+                    # re-detect this picture and delete the face as undetected.
+                    model_pack=DEFAULT_MODEL_PACK,
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(create_faces)
+    minted = client.post(
+        "/users/me/token",
+        json={
+            "description": "likeness scope",
+            "scope": "READ",
+            "resource_type": "picture",
+            "resource_id": shared,
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    view = {
+        "sort": "CHARACTER_LIKENESS",
+        "character_id": person,
+        "reference_character_id": person,
+    }
+    try:
+        listed = client.get("/pictures", params=view)
+        assert sorted(p["id"] for p in listed.json()) == sorted([shared, other])
+
+        shared_only = {**view, "shared_only": "true"}
+        assert [
+            p["id"] for p in client.get("/pictures", params=shared_only).json()
+        ] == [shared]
+        assert client.get("/pictures/count", params=shared_only).json() == {"count": 1}
+        named = client.get("/pictures", params={**view, "id": other})
+        assert [p["id"] for p in named.json()] == [other]
+    finally:
+        # The module's server keeps tokens between tests, and a later test's
+        # picture can reuse this picture's id.
+        revoked = client.delete(f"/users/me/token/{minted.json()['token_id']}")
+        assert revoked.status_code == 200, revoked.text
 
 
 def test_import_sidecar_txt_tags_for_matching_image(client):

@@ -20,6 +20,7 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.event_types import EventType
+from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask, _bbox_iou
@@ -1192,7 +1193,10 @@ def test_only_a_redetect_announces_its_faces(redetect):
     """The owner's redetect tells the grid its face boxes changed; the
     background pack sweep stays as quiet as it always was."""
     events = []
-    vault = types.SimpleNamespace(notify=lambda *args: events.append(args))
+    vault = types.SimpleNamespace(
+        notify=lambda *args: events.append(args),
+        likeness_rankings=LikenessRankingCache(),
+    )
     task = types.SimpleNamespace(
         type="FaceModelRefreshTask",
         status=TaskStatus.COMPLETED,

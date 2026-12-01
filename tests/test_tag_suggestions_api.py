@@ -1,6 +1,7 @@
 """Tests for the Tag Suggestions API: list, accept (writeback), dismiss."""
 
 import gc
+import inspect
 import json
 import os
 import sqlite3
@@ -1520,15 +1521,14 @@ def test_scoped_token_filter_cannot_widen_to_other_set():
     try:
         bearer = TestClient(server.api)
         headers = {"Authorization": f"Bearer {token_a}"}
-        # The token holder asks for Set B (which it cannot see): the scope
-        # intersection wins and the out-of-scope suspect is NOT leaked.
-        rows = bearer.get(
+        # The token holder asks for Set B (which it cannot see): the gate
+        # refuses the filter, so the out-of-scope suspect is NOT leaked.
+        resp = bearer.get(
             f"{API}/tag_suggestions",
             params={"set_id": set_b},
             headers=headers,
-        ).json()
-        assert rows == []
-        assert all(r["picture_id"] != pic_b for r in rows)
+        )
+        assert resp.status_code == 403, resp.text
     finally:
         server.close()
         temp_dir.cleanup()
@@ -1858,6 +1858,165 @@ def test_accept_refuses_when_a_manual_fix_contradicts_the_suggestion():
         # accepts - the guard is not over-blocking.
         add_sid = _seed_suggestion(server, pic, "malformed hand", "add", source="model")
         assert accept_suggestion(server.vault, add_sid)["direction"] == "add"
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+# ---------------------------------------------------------------------------
+# Review page fill from the vote's uncut ranking (#2678, research idea 18).
+# ---------------------------------------------------------------------------
+
+
+def test_fill_review_page_tops_up_to_page_size_below_every_shipped_card():
+    """The fill adds untagged, unexcluded, non-zero-vote pictures in vote order
+    until the page holds REVIEW_PAGE_SIZE add cards, every one scored below the
+    floor it is given."""
+    from pixlstash.services import tag_scan_service
+
+    n = 150
+    ids = list(range(1000, 1000 + n))
+    rng = np.random.default_rng(0)
+    pos_frac = rng.uniform(0.01, 0.9, n).astype(np.float32)
+    pos_frac[:5] = 0.0  # zero vote: never filled
+    has_concept = np.zeros(n, dtype=bool)
+    has_concept[5:10] = True  # already tagged: never filled
+    excluded = set(ids[10:15])  # locked / judged: never filled
+    neighbor_idx = np.zeros((n, 0), dtype=np.int64)
+    # A shipped card's twin is already on the page; give the twins top votes.
+    pos_frac[30:33] = 0.95
+    shipped = [
+        {
+            "picture_id": ids[20 + j],
+            "twin_picture_id": ids[30 + j],
+            "direction": "add",
+            "score": 0.6,
+        }
+        for j in range(3)
+    ]
+
+    filled = tag_scan_service._fill_review_page(
+        shipped, ids, has_concept, pos_frac, neighbor_idx, excluded, floor=0.5
+    )
+
+    assert len(filled) == tag_scan_service.REVIEW_PAGE_SIZE - len(shipped)
+    got = [r["picture_id"] for r in filled]
+    forbidden = set(ids[:15]) | set(ids[20:23]) | set(ids[30:33])
+    assert not forbidden & set(got)
+    fracs = [r["pos_frac"] for r in filled]
+    assert fracs == sorted(fracs, reverse=True)
+    assert all(r["score"] < 0.5 for r in filled)
+    assert all(r["direction"] == "add" and r["twin_picture_id"] is None for r in filled)
+
+    # A pool smaller than the room: every non-zero vote is filled, no zero one.
+    small = tag_scan_service._fill_review_page(
+        [],
+        ids[:20],
+        has_concept[:20],
+        pos_frac[:20],
+        neighbor_idx[:20],
+        set(),
+        floor=0.5,
+    )
+    assert {r["picture_id"] for r in small} == set(ids[10:20])
+
+    # A page already full of shipped add cards gets nothing added.
+    full = [
+        {"picture_id": -j, "twin_picture_id": None, "direction": "add", "score": 0.6}
+        for j in range(tag_scan_service.REVIEW_PAGE_SIZE)
+    ]
+    assert not tag_scan_service._fill_review_page(
+        full, ids, has_concept, pos_frac, neighbor_idx, set(), floor=0.5
+    )
+
+
+def test_review_scan_fills_page_from_uncut_vote(monkeypatch):
+    """A review on a tag whose cut-off ships one card also gets the vote's next
+    best pictures beneath it; a legacy scan (no review) writes none of them,
+    and locked, already-tagged, zero-vote and already-dismissed pictures are
+    never filled - nor take a place on the page."""
+    from pixlstash.services import review_service, tag_scan_service
+
+    # The page must match what the review listing serves by default.
+    assert tag_scan_service.REVIEW_PAGE_SIZE == (
+        inspect.signature(review_service.list_review_suggestions)
+        .parameters["limit"]
+        .default
+    )
+    # Room for exactly two filled cards: a locked or dismissed picture taking a
+    # place (both outvote b) would push b off the page.
+    monkeypatch.setattr(tag_scan_service, "REVIEW_PAGE_SIZE", 3)
+
+    tag = "teach fill"
+    temp_dir, client, server = _setup()
+    try:
+        names = ["t1", "t2", "t3", "s", "a", "b", "d", "r", "c"]
+        ids = {name: _upload_named(client) for name in names}
+
+        def vec(**components):
+            v = np.zeros(512, dtype=np.float32)
+            for axis, val in components.items():
+                v[int(axis[1:])] = val
+            return v / np.linalg.norm(v)
+
+        # Votes from the real kernel (k=8 here): s 0.509 with twin t2 at 0.948
+        # clears the 0.483 cut-off and ships; a 0.461, r 0.456, d 0.450 and
+        # b 0.430 miss it; c is orthogonal to every tagged picture (vote 0).
+        vectors = {
+            "t1": vec(a0=1),
+            "t2": vec(a0=0.95, a5=0.31),
+            "t3": vec(a1=1),
+            "s": vec(a0=0.92, a5=0.2, a8=0.3),
+            "a": vec(a0=0.6, a2=0.8),
+            "b": vec(a0=0.3, a3=0.954),
+            "d": vec(a0=0.5, a6=0.866),
+            "r": vec(a0=0.55, a7=0.835),
+            "c": vec(a4=1),
+        }
+        for name, v in vectors.items():
+            _set_embedding(server, ids[name], v)
+        for name in ("t1", "t2", "t3"):
+            _seed_tag(server, ids[name], tag)
+
+        set_id = client.post(
+            "/picture_sets", json={"name": "FillFreeze", "description": ""}
+        ).json()["picture_set"]["id"]
+        assert client.post(f"/picture_sets/{set_id}/members/{ids['d']}").is_success
+        assert client.patch(f"/picture_sets/{set_id}", json={"locked": True}).is_success
+
+        # r was turned down in an earlier pass.
+        dismissed = _seed_suggestion(server, ids["r"], tag, "add", score=0.5)
+
+        def _dismiss(session):
+            session.get(TagSuggestion, dismissed).status = "DISMISSED"
+            session.commit()
+
+        server.vault.db.run_task(_dismiss)
+
+        def _rows(session):
+            return {
+                row.picture_id: row
+                for row in session.exec(
+                    select(TagSuggestion).where(TagSuggestion.tag == tag)
+                ).all()
+            }
+
+        # Legacy scan: only the shipped card is written, nothing filled.
+        tag_scan_service.scan_tag(server.vault, tag, project=None)
+        assert set(server.vault.db.run_immediate_read_task(_rows)) == {
+            ids["s"],
+            ids["r"],
+        }
+
+        review = review_service.create_review(server.vault, tag)
+        cards = review_service.list_review_suggestions(server.vault, review["id"])
+        order = [c["picture_id"] for c in cards]
+        assert order == [ids["s"], ids["a"], ids["b"]]
+        shipped, *filled = cards
+        assert shipped["twin_picture_id"] == ids["t2"]
+        assert all(c["twin_picture_id"] is None for c in filled)
+        assert max(c["score"] for c in filled) < shipped["score"]
     finally:
         server.close()
         temp_dir.cleanup()

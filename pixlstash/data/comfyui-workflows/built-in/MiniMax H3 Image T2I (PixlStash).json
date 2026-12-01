@@ -29,8 +29,8 @@
     "21",
     0
    ],
-   "width": 2048,
-   "height": 2048,
+   "width": 4096,
+   "height": 4096,
    "images.image_1": [
     "20",
     0
@@ -52,8 +52,8 @@
  },
  "8": {
   "inputs": {
-   "width": 2048,
-   "height": 2048,
+   "width": 4096,
+   "height": 4096,
    "batch_size": 1
   },
   "class_type": "EmptyLatentImage",
@@ -182,8 +182,8 @@
     "21",
     0
    ],
-   "width": 2048,
-   "height": 2048
+   "width": 4096,
+   "height": 4096
   },
   "_meta": {
    "title": "Text only, steps 2 to 6"

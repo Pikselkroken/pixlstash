@@ -62,3 +62,106 @@ export async function useSheets(characterId, pictureIds, boxes = {}) {
     }),
   );
 }
+
+/**
+ * Score drawn outfit, location or prop sheets by how their four panels agree.
+ * No faces to wait for: a sheet is scored as soon as it is imported.
+ *
+ * @param {"outfit"|"location"|"prop"} kind
+ * @param {number[]} pictureIds
+ * @returns {Promise<{sheets: Array<Object>}>}
+ */
+export async function rankItemSheets(kind, pictureIds) {
+  return unwrap(
+    apiClient.post("/item-sheets/rank", { kind, picture_ids: pictureIds }),
+  );
+}
+
+/**
+ * Cut the chosen item sheets into their four panels each, filed on nobody.
+ *
+ * @param {"outfit"|"location"|"prop"} kind
+ * @param {number[]} pictureIds
+ * @param {Record<number, number[][]>} [boxes] four hand-drawn boxes a sheet.
+ * @returns {Promise<{picture_ids: number[]}>} sheet by sheet, row by row.
+ */
+export async function useItemSheets(kind, pictureIds, boxes = {}) {
+  return unwrap(
+    apiClient.post("/item-sheets/use", {
+      kind,
+      picture_ids: pictureIds,
+      ...(Object.keys(boxes).length ? { boxes } : {}),
+    }),
+  );
+}
+
+/**
+ * The prompt for a location's shots video (More angles): the picture as shot
+ * 1, then one static shot per row, joined by hard cuts.
+ *
+ * @param {{description: string, layout: string, light?: string,
+ *   shots: Array<{preset: string, words: string}>}} body
+ * @returns {Promise<{prompt: string, seconds: number}>}
+ */
+export async function buildLocationShotsPrompt(body) {
+  return unwrap(apiClient.post("/item-sheets/shots/prompt", body));
+}
+
+/**
+ * Import the sharpest frame of each new shot of a shots video, in shot order.
+ * A 409 when the video holds no new shot.
+ *
+ * @param {number} videoPictureId
+ * @param {number} shots - new shots, the picture's own left out.
+ * @param {boolean} [endsOnPicture] - the last shot is a second picture.
+ * @returns {Promise<{picture_ids: number[]}>}
+ */
+export async function takeLocationShots(videoPictureId, shots, endsOnPicture = false) {
+  return unwrap(
+    apiClient.post("/item-sheets/shots", {
+      video_picture_id: videoPictureId,
+      shots,
+      ...(endsOnPicture ? { ends_on_picture: true } : {}),
+    }),
+  );
+}
+
+/**
+ * Whether each restored view is still its frame and not the original again.
+ *
+ * @param {number} originalId
+ * @param {Array<{frame_id: number, restored_id: number}>} pairs
+ * @returns {Promise<{views: Array<{frame_id: number, restored_id: number, ok: boolean, reason: string}>}>}
+ */
+export async function checkLocationShots(originalId, pairs) {
+  return unwrap(
+    apiClient.post("/item-sheets/shots/check", { original_id: originalId, pairs }),
+  );
+}
+
+/**
+ * What a new view of a location's picture could show, as Florence-2 sees the
+ * picture: phrases like "the brick fireplace on the left", biggest first.
+ *
+ * @param {number} pictureId
+ * @returns {Promise<{things: string[]}>}
+ */
+export async function locationPictureThings(pictureId) {
+  return unwrap(
+    apiClient.post("/item-sheets/shots/things", { picture_id: pictureId }),
+  );
+}
+
+/**
+ * A prompt rewritten richer by the LLM a workflow already loads as its text
+ * encoder (its CLIPLoader node), run on ComfyUI's Generate Text node.
+ *
+ * @param {{class_type: string, inputs: Object<string, string>}} loader
+ * @param {string} prompt
+ * @returns {Promise<{prompt: string}>}
+ */
+export async function embellishPrompt(loader, prompt) {
+  return unwrap(
+    apiClient.post("/item-sheets/prompt/embellish", { loader, prompt }, { timeout: 0 }),
+  );
+}

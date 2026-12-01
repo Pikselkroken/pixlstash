@@ -475,6 +475,8 @@ export async function reopenGroup(signature, { batchId } = {}) {
  * @param {number|string} [options.scopeId]
  * @param {string} [options.batchId] - omit to have the server mint one.
  * @param {number} [options.limit] - cap the groups acted on, for a paged run.
+ * @param {string[]} [options.skipSignatures] - groups to leave out: a paged
+ *   run's earlier failures, which would otherwise head every later page.
  * @returns {Promise<Object>} the response body:
  *   `{ batch_id, dry_run, groups, pictures, scope, dry_run_summary, results,
  *   failures }`. `dry_run_summary` is present on a dry run only and carries
@@ -494,10 +496,12 @@ export async function autoStackExact({
   scopeId = null,
   batchId,
   limit,
+  skipSignatures,
 } = {}) {
   const body = { scope: scopeBody(scopeType, scopeId), dry_run: dryRun };
   if (batchId) body.batch_id = batchId;
   if (Number.isFinite(limit)) body.limit = limit;
+  if (skipSignatures?.length) body.skip_signatures = skipSignatures;
   return unwrap(apiClient.post(dedupUrl("/auto-stack"), body));
 }
 

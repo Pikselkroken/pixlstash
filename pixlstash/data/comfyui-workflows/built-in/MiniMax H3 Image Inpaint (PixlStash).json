@@ -220,8 +220,8 @@
       "output_resize_to_target_size": true,
       "output_padding": "16",
       "device_mode": "gpu (much faster)",
-      "output_target_width": 2048,
-      "output_target_height": 2048
+      "output_target_width": 4096,
+      "output_target_height": 4096
     },
     "_meta": {
       "title": "Crop to selection + context"

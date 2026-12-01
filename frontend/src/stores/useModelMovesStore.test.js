@@ -426,6 +426,12 @@ describe("the move receipt", () => {
     );
   });
 
+  it("counts a kept original as landed and says the original stayed", () => {
+    expect(moveReceipt([{ status: "moved" }, { status: "source_kept" }])).toBe(
+      "Moved 2 files. 1 file also stayed in its old folder, because it changed or was in use during the move. Delete the old copy once you have checked it.",
+    );
+  });
+
   it("keeps 'stopped before we reached it' apart from 'failed'", () => {
     // Nothing was attempted on a cancelled item, so nothing is half-done. A
     // receipt calling it a failure would send the reader looking for damage.

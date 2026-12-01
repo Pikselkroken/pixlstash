@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import (
@@ -112,6 +112,41 @@ def test_render_face_weighted_square_crop_follows_face():
     assert crop["side"] == min(bmp_w, bmp_h)
     assert crop["x"] > centred_x  # weighted toward the face
     assert crop["x"] + crop["side"] <= bmp_w
+
+
+def _quadrant_jpeg(orientation):
+    """A 4800x3200 JPEG with four distinct quadrants and an orientation tag."""
+    arr = np.zeros((3200, 4800, 3), dtype=np.uint8)
+    arr[:1600, :2400] = (230, 30, 30)
+    arr[:1600, 2400:] = (30, 230, 30)
+    arr[1600:, :2400] = (30, 30, 230)
+    arr[1600:, 2400:] = (230, 230, 30)
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buf = BytesIO()
+    Image.fromarray(arr, "RGB").save(buf, "JPEG", quality=95, exif=exif.tobytes())
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_render_shrinks_before_orienting_and_matches_upright_frame(orientation):
+    # The bitmap is shrunk in the stored orientation and turned afterwards
+    # (#2843); it must still be the upright frame, at the upright frame's size.
+    data = _quadrant_jpeg(orientation)
+    with Image.open(BytesIO(data)) as ref:
+        upright = ImageOps.exif_transpose(ref).convert("RGB")
+    want_size = ImageUtils.thumbnail_bitmap_size(*upright.size)
+    want = np.asarray(upright.resize(want_size, Image.LANCZOS)).astype(int)
+
+    with Image.open(BytesIO(data)) as img:
+        thumbnail_bytes, bmp_w, bmp_h, _crop = ImageUtils.render_thumbnail(img)
+        # The JPEG decoded at reduced scale instead of at 4800x3200.
+        assert img.size == (2400, 1600)
+    assert (bmp_w, bmp_h) == want_size
+    with Image.open(BytesIO(thumbnail_bytes)) as im:
+        got = np.asarray(im.convert("RGB")).astype(int)
+    assert got.shape == want.shape
+    assert np.abs(got - want).mean() < 3
 
 
 # ── square_crop_rect (pure geometry, bitmap space) ──────────────────────────

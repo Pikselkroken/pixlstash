@@ -12,10 +12,11 @@ a tag need not exist on any picture yet to be filed.
 from typing import Optional
 
 from sqlalchemy import Boolean, Column, ForeignKey, Integer
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class TagGroup(SQLModel, table=True):
+class TagGroup(LibraryScoped, table=True):
     """One named group. ``name`` is unique case-insensitively, enforced in the service."""
 
     __tablename__ = "tag_group"
@@ -25,7 +26,7 @@ class TagGroup(SQLModel, table=True):
     position: int = Field(default=0, index=True)
 
 
-class TagGroupMember(SQLModel, table=True):
+class TagGroupMember(LibraryScoped, table=True):
     """The group a tag name is filed under. Deleting a group cascades to its members.
 
     ``is_default`` is provenance: True for a filing the seeding of the default

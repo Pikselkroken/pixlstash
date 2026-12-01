@@ -24,7 +24,8 @@ the same two folders be dismissed as ours.
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 #: How long an assignment change waits before the layout engine acts on it, in
 #: seconds. **This is the debounce**, and it is the whole reason a
@@ -53,7 +54,7 @@ REASON_LAYOUT = "layout"
 REASON_RENAME = "rename"
 
 
-class PictureMove(SQLModel, table=True):
+class PictureMove(LibraryScoped, table=True):
     """One file move PixlStash performed, waiting to be recognised as its own.
 
     Attributes:

@@ -144,6 +144,51 @@ def normalize_stack_positions(session: Session, stack_id: int) -> None:
             session.add(pic)
 
 
+def _still_behind_a_video_leader(
+    session: Session, stack_id: Optional[int]
+) -> Optional[Picture]:
+    """The stack's first live still when a video leads it, else ``None``."""
+    if stack_id is None:
+        return None
+    members = session.exec(
+        select(Picture)
+        .where(Picture.stack_id == stack_id, Picture.deleted.is_(False))
+        .order_by(
+            case((Picture.stack_position.is_(None), 1), else_=0),
+            Picture.stack_position,
+            Picture.id,
+        )
+    ).all()
+    if not members or not members[0].is_video:
+        return None
+    return next((pic for pic in members if not pic.is_video), None)
+
+
+def video_leads_a_still(session: Session, stack_id: Optional[int]) -> bool:
+    """Whether a video already leads this stack with a still behind it.
+
+    Read before a stacking gesture: such a leader was put in front of a still
+    on purpose (a reorder), so :func:`lead_with_a_still` must leave it alone.
+    """
+    return _still_behind_a_video_leader(session, stack_id) is not None
+
+
+def lead_with_a_still(session: Session, stack_id: Optional[int]) -> None:
+    """Move the first still to the front of a stack a video leads.
+
+    A camera that records a photo and a short clip of the same moment gives a
+    stack of both, and its face should be the photo. The other members keep
+    their order. Call after :func:`normalize_stack_positions`; does not commit.
+    """
+    still = _still_behind_a_video_leader(session, stack_id)
+    if still is None:
+        return
+    still.stack_position = -1
+    session.add(still)
+    session.flush()
+    normalize_stack_positions(session, stack_id)
+
+
 def get_or_create_stack_for_picture(
     session: Session, picture_id: int, name: Optional[str] = None
 ) -> Optional[int]:

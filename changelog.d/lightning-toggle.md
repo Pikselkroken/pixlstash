@@ -1,0 +1,1 @@
+- A Lightning toggle in the Run popup and in Studio's Shoot for workflows that switch a speed LoRA in with a boolean (ComfyUI's "Enable Lightning LoRA" templates). It starts on, so such a workflow runs in a few steps unless you untick it.

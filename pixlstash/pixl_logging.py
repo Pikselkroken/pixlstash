@@ -1,13 +1,20 @@
 import logging as logging_
+import os
 import re
+import sys
 import threading
 from contextlib import contextmanager
+from logging.handlers import RotatingFileHandler
 from urllib.parse import unquote_plus
 
 from uvicorn.logging import ColourizedFormatter as ColourisedFormatter
 
 LOG_FORMAT = "%(asctime)s %(levelprefix)s %(name)s: %(message)s"
 LOG_LEVEL = logging_.INFO
+# The log file rolls over at this size, keeping this many older files beside it
+# (server.log.1 the newest), so it takes at most (1 + count) times the size.
+LOG_FILE_MAX_BYTES = 10 * 1024 * 1024
+LOG_FILE_BACKUP_COUNT = 3
 
 _UVICORN_NOISE_PREFIXES = (
     "Started server process",
@@ -68,31 +75,63 @@ class PixlStashColourisedHandler(logging_.StreamHandler):
 def setup_logging(log_file=None, log_level=LOG_LEVEL):
     """Configure root logging handlers and level.
 
-    If *log_file* is provided, logs are written there with a standard formatter.
-    Otherwise logs are emitted to stdout with Uvicorn's colourised formatter.
+    Logs always go to the console with Uvicorn's colourised formatter: Docker's
+    ``docker logs`` and the desktop app's server log (and its crash tail) read
+    the process's stdout. If *log_file* is provided, the same records are also
+    written there with a plain formatter.
     *log_level* accepts either an int or name understood by logging_._checkLevel.
     """
     root = logging_.getLogger()
-    root.handlers = []  # Remove any default handlers
+    handlers = [PixlStashColourisedHandler(sys.stdout)]
+    file_error = None
     if log_file:
-        # Force UTF-8: on Windows FileHandler would otherwise open with the
-        # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
-        # non-ASCII glyphs we log (arrows, box drawing, etc.).
-        handler = logging_.FileHandler(log_file, encoding="utf-8")
-        # Use standard format for file logging
-        formatter = logging_.Formatter(
-            fmt="%(asctime)s %(levelname)s %(name)s: %(message)s"
-        )
-        handler.setFormatter(formatter)
-    else:
-        handler = PixlStashColourisedHandler()
-    root.addHandler(handler)
+        try:
+            log_dir = os.path.dirname(log_file)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
+            # Force UTF-8: on Windows FileHandler would otherwise open with the
+            # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
+            # non-ASCII glyphs we log (arrows, box drawing, etc.).
+            file_handler = RotatingFileHandler(
+                log_file,
+                maxBytes=LOG_FILE_MAX_BYTES,
+                backupCount=LOG_FILE_BACKUP_COUNT,
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            # An unwritable path, or one naming a directory, must not stop the
+            # server: the console still has the log (#2932).
+            file_error = exc
+        else:
+            file_handler.setFormatter(
+                logging_.Formatter(
+                    fmt="%(asctime)s %(levelname)s %(name)s: %(message)s"
+                )
+            )
+            handlers.append(file_handler)
+    root.handlers = handlers  # Replaces any default handlers
     root.setLevel(log_level)
     # Suppress noisy alembic plugin/migration INFO messages
     logging_.getLogger("alembic.runtime.plugins").setLevel(logging_.WARNING)
     logging_.getLogger("alembic.runtime.migration").setLevel(logging_.WARNING)
     # Suppress repetitive uvicorn lifecycle/connection messages
     logging_.getLogger("uvicorn.error").addFilter(_SuppressFilter())
+    if file_error is not None:
+        # ``handle`` rather than ``warning``: a configured level above WARNING
+        # must not drop the one line saying why there is no log file.
+        root.handle(
+            root.makeRecord(
+                root.name,
+                logging_.WARNING,
+                __file__,
+                0,
+                "Could not open the log file %s (%s); logging to the console "
+                "only. Set log_file in the server config to a writable file to "
+                "keep a log on disk.",
+                (log_file, file_error),
+                None,
+            )
+        )
 
 
 class _HoldingHandler(logging_.Handler):
@@ -186,5 +225,8 @@ uvicorn_log_config = {
         "alembic.runtime.plugins": {"level": "WARNING", "propagate": True},
         "alembic.runtime.migration": {"level": "WARNING", "propagate": True},
     },
-    "root": {"handlers": ["default"], "level": "INFO"},
+    # No "root" entry: dictConfig would replace the root handlers and level
+    # that setup_logging installed, and the log file with them. It still
+    # closes every existing handler; the console's stream stays open, and the
+    # file, opened for append, reopens on its next record.
 }
