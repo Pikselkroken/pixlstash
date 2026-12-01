@@ -45,6 +45,7 @@ from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
     _narrow_stack_fields,
+    _token_scope_clause,
 )
 from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
@@ -1399,6 +1400,7 @@ def create_router(server) -> APIRouter:
 
         # A stack sibling can fall outside a share token's grant.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        stack_scope = _token_scope_clause(request)
 
         # If any picture in the set belongs to a stack, treat the entire stack
         # as part of the set - mirroring how stacks work in the regular view.
@@ -1491,6 +1493,7 @@ def create_router(server) -> APIRouter:
                 tags_rejected_filter=tags_rejected_filter,
                 tags_confidence_above_filter=tags_confidence_above_filter,
                 tags_confidence_below_filter=tags_confidence_below_filter,
+                stack_scope=stack_scope,
             )
             return [
                 pic.dict(

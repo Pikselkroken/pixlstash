@@ -1274,9 +1274,18 @@ class Picture(SQLModel, table=True):
                 # loose pictures after real stacks if a client deep-links this
                 # mechanism outside the stacked-only view where the UI offers
                 # it. The PK join is one-to-one and cannot duplicate pictures.
-                query = query.outerjoin(PictureStack, PictureStack.id == cls.stack_id)
+                stack_join = PictureStack.id == cls.stack_id
+                loose = cls.stack_id.is_(None)
+                if stack_scope is not None:
+                    # For a link, only a stack it sees ranks as one. Imported
+                    # here because stack_membership imports this module.
+                    from pixlstash.services.stack_membership import in_a_live_stack
+
+                    stack_join &= in_a_live_stack(stack_scope)
+                    loose = PictureStack.id.is_(None)
+                query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
-                    cls.stack_id.is_(None).asc(),
+                    loose.asc(),
                     PictureStack.updated_at.desc()
                     if sort_mech.descending
                     else PictureStack.updated_at.asc(),
@@ -1603,11 +1612,16 @@ class Picture(SQLModel, table=True):
                     Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
                 )
             elif sort_mech.key == SortMechanism.Keys.STACK_UPDATED_AT:
-                query = query.outerjoin(
-                    PictureStack, PictureStack.id == Picture.stack_id
-                )
+                stack_join = PictureStack.id == Picture.stack_id
+                loose = Picture.stack_id.is_(None)
+                if stack_scope is not None:
+                    from pixlstash.services.stack_membership import in_a_live_stack
+
+                    stack_join &= in_a_live_stack(stack_scope)
+                    loose = PictureStack.id.is_(None)
+                query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
-                    Picture.stack_id.is_(None).asc(),
+                    loose.asc(),
                     PictureStack.updated_at.desc()
                     if sort_mech.descending
                     else PictureStack.updated_at.asc(),
