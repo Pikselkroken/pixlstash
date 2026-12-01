@@ -761,6 +761,8 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     folder.mkdir()
     clip = folder / "clip.mp4"
     writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
+    if not writer.isOpened():
+        pytest.skip("no OpenCV video encoder available in this environment")
     for _ in range(3):
         writer.write(np.zeros((16, 16, 3), np.uint8))
     writer.release()
