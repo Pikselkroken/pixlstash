@@ -985,3 +985,57 @@ def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
 
     assert sorted(ran_on) == ["get_image_plugin_manager", "get_plugin", "reload"]
     assert [call for call, thread in ran_on.items() if thread is loop_thread] == []
+
+
+def test_a_cancelled_plugin_run_still_ends_its_progress(monkeypatch):
+    """A cancel reaches the request awaiting a run but not the worker thread,
+    which goes on to import the outputs: the run's progress must still end, and
+    its pictures be announced, when the work does."""
+    from types import SimpleNamespace
+
+    from pixlstash.event_types import EventType
+
+    class _Manager:
+        def reload(self):
+            pass
+
+        def get_plugin(self, name):
+            return object()
+
+    applying = threading.Event()
+    release = threading.Event()
+
+    def apply(*_args, **_kwargs):
+        applying.set()
+        release.wait(10)
+        return {"created_picture_ids": [7], "output_picture_ids": [7]}
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _Manager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = SimpleNamespace(
+        vault=SimpleNamespace(notify=lambda event, data: events.append((event, data)))
+    )
+
+    async def scenario():
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        assert await asyncio.to_thread(applying.wait, 5)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        release.set()
+
+    try:
+        asyncio.run(scenario())  # returns once the worker thread has ended
+    finally:
+        release.set()
+
+    statuses = [
+        data["status"] for event, data in events if event == EventType.PLUGIN_PROGRESS
+    ]
+    assert statuses == ["started", "completed"]
+    assert [
+        data["ids"] for event, data in events if event == EventType.PICTURE_IMPORTED
+    ] == [[7]]

@@ -119,89 +119,92 @@ async def run_plugin_on_pictures(
             },
         )
 
-    vault.notify(
-        EventType.PLUGIN_PROGRESS,
-        {
-            "run_id": plugin_run_id,
-            "plugin": name,
-            "status": "started",
-            "current": 0,
-            "total": len(picture_ids),
-            "progress": 0.0,
-            "message": f"Starting plugin: {name}",
-        },
-    )
+    def _run() -> dict:
+        """Run the plugin, announcing the run from start to end.
+
+        Announced from the worker thread, not the request: a cancel reaches the
+        request but cannot stop this thread, which goes on to import the
+        outputs, so the run's progress ends when the work does.
+        """
+        vault.notify(
+            EventType.PLUGIN_PROGRESS,
+            {
+                "run_id": plugin_run_id,
+                "plugin": name,
+                "status": "started",
+                "current": 0,
+                "total": len(picture_ids),
+                "progress": 0.0,
+                "message": f"Starting plugin: {name}",
+            },
+        )
+        try:
+            result = apply_plugin_to_pictures(
+                server,
+                plugin,
+                picture_ids,
+                parameters,
+                captions,
+                progress_reporter=_emit_progress,
+                error_reporter=_emit_error,
+                stack=stack,
+            )
+        except Exception as exc:
+            if not isinstance(exc, ValueError):
+                logger.warning("Plugin run failed for %r: %s", name, exc)
+            vault.notify(
+                EventType.PLUGIN_PROGRESS,
+                {
+                    "run_id": plugin_run_id,
+                    "plugin": name,
+                    "status": "failed",
+                    "message": str(exc),
+                },
+            )
+            raise
+
+        vault.notify(
+            EventType.PLUGIN_PROGRESS,
+            {
+                "run_id": plugin_run_id,
+                "plugin": name,
+                "status": "completed",
+                "current": len(picture_ids),
+                "total": len(picture_ids),
+                "progress": 100.0,
+                "message": f"Completed plugin: {name}",
+            },
+        )
+
+        created_ids = result.get("created_picture_ids") or []
+        output_ids = result.get("output_picture_ids") or []
+        if created_ids:
+            vault.notify(
+                EventType.PICTURE_IMPORTED,
+                {
+                    "ids": created_ids,
+                    "source": "ui",
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "added",
+                },
+            )
+        if output_ids:
+            vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": output_ids,
+                    "source": "ui",
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
+        return result
 
     try:
-        result = await asyncio.to_thread(
-            apply_plugin_to_pictures,
-            server,
-            plugin,
-            picture_ids,
-            parameters,
-            captions,
-            progress_reporter=_emit_progress,
-            error_reporter=_emit_error,
-            stack=stack,
-        )
-    except ValueError as exc:
-        vault.notify(
-            EventType.PLUGIN_PROGRESS,
-            {
-                "run_id": plugin_run_id,
-                "plugin": name,
-                "status": "failed",
-                "message": str(exc),
-            },
-        )
+        result = await asyncio.to_thread(_run)
+    except ValueError:
         raise
     except Exception as exc:
-        logger.warning("Plugin run failed for %r: %s", name, exc)
-        vault.notify(
-            EventType.PLUGIN_PROGRESS,
-            {
-                "run_id": plugin_run_id,
-                "plugin": name,
-                "status": "failed",
-                "message": str(exc),
-            },
-        )
         raise RuntimeError(str(exc)) from exc
-
-    vault.notify(
-        EventType.PLUGIN_PROGRESS,
-        {
-            "run_id": plugin_run_id,
-            "plugin": name,
-            "status": "completed",
-            "current": len(picture_ids),
-            "total": len(picture_ids),
-            "progress": 100.0,
-            "message": f"Completed plugin: {name}",
-        },
-    )
-
-    created_ids = result.get("created_picture_ids") or []
-    output_ids = result.get("output_picture_ids") or []
-    if created_ids:
-        vault.notify(
-            EventType.PICTURE_IMPORTED,
-            {
-                "ids": created_ids,
-                "source": "ui",
-                "origin_client_id": origin_client_id,
-                "change_kind": "added",
-            },
-        )
-    if output_ids:
-        vault.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": output_ids,
-                "source": "ui",
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
 
     return {"status": "success", **result}
