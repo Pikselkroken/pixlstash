@@ -1440,18 +1440,10 @@ class ImageUtils:
         """
         try:
             with Image.open(file_path) as img:
-                # Read stored dimensions from the file header (lazy, no pixel decode).
-                stored_w, stored_h = img.size
-                # Determine the logical (exif-corrected) original dimensions cheaply.
-                # Orientations 5-8 rotate 90° or 270°, which swaps width and height.
-                try:
-                    orientation = (img.getexif() or {}).get(274, 1)
-                except Exception:
-                    orientation = 1
-                if orientation in (5, 6, 7, 8):
-                    orig_w, _ = stored_h, stored_w
-                else:
-                    orig_w, _ = stored_w, stored_h
+                # The full-size long edge, from the header (no pixel decode). A
+                # turn keeps the long edge, so this holds whether ``img.size``
+                # reads as stored or, for a TIFF, already turned on open.
+                orig_long = max(img.size)
 
                 # draft() tells the JPEG decoder to use DCT subsampling - a no-op
                 # for other formats.  Must be called before load()/convert().
@@ -1470,7 +1462,7 @@ class ImageUtils:
             bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
             # inv_scale: multiply loaded-space coords by this to recover original-space
             # coords.  Both axes have the same factor because the resize is proportional.
-            inv_scale = orig_w / w if w > 0 else 1.0
+            inv_scale = orig_long / max(h, w) if w > 0 else 1.0
             return bgr, inv_scale
         except Exception as exc:
             logger.debug("load_image_bgr_reduced failed for %s: %s", file_path, exc)
