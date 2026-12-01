@@ -3833,6 +3833,10 @@ async function readSidebarCounts() {
 // clear a flash the owed pass was asked for.
 let sidebarCountPass = null;
 let owedSidebarCountPass = null;
+let sidebarUnmounted = false;
+onBeforeUnmount(() => {
+  sidebarUnmounted = true;
+});
 
 function fetchSidebarData() {
   if (!sidebarCountPass) {
@@ -3849,6 +3853,7 @@ function fetchSidebarData() {
 
 function runOwedPass() {
   owedSidebarCountPass = null;
+  if (sidebarUnmounted) return;
   return fetchSidebarData();
 }
 

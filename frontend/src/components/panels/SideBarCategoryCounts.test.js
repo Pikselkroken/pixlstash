@@ -239,6 +239,27 @@ describe("the count passes", () => {
     wrapper.unmount();
   });
 
+  it("do not start the owed pass once the sidebar has unmounted", async () => {
+    const held = [];
+    apiGet.mockImplementation((url) => {
+      if (String(url).includes(`/characters/${ALL_ID}/summary`)) {
+        return new Promise((resolve) => held.push(resolve));
+      }
+      return Promise.resolve(respond(url));
+    });
+    const wrapper = mountSidebar();
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+
+    wrapper.unmount();
+    held[0]({ data: { image_count: 10 } });
+    await flushPromises();
+    expect(held).toHaveLength(1);
+  });
+
   it("still run the owed pass when the running one fails", async () => {
     const wrapper = mountSidebar();
     await flushPromises();
