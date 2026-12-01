@@ -10,6 +10,7 @@ so this test guards against it directly.
 
 import asyncio
 import threading
+from types import SimpleNamespace
 
 from pixlstash.event_types import EventType
 from pixlstash.utils.request_origin import origin_client_id_var
@@ -276,6 +277,7 @@ def test_a_face_redetect_carries_how_many_faces_it_added():
             sent.append(payload)
 
     hub = WsBroadcasterMixin()
+    hub.auth = SimpleNamespace(_RESTORE_SOCKET_EXIT_SECONDS=2.0)
     hub._ws_clients_lock = threading.Lock()
     hub._ws_clients = [{"ws": _Ws(), "owner": True}]
     data = {"picture_ids": [7], "fields": ["faces"], "new_faces": 0}
@@ -296,6 +298,7 @@ def test_models_arrived_says_whether_the_downloads_intake_moved_them():
             sent.append(payload)
 
     hub = WsBroadcasterMixin()
+    hub.auth = SimpleNamespace(_RESTORE_SOCKET_EXIT_SECONDS=2.0)
     hub._ws_clients_lock = threading.Lock()
     hub._ws_clients = [{"ws": _Ws(), "owner": True}]
     asyncio.run(

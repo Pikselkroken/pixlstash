@@ -52,8 +52,9 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * Apply the server's WebSocket close contract.
  *
  * Code 1012 with the switch reason is not a transient disconnect: every id and
- * store value in this SPA belongs to the retired library. Reload the document
- * instead of reconnecting the socket underneath stale client state.
+ * store value in this SPA belongs to the retired library, or the tab has missed
+ * an event a reconnect would not replay. Reload the document instead of
+ * reconnecting the socket underneath stale client state.
  *
  * Code 1008 with one of the credential reasons means the session or token
  * that opened the socket no longer admits it. The session check decides what

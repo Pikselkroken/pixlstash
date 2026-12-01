@@ -368,6 +368,65 @@ def test_switch_cleanup_closes_the_rest_when_some_closes_never_return(
         loop.close()
 
 
+def test_broadcast_closes_a_peer_that_stopped_reading_without_holding_the_rest(
+    server, monkeypatch
+):
+    """A send that has not returned within the per-socket bound closes that
+    socket with the reason that makes the tab reload, while a live socket after
+    it gets each event at once."""
+    limit = 0.25
+    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", limit)
+    live = _CaptureWS()
+
+    class _StalledWS:
+        def __init__(self):
+            self.closed = None
+            self.live_had_when_given_up = None
+
+        async def send_json(self, payload):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                if self.live_had_when_given_up is None:
+                    self.live_had_when_given_up = [p["type"] for p in live.received]
+
+        async def close(self, code, reason):
+            self.closed = (code, reason)
+
+    stalled = _StalledWS()
+    stalled_client = {"ws": stalled, "filters": {}, "owner": True}
+
+    async def broadcast_twice():
+        await asyncio.wait_for(
+            asyncio.gather(
+                server._broadcast_ws_event(EventType.CHANGED_TAGS, [1]),
+                server._broadcast_ws_event(EventType.CHANGED_DESCRIPTIONS, [2]),
+            ),
+            timeout=limit * 8,
+        )
+
+    with server._ws_clients_lock:
+        saved = list(server._ws_clients)
+        server._ws_clients = [
+            stalled_client,
+            {"ws": live, "filters": {}, "owner": True},
+        ]
+    try:
+        asyncio.run(broadcast_twice())
+        remaining = list(server._ws_clients)
+    finally:
+        with server._ws_clients_lock:
+            server._ws_clients = saved
+
+    assert "tags_changed" in stalled.live_had_when_given_up
+    assert [p["type"] for p in live.received] == [
+        "tags_changed",
+        "descriptions_changed",
+    ]
+    assert stalled.closed == (1012, "Library switched")
+    assert stalled_client not in remaining
+
+
 # ---------------------------------------------------------------------------
 # Origin-aware event envelope (X-Client-Id echo for slick grid updates)
 # ---------------------------------------------------------------------------
