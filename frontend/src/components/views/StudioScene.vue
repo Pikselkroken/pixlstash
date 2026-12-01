@@ -200,6 +200,10 @@
               @select-all="selectedTakes = scene.takes.map((t) => t.picture_id)"
             />
           </div>
+          <!-- Always there, so the warning is announced when it appears. -->
+          <span class="visually-hidden" role="status" data-testid="scene-small-status">{{
+            selectedSmall ? SMALL_WARNING : ""
+          }}</span>
           <div
             ref="stageEl"
             class="scene-stage"
@@ -292,7 +296,7 @@
                 v-if="mark.small && isSelected(mark)"
                 class="scene-small"
                 :class="smallClass(mark.box)"
-                role="status"
+                aria-hidden="true"
                 :data-testid="`scene-small-${mark.key}`"
                 ><v-icon size="12">mdi-alert-outline</v-icon>{{ SMALL_WARNING }}</span
               >
@@ -1286,12 +1290,13 @@ function tooSmallToFollow(box, words) {
   return box[3] < SMALLEST_FOLLOWED_HEIGHT && !NOT_STANDING.test(words);
 }
 
-/** The warning goes under the box, below the name tab when that is there
- * too, or over it when the box is at the stage's foot; it grows toward the
- * stage's middle so the stage's edge never cuts it. */
+/** The warning goes on whichever side of the box has more of the stage,
+ * under the name tab when the tab is there too, and grows toward the stage's
+ * middle: a short box leaves at least 0.3 of the stage on one side, room for
+ * the chip, so the stage's edge does not cut it. */
 function smallClass([x, y, w, h]) {
   return {
-    "scene-small--above": y + h > 0.82,
+    "scene-small--above": y > 1 - (y + h),
     "scene-small--under-tag": y < 0.06,
     "scene-small--end": x + w / 2 > 0.5,
   };
@@ -1339,6 +1344,8 @@ const marks = computed(() => {
   });
   return [...people, ...things];
 });
+
+const selectedSmall = computed(() => marks.value.some((m) => m.small && isSelected(m)));
 
 const isSelected = (mark) =>
   selection.value?.type === mark.type && selection.value.index === mark.index;

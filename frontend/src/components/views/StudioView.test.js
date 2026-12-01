@@ -1181,17 +1181,32 @@ describe("a scene", () => {
     api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
     const wrapper = await mountAt("/studio?open=scene:1");
     const warning = () => wrapper.find('[data-testid="scene-small-person-0"]');
+    const status = () => wrapper.find('[data-testid="scene-small-status"]').text();
     // Said while the box is worked on, not on every box on the stage.
     expect(warning().exists()).toBe(false);
+    expect(status()).toBe("");
     const mira = wrapper.find('[data-testid="scene-mark-person-0"]');
     await mira.trigger("keydown", { key: "ArrowRight" });
     expect(warning().text()).toContain("bigger than this box");
+    expect(status()).toContain("bigger than this box");
+    // More of the stage is above this box than below it: the chip goes there.
+    expect(warning().classes()).toContain("scene-small--above");
+    // A seated person's box is low by design.
+    await wrapper.find("textarea[placeholder^='on her toes']").setValue("Seated on the kerb");
+    expect(warning().exists()).toBe(false);
+    await wrapper.find("textarea[placeholder^='on her toes']").setValue("");
+    expect(warning().exists()).toBe(true);
     // Sized to the line, the engine follows it.
     await mira.trigger("keydown", { key: "ArrowDown", altKey: true });
     expect(warning().exists()).toBe(false);
+    expect(status()).toBe("");
+    await mira.trigger("keydown", { key: "ArrowUp", altKey: true });
+    expect(warning().exists()).toBe(true);
 
     await wrapper.find('[data-testid="scene-mark-person-1"]').trigger("pointerdown");
+    expect(warning().exists()).toBe(false);
     expect(wrapper.find('[data-testid="scene-small-person-1"]').exists()).toBe(false);
+    expect(status()).toBe("");
   });
 
   it("never sizes a box past the stage's edge into a negative size", async () => {
@@ -1966,6 +1981,8 @@ describe("the shelf under a scene's stage", () => {
     // High on the stage the box is too short for him to be drawn that small.
     await wrapper.find('[data-testid="scene-stage"]').trigger("dragover", { clientX: 400, clientY: 6 });
     expect(wrapper.find('[data-testid="scene-small-drop"]').text()).toContain("bigger than this box");
+    // At the stage's top the chip goes under the box, not off the stage.
+    expect(wrapper.find('[data-testid="scene-small-drop"]').classes()).not.toContain("scene-small--above");
     await wrapper.find('[data-testid="scene-stage"]').trigger("dragover", { clientX: 400, clientY: 240 });
     expect(wrapper.find('[data-testid="scene-small-drop"]').exists()).toBe(false);
     await wrapper.find('[data-testid="scene-stage"]').trigger("drop", { clientX: 400, clientY: 240 });

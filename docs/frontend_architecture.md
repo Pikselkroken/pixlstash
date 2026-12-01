@@ -8910,10 +8910,12 @@ inside its lightboxes, so the rail is empty on `/studio`.
   pointer events for the boxes, as before.
 - **A standing person's box shorter than `SMALLEST_FOLLOWED_HEIGHT` (0.4 of
   the frame) is warned about** (`.scene-small`, a `warning` chip just
-  outside the box): below it the image model draws them about 0.36 of the
-  picture high whatever the box says, so the chip says they will likely come
-  out bigger and to frame closer. It shows on the selected box (being placed
-  or sized) and on a person's drop preview, never on every box at once. A
+  outside the box, on the side with more of the stage): below it the image
+  model was measured drawing them about 0.36 of the picture high whatever the
+  box said, so the chip says they will likely come out bigger and to frame
+  closer. It shows on the selected box (being placed or sized) and on a
+  person's drop preview, never on every box at once; a hidden `role="status"`
+  beside the stage says it to a screen reader. A
   person whose pose or doing words say lying or seated (`NOT_STANDING`) is
   left out: their box is low by design and wants a rule of its own. The 0.4
   comes from one spot in one scene, so it is the one constant to tune.
