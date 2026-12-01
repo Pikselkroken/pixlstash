@@ -58,6 +58,7 @@ export function useGridScoring({
   updateVisibleThumbnails,
   removeImagesById,
   searchResultsActive,
+  gridLoadEpoch,
 }) {
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
@@ -506,6 +507,7 @@ export function useGridScoring({
       return;
     }
 
+    const loadEpoch = gridLoadEpoch.value;
     let fetched;
     try {
       const rows = await listPicturesByIds(toFetch, {
@@ -519,6 +521,9 @@ export function useGridScoring({
       });
       return;
     }
+    // A grid fetch started during the read (a search submitted, another view
+    // picked, a reload) owns the rows now; these were read for the view before.
+    if (gridLoadEpoch.value !== loadEpoch) return;
     if (!fetched.length) return;
 
     const descending = gridSortDescending.value;

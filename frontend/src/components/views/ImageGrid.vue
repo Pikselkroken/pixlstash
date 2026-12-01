@@ -6770,6 +6770,7 @@ const {
   fetchAllGridImages,
   fetchAllPicturesCount,
   debouncedFetchAllGridImages,
+  gridLoadEpoch,
 } = useGridFetch(
   {
     allGridImages,
@@ -7089,6 +7090,7 @@ const {
   updateVisibleThumbnails,
   removeImagesById,
   searchResultsActive,
+  gridLoadEpoch,
 });
 
 // The lightbox flips its own copy at once; a refused change puts it back there

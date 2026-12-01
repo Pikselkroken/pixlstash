@@ -134,4 +134,30 @@ describe("a picture the realtime path inserts", () => {
     ).toBe(true);
     wrapper.unmount();
   });
+
+  it("is dropped when a search starts while its row is read", async () => {
+    let answerRow;
+    apiGet.mockImplementation((url) =>
+      String(url).includes("id=300")
+        ? new Promise((resolve) => {
+            answerRow = resolve;
+          })
+        : Promise.resolve({ data: { pictures: [], count: 0, total: 0 } }),
+    );
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    const inserting = wrapper.vm.insertGridImagesById([300]);
+    await settle(wrapper);
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+    answerRow({ data: [{ id: 300, created_at: "2026-01-01T00:00:00Z" }] });
+    await inserting;
+    await settle(wrapper);
+
+    expect(wrapper.vm.allGridImages.map((img) => String(img?.id))).not.toContain(
+      "300",
+    );
+    wrapper.unmount();
+  });
 });
