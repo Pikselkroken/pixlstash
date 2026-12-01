@@ -383,14 +383,17 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         old_ts = time.time() - (7 * 24 * 60 * 60)
         os.utime(target_dst, (old_ts, old_ts))
 
-        target_normcase = os.path.normcase(os.path.abspath(target_dst))
+        # realpath on both sides: the scan walks the folder's resolved path,
+        # and on Windows the temp directory's short name resolves to its
+        # long one.
+        target_normcase = os.path.normcase(os.path.realpath(target_dst))
         real_calculate_hash = ImageUtils.calculate_hash_from_file_path
         failed_once = {"done": False}
 
         def flaky_calculate_hash(file_path):
             if (
                 not failed_once["done"]
-                and os.path.normcase(os.path.abspath(file_path)) == target_normcase
+                and os.path.normcase(os.path.realpath(file_path)) == target_normcase
             ):
                 failed_once["done"] = True
                 raise PermissionError(
