@@ -72,7 +72,7 @@ from pixlstash.services.model_mover import (
     require_space,
 )
 from pixlstash.utils.adapter_header import folder_name_role
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -685,7 +685,20 @@ def _create_partial(partial: str):
     never its target, and the name is PixlStash's own (``PARTIAL_SUFFIX``, and
     ``start_download`` refuses a second download of it). Anything put back in
     between fails the second create rather than being followed.
+
+    ``O_NOFOLLOW`` covers the last component only, and the folders above it
+    were created after ``start_download`` checked containment. *partial* was
+    resolved then, so a folder on it that has since become a link no longer
+    resolves to itself, and the download is refused. That narrows the window
+    to this check and the open rather than closing it, and the publish still
+    goes by path; a swap needs write access to the model folder (#2979).
     """
+    parent = os.path.dirname(partial)
+    if real_path(parent) != parent:
+        raise ValueError(
+            f"{parent} changed after the download was checked and now leads "
+            "elsewhere, so nothing was written there."
+        )
     try:
         fd = os.open(partial, _PARTIAL_FLAGS, 0o666)
     except FileExistsError:

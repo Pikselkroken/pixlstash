@@ -4966,14 +4966,17 @@ directory without the sticky bit another account can remove `vault.db-wal`
 check catches because there is no file left to inspect. And the repair sweep is
 narrower than the risk — `find_startup_permission_issues` walks the config root
 and the active library, not reference-folder roots and not registered libraries
-that are not currently attached.
+that are not currently attached. The sidecar check is inside this record too:
+`_validate_sidecars` skips a `-wal`/`-journal` that vanishes between `lexists`
+and `lstat` (a concurrent opener's transient journal), and in such a folder
+another account can time that to race the ownership refusal (#2979).
 
 *What would reopen it:* multi-user, a shared or multi-tenant host, or any
 deployment where a second local principal is expected. In any of those the mode
 test stops being a proxy and becomes an observation, and this reverts to a
 refusal.
 
-Owner: lindkvis. Revisit with W17 (2026-11-08), and **immediately** if
+Owner: lindkvis. Revisit with W17 (2027-06-01), and **immediately** if
 multi-user work starts. CSO sign-off: accepted 2026-09-06 (#1177 item 16).
 
 **Group-write is not automatically an exposure.** `mode & 0o022` is a *proxy*
@@ -5166,7 +5169,13 @@ go through it.
 The vault is authorization-bearing (`authz/membership.py` answers scope
 questions out of it), so where nothing is enforced the blast radius is the one
 stated in the module docstring. Revisit when any item above is taken up, and
-immediately if multi-user work starts. Recorded here rather than in a review
+immediately if multi-user work starts.
+
+*Re-decided 2026-12-01 (#2979), the 2026-11-08 revisit having passed:* Windows
+findings still warn and the open proceeds, except the login import, which
+refuses an untrusted owner (#2977). Nothing since has added a second principal
+to the product, which is what would turn a warning into a refusal. Owner:
+lindkvis. Revisit 2027-06-01, and immediately if multi-user work starts. Recorded here rather than in a review
 document because `docs/reviews/` is gitignored: an accepted risk nobody else can
 read is not a record.
 
@@ -5892,6 +5901,8 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 | Guest-session cookie → `GuestSession` row | `auth_middleware` → `_lookup_by_token` |
 
 **A token check that misses the cache runs on a worker thread.** It costs a `bcrypt.verify` per candidate row plus the candidate fetch, which on the event loop would stall every other request. The HTTP middleware (header and `?token=`) goes through `_token_from_value_off_loop`: a cached token is answered on the loop, and a miss runs `_token_from_value` through `anyio.to_thread.run_sync` on `_token_check_limiter`, at most four at once and apart from the threads that serve sync routes. WebSocket handshakes are checked two at once: a handshake takes a slot on `_websocket_check_limiter` before its library read lease, which a library switch waits to drain, so a burst of handshakes holds two leases and two of the threads that serve sync routes. Each limiter is one per event loop, held in an anyio `RunVar`, because a limiter shared by two loops can leave a waiter asleep. A value that matched no token is remembered for the same TTL as a matched one (`_unmatched_token_digests`, capped at 1000), so a client repeating a wrong or removed value costs one check per TTL; tokens are minted with fresh random values and legacy ones are copied in only at start-up, so a value that matches nothing will not match later in that process. Wrong values that differ each time still cost a check each, and are not throttled, for the reason `_verify_legacy_token` gives.
+
+**Accepted risk: pre-prefix tokens (#2979).** A value no prefixed token matches costs one bcrypt per token minted before migration 0034, which carries no `token_prefix`, with no rate limit; that is no worse than v2.0.3, and the limiter above caps it at four threads. Rate-limiting failed checks is rejected because junk values could exhaust a limit a real legacy token then hits. They are retired instead: a legacy token gains its prefix the first time it is used, and start-up logs how many remain (`log_legacy_tokens`). Plan: the first release after 2027-06-01 deletes, in a migration, the rows still without a prefix, so a token unused for over a year since prefixes arrived must be regenerated in Settings. Owner: lindkvis. Revisit 2027-06-01.
 
 **Writes stay on the writer queue.** Everything that mutates auth state — `ensure_user`, credential claims, `create_token`, `delete_token`, `update_token`, `revoke_tokens_for_resource` — still goes through `run_task` and is still awaited synchronously. The one exception is `last_used_at` (below).
 
