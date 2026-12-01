@@ -5,6 +5,7 @@ import { mount } from "@vue/test-utils";
 
 vi.mock("vuetify/components", () => ({
   VIcon: { name: "v-icon", template: "<i><slot /></i>" },
+  VTooltip: { name: "v-tooltip", template: "<span><slot /></span>" },
 }));
 
 import Segmented from "./Segmented.vue";
@@ -118,6 +119,19 @@ describe("Segmented", () => {
     expect(radio.find(".seg__label").text()).toBe("Grid");
   });
 
+  it("shows only the icon in the icon variant, the label naming the segment", () => {
+    const w = mount(Segmented, {
+      props: {
+        options: [{ id: "c", icon: "movie", label: "Frames of this clip" }],
+        variant: "icon",
+      },
+    });
+    const radio = w.find('[role="radio"]');
+    expect(radio.find("i").text()).toBe("mdi-movie");
+    expect(radio.find(".seg__label").exists()).toBe(false);
+    expect(radio.attributes("aria-label")).toBe("Frames of this clip");
+  });
+
   it("picks on a click of the current value, so a snap stop can re-snap", async () => {
     const w = mount(Segmented, { props: { options: OPTIONS, modelValue: "a" } });
     await w.findAll('[role="radio"]')[0].trigger("click");
@@ -192,5 +206,31 @@ describe("Segmented", () => {
     expect(w.emitted("update:modelValue")).toEqual([["c"]]);
     document.body.removeEventListener("keydown", outer);
     w.unmount();
+  });
+});
+
+describe("Segmented media variant", () => {
+  it("draws only the media slot and names each radio by the track and its value", async () => {
+    const w = mount(Segmented, {
+      props: {
+        variant: "media",
+        ariaLabel: "Shot",
+        modelValue: "a",
+        options: [
+          { id: "a", label: "Wide", tip: "The whole figure." },
+          { id: "b", label: "Close" },
+        ],
+      },
+      slots: { media: '<template #media="{ option }"><b class="pic">{{ option.id }}</b></template>', after: "<i class='more'>+3</i>" },
+    });
+    const radios = w.findAll('[role="radio"]');
+    expect(radios.map((r) => r.attributes("aria-label"))).toEqual(["Shot: Wide", "Shot: Close"]);
+    expect(w.findAll(".pic").map((p) => p.text())).toEqual(["a", "b"]);
+    expect(w.find(".seg__label").exists()).toBe(false);
+    // The tooltip, built on hover, says the name and what the value does.
+    await radios[0].trigger("mouseenter");
+    expect(radios[0].text()).toContain("Shot: Wide");
+    expect(radios[0].text()).toContain("The whole figure.");
+    expect(w.find(".more").exists()).toBe(true);
   });
 });

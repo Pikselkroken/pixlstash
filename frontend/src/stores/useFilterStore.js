@@ -2,6 +2,7 @@ import { ref, onScopeDispose, watch } from "vue";
 import { defineStore } from "pinia";
 
 import { onSessionReset } from "../utils/apiClient";
+import { COLOUR_AMOUNT_DEFAULT, colourEntry } from "../utils/colourSwatches";
 import { useSelectionStore } from "./useSelectionStore";
 
 export const useFilterStore = defineStore("filter", () => {
@@ -22,6 +23,15 @@ export const useFilterStore = defineStore("filter", () => {
   const tagRejectedFilter = ref([]);
   const tagConfidenceAboveFilter = ref([]);
   const tagConfidenceBelowFilter = ref([]);
+  // Search by colour (#2151): the picked swatches' ids, and the one
+  // "contains at least N%" every one of them shares. A picture must hold each
+  // picked swatch at that amount (`colourFilterParams`).
+  const colourFilter = ref([]);
+  const colourAmountFilter = ref(COLOUR_AMOUNT_DEFAULT);
+  // The date filter: created on or after / on or before these days, as the
+  // native date input's "YYYY-MM-DD", "" for no bound (`dateFilterParams`).
+  const dateFromFilter = ref("");
+  const dateToFilter = ref("");
   const faceBboxFilter = ref(null);
   const sharedOnlyFilter = ref(false);
   // "Imported from": an import folder's path, or null for any picture.
@@ -100,6 +110,10 @@ export const useFilterStore = defineStore("filter", () => {
     tagRejectedFilter.value = [];
     tagConfidenceAboveFilter.value = [];
     tagConfidenceBelowFilter.value = [];
+    colourFilter.value = [];
+    colourAmountFilter.value = COLOUR_AMOUNT_DEFAULT;
+    dateFromFilter.value = "";
+    dateToFilter.value = "";
     faceBboxFilter.value = null;
     sharedOnlyFilter.value = false;
     importedFromFilter.value = null;
@@ -125,6 +139,10 @@ export const useFilterStore = defineStore("filter", () => {
     tagRejectedFilter,
     tagConfidenceAboveFilter,
     tagConfidenceBelowFilter,
+    colourFilter,
+    colourAmountFilter,
+    dateFromFilter,
+    dateToFilter,
     faceBboxFilter,
     sharedOnlyFilter,
     importedFromFilter,
@@ -158,4 +176,47 @@ export function workflowFilterParams(filter) {
     ...list.filter((w) => w.id).map((w) => ["workflow", w.id]),
     ...(lora ? [["workflow_lora", lora]] : []),
   ];
+}
+
+/**
+ * The listing params the colour filter sends: one `colour=<id>:<percent>` per
+ * picked swatch, each at the shared amount.
+ *
+ * @param {{colourFilter?: string[], colourAmountFilter?: number}} store
+ * @returns {Array<[string, string]>}
+ */
+export function colourFilterParams(store) {
+  return (store.colourFilter || []).map((id) => [
+    "colour",
+    colourEntry(id, store.colourAmountFilter),
+  ]);
+}
+
+// Local midnight of a "YYYY-MM-DD" day, `days` later, as a UTC instant: the
+// user's day, not UTC's. `setFullYear`, because the constructor reads a year
+// below 100 as 19xx.
+function localDayStart(day, days = 0) {
+  const [y, m, d] = day.split("-").map(Number);
+  const start = new Date(2000, m - 1, d + days);
+  start.setFullYear(y, m - 1, d + days);
+  return start.toISOString();
+}
+
+/**
+ * The listing params the date filter sends: `created_from` at the start of
+ * the From day and `created_before` at the start of the day after To, so both
+ * days are included.
+ *
+ * @param {{dateFromFilter?: string, dateToFilter?: string}} store
+ * @returns {Array<[string, string]>}
+ */
+export function dateFilterParams(store) {
+  const params = [];
+  if (store.dateFromFilter) {
+    params.push(["created_from", localDayStart(store.dateFromFilter)]);
+  }
+  if (store.dateToFilter) {
+    params.push(["created_before", localDayStart(store.dateToFilter, 1)]);
+  }
+  return params;
 }

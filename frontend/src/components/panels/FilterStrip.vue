@@ -10,6 +10,12 @@
       <span v-for="chip in chips" :key="chip.key" class="filter-chip">
         <span class="filter-chip-text"
           ><span class="filter-chip-kind">{{ chip.kind }}</span>
+          <span
+            v-if="chip.swatch"
+            class="colour-mark filter-chip-swatch"
+            :style="{ '--swatch': chip.swatch.fill }"
+            aria-hidden="true"
+          ></span>
           {{ chip.value }}</span
         >
         <button
@@ -24,6 +30,21 @@
     </div>
     <span class="filter-strip-tail">
       <span class="filter-strip-count">{{ ofLabel }}</span>
+      <!-- Save these filters as a set that fills itself (#2148). -->
+      <button
+        v-if="onSaveSmartSet"
+        class="filter-strip-clear"
+        type="button"
+        data-testid="save-smart-set"
+        data-guide="filters-smart-sets.save-smart-set"
+        @click="onSaveSmartSet()"
+      >
+        Save as smart set…
+        <Tooltip
+          text="A set that fills itself with every picture these filters match, now and as the library changes"
+          activator="parent"
+        />
+      </button>
       <button
         class="filter-strip-clear"
         type="button"
@@ -79,6 +100,9 @@ const props = defineProps({
   onClearAll: { type: Function, default: null },
   // Esc reaches Clear all: nothing selected and no search left to clear.
   ownsEscape: { type: Boolean, default: false },
+  // Save the view as a smart set (#2148). Null draws no button: the
+  // Workflows screen, a search, the Scrapheap, a share link.
+  onSaveSmartSet: { type: Function, default: null },
 });
 
 const store = useFilterStore();
@@ -159,6 +183,9 @@ function clearAll() {
 }
 .filter-chip-text {
   padding-right: var(--space-1);
+}
+.filter-chip-swatch {
+  vertical-align: middle;
 }
 .filter-chip-kind {
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));

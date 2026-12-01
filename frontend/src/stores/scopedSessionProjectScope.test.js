@@ -289,3 +289,50 @@ describe("the sessions that must keep their project scope", () => {
     wrapper.unmount();
   });
 });
+
+// The set filter follows the same rule: the server refuses a set filter
+// outside a scoped token's own sets, and a link shared from the sidebar while
+// a set is open carries `/set/5`. Asserted on the selection store, which is
+// what the grid (`ImageGrid.normalizedSelectedSetIds`) and the stats sidebar
+// build their `set_id` / `set_ids` from.
+describe("a scoped share session landing on a set URL", () => {
+  it("filters a person token by no set", () => {
+    scopedSession("character", 7);
+    const wrapper = mountWithRouteSync(routeOf("set", { id: "5" }));
+
+    const selection = useSelectionStore();
+    expect(selection.selectedSet).toBe(null);
+    expect(selection.selectedSetIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("filters a set token by its own set, not the URL's", () => {
+    scopedSession("picture_set", 3);
+    const wrapper = mountWithRouteSync(
+      routeOf("set", { id: "5" }, { ids: "5,8", mode: "union" }),
+    );
+
+    const selection = useSelectionStore();
+    expect(selection.selectedSet).toBe(3);
+    expect(selection.selectedSetIds).toEqual([3]);
+    wrapper.unmount();
+  });
+
+  it("keeps a set on a project token's own project route", () => {
+    scopedSession("project", 5);
+    const wrapper = mountWithRouteSync(
+      routeOf("project-set", { projectId: "5", id: "3" }),
+    );
+
+    expect(useSelectionStore().selectedSetIds).toEqual([3]);
+    wrapper.unmount();
+  });
+
+  it("leaves an owner session's set route alone", () => {
+    sessionContext.value = { is_owner: true, scope: "ALL" };
+    const wrapper = mountWithRouteSync(routeOf("set", { id: "5" }));
+
+    expect(useSelectionStore().selectedSetIds).toEqual([5]);
+    wrapper.unmount();
+  });
+});

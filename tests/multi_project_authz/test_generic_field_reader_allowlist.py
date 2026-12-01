@@ -565,7 +565,7 @@ _FACE_PUBLIC_KEYS = {
 }
 
 #: Columns that exist on `Face` and are deliberately withheld.
-_FACE_WITHHELD_KEYS = {"features", "model_pack"}
+_FACE_WITHHELD_KEYS = {"features", "model_pack", "library_id"}
 
 
 def test_face_projection_covers_every_column_deliberately():

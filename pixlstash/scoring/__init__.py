@@ -10,6 +10,7 @@ constants (``_BUILTIN_MIN_GOOD`` and friends) from the submodule directly.
 """
 
 from pixlstash.scoring.character_likeness import (
+    character_likeness_ranking,
     compute_character_likeness_for_faces,
     count_pictures_by_character_likeness,
     find_pictures_by_character_likeness,
@@ -32,6 +33,7 @@ from pixlstash.scoring.smart_score import (
 
 __all__ = [
     "attach_anomaly_inputs",
+    "character_likeness_ranking",
     "compute_character_likeness_for_faces",
     "count_pictures_by_character_likeness",
     "fetch_anomaly_confidences",

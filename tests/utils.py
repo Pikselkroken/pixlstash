@@ -1,4 +1,8 @@
+import contextlib
+import os
+import stat
 import sys
+import threading
 import time
 import types
 
@@ -378,6 +382,25 @@ def quiesce_background_work(server, timeout_s=60.0):
     )
 
 
+def let_next_insert_reuse_id(server, model, row_id: int) -> None:
+    """Make the next insert into *model*'s table take *row_id* once it is free.
+
+    Vault tables are AUTOINCREMENT (#2909), so SQLite no longer hands a
+    deleted row's id to the next insert; a library whose ``sqlite_sequence``
+    was rebuilt or cleared still does. Rewinding the sequence puts a test in
+    that state: the next id is ``max(seq, max(id)) + 1``.
+    """
+
+    def _rewind(session):
+        session.execute(
+            text("UPDATE sqlite_sequence SET seq = :seq WHERE name = :table"),
+            {"seq": row_id - 1, "table": model.__tablename__},
+        )
+        session.commit()
+
+    server.vault.db.run_task(_rewind)
+
+
 _SHARE_TARGET_MODELS = {
     "picture_set": PictureSet,
     "character": Character,
@@ -468,3 +491,45 @@ def reset_owner_auth(server):
 def fake_ort(providers):
     """A stand-in ``onnxruntime`` module offering ``providers``."""
     return types.SimpleNamespace(get_available_providers=lambda: list(providers))
+
+
+@contextlib.contextmanager
+def named_pipe(path):
+    """A named pipe at *path* for the block; yields the reads it had to free.
+
+    Opening a named pipe to read waits for a writer. A thread plays the writer
+    for any reader that does, so code that reads the pipe ends instead of
+    hanging the test, and the yielded list records that it read it.
+    """
+    os.mkfifo(path)
+    freed = []
+    done = threading.Event()
+
+    def free_readers():
+        while not done.wait(0.1):
+            try:
+                # ENXIO while nobody has the pipe open to read.
+                fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            # A file the code under test put in the pipe's place opens at once
+            # and is no read of the pipe.
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                freed.append(path)
+            os.close(fd)
+
+    thread = threading.Thread(target=free_readers, daemon=True)
+    thread.start()
+    try:
+        yield freed
+    finally:
+        done.set()
+        thread.join()
+        # A server's background tasks walk the same folder and would wait on a
+        # pipe left behind. Opening it both ways never waits and frees a reader
+        # caught opening it; then the name goes. A file that replaced the pipe
+        # is the code under test's result and stays.
+        if stat.S_ISFIFO(os.lstat(path).st_mode):
+            fd = os.open(path, os.O_RDWR)
+            os.unlink(path)
+            os.close(fd)

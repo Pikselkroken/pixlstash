@@ -141,6 +141,7 @@ def test_services_no_direct_db_calls():
     # Add a new such file here WITH a justification; remove each file from this
     # set once it is migrated to accept a Session.
     _direct_db_call_service_allowlist = {
+        "pixlstash/services/studio_db.py",  # thin wrapper: runs the Studio routes' units of work (each takes a session) on the vault's db
         "pixlstash/services/config_service.py",  # vault-injection pattern
         # vault-injection pattern; a watcher-thread orchestrator with one read
         # (the edit's original) beside an import that is import_derived_outputs'
@@ -164,6 +165,7 @@ def test_services_no_direct_db_calls():
         "pixlstash/services/search_query_service.py",  # vault-injection pattern; DB queries for search endpoints
         "pixlstash/services/share_service.py",  # vault-injection pattern
         "pixlstash/services/character_sheet.py",  # vault-injection pattern; thin wrappers around the sheet-face read and the panel filing, beside the import of the cut panels
+        "pixlstash/services/location_angles.py",  # vault-injection pattern; thin wrappers around pictures_in_session and the frame filing, beside the import of the video's frames
         "pixlstash/services/face_clusters.py",  # vault-injection pattern; thin wrappers around read_person_in_session and the reference-cluster write, the clustering run outside the reader
         "pixlstash/services/tag_prediction_service.py",  # vault-injection pattern
         "pixlstash/services/tag_suggestion_service.py",  # vault-injection pattern; review-queue writeback
@@ -1421,6 +1423,10 @@ _PROJECT_REFS_IN_TYPED_BODY = frozenset(
         # The same body again, held for ComfyUI to open: `destination` is read
         # by nothing there, and the route is OWNER_ONLY like the two above.
         ("POST", "/api/v1/workflows/run/opening", "body.destination.project_id"),
+        # The Studio (#2819): the project a scene is made in or moved to. Both
+        # OWNER_ONLY, neither in READ_SAFE_POST_PATHS.
+        ("POST", "/api/v1/studio/scenes", "payload.project_id"),
+        ("PATCH", "/api/v1/studio/scenes/{scene_id}", "payload.project_id"),
     }
 )
 
@@ -2907,15 +2913,19 @@ def test_tests_close_the_server_not_only_its_vault():
 def test_dockerfiles_install_every_runtime_dependency():
     """A dependency added to ``pyproject.toml`` must reach the images too.
 
-    All three Dockerfiles hand-maintain their ``pip install`` list and then run
-    ``pip install --no-deps -e .``, so a new dependency is silently absent from
-    the built image and only shows up as a ``ModuleNotFoundError`` at start-up.
-    That is how ``send2trash`` reached the demo image and crashed it on import.
+    The images used to hand-maintain their ``pip install`` lists, so a new
+    dependency was silently absent from the built image and only showed up as a
+    ``ModuleNotFoundError`` at start-up: that is how ``send2trash`` crashed the
+    demo image on import. Every Dockerfile now installs pyproject.toml's own
+    dependency list, so what can still go wrong is a Dockerfile that stops
+    doing that, or one that filters a name out of the list (the GPU image drops
+    torch, torchvision and onnxruntime to install its CUDA builds) without
+    installing that name explicitly.
 
-    The check is a substring one on purpose: aliases like
-    ``opencv-python-headless`` and ``onnxruntime-gpu`` legitimately satisfy a
-    plain name. Only package tokens in ``RUN pip install`` instructions count;
-    dependency names in comments must not satisfy the guardrail.
+    The explicit-install check is a substring one on purpose: aliases like
+    ``onnxruntime-gpu`` legitimately satisfy a plain name. Only package tokens
+    in ``RUN pip install`` instructions count; dependency names in comments
+    must not satisfy the guardrail.
     """
     import tomllib
 
@@ -2953,6 +2963,10 @@ def test_dockerfiles_install_every_runtime_dependency():
                 continue
             skip_next = False
             for token in tokens[install_at + 2 :]:
+                # The install ends at the next shell command: a later
+                # `&& python -c "import onnxruntime"` installs nothing.
+                if token in {"&&", "||", ";", "|"}:
+                    break
                 if skip_next:
                     skip_next = False
                 elif token in {"--index-url", "--extra-index-url", "-i"}:
@@ -2961,16 +2975,30 @@ def test_dockerfiles_install_every_runtime_dependency():
                     packages.append(token.lower().replace("_", "-"))
         return packages
 
+    # A RUN line that reads pyproject's dependency list, and the install of it.
+    reads_pyproject = re.compile(
+        r"^RUN python -c .*tomllib\.load\(.*\['project'\]\['dependencies'\]",
+        re.MULTILINE,
+    )
+    installs_list = re.compile(r"pip install .*-r /tmp/deps\.txt")
     missing = []
     for filename in ("Dockerfile", "Dockerfile.gpu", "Dockerfile.demo"):
-        packages = installed_packages(
-            (REPO_ROOT / filename).read_text(encoding="utf-8")
-        )
+        text = (REPO_ROOT / filename).read_text(encoding="utf-8")
+        if not (reads_pyproject.search(text) and installs_list.search(text)):
+            missing.append(f"{filename}: does not install pyproject.toml's list")
+            continue
+        filtered = {
+            name.lower().replace("_", "-")
+            for group in re.findall(r"grep -v -E '\^\(([^)]*)\)", text)
+            for name in group.split("|")
+        }
+        packages = installed_packages(text)
         missing += [
             f"{filename}: {name}"
-            for name in sorted(names)
+            for name in sorted(filtered & names)
             if not any(name in package for package in packages)
         ]
+        assert filtered <= names, f"{filename} filters names pyproject lacks"
 
     assert not missing, (
         "these runtime dependencies are never installed in the image, so the "
@@ -3620,3 +3648,98 @@ def test_sqlite_connection_string_guardrail_has_teeth():
         assert _hand_built_sqlite_strings(snippet), snippet
     assert not _hand_built_sqlite_strings("u = sqlite_file_uri(p, read_only=True)")
     assert not _hand_built_sqlite_strings('u = f"template-file:{name}".encode()')
+
+
+# ---------------------------------------------------------------------------
+# Every vault table says which library its rows belong to
+# ---------------------------------------------------------------------------
+
+
+def test_every_vault_table_is_library_classified():
+    """Each vault table is classified, and each scoped one carries ``library_id``.
+
+    A table nobody classified is a table whose rows a library filter would
+    never see; a scoped table without an indexed, NOT NULL ``library_id`` cannot
+    be filtered or exported by library at all (``pixlstash/library_scope.py``).
+    """
+    import pixlstash.db_models  # noqa: F401  (registers every model)
+    from sqlmodel import SQLModel
+
+    from pixlstash.library_scope import (
+        GLOBAL,
+        GLOBAL_REASONS,
+        OWNED,
+        SCOPED,
+        TABLE_CLASSES,
+    )
+
+    # The app's own models only: a test module may map a scratch table into
+    # the same metadata (tests/test_scope_table.py), and in a shard it is
+    # imported first.
+    tables = {
+        m.local_table.name: m.local_table
+        for m in SQLModel._sa_registry.mappers
+        if m.class_.__module__.startswith("pixlstash.")
+    }
+    # Anti-vacuity: the walk must be over the real vault schema.
+    assert len(tables) >= 50 and TABLE_CLASSES.get("picture") == OWNED
+
+    assert sorted(set(tables) - set(TABLE_CLASSES)) == [], "unclassified tables"
+    assert sorted(set(TABLE_CLASSES) - set(tables)) == [], "classified, not a table"
+    assert set(GLOBAL_REASONS) == {
+        t for t, c in TABLE_CLASSES.items() if c == GLOBAL
+    }, "every GLOBAL table needs a reason, and only those"
+
+    problems = []
+    for name, table in sorted(tables.items()):
+        column = table.columns.get("library_id")
+        if TABLE_CLASSES[name] not in SCOPED:
+            if column is not None:
+                problems.append(f"{name}: not scoped but carries library_id")
+            continue
+        if column is None:
+            problems.append(f"{name}: scoped but has no library_id")
+            continue
+        if column.nullable:
+            problems.append(f"{name}: library_id is nullable")
+        if not any(
+            index.columns.keys()[:1] == ["library_id"] for index in table.indexes
+        ):
+            problems.append(f"{name}: library_id is not indexed")
+    assert problems == []
+
+
+def test_a_new_scoped_row_leaves_library_id_to_the_database():
+    """Constructing a scoped row must not put ``library_id`` in it.
+
+    ``session.merge`` copies every attribute the new instance holds onto the
+    stored row, so a Python default of None became ``UPDATE ... SET
+    library_id=NULL`` (bulk set replace, the run follower's generation rows).
+    Left unset, the INSERT takes the server default and a merge keeps the
+    stored value.
+    """
+    import pixlstash.db_models  # noqa: F401
+    from sqlalchemy import create_engine
+    from sqlmodel import Session, SQLModel
+
+    from pixlstash.db_models import Picture
+    from pixlstash.library_scope import scoped_tables
+
+    scoped = set(scoped_tables())
+    models = [
+        m.class_ for m in SQLModel._sa_registry.mappers if m.local_table.name in scoped
+    ]
+    assert len(models) == len(scoped)
+    assert [m.__name__ for m in models if "library_id" in m().__dict__] == []
+
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        picture = Picture(file_path="a.png")
+        session.add(picture)
+        session.commit()
+        merged = session.merge(Picture(id=picture.id, file_path="b.png"))
+        session.commit()
+        session.refresh(merged)
+        assert (merged.file_path, merged.library_id) == ("b.png", 1)
+    engine.dispose()
