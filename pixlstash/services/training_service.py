@@ -45,12 +45,14 @@ from pixlstash.resources.arbiter import Lease
 from pixlstash.resources.ledger import ledger
 from pixlstash.resources.ledger import ram as read_ram
 from pixlstash.services.downloads_intake import safetensors_complete
+from pixlstash.services.model_mover import file_digest
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
 from pixlstash.training import live_view, measurements, presets, registry
 from pixlstash.training.backend import TrainerBackend, TrainingProgress, TrainingSpec
 from pixlstash.training.config_render import deep_merge
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.training_run_folder import read_run
 
 logger = get_logger(__name__)
 
@@ -2003,34 +2005,37 @@ class TrainingService:
             )
             return
 
-        if status == "completed" and progress.final_checkpoint:
+        if status == "completed":
+            final = progress.final_checkpoint
             try:
                 # The final checkpoint sits in the run folder, which is the
                 # ai-toolkit run the importer reads (``save_root``).
-                landed = self._import_run(
-                    os.path.dirname(progress.final_checkpoint), info
-                )
-                report = (
-                    f"Trained {info['name']} to step {progress.step}; "
-                    f"{landed['imported']} file(s) on the shelf "
-                    f"(stack {landed['stack_id']})."
-                )
-                self._update_job(
-                    job_uuid,
-                    status="completed",
-                    step=progress.step,
-                    report=report,
-                    completed_at=now_iso(),
-                )
-                self._emit_progress(
-                    job_uuid,
-                    status="completed",
-                    current=progress.step,
-                    total=progress.total_steps,
-                    message="Completed",
-                )
-                logger.info("Job %s completed: %s", job_uuid, report)
-                return
+                run_dir = os.path.dirname(final) if final else handle.save_root
+                landed = self._landed_on_shelf(run_dir, info, final is not None)
+                if landed is None and final:
+                    landed = self._import_run(run_dir, info)
+                if landed is not None:
+                    report = (
+                        f"Trained {info['name']} to step {progress.step}; "
+                        f"{landed['imported']} file(s) on the shelf "
+                        f"(stack {landed['stack_id']})."
+                    )
+                    self._update_job(
+                        job_uuid,
+                        status="completed",
+                        step=progress.step,
+                        report=report,
+                        completed_at=now_iso(),
+                    )
+                    self._emit_progress(
+                        job_uuid,
+                        status="completed",
+                        current=progress.step,
+                        total=progress.total_steps,
+                        message="Completed",
+                    )
+                    logger.info("Job %s completed: %s", job_uuid, report)
+                    return
             except Exception:
                 logger.exception(
                     "Job %s reached 'completed' but importing the run to the shelf failed",
@@ -2047,7 +2052,7 @@ class TrainingService:
                 )
                 return
 
-        if status == "completed" and not progress.final_checkpoint:
+        if status == "completed":
             msg = "Run reported completed but no final checkpoint was found."
             logger.warning("Job %s: %s", job_uuid, msg)
             self._update_job(
@@ -2083,6 +2088,53 @@ class TrainingService:
             message=error_msg or progress.info or final_status,
         )
         logger.info("Job %s finalized as %s.", job_uuid, final_status)
+
+    def _landed_on_shelf(
+        self, run_dir: str, info: dict, final_in_folder: bool
+    ) -> dict | None:
+        """What an earlier finalize of the run imported, or None if not all of it.
+
+        An import that landed before ``completed`` could be written is not done
+        again, since the shelf refuses files it already holds. The importer
+        registers one file at a time, so the run has landed only when every
+        checkpoint in its folder has a model stamped with the run. With the
+        source folder's ``delete_after_import`` it also takes each file off the
+        folder once registered, so a final the folder no longer holds has
+        landed only when the run's model with no step, its final, is shelved.
+
+        Args:
+            run_dir: The run folder.
+            info: The run's fields (``id``).
+            final_in_folder: Whether the trainer's end found the final in
+                ``run_dir``.
+
+        Returns:
+            ``{"stack_id", "imported"}`` like the importer's answer, or None.
+        """
+        rows = self._hub.fetchall(
+            "SELECT sha256, stack_id, training_step FROM model "
+            "WHERE training_run_id = ?",
+            (info["id"],),
+        )
+        if not rows:
+            return None
+        shelved = {row["sha256"] for row in rows}
+        if not final_in_folder and all(
+            row["training_step"] is not None for row in rows
+        ):
+            # Train longer gives the earlier final its step, so these are the
+            # earlier stretch's models.
+            return None
+        checkpoints = read_run(run_dir).checkpoints
+        if final_in_folder and not checkpoints:
+            # A folder that lists no checkpoint could not be read (the final was
+            # there when the trainer's end was read), so nothing shows it landed.
+            return None
+        # The final first: a run trained longer has models from its earlier
+        # stretch, and its new final has none until its import lands.
+        if any(file_digest(c.path) not in shelved for c in reversed(checkpoints)):
+            return None
+        return {"stack_id": rows[0]["stack_id"], "imported": len(rows)}
 
     # ------------------------------------------------------------------
     # Persistence helpers

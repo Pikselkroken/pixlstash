@@ -35,6 +35,7 @@ from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.hub.db import now_iso
 from pixlstash.resources.aitoolkit_tenant import AiToolkitProbe
 from pixlstash.services import training_service as training_service_module
+from pixlstash.services.model_mover import MoveRefused
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training import measurements, presets
 from pixlstash.training.backend import TrainingProgress
@@ -2887,3 +2888,184 @@ def test_a_set_aside_that_fails_midway_leaves_the_folder_as_it_was(
     monkeypatch.setattr(os, "rename", real_rename)
 
     assert sorted(os.listdir(handle.save_root)) == before
+
+
+def _a_finished_run_left_running(hub, repo_dir, tmp_path):
+    """A run left ``running`` whose trainer finished, saving two checkpoints.
+
+    Its importer is refused, as the shelf refuses a file it already holds.
+    Returns the service, the run, its checkpoints in the order the importer
+    takes them (the final first) and the importer.
+    """
+    importer = _RecordingImport(
+        error=MoveRefused("run.safetensors already exists in the destination folder.")
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    final = run_dir / "run.safetensors"
+    final.write_bytes(b"the final")
+    stepped = run_dir / "run_000000002.safetensors"
+    stepped.write_bytes(b"step 2")
+
+    class _Backend:
+        def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
+            handle = AiToolkitPlugin.handle_for(
+                work_dir, job_id, name, pid, training_folder=training_folder
+            )
+            return dataclasses.replace(handle, save_root=str(run_dir))
+
+        def is_alive(self, handle):
+            return False
+
+        def reconcile(self, handle):
+            return TrainingProgress(
+                status="completed",
+                info="Training completed",
+                step=4,
+                total_steps=4,
+                speed="",
+                final_checkpoint=str(final) if final.exists() else None,
+            )
+
+    service = TrainingService(
+        hub,
+        _LIBRARY_UUID,
+        os.path.dirname(hub.path),
+        request_gpu=_StubLease().request,
+        import_run=importer,
+        notify=_CapturingNotify(),
+        config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
+        dataset_builder=_make_dataset_builder(),
+        backend_factory=lambda repo_path, python: _Backend(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="landed",
+        base_model="m",
+        trigger_word="t",
+        template_path="unused.json",
+        resolution=_RESOLUTION,
+    )
+    training_runs.update_run(
+        hub, job["uuid"], status="running", training_folder=str(tmp_path)
+    )
+    return service, job, [final, stepped], importer
+
+
+def _shelve(hub, run_id, *files):
+    """Register each file as a model the run made, as the vault's importer does."""
+    with hub.transaction() as conn:
+        for path in files:
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id) VALUES ('adapter', 'lora', ?, 'trained', ?)",
+                (hashlib.sha256(path.read_bytes()).hexdigest(), run_id),
+            )
+
+
+def test_a_run_imported_before_its_end_was_written_is_not_imported_again(
+    hub, repo_dir, tmp_path
+):
+    """The import landed, then ``completed`` was lost (a busy hub, a crash),
+    so the next start-up finalizes the run again. Imported again, the shelf
+    would refuse its files and the run would end ``error``."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], *checkpoints)
+
+    service.reconcile_on_startup()
+
+    final = _job_status(hub, job["uuid"])
+    assert (final.status, final.error) == ("completed", None)
+    assert importer.calls == []
+
+
+def test_a_run_whose_import_stopped_after_its_first_file_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """The importer registers one file at a time, so a crash can leave only the
+    first file it takes on the shelf. The run has not landed: it is imported
+    again, which the shelf refuses, rather than reported completed with its
+    other files never imported."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], checkpoints[0])
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+    assert len(importer.calls) == 1
+
+
+def test_a_run_whose_import_took_its_files_off_is_completed_from_the_shelf(
+    hub, repo_dir, tmp_path
+):
+    """With ``delete_after_import`` the import takes each file off the run
+    folder once it is on the shelf. When ``completed`` was then lost, the next
+    start-up finds no final in the folder, which is not a failed run."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], *checkpoints)
+    for path in checkpoints:
+        path.unlink()
+
+    service.reconcile_on_startup()
+
+    final = _job_status(hub, job["uuid"])
+    assert (final.status, final.error) == ("completed", None)
+    assert importer.calls == []
+
+
+def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """Train longer gives the earlier stretch's models their steps. A new
+    stretch that ends with no final has not landed, though every file left in
+    its folder is on the shelf."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    final.unlink()
+    _shelve(hub, job["id"], stepped)
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET training_step = 2 WHERE training_run_id = ?",
+            (job["id"],),
+        )
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+
+
+def test_a_run_whose_folder_cannot_be_listed_is_not_counted_as_landed(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """A run trained longer has models from its earlier stretch. A folder that
+    cannot be listed at its end shows no checkpoint missing from the shelf, but
+    that does not mean the new stretch landed: it is imported, not reported
+    completed with its new files never imported."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    earlier = tmp_path / "earlier_stretch.safetensors"
+    earlier.write_bytes(b"the earlier stretch")
+    _shelve(hub, job["id"], earlier)
+    run_dir = str(checkpoints[0].parent)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path) == run_dir:
+            raise PermissionError(13, "Permission denied", run_dir)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    service.reconcile_on_startup()
+
+    assert len(importer.calls) == 1
+    assert _job_status(hub, job["uuid"]).status == "error"
