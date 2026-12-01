@@ -150,13 +150,15 @@ def _stored_loss_curve(raw: str | None, job_uuid: str) -> list | None:
     a chart draw as 0.
     """
     curve = _parse_json_field(raw, "loss_curve", job_uuid)
-    if curve is None:
+    if not isinstance(curve, list):
         return None
     return [
         point
         for point in curve
         if not (
-            isinstance(point.get("loss"), float) and not math.isfinite(point["loss"])
+            isinstance(point, dict)
+            and isinstance(point.get("loss"), float)
+            and not math.isfinite(point["loss"])
         )
     ]
 

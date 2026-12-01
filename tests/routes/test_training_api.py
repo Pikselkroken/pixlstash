@@ -617,6 +617,25 @@ def test_a_stored_loss_that_is_not_finite_is_left_out_of_the_curve():
         _teardown(temp_dir, server)
 
 
+def test_a_stored_loss_curve_of_another_shape_does_not_break_the_run():
+    """A curve that is not a list, or holds a point that is not an object, still answers."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        mixed = [0.5, {"step": 2, "loss": 0.4}]
+        cases = [('{"step": 1, "loss": 0.5}', None, []), (json.dumps(mixed), mixed, mixed)]
+        for stored, detail, live in cases:
+            job_id, _ = _seed_job(server, loss_curve=stored)
+            for path, expected in (
+                (f"/training/jobs/{job_id}", detail),
+                (f"/training/jobs/{job_id}/live", live),
+            ):
+                r = owner.get(path)
+                assert r.status_code == 200, r.text
+                assert r.json()["loss_curve"] == expected, path
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_get_job_detail_missing_is_404():
     temp_dir, owner, server, read_token = _setup()
     try:
