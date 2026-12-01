@@ -660,6 +660,29 @@ describe("LibraryLayoutDialog", () => {
     expect(runLayoutMigrationPass).not.toHaveBeenCalled();
   });
 
+  it("says the count is unavailable when the count read fails, and an edit counts again", async () => {
+    vi.useFakeTimers();
+    getLayoutMigrationPreview.mockRejectedValue(new Error("test-network"));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe(
+      "count unavailable",
+    );
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+
+    getLayoutMigrationPreview.mockResolvedValue(WOULD_MOVE);
+    editLevel(wrapper, 0, ["tag"]);
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
   // ---- the consequence bar --------------------------------------------------
 
   it("puts both exits side by side, and only the move changes colour", async () => {

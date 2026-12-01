@@ -236,6 +236,7 @@ function setUnfiled(name) {
 function scheduleWrite(patch) {
   // The count on the bar now describes a layout nobody is looking at.
   countStale.value = true;
+  countUnavailable.value = false;
   editSeq += 1;
   const seq = editSeq;
   window.clearTimeout(saveTimer);
@@ -296,6 +297,12 @@ const preview = ref(null);
 const previewing = ref(false);
 /** The count on the bar no longer describes the layout on screen. */
 const countStale = ref(true);
+/**
+ * Stale, and no count is coming: the count read failed. The bar says "count
+ * unavailable" rather than "counting…", which would otherwise stay up with
+ * nothing being counted. Move stays inert, since the count is still stale.
+ */
+const countUnavailable = ref(false);
 const migrating = ref(false);
 /** Undo is one request with no per-pass progress, so its bar is indeterminate. */
 const undoing = ref(false);
@@ -462,14 +469,18 @@ async function refreshPreview() {
     countStale.value = false;
     return;
   }
+  countUnavailable.value = false;
   previewing.value = true;
   try {
     preview.value = await getLayoutMigrationPreview({
       sweepUnfiled: sweepUnfiled.value,
     });
     countStale.value = false;
+    // A count read before an edit can fail after the edit's count started.
+    countUnavailable.value = false;
   } catch (err) {
     preview.value = null;
+    countUnavailable.value = true;
     // Only when the run has not already said something more specific: "the
     // move stopped part way, press Move again" is what the owner has to act
     // on, and a failed re-count on top of it is the lesser fact.
@@ -852,7 +863,10 @@ function netDelta(row) {
             role="status"
             aria-live="polite"
           >
-            <template v-if="previewing || countStale">
+            <template v-if="countUnavailable">
+              <div class="layout-consequence__num">count unavailable</div>
+            </template>
+            <template v-else-if="previewing || countStale">
               <div class="layout-consequence__num">counting…</div>
             </template>
             <template v-else-if="lastRun">
