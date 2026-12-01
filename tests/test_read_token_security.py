@@ -1654,6 +1654,83 @@ class TestResourceScopedReadTokenIsolation:
             "picture_sets": [48, 64],
         }
 
+    def test_project_token_reads_no_character_picture_outside_its_project(self, env):
+        """A character filed under the project shows a project link only its
+        faces, reference pictures and counts inside the project.
+
+        The character has a face on ``pic_a``, which is in the project, and one
+        on ``pic_b``, which is not.
+        """
+
+        def _file(session: Session):
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            character = Character(name="Ref")
+            session.add(character)
+            session.flush()
+            session.add(
+                CharacterProjectMember(
+                    character_id=character.id, project_id=env.project
+                )
+            )
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    Face(
+                        picture_id=picture_id,
+                        face_index=90,
+                        character_id=character.id,
+                        features=b"\0" * 16,
+                    )
+                )
+            session.commit()
+            return character.id
+
+        character_id = env.server.vault.db.run_task(_file)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        assert _prove_token_reads(env.server, token) == {env.pic_a}
+
+        def _reads(client, headers=None):
+            seen = {}
+            url = f"{API}/characters/{character_id}"
+            r = client.get(f"{url}/faces", headers=headers)
+            assert r.status_code == 200, r.text
+            seen["faces"] = {f["picture_id"] for f in r.json()["faces"]}
+            r = client.get(f"{url}/reference_pictures", headers=headers)
+            assert r.status_code == 200, r.text
+            seen["reference pictures"] = set(r.json()["reference_picture_ids"])
+            r = client.get(f"{url}/summary", headers=headers)
+            assert r.status_code == 200, r.text
+            seen["summary count"] = r.json()["image_count"]
+            r = client.get(
+                f"{API}/characters", params={"include_counts": True}, headers=headers
+            )
+            assert r.status_code == 200, r.text
+            seen["list count"] = [
+                c["image_count"] for c in r.json() if c["id"] == character_id
+            ]
+            return seen
+
+        assert _reads(
+            TestClient(env.server.api), {"Authorization": f"Bearer {token}"}
+        ) == {
+            "faces": {env.pic_a},
+            "reference pictures": {env.pic_a},
+            "summary count": 1,
+            "list count": [1],
+        }
+        assert _reads(env.owner_client) == {
+            "faces": {env.pic_a, env.pic_b},
+            "reference pictures": {env.pic_a, env.pic_b},
+            "summary count": 2,
+            "list count": [2],
+        }
+
     def test_person_and_set_tokens_filter_by_no_foreign_set(self, env):
         """A person token sees no set, as a picture token does. A set token may
         name only its own set, on ``/pictures/stats`` too, and in every repeated
