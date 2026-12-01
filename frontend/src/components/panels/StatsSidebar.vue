@@ -657,9 +657,12 @@ const statsQueryParams = computed(() => {
   ];
   return filters.some(isGroupToken) ? `${qs}#groups=${tagGroups.revision}` : qs;
 });
+// The rail stays mounted while shut and shows none of this, so it reads only
+// while open, and again for the view it opens on.
 watch(
-  statsQueryParams,
-  () => {
+  [statsQueryParams, () => sidebarStore.statsOpen],
+  ([, open]) => {
+    if (!open) return;
     statsPenalised.value = null;
     statsPenalisedBoth.value = null;
     confTagData.value = null;
@@ -678,7 +681,7 @@ watch(
 // was fully connected (e.g. a startup race in Root.vue's auth check), the
 // initial fetch may not have landed. Retry on mount when stats are still absent.
 onMounted(() => {
-  if (!stats.value && !loading.value) {
+  if (sidebarStore.statsOpen && !stats.value && !loading.value) {
     fetchStats();
   }
 });

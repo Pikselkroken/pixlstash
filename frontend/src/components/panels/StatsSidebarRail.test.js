@@ -359,6 +359,21 @@ describe("the view's stats", () => {
   const tiles = (wrapper) =>
     wrapper.findAll(".stats-tile").map((t) => t.text());
 
+  it("are read only while the rail is open, once for the view it opens on", async () => {
+    const sidebar = useSidebarStore();
+    sidebar.statsOpen = false;
+    mountRail();
+    await flush();
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    expect(getPictureStats).not.toHaveBeenCalled();
+    sidebar.statsOpen = true;
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "favourite=1",
+    ]);
+  });
+
   it("keep a newer answer when an older read fails after it started", async () => {
     let failOlder;
     let answerNewer;
