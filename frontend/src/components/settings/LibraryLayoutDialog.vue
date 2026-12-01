@@ -267,8 +267,13 @@ async function save(next, seq = ++editSeq) {
     try {
       applySettings(await getLayoutSettings());
     } catch {
-      // Already covered by the error above.
+      // Already covered by the error above. No count is coming either.
+      if (seq === editSeq) countUnavailable.value = true;
+      return;
     }
+    // The builder shows the stored layout again, so count that one, unless a
+    // newer edit will count its own.
+    if (seq === editSeq) await refreshPreview();
   }
 }
 

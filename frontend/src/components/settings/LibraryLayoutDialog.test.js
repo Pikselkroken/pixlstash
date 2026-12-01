@@ -683,6 +683,38 @@ describe("LibraryLayoutDialog", () => {
     expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
   });
 
+  it("counts the stored layout again when a save is refused", async () => {
+    vi.useFakeTimers();
+    setLayoutSettings.mockRejectedValue(new Error("test-refused"));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    editLevel(wrapper, 0, ["tag"]);
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+    expect(
+      buttonWith(wrapper, "Move them now").attributes("disabled"),
+    ).toBeUndefined();
+  });
+
+  it("says the count is unavailable when a refused save cannot re-read the layout", async () => {
+    vi.useFakeTimers();
+    setLayoutSettings.mockRejectedValue(new Error("test-refused"));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    getLayoutSettings.mockRejectedValue(new Error("test-network"));
+    editLevel(wrapper, 0, ["tag"]);
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe(
+      "count unavailable",
+    );
+  });
+
   it("keeps a newer count when an older count read fails after it", async () => {
     const wrapper = mountDialog();
     await flushPromises();
