@@ -768,13 +768,16 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     writer.release()
     pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
     owner = TestClient(server.api)
-    login = owner.post(
-        "/login", json={"username": "testuser", "password": "testpassword"}
-    )
-    assert login.status_code == 200, login.text
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
 
-    served = owner.get(f"/pictures/{pic_id}.mp4")
-    as_png = owner.get(f"/pictures/{pic_id}.png")
+        served = owner.get(f"/pictures/{pic_id}.mp4")
+        as_png = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
 
     assert (served.status_code, served.content) == (200, clip.read_bytes())
     assert as_png.status_code == 400
