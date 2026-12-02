@@ -840,4 +840,50 @@ describe("LibraryLayoutDialog", () => {
     await flushPromises();
     expect(setLayoutSettings).toHaveBeenCalledTimes(1);
   });
+
+  // ---- a save a newer edit replaced ----------------------------------------
+
+  it("drops the failure of a save a newer edit has replaced", async () => {
+    vi.useFakeTimers();
+    let failFirst;
+    setLayoutSettings
+      .mockReturnValueOnce(new Promise((_, reject) => (failFirst = reject)))
+      .mockImplementationOnce((patch) =>
+        Promise.resolve({ ...WITH_LAYOUT, layout: patch.layout }),
+      );
+    const wrapper = mountDialog();
+    await flushPromises();
+    editLevel(wrapper, 0, ["tag"]);
+    await vi.advanceTimersByTimeAsync(600);
+    editLevel(wrapper, 0, ["set"]);
+    await vi.advanceTimersByTimeAsync(600);
+    await flushPromises();
+
+    // The first save fails after the second one stored its layout.
+    failFirst(new Error("disk full"));
+    await flushPromises();
+
+    expect(wrapper.find(".layout-dlg__error").exists()).toBe(false);
+    const first = wrapper.findAllComponents({ name: "v-select" })[0];
+    expect(first.props("modelValue")).toEqual(["set"]);
+  });
+
+  it("keeps an edit made while a refused save re-reads the stored layout", async () => {
+    vi.useFakeTimers();
+    setLayoutSettings.mockRejectedValueOnce(new Error("refused"));
+    const wrapper = mountDialog();
+    await flushPromises();
+    let answerReread;
+    getLayoutSettings.mockReturnValueOnce(
+      new Promise((resolve) => (answerReread = resolve)),
+    );
+    editLevel(wrapper, 0, ["tag"]);
+    await vi.advanceTimersByTimeAsync(600);
+    editLevel(wrapper, 0, ["set"]);
+    answerReread(WITH_LAYOUT);
+    await flushPromises();
+
+    const first = wrapper.findAllComponents({ name: "v-select" })[0];
+    expect(first.props("modelValue")).toEqual(["set"]);
+  });
 });

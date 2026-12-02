@@ -253,12 +253,16 @@ async function save(next, seq = ++editSeq) {
     applySettings(body);
     await refreshPreview();
   } catch (err) {
+    // A newer edit's save reports for itself, and this one's failure is about a
+    // layout the owner has moved on from.
+    if (seq !== editSeq) return;
     error.value =
       errorDetail(err) || err?.message || "Could not save the layout.";
     // The server stored nothing, so what the builder is showing is not what is
     // recorded. Re-read rather than leave it showing a layout that was refused.
     try {
-      applySettings(await getLayoutSettings());
+      const stored = await getLayoutSettings();
+      if (seq === editSeq) applySettings(stored);
     } catch {
       // Already covered by the error above.
     }
