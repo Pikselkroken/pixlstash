@@ -1,1 +1,1 @@
-- LoRAs trained with the MiniMax H3 Image, MiniMax H3, Krea 2 Raw, FLUX.2 Klein 9B Base and MOSS-Image Base recipes now show their base model, so the MiniMax H3 Image sheet and the LoRA lists offer them.
+- LoRAs trained with the FLUX.2 Klein 9B Base recipe are now recognised as FLUX.2 LoRAs, so LoRA lists narrowed to FLUX.2 offer them.

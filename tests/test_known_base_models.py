@@ -153,18 +153,28 @@ def test_minimax_h3_image_is_a_model_of_its_own():
 
 
 def test_every_training_recipe_base_folds_to_its_family():
-    """A trained LoRA's base model is its recipe's `model.name_or_path`
-    (`run_importer`), read through `family_of`. One that does not fold left the
-    LoRA with no family, so the H3 Image sheet and the LoRA lists never offered it."""
+    """A trained LoRA's base model is its header's `ss_base_model_version`
+    (ai-toolkit writes the arch there), else the recipe's `model.name_or_path`
+    (`run_importer`), read through `family_of`. One that does not fold leaves
+    the LoRA with no family, so family-filtered LoRA lists never offer it:
+    Klein's `flux2_klein_9b` did not."""
     expected = {
-        "minimax-h3-image-model": "minimax_h3_image",
+        "chroma1-base": "chroma",
+        "flux2-klein-9b-base": "flux2",
+        "krea2-raw": "krea2",
         "minimax-h3-image": "minimax_h3",
+        "minimax-h3-image-model": "minimax_h3_image",
         "minimax-h3-motion": "minimax_h3",
+        "moss-image-base": "moss_image",
+        "zimage-turbo": "zimage",
     }
-    for preset in presets.list_presets():
-        family = family_of(preset["locked"]["model.name_or_path"])
-        assert family is not None, preset["id"]
-        assert family == expected.get(preset["id"], family), preset["id"]
+    shipped = presets.list_presets()
+    assert {preset["id"] for preset in shipped} == set(expected)
+    for preset in shipped:
+        header = preset["locked"]["model.arch"].split(":")[0]
+        config = preset["locked"]["model.name_or_path"]
+        for value in (header, config):
+            assert family_of(value) == expected[preset["id"]], (preset["id"], value)
 
 
 def test_moss_image_is_named_by_its_file_and_loads_its_encoder_as_itself():

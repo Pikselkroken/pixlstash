@@ -12730,13 +12730,15 @@ The Train dialog lists every recipe and filters none by base model, so no dialog
 change was needed for the recipe to be offered.
 
 **A recipe's base model must fold.** A trained LoRA's shelf row stores the
-recipe's `model.name_or_path` as its `base_model` (`run_importer`), and the
-shelf reads its family with `family_of`, an exact fold. A repo id the folding
-table (`known_base_models.py`) does not list leaves the LoRA with no family, so
-a family-filtered picker (the H3 Image sheet, the LoRA lists) never offers it.
-Each recipe's repo id is therefore an alias of its base model, and
+base model its header names (`ss_base_model_version`, which ai-toolkit fills
+with the arch, `minimax_h3_image` for this recipe), else the recipe's
+`model.name_or_path` (`run_importer`). The shelf reads its family from that
+with `family_of`, an exact fold, so a value the folding table
+(`known_base_models.py`) does not list leaves the LoRA with no family and a
+family-filtered picker never offers it. Both values of every recipe are aliases
+of its base model, and
 `tests/test_known_base_models.py::test_every_training_recipe_base_folds_to_its_family`
-fails on a recipe whose id does not fold.
+fails on a recipe whose either value does not fold to its family.
 
 **Clip datasets (#2179).** The builder leaves a set's video clips out unless
 the run's recipe trains on them: `presets.trains_clips` is true when its locked
