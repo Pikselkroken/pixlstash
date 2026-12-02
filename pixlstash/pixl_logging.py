@@ -72,6 +72,23 @@ class PixlStashColourisedHandler(logging_.StreamHandler):
         self.setFormatter(formatter)
 
 
+def _log_thread_exception(args: threading.ExceptHookArgs) -> None:
+    """Log an exception that escaped a thread, naming the thread.
+
+    The default hook prints to stderr only, which never reaches ``server.log``.
+    The root logger's console handler still writes this record to the console,
+    so the default hook is not called as well.
+    """
+    if issubclass(args.exc_type, SystemExit):
+        return  # the default hook ignores it too
+    thread_name = args.thread.name if args.thread is not None else "<unknown>"
+    logging_.getLogger(__name__).error(
+        "Unhandled exception in thread %s",
+        thread_name,
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+
 def setup_logging(log_file=None, log_level=LOG_LEVEL):
     """Configure root logging handlers and level.
 
@@ -111,6 +128,9 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
             handlers.append(file_handler)
     root.handlers = handlers  # Replaces any default handlers
     root.setLevel(log_level)
+    # Here rather than in Server.run: the vault's worker threads start in
+    # Server.__init__, and a thread that dies during boot must reach the file.
+    threading.excepthook = _log_thread_exception
     # Suppress noisy alembic plugin/migration INFO messages
     logging_.getLogger("alembic.runtime.plugins").setLevel(logging_.WARNING)
     logging_.getLogger("alembic.runtime.migration").setLevel(logging_.WARNING)
