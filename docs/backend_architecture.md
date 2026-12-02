@@ -12735,10 +12735,13 @@ with the arch, `minimax_h3_image` for this recipe), else the recipe's
 `model.name_or_path` (`run_importer`). The shelf reads its family from that
 with `family_of`, an exact fold, so a value the folding table
 (`known_base_models.py`) does not list leaves the LoRA with no family and a
-family-filtered picker never offers it. Both values of every recipe are aliases
-of its base model, and
+family-filtered picker never offers it. Every recipe's arch is therefore an
+alias of its base model (`flux2_klein_9b` for Klein), and
 `tests/test_known_base_models.py::test_every_training_recipe_base_folds_to_its_family`
-fails on a recipe whose either value does not fold to its family.
+fails on a recipe whose arch does not fold to its family. The recipes' repo
+ids are deliberately not aliases: the header always names the arch, and a
+repo-id alias also reclassifies that repo in the shared HuggingFace cache
+(`builtin_caches`) from `unknown` to a checkpoint.
 
 **Clip datasets (#2179).** The builder leaves a set's video clips out unless
 the run's recipe trains on them: `presets.trains_clips` is true when its locked

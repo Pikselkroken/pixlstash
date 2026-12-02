@@ -154,10 +154,9 @@ def test_minimax_h3_image_is_a_model_of_its_own():
 
 def test_every_training_recipe_base_folds_to_its_family():
     """A trained LoRA's base model is its header's `ss_base_model_version`
-    (ai-toolkit writes the arch there), else the recipe's `model.name_or_path`
-    (`run_importer`), read through `family_of`. One that does not fold leaves
-    the LoRA with no family, so family-filtered LoRA lists never offer it:
-    Klein's `flux2_klein_9b` did not."""
+    (`run_importer`), which ai-toolkit fills with the arch, read through
+    `family_of`. One that does not fold leaves the LoRA with no family, so
+    family-filtered LoRA lists never offer it: Klein's `flux2_klein_9b` did not."""
     expected = {
         "chroma1-base": "chroma",
         "flux2-klein-9b-base": "flux2",
@@ -172,9 +171,7 @@ def test_every_training_recipe_base_folds_to_its_family():
     assert {preset["id"] for preset in shipped} == set(expected)
     for preset in shipped:
         header = preset["locked"]["model.arch"].split(":")[0]
-        config = preset["locked"]["model.name_or_path"]
-        for value in (header, config):
-            assert family_of(value) == expected[preset["id"]], (preset["id"], value)
+        assert family_of(header) == expected[preset["id"]], (preset["id"], header)
 
 
 def test_moss_image_is_named_by_its_file_and_loads_its_encoder_as_itself():
