@@ -129,6 +129,21 @@ def register_routes(router, server):
             return None
         return ("token", public_id)
 
+    def require_export_principal(request: Request) -> tuple[str, ...]:
+        """The principal a new export records, refusing a request with none.
+
+        An export recorded without a starter could never be polled or
+        downloaded by anybody, its creator included, so its archive would sit
+        on disk until a library switch discarded it. Refuse it up front.
+        """
+        principal = export_principal(request)
+        if principal is None:
+            raise HTTPException(
+                status_code=403,
+                detail="This credential cannot start an export",
+            )
+        return principal
+
     def owned_export(request: Request, task_id: str) -> Optional[dict]:
         """The export *task_id* when *request* started it, else ``None``.
 
@@ -220,6 +235,7 @@ def register_routes(router, server):
             ),
         ),
     ):
+        principal = require_export_principal(request)
         discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
@@ -231,7 +247,7 @@ def register_routes(router, server):
             "filename": None,
             "library_uuid": lease.library_uuid,
             "generation": lease.generation,
-            "principal": export_principal(request),
+            "principal": principal,
         }
 
         from pixlstash.utils.service.export_utils import (
@@ -372,6 +388,7 @@ def register_routes(router, server):
                 detail="Destination folder is not empty. Choose or create an empty folder.",
             )
 
+        principal = require_export_principal(request)
         discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
@@ -382,7 +399,7 @@ def register_routes(router, server):
             "mode": "folder",
             "library_uuid": lease.library_uuid,
             "generation": lease.generation,
-            "principal": export_principal(request),
+            "principal": principal,
         }
 
         from pixlstash.utils.service.export_utils import (

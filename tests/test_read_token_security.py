@@ -2214,6 +2214,24 @@ class TestResourceScopedReadTokenIsolation:
             with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
                 assert zf.namelist(), "the creator's export came back empty"
 
+    def test_an_export_with_no_starter_is_refused_not_recorded(self, env, monkeypatch):
+        """A request that names no starter cannot start an export.
+
+        Nobody could poll or download an export recorded without one, so its
+        archive would be orphaned on disk. A scoped request always carries its
+        token's public id today; this forces the missing case through the real
+        route by making the owner's cookie request read as scoped.
+        """
+        path = f"{API}/pictures/export"
+        assert_real_route(env.server.api, "GET", path)
+        monkeypatch.setattr(
+            env.server.auth, "is_unscoped_owner_request", lambda request: False
+        )
+        before = set(env.server.export_tasks)
+        r = env.owner_client.get(path)
+        assert r.status_code == 403, r.text
+        assert set(env.server.export_tasks) == before
+
     # -- Batch POST endpoints (READ_SAFE_POST_PATHS) must scope-filter -------
     #
     # These endpoints take a client-supplied picture-id list and are exempt
