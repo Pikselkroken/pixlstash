@@ -8465,8 +8465,12 @@ function handleImageCardClick(img, idx, event) {
     lastSelectedImageId.value = img.id;
   } else {
     // Single click (no ctrl/shift): select only this image
-    newSelection = [img.id];
     lastSelectedImageId.value = img.id;
+    // Already the only selected picture (the second click of a double-click):
+    // a new array would re-run everything that reads the selection.
+    const current = selectedImageIds.value;
+    if (current.length === 1 && current[0] === img.id) return;
+    newSelection = [img.id];
   }
   selectedImageIds.value = newSelection;
 }
