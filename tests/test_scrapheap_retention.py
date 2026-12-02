@@ -2085,10 +2085,10 @@ def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
     assert _ledger_flags_for(server, gone) == [True]
 
 
-def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path):
+def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path, caplog):
     """``--cleanup-missing-pictures`` keeps a locked set's picture with its
     thumbnail and share link, and still removes an unlocked one with its
-    thumbnail."""
+    thumbnail. Its warning counts only the record it removes."""
     folder = str(tmp_path / "present")
     frozen_id, frozen = _make_reference_picture(
         server, folder, "frozen.png", allow_delete=True
@@ -2115,6 +2115,11 @@ def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path):
 
     server._cleanup_missing_pictures()
 
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "pixlstash.maintenance" and r.levelname == "WARNING"
+    ] == ["Startup missing-file cleanup removing 1 stale picture records."]
     assert _get_picture(server, frozen_id) is not None
     assert server.vault.db.run_task(
         lambda s: s.get(PictureSetMember, (set_id, frozen_id))
