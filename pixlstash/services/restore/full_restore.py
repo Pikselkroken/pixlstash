@@ -100,8 +100,11 @@ class FullRestoreMixin:
     ) -> RestoreReport:
         """Replace the live database with a snapshot snapshot.
 
-        ``RESTORE_STARTED`` is emitted only after step 3, so a refused restore
-        or a dry run broadcasts no lifecycle event.
+        ``RESTORE_STARTED`` is emitted only after step 3, so a restore that
+        steps 1-3 refuse, or a dry run, broadcasts no lifecycle event. Until
+        then other tabs stay live, so an edit made in one after the safety
+        snapshot is in neither that snapshot nor the restored database. The
+        swap in step 4 can still refuse after STARTED, which emits FAILED.
 
         Steps:
         1. Take an OPPORTUNISTIC safety snapshot of the current state.
@@ -201,9 +204,9 @@ class FullRestoreMixin:
             raise ValueError(f"Snapshot file not found on disk: {abs_snapshot}")
 
         with ExitStack() as scratch:
-            # Every check that can refuse runs before STARTED, and a dry run
-            # returns before it: on STARTED every other open tab drops its
-            # session, and on FAILED it reloads.
+            # Steps 1-3 run before STARTED, and a dry run returns before it:
+            # on STARTED every other open tab drops its session, and on
+            # FAILED it reloads.
             upgraded_snapshot, missing_ids, deleted_ids = self._restore_full_checks(
                 vault_root, report, allow_without_safety, abs_snapshot, scratch
             )
