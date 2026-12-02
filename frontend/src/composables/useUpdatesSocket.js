@@ -304,6 +304,8 @@ export function useUpdatesSocket({
       gridContainer.value?.refreshSmartScoreForImage?.(id),
     removeImagesById: (ids) => gridContainer.value?.removeImagesById?.(ids),
     isImagesLoading: () => gridContainer.value?.isImagesLoading?.() ?? false,
+    isSearchResultsActive: () =>
+      gridContainer.value?.isSearchResultsActive?.() ?? false,
     isLightboxOpen: () => gridContainer.value?.isLightboxOpen?.() ?? false,
     markLightboxDeferredRefresh: () =>
       gridContainer.value?.markLightboxDeferredRefresh?.(),

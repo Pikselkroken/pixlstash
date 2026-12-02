@@ -1,0 +1,183 @@
+// Pictures the realtime path slots into the grid (`insertGridImagesById`, the
+// add events of other tabs and the "New pictures" pill), checked on the wire.
+
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { mount } from "@vue/test-utils";
+import { setActivePinia, createPinia } from "pinia";
+import { ref } from "vue";
+
+import { useSearchStore } from "../../stores/useSearchStore.js";
+import { useWsStore } from "../../stores/useWsStore.js";
+
+const { dedupStoreMock } = vi.hoisted(() => ({
+  dedupStoreMock: { scan: { status: "idle" } },
+}));
+vi.mock("../../stores/useDedupStore.js", () => ({
+  useDedupStore: () => dedupStoreMock,
+}));
+
+// One seam for every network call: all `src/api/*` modules go through this
+// axios instance, so reading its GETs reads the grid's actual queries.
+const apiGet = vi.fn();
+const apiPost = vi.fn();
+const apiPatch = vi.fn();
+const apiPut = vi.fn();
+const apiDelete = vi.fn();
+
+vi.mock("../../utils/apiClient", async () => {
+  const { ref: makeRef, computed: makeComputed } = await import("vue");
+  const isAuthenticated = makeRef(true);
+  const sessionContext = makeRef({ scope: "ALL" });
+  return {
+    apiClient: {
+      get: (...args) => apiGet(...args),
+      post: (...args) => apiPost(...args),
+      patch: (...args) => apiPatch(...args),
+      put: (...args) => apiPut(...args),
+      delete: (...args) => apiDelete(...args),
+    },
+    activateShareToken: vi.fn(),
+    onSessionReset: () => () => {},
+    appendShareToken: (url) => url,
+    checkLoginStatus: vi.fn(),
+    checkSession: vi.fn(),
+    isAuthenticated,
+    isReadOnly: makeComputed(() => false),
+    login: vi.fn(),
+    logout: vi.fn(),
+    sessionContext,
+    setRequestClientId: vi.fn(),
+    API_BASE_URL: "/api/v1",
+  };
+});
+
+vi.mock("vuetify/components", async () => {
+  const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
+  return vuetifyComponentStubs();
+});
+
+vi.mock("vue-router", () => ({
+  useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
+  useRouter: () => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+    currentRoute: ref({ query: {} }),
+  }),
+}));
+
+import ImageGrid from "./ImageGrid.vue";
+
+const ALL_PICTURES_ID = "ALL";
+
+function mountGrid({ stubs = {} } = {}) {
+  return mount(ImageGrid, {
+    shallow: true,
+    global: {
+      stubs,
+      config: {
+        compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
+      },
+    },
+    props: {
+      backendUrl: "/api/v1",
+      allPicturesId: ALL_PICTURES_ID,
+      unassignedPicturesId: "UNASSIGNED",
+      scrapheapPicturesId: "SCRAPHEAP",
+      selectedCharacter: ALL_PICTURES_ID,
+      selectedSet: null,
+      selectedSetIds: [],
+      projectViewMode: "global",
+      selectedProjectId: null,
+      selectedSort: "DATE",
+      selectedDescending: true,
+    },
+  });
+}
+
+const settle = async (wrapper) => {
+  await wrapper.vm.$nextTick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await wrapper.vm.$nextTick();
+};
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  for (const mock of [apiGet, apiPost, apiPatch, apiPut, apiDelete]) {
+    mock.mockReset();
+  }
+  apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
+  apiPost.mockResolvedValue({ data: [] });
+  apiPatch.mockResolvedValue({ data: {} });
+});
+
+describe("a picture the realtime path inserts", () => {
+  it("is not slotted into a text search's results: the search runs again", async () => {
+    const wrapper = mountGrid();
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+    apiGet.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      // The pill's click comes later than the grid's 1.2 s window in which a
+      // read of the same view is skipped.
+      vi.setSystemTime(Date.now() + 2000);
+      await wrapper.vm.insertGridImagesById([300]);
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await settle(wrapper);
+
+    const urls = apiGet.mock.calls.map(([url]) => String(url ?? ""));
+    expect(urls.some((url) => url.includes("id=300"))).toBe(false);
+    expect(
+      urls.some((url) => url.startsWith("/pictures/search?query=beach")),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("is dropped when a search starts while its row is read", async () => {
+    let answerRow;
+    apiGet.mockImplementation((url) =>
+      String(url).includes("id=300")
+        ? new Promise((resolve) => {
+            answerRow = resolve;
+          })
+        : Promise.resolve({ data: { pictures: [], count: 0, total: 0 } }),
+    );
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    const inserting = wrapper.vm.insertGridImagesById([300]);
+    await settle(wrapper);
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+    answerRow({ data: [{ id: 300, created_at: "2026-01-01T00:00:00Z" }] });
+    await inserting;
+    await settle(wrapper);
+
+    expect(wrapper.vm.allGridImages.map((img) => String(img?.id))).not.toContain(
+      "300",
+    );
+    wrapper.unmount();
+  });
+});
+
+describe("the New pictures pill", () => {
+  it("offers to refresh a search's results rather than promise the pictures", async () => {
+    // Its click runs the search again, which may not match them.
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    useSearchStore().searchQuery = "beach";
+    useWsStore().addPendingExternalImportIds([300, 301]);
+    await settle(wrapper);
+
+    const pill = wrapper.find('[data-testid="pending-imports-pill"]');
+    expect(pill.text().replace(/\s+/g, " ")).toBe(
+      "2 pictures added - Refresh results",
+    );
+    wrapper.unmount();
+  });
+});
