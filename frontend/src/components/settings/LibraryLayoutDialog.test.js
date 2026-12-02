@@ -955,6 +955,23 @@ describe("LibraryLayoutDialog", () => {
     expect(wrapper.find(".layout-consequence__num").text()).toContain("5,120");
   });
 
+  it("says counting, with Move inert, from the moment it is reopened", async () => {
+    // Until this visit's count lands, the last visit's number is not the plan.
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
   it("does not re-read under a move that is still running", async () => {
     let finishPass;
     runLayoutMigrationPass.mockReturnValue(
