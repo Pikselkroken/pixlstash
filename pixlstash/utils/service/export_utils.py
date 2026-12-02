@@ -624,13 +624,13 @@ class ExportUtils:
         return result
 
     @staticmethod
-    def _with_stack_members(server, pics, select_fields, only_deleted):
+    def _with_stack_members(server, pics, select_fields):
         """Replace each stack among *pics* with all of its members.
 
         The members take the place of the stack's first picture in *pics*,
-        in stack order (cover first). Live members only, or deleted ones only
-        when exporting the Scrapheap, so a stack never brings in a picture
-        from the other side of the bin.
+        in stack order (cover first). Each picture brings in the members on
+        its own side of the bin, so a binned picture brings its binned
+        members and never the live ones, and the reverse.
         """
         if not any(getattr(p, "stack_id", None) is not None for p in pics):
             return pics
@@ -639,20 +639,28 @@ class ExportUtils:
         from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 
         def fetch(session):
-            ids = expand_picture_ids_to_stacks(
-                session, [p.id for p in pics], include_deleted=only_deleted
-            )
-            return Picture.find(
-                session,
-                id=ids,
-                select_fields=select_fields,
-                only_deleted=only_deleted,
-            )
+            found = []
+            for deleted in (False, True):
+                seeds = [p.id for p in pics if bool(p.deleted) is deleted]
+                if not seeds:
+                    continue
+                ids = expand_picture_ids_to_stacks(
+                    session, seeds, include_deleted=deleted
+                )
+                found.extend(
+                    Picture.find(
+                        session,
+                        id=ids,
+                        select_fields=select_fields,
+                        only_deleted=deleted,
+                    )
+                )
+            return found
 
         members: dict = {}
         for pic in server.vault.db.run_task(fetch):
             if pic.stack_id is not None:
-                members.setdefault(pic.stack_id, []).append(pic)
+                members.setdefault((pic.stack_id, bool(pic.deleted)), []).append(pic)
         for stack in members.values():
             stack.sort(
                 key=lambda p: (p.stack_position is None, p.stack_position or 0, p.id)
@@ -664,9 +672,11 @@ class ExportUtils:
             stack_id = getattr(pic, "stack_id", None)
             if stack_id is None:
                 result.append(pic)
-            elif stack_id not in seen_stacks:
-                seen_stacks.add(stack_id)
-                result.extend(members.get(stack_id) or [pic])
+                continue
+            key = (stack_id, bool(pic.deleted))
+            if key not in seen_stacks:
+                seen_stacks.add(key)
+                result.extend(members.get(key) or [pic])
         return result
 
     @staticmethod
@@ -832,9 +842,7 @@ class ExportUtils:
 
         # Before the scope filter, so a member the token cannot see is dropped.
         if params.get("include_stack_members"):
-            pics = ExportUtils._with_stack_members(
-                server, pics, select_fields, only_deleted
-            )
+            pics = ExportUtils._with_stack_members(server, pics, select_fields)
 
         # Enforce token scope: remove any pictures the token is not
         # authorised to access before packaging the export.

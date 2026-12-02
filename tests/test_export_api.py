@@ -381,6 +381,27 @@ def test_a_selection_in_the_scrapheap_exports_the_selected_pictures():
         gc.collect()
 
 
+def test_a_whole_stack_export_stays_on_its_pictures_side_of_the_scrapheap():
+    """With ``include_stack_members`` a binned picture brings its binned stack
+    members and a live one its live members, never the other side's."""
+    temp_dir, client, server = _setup()
+    try:
+        live = _upload_picture(client, "Bad1.png")
+        binned = _upload_picture(client, "Bad2.png")
+        resp = client.post("/stacks", json={"picture_ids": [live, binned]})
+        assert resp.status_code == 200, resp.text
+        assert client.delete(f"/pictures/{binned}").status_code == 200
+        whole = [("include_stack_members", "true")]
+
+        assert _exported_stems(client, [("id", binned)] + whole) == ["Bad2"]
+        assert _exported_stems(client, [("id", live)] + whole) == ["Bad1"]
+        assert _exported_stems(client, [("only_deleted", "true")] + whole) == ["Bad2"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_the_whole_scrapheap_view_exports_its_pictures():
     """With nothing selected the grid exports its view, which the Scrapheap
     names with ``only_deleted=true``."""
