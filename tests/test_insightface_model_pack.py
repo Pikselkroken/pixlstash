@@ -1011,54 +1011,6 @@ def test_refresh_no_detection_preserves_manual_face(tmp_path):
     assert faces[0].bbox == [200, 200, 240, 240]
 
 
-def test_detections_skip_pictures_drawn_on_or_purged_since_their_batch_was_read(
-    tmp_path,
-):
-    """A face drawn or a picture purged mid-batch costs the batch none of its faces.
-
-    The detections would take the drawn face's slot or name a picture that is
-    gone, and either failure rolls back every picture's faces in the write.
-    """
-    engine = _make_sqlite(tmp_path)
-    with Session(engine) as session:
-        drawn = Picture(file_path="drawn.jpg")
-        purged = Picture(file_path="purged.jpg", deleted=True)
-        other = Picture(file_path="other.jpg")
-        session.add_all([drawn, purged, other])
-        session.commit()
-        drawn_id, purged_id, other_id = drawn.id, purged.id, other.id
-        _add_manual_face(session, drawn_id, [10, 10, 40, 40], face_index=0)
-        session.delete(purged)
-        session.commit()
-
-    task = FaceExtractionTask(
-        database=_FakeDB(engine, str(tmp_path)),
-        engine=_make_engine("auraface"),
-        pictures=[],
-    )
-    task._flush_to_db(
-        [
-            Face(picture_id=pic_id, frame_index=0, face_index=0, bbox=[5, 5, 25, 25])
-            for pic_id in (drawn_id, purged_id, other_id)
-        ],
-        [],
-    )
-
-    with Session(engine) as session:
-        bboxes = {
-            pic_id: [
-                face.bbox
-                for face in session.exec(select(Face).where(Face.picture_id == pic_id))
-            ]
-            for pic_id in (drawn_id, purged_id, other_id)
-        }
-    assert bboxes == {
-        drawn_id: [[10, 10, 40, 40]],
-        purged_id: [],
-        other_id: [[5, 5, 25, 25]],
-    }
-
-
 # --------------------------------------------------------------------------- #
 # §5c - "Detect faces again" (redetect=True) never takes a person off a picture
 # --------------------------------------------------------------------------- #

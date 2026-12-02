@@ -24,6 +24,7 @@ from pixlstash.inference.anime_face_detector import (
 )
 from pixlstash.server import Server
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.utils import quiesce_background_work
@@ -378,6 +379,50 @@ def test_a_failed_task_pauses_the_finder(server):
     assert finder._guard()
     finder.on_task_complete(DrawnFaceTask(server.vault.db, None, []), OSError("x"))
     assert not finder._guard()
+
+
+# ── face extraction's write, after a face was drawn ──────────────────────────
+
+
+def test_a_face_drawn_or_a_purge_during_detection_costs_the_batch_nothing(
+    server, pictures
+):
+    """A face drawn or a picture purged mid-batch costs the batch none of its faces.
+
+    Detection read "photo" and the purged picture as faceless. The detections
+    would take the face's slot on the one and name a picture that is gone, and
+    either failure rolls back every picture's faces in the write.
+    """
+
+    def purge(session: Session):
+        picture = Picture(file_path="drawn/purged.png")
+        session.add(picture)
+        session.commit()
+        picture_id = picture.id
+        session.delete(picture)
+        session.commit()
+        return picture_id
+
+    purged = server.vault.db.run_task(purge)
+    before = _state(server, pictures["photo"])
+    detected = [5, 5, 25, 25]
+    FaceExtractionTask(server.vault.db, None, [])._flush_to_db(
+        [
+            Face(picture_id=pid, frame_index=0, face_index=0, bbox=detected)
+            for pid in (pictures["photo"], purged, pictures["unextracted"])
+        ],
+        [],
+    ).result()
+
+    assert _state(server, pictures["photo"]) == before
+    assert [f["bbox"] for f in _state(server, pictures["unextracted"])["faces"]] == [
+        detected
+    ]
+    assert not server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Face).where(Face.picture_id == purged)
+        ).all()
+    )
 
 
 # ── the real model, when it is on disk ───────────────────────────────────────
