@@ -16,6 +16,7 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
@@ -439,6 +440,43 @@ def fetch_scope_allowed_character_ids(server, request) -> set[int] | None:
         token_scope.resource_type,
     )
     return set()
+
+
+def fetch_assignment_scope(
+    server, request, picture_ids: set[int] | None = None
+) -> AssignmentScope | None:
+    """Return what the current token can see of picture assignments.
+
+    The No character, In no set and Inbox views decide whether a picture is
+    assigned from its named faces, its set memberships and its stack mates'.
+    A resource-scoped token must be judged only on the ones it can see, or the
+    view answers "is my picture in a set I cannot see" (see
+    :class:`~pixlstash.db_models.picture.AssignmentScope`). Pass the result to
+    ``Picture.build_unassigned_conditions`` / ``Picture.find_unassigned``.
+
+    Args:
+        server: The server instance.
+        request: The current FastAPI request.
+        picture_ids: The token's pictures when the caller has already read
+            them with :func:`fetch_scope_allowed_picture_ids`, so they are not
+            read twice. Read here when omitted.
+
+    Returns:
+        ``None`` for the owner and a whole-library token (no restriction).
+        Otherwise the token's pictures, the sets it can see
+        (:func:`fetch_scope_allowed_set_ids`) and the characters it can see
+        (:func:`fetch_scope_allowed_character_ids`); any of them may be empty.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    if token_scope is None or token_scope.resource_type is None:
+        return None
+    if picture_ids is None:
+        picture_ids = fetch_scope_allowed_picture_ids(server, request)
+    return AssignmentScope(
+        picture_ids=frozenset(picture_ids),
+        set_ids=frozenset(fetch_scope_allowed_set_ids(server, request)),
+        character_ids=frozenset(fetch_scope_allowed_character_ids(server, request)),
+    )
 
 
 def visible_project_ids(server, request) -> set[int] | None:

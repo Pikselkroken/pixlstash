@@ -50,7 +50,11 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.routes.pictures._helpers import _enrich_stack_counts
+from pixlstash.routes.pictures._helpers import (
+    _enrich_stack_counts,
+    _narrow_stack_fields,
+    _token_scope_clause,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
@@ -676,19 +680,21 @@ def create_router(server) -> APIRouter:
             locked_sets = session.exec(
                 sets_query.order_by(func.lower(PictureSet.name))
             ).all()
+            scope_clause = _token_scope_clause(request)
             payload = []
             for s in locked_sets:
+                member_query = (
+                    select(PictureSetMember.picture_id)
+                    .join(Picture, Picture.id == PictureSetMember.picture_id)
+                    .where(
+                        PictureSetMember.set_id == s.id,
+                        Picture.deleted.is_(False),
+                    )
+                )
+                if scope_clause is not None:
+                    member_query = member_query.where(scope_clause)
                 member_ids = [
-                    int(m)
-                    for m in session.exec(
-                        select(PictureSetMember.picture_id)
-                        .join(Picture, Picture.id == PictureSetMember.picture_id)
-                        .where(
-                            PictureSetMember.set_id == s.id,
-                            Picture.deleted.is_(False),
-                        )
-                    ).all()
-                    if m is not None
+                    int(m) for m in session.exec(member_query).all() if m is not None
                 ]
                 payload.append(
                     {
@@ -1089,10 +1095,18 @@ def create_router(server) -> APIRouter:
         thumbnail_cache_version = 17
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
-        cache_path = resolve_path_within(cache_dir, f"picture_set_{id}.png")
-        meta_path = resolve_path_within(cache_dir, f"picture_set_{id}.json")
         hidden_tags = _get_hidden_tags_from_request(request)
         hidden_key = "|".join(sorted(tag for tag in hidden_tags if tag))
+        scope_clause = _token_scope_clause(request)
+        # The file is streamed after this handler returns, so a share link
+        # caches its collage apart from the owner's: a render landing on a
+        # shared file in between would be sent in place of the link's own.
+        cache_name = f"picture_set_{id}"
+        if scope_clause is not None:
+            token_scope = request.state.token_scope
+            cache_name += f"_{token_scope.resource_type}_{token_scope.resource_id}"
+        cache_path = resolve_path_within(cache_dir, f"{cache_name}.png")
+        meta_path = resolve_path_within(cache_dir, f"{cache_name}.json")
 
         def fetch_top_picture_ids(
             session: Session,
@@ -1110,6 +1124,8 @@ def create_router(server) -> APIRouter:
             hidden_condition = _hidden_tag_condition(active_hidden_tags)
             if hidden_condition is not None:
                 conditions.append(hidden_condition)
+            if scope_clause is not None:
+                conditions.append(scope_clause)
             rows = session.exec(
                 select(Picture.id)
                 .join(PictureSetMember, PictureSetMember.picture_id == Picture.id)
@@ -1383,6 +1399,9 @@ def create_router(server) -> APIRouter:
         # projects it belongs to (issue #125 / R1). Both serialisation sites
         # below reuse the narrowed list returned here.
         visible_projects = visible_project_ids(server, request)
+        # A set filed under a share link's project can still hold pictures that
+        # have left the project.
+        scope_clause = _token_scope_clause(request)
 
         def fetch_set(session, id):
             picture_set = session.get(PictureSet, id)
@@ -1398,6 +1417,8 @@ def create_router(server) -> APIRouter:
             )
             if project_filter is not None:
                 members_query = members_query.where(project_filter)
+            if scope_clause is not None:
+                members_query = members_query.where(scope_clause)
             members = session.exec(members_query).all()
             seen = set()
             picture_ids = []
@@ -1437,6 +1458,7 @@ def create_router(server) -> APIRouter:
 
         # A stack sibling can fall outside a share token's grant.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        stack_scope = _token_scope_clause(request)
 
         # If any picture in the set belongs to a stack, treat the entire stack
         # as part of the set - mirroring how stacks work in the regular view.
@@ -1475,6 +1497,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1501,6 +1524,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1530,6 +1554,7 @@ def create_router(server) -> APIRouter:
                 tags_rejected_filter=tags_rejected_filter,
                 tags_confidence_above_filter=tags_confidence_above_filter,
                 tags_confidence_below_filter=tags_confidence_below_filter,
+                stack_scope=stack_scope,
             )
             return [
                 pic.dict(
@@ -1549,6 +1574,7 @@ def create_router(server) -> APIRouter:
         # raw `Picture.project_id` from `metadata_fields()` and need the same
         # treatment, one payload shape at a time (issue #719, §16.6).
         narrow_picture_project_ids(server, request, pictures)
+        _narrow_stack_fields(server, request, pictures)
         set_payload = safe_model_dict(picture_set)
         narrow_project_fields(set_payload, set_project_ids, visible_projects)
         return {"pictures": pictures, "set": set_payload}
@@ -1856,6 +1882,7 @@ def create_router(server) -> APIRouter:
     ):
         # A stack sibling can fall outside a share token's grant.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        scope_clause = _token_scope_clause(request)
 
         def fetch_members(session, id, include_deleted, expand_stacks):
             picture_set = session.get(PictureSet, id)
@@ -1866,6 +1893,8 @@ def create_router(server) -> APIRouter:
             ]
             if not include_deleted:
                 filters.append(Picture.deleted.is_(False))
+            if scope_clause is not None:
+                filters.append(scope_clause)
             members = session.exec(
                 select(PictureSetMember.picture_id)
                 .join(Picture, Picture.id == PictureSetMember.picture_id)

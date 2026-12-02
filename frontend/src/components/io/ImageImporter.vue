@@ -339,6 +339,7 @@ async function startImport(files, options = {}) {
   const TIMEOUT_PER_FILE_MS = 4000;
   const TIMEOUT_PER_MB_MS = 100;
   const NO_PROGRESS_ABORT_MS = 15000;
+  const FIRST_BYTE_TIMEOUT_MS = 60000;
   const overrideTimeout =
     typeof options.timeoutMs === "number" && options.timeoutMs > 0
       ? options.timeoutMs
@@ -392,7 +393,10 @@ async function startImport(files, options = {}) {
         const controller = new AbortController();
         currentImportController.value = controller;
         let firstProgressLogged = false;
-        let lastProgressAt = Date.now();
+        // Unset until the first byte goes out: until then the request may be
+        // queued for one of the browser's six connections to this host, held
+        // by slow reads, and FIRST_BYTE_TIMEOUT_MS bounds that wait.
+        let lastProgressAt = null;
         let noProgressAbortFired = false;
         // True once the browser has sent the batch's last byte. From then on
         // the server is working (unpacking a 12 GB zip takes minutes) and no
@@ -402,6 +406,7 @@ async function startImport(files, options = {}) {
         let bodySent = false;
         const noProgressTimer = setInterval(() => {
           if (cancelImport.value || bodySent) return;
+          if (lastProgressAt === null) return;
           const elapsed = Date.now() - lastProgressAt;
           if (elapsed < NO_PROGRESS_ABORT_MS) return;
           noProgressAbortFired = true;
@@ -416,11 +421,11 @@ async function startImport(files, options = {}) {
         }, 1000);
         const abortOnTimeout = () => {
           console.warn(
-            `[IMPORT] Aborting batch ${batchIndex} after ${batchTimeoutMs}ms timeout (attempt ${attempt}, bodySent=${bodySent}).`,
+            `[IMPORT] Aborting batch ${batchIndex} after ${bodySent ? batchTimeoutMs : FIRST_BYTE_TIMEOUT_MS}ms timeout (attempt ${attempt}, bodySent=${bodySent}).`,
           );
           controller.abort();
         };
-        let timeout = setTimeout(abortOnTimeout, batchTimeoutMs);
+        let timeout = setTimeout(abortOnTimeout, FIRST_BYTE_TIMEOUT_MS);
         try {
           const stagedBatch = await stageFiles({
             backendUrl: props.backendUrl,
@@ -433,6 +438,9 @@ async function startImport(files, options = {}) {
             timeoutMs: 0,
             onUploadProgress: (progressEvent) => {
               const loaded = progressEvent.loaded ?? 0;
+              // While bytes move, only the no-progress watchdog decides: a
+              // slow link still sending is not late.
+              if (lastProgressAt === null) clearTimeout(timeout);
               lastProgressAt = Date.now();
               if (!firstProgressLogged) firstProgressLogged = true;
               // Without a total, the files' own bytes stand in for it (the

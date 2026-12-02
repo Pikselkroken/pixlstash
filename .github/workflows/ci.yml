@@ -661,6 +661,7 @@ jobs:
           tests/test_scope_table.py
           tests/test_score_agreement_stats.py
           tests/test_scrapheap_retention.py
+          tests/test_search_fuzzy_score.py
           tests/test_security_supported_versions.py
           tests/test_server.py
           tests/test_server_config_encoding.py
@@ -679,6 +680,7 @@ jobs:
           tests/test_stacks_api.py
           tests/test_stacks_membership.py
           tests/test_startup_permissions.py
+          tests/test_stats_api.py
           tests/test_studio.py
           tests/test_system_utils.py
           tests/test_tag_groups.py

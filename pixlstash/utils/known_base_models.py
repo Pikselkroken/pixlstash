@@ -227,6 +227,9 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "maker": "Black Forest Labs",
         "aliases": [
             "flux2klein",
+            # ai-toolkit's header value (`ss_base_model_version`) for Klein runs.
+            "flux2_klein_4b",
+            "flux2_klein_9b",
             "black-forest-labs/FLUX.2-klein-4B",
             "black-forest-labs/FLUX.2-klein-9B",
         ],

@@ -619,11 +619,16 @@ def create_router(server) -> APIRouter:
             allowed_ids = list(scope_allowed) if scope_allowed is not None else None
 
             def fetch(session: Session):
-                query = select(Tag.tag, func.count(Tag.id).label("count")).where(
-                    Tag.tag.is_not(None),
-                    ~Tag.tag.like(
-                        TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                    ),
+                query = (
+                    select(Tag.tag, func.count(Tag.id).label("count"))
+                    .join(Picture, Picture.id == Tag.picture_id)
+                    .where(
+                        Picture.deleted.is_(False),
+                        Tag.tag.is_not(None),
+                        ~Tag.tag.like(
+                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                        ),
+                    )
                 )
                 if allowed_ids is not None:
                     query = query.where(Tag.picture_id.in_(allowed_ids))

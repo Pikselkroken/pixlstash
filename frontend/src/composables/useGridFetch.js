@@ -165,6 +165,9 @@ export function useGridFetch(
   const lastFetchKey = ref("");
   const lastFetchError = ref({ key: "", at: 0 });
   const lastFetchSuccess = ref({ key: "", at: 0 });
+  // False after a load of the Scrapheap, which the server lists one row per
+  // picture; useStackOrdering's collapseStackImages reads it.
+  const loadFoldsStacks = ref(true);
   const smartScoreLoadingVisible = computed(
     () =>
       !!getActiveSortKey() &&
@@ -664,6 +667,9 @@ export function useGridFetch(
     let fetchSucceeded = false;
     let fetchError = null;
     let sortedFetchStartedAt = 0;
+    const selectionParams = new URLSearchParams();
+    _appendSelectionParams(selectionParams);
+    const foldsStacks = !selectionParams.has("only_deleted");
     const fetchPhaseTimings = {
       countMs: null,
       placeholderMs: null,
@@ -681,14 +687,19 @@ export function useGridFetch(
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
     const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    const fetchKey = buildGridFetchKey();
     if (
       fetchStartedWithPreserveScroll &&
       pendingScrollTop.value === null &&
       scrollWrapper.value
     ) {
-      pendingScrollTop.value = scrollWrapper.value.scrollTop;
+      // The place belongs to the view it was recorded in: a load for another
+      // view drops it instead of restoring it.
+      pendingScrollTop.value = {
+        top: scrollWrapper.value.scrollTop,
+        key: fetchKey,
+      };
     }
-    const fetchKey = buildGridFetchKey();
     const now = Date.now();
     if (!force && imagesLoading.value && lastFetchKey.value === fetchKey) {
       const lastActivity = Math.max(
@@ -1437,6 +1448,7 @@ export function useGridFetch(
         lastFetchedGridImages.value = allGridImages.value.filter(
           (img) => img && img.id != null,
         );
+        loadFoldsStacks.value = foldsStacks;
 
         // 4. Background stream: fill remaining items sequentially after first
         // batch is rendered.  Sequential (not parallel) to avoid DB contention
@@ -1525,6 +1537,7 @@ export function useGridFetch(
         return;
       }
       lastFetchedGridImages.value = Array.isArray(images) ? images.slice() : [];
+      loadFoldsStacks.value = foldsStacks;
       syncExpandAllStacksFromFetchedImages();
       images = collapseStackImages(images);
       const shouldHighlight = highlightNextFetch.value && hasLoadedOnce.value;
@@ -1670,8 +1683,11 @@ export function useGridFetch(
     if (!initialRender.value) {
       updateVisibleThumbnails();
     }
-    if (pendingScrollTop.value !== null && scrollWrapper.value) {
-      const targetTop = pendingScrollTop.value;
+    const place = pendingScrollTop.value;
+    if (place !== null && place.key !== fetchKey) {
+      pendingScrollTop.value = null;
+    } else if (place !== null && scrollWrapper.value) {
+      const targetTop = place.top;
       pendingScrollTop.value = null;
       nextTick(() => {
         if (!scrollWrapper.value) return;
@@ -1791,6 +1807,7 @@ export function useGridFetch(
     lastFetchKey,
     lastFetchError,
     lastFetchSuccess,
+    loadFoldsStacks,
     smartScoreLoadingVisible,
     buildGridFetchKey,
     buildPictureIdsQueryParams,

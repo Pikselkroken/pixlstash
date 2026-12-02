@@ -204,4 +204,16 @@ describe("FilterTagField: BY GROUP", () => {
       "any Character tag",
     );
   });
+
+  it("leaves the Enter and Tab that end an input method's composition to it", async () => {
+    filedGroups();
+    const wrapper = mountField();
+    const field = wrapper.find("input");
+    await field.setValue("ha");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "Enter", ...init });
+      await field.trigger("keydown", { key: "Tab", ...init });
+    }
+    expect(wrapper.emitted("add")).toBeUndefined();
+  });
 });

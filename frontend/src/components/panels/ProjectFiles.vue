@@ -110,15 +110,15 @@
           v-model="urlInput"
           class="pf-url-input"
           placeholder="https://..."
-          @keydown.enter="addUrl"
-          @keydown.escape="showUrlForm = false"
+          @keydown.enter="!isImeKey($event) && addUrl()"
+          @keydown.escape="!isImeKey($event) && (showUrlForm = false)"
         />
         <input
           v-model="urlTitle"
           class="pf-url-input"
           placeholder="Label (optional)"
-          @keydown.enter="addUrl"
-          @keydown.escape="showUrlForm = false"
+          @keydown.enter="!isImeKey($event) && addUrl()"
+          @keydown.escape="!isImeKey($event) && (showUrlForm = false)"
         />
         <div class="pf-url-form-actions">
           <AppButton size="sm" @click="showUrlForm = false"> Cancel </AppButton>
@@ -157,6 +157,7 @@ import Tooltip from "../widgets/Tooltip.vue";
 import { API_BASE_URL } from "../../utils/apiClient";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { isModelFile } from "../../utils/media.js";
+import { isImeKey } from "../../utils/keyboard";
 const props = defineProps({
   projectId: { type: Number, required: true },
   backendUrl: { type: String, default: () => API_BASE_URL },

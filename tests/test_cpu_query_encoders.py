@@ -306,6 +306,7 @@ def _stand_in_vault(monkeypatch, seen):
     the copies loaded. ``seen`` collects ``self._engine`` at load time."""
     stand_in = types.SimpleNamespace(
         _engine=None,
+        _engine_build_lock=threading.Lock(),
         _disable_background_workers=False,
         _planner_finders=None,
         image_root="unused",
@@ -364,6 +365,39 @@ def test_the_lazy_engine_build_also_loads_the_copies_first(monkeypatch):
         Vault.get_worker_future(stand_in, TaskType.TAGGER, object, 1, "tags")
     assert seen == [None], "the copies did not load, or loaded after publishing"
     assert stand_in._engine is engine
+
+
+def test_two_lazy_engine_builds_never_run_at_once(monkeypatch):
+    """Two imports on a vault without an engine both reach the lazy build. The
+    second waits for the first rather than loading the models beside it."""
+    stand_in, engine = _stand_in_vault(monkeypatch, [])
+    stand_in._planner_watchers_lock = threading.Lock()
+    stand_in._planner_watchers = {}
+    stand_in._planner_attr_current_value = lambda *_: (False, None)
+    builds = []
+    second_build = threading.Event()
+
+    def create_engine():
+        builds.append(engine)
+        if len(builds) > 1:
+            second_build.set()
+        second_build.wait(0.5)
+        return engine
+
+    stand_in._create_engine = create_engine
+    imports = [
+        threading.Thread(
+            target=Vault.get_worker_future,
+            args=(stand_in, TaskType.FACE_EXTRACTION, object, 1, "faces"),
+        )
+        for _ in range(2)
+    ]
+    for thread in imports:
+        thread.start()
+    for thread in imports:
+        thread.join(5)
+
+    assert len(builds) == 1, "two engine builds ran at once"
 
 
 # ---------------------------------------------------------------------------

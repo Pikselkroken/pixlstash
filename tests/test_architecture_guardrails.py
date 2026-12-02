@@ -1388,6 +1388,29 @@ _PROJECT_PARAM_RE = re.compile(r"project", re.IGNORECASE)
 # reviewable claim rather than a loosened regex.
 _NON_PROJECT_FILTER_QUERY_PARAMS: dict[str, str] = {}
 
+# A query parameter that names a picture set: ``set`` or ``sets`` as a whole
+# word of the snake_case name (``set_id``, ``picture_set_id``, ``source_set_id``,
+# ``set_mode``), never inside one (``offset``, ``asset_id``, ``preset``).
+_SET_PARAM_RE = re.compile(r"(?:^|_)sets?(?:_|$)", re.IGNORECASE)
+
+# Query parameters that name a set but are NOT the set filter the gate checks
+# (``authz.membership.SET_FILTER_QUERY_PARAMS``). Every entry needs a reason.
+_NON_SET_FILTER_QUERY_PARAMS: dict[str, str] = {
+    "source_set_id": (
+        "POST /pictures/likeness-search's query set; the handler refuses a set "
+        "the token cannot see with enforce_set_scope before reading it"
+    ),
+    "exclude_set_id": (
+        "POST /pictures/likeness-search's excluded set; checked by the same "
+        "enforce_set_scope call as source_set_id"
+    ),
+    "base_set_id": (
+        "only reorders the ids already named in set_id / set_ids for the "
+        "difference mode, and is ignored unless it is one of them"
+    ),
+    "set_mode": "how the named sets combine (union, intersection, ...); no id",
+}
+
 # Routes that take a project in a request BODY or FORM field **and declare it in
 # the annotation**, so introspection can see it. `_iter_body_project_refs` reads
 # each body parameter's declared type: it enumerates a *typed* body (a Pydantic
@@ -1691,6 +1714,64 @@ def test_project_filter_params_are_declared(built_app):
         "Entr(y/ies) in _NON_PROJECT_FILTER_QUERY_PARAMS no longer match any "
         "mounted route's query parameters. Prune them so the exemption list "
         "cannot rot into cover for a future parameter of the same name:\n"
+        + "\n".join(f"  {name}" for name in sorted(stale))
+    )
+
+
+def test_set_filter_params_are_declared(built_app):
+    """Every set-ish QUERY parameter is known to the set-filter gate.
+
+    The set counterpart of ``test_project_filter_params_are_declared``, and
+    with the same limits (read that docstring): ``enforce_set_filter_scope``
+    refuses a scoped token's filter by a set it cannot see, but it sees only
+    the names in ``SET_FILTER_QUERY_PARAMS``. A route that took the same
+    filter as ``picture_set_id`` would answer it unchecked and tell a picture,
+    person or project token which of its pictures are in a set it cannot see
+    (§16.6). One-directional: a declared name no route takes is harmless.
+    """
+    from pixlstash.authz.membership import SET_FILTER_QUERY_PARAMS
+    from pixlstash.route_inventory import iter_api_query_params
+
+    declared = set(SET_FILTER_QUERY_PARAMS)
+
+    found: dict[str, set[str]] = {}
+    for method, path, name in iter_api_query_params(built_app):
+        if _SET_PARAM_RE.search(name):
+            found.setdefault(name, set()).add(f"{method} {path}")
+
+    # Anti-vacuity: the listing, stream, count, export, likeness groups and
+    # more take `set_id`; finding it on only a couple of routes means the
+    # enumeration broke, not that the routes changed.
+    assert len(found.get("set_id", ())) >= 5, (
+        "The query-parameter enumeration found `set_id` on "
+        f"{sorted(found.get('set_id', ()))}. It is taken by more than a dozen "
+        "routes, so pixlstash/route_inventory.py::iter_api_query_params has "
+        "stopped seeing route parameters and this guardrail is proving nothing."
+    )
+
+    undeclared = {
+        name: routes
+        for name, routes in found.items()
+        if name not in declared and name not in _NON_SET_FILTER_QUERY_PARAMS
+    }
+    assert not undeclared, (
+        "Query parameter(s) name a picture set but are NOT in "
+        "authz.membership.SET_FILTER_QUERY_PARAMS, so the authz gate will not "
+        "refuse them for a set the token cannot see - a scoped token can use "
+        "them as a set-membership oracle (§16.6).\n"
+        "Fix: take the filter as set_id / set_ids, or add the spelling to "
+        "SET_FILTER_QUERY_PARAMS; only if it is not a filter over the sets, add "
+        "it to _NON_SET_FILTER_QUERY_PARAMS in this file WITH a reason.\n"
+        + "\n".join(
+            f"  {name}: {sorted(routes)}" for name, routes in sorted(undeclared.items())
+        )
+    )
+
+    stale = set(_NON_SET_FILTER_QUERY_PARAMS) - set(found)
+    assert not stale, (
+        "Entr(y/ies) in _NON_SET_FILTER_QUERY_PARAMS no longer match any mounted "
+        "route's query parameters. Prune them so the exemption list cannot rot "
+        "into cover for a future parameter of the same name:\n"
         + "\n".join(f"  {name}" for name in sorted(stale))
     )
 

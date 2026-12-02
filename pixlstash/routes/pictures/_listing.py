@@ -29,6 +29,7 @@ from pixlstash.db_models import (
     SortMechanism,
 )
 from pixlstash.db_models.guest_score import GuestScore
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import (
@@ -39,6 +40,7 @@ from pixlstash.scoring import (
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
     fetch_set_candidate_ids,
     normalize_set_mode,
@@ -61,7 +63,9 @@ from ._helpers import (
     _enrich_scrapheap_retention,
     _enrich_stack_counts,
     _face_cluster_ids,
+    _narrow_stack_fields,
     _get_hidden_tags_from_request,
+    _token_scope_clause,
 )
 
 
@@ -822,6 +826,7 @@ def select_pictures_for_listing(
     file_path_prefix = query_params.pop("file_path_prefix", None) or None
     face_filter = query_params.pop("face_filter", None)
     stack_state = query_params.pop("stack_state", None)
+    stack_scope = _token_scope_clause(request)
     impossible_sources = query_params.pop("impossible_sources", None)
     workflow_structural_hashes = _resolve_workflow_filter(server, query_params)
     if workflow_structural_hashes is not None:
@@ -836,8 +841,25 @@ def select_pictures_for_listing(
     query_params.pop(
         "stack_leaders_only", None
     )  # already consumed as an explicit kwarg; must not leak into **query_params
+    query_params.pop("stack_scope", None)  # server-side kwarg; must not leak either
+    if stack_scope is not None:
+        # The stored stack fields are global, so filtering on them would tell a
+        # link what its rows' narrowed stack fields hide; to it they filter
+        # nothing.
+        query_params.pop("stack_id", None)
+        query_params.pop("stack_position", None)
     _only_deleted_raw = query_params.pop("only_deleted", None)
     only_deleted = _only_deleted_raw == "true" or _only_deleted_raw is True
+    # What is left reaches ``Picture.find``'s generic ``column == value`` filter.
+    # A Picture attribute that is not a column (``tags`` is a relationship, a
+    # natural typo for ``tag``) makes SQLAlchemy raise there, a 500 (#3034).
+    for key in query_params:
+        if hasattr(Picture, key) and key not in Picture.scalar_fields():
+            hint = " (use the repeatable 'tag' parameter)" if key == "tags" else ""
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot filter pictures by '{key}'{hint}",
+            )
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
@@ -1024,7 +1046,7 @@ def select_pictures_for_listing(
         impossible_sources_value: list[str] | None = None,
         import_source_folder_value: str | None = None,
         imported_since_value: datetime | None = None,
-        stack_mate_ids_value: set[int] | None = None,
+        assignment_scope_value: AssignmentScope | None = None,
     ):
         if deleted_only:
             query = select(Picture.id).where(
@@ -1049,7 +1071,7 @@ def select_pictures_for_listing(
                 assignment_unassigned_project=assignment_unassigned_project,
                 unassigned_by=unassigned_by,
                 session=session,
-                stack_mate_ids=stack_mate_ids_value,
+                assignment_scope=assignment_scope_value,
             )
             query = select(Picture.id).where(
                 *unassigned_conditions,
@@ -1142,11 +1164,22 @@ def select_pictures_for_listing(
             import_source_folder=import_source_folder_value,
             imported_since=imported_since_value,
             apply_deleted_filter=False,
-        ).apply(query)
+        ).apply(query, stack_scope)
 
         return list(session.exec(query).all())
 
     logger.info("Getting pictures with project id = %s", project_id_raw)
+
+    # The token's scope, read once for whichever branch below needs it.
+    # fetch_scope_allowed_picture_ids returns None for an owner/unscoped token
+    # and the allowed id set otherwise; the assignment scope is what the
+    # unassigned rule may count for that token (None for the owner).
+    scope_allowed_ids = None
+    assignment_scope = None
+    if character_id == "UNASSIGNED" or only_deleted:
+        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+    if character_id == "UNASSIGNED":
+        assignment_scope = fetch_assignment_scope(server, request, scope_allowed_ids)
 
     if sort_mech and sort_mech.key == SortMechanism.Keys.CHARACTER_LIKENESS:
         # Counting does not need the likeness reference (it only counts the
@@ -1189,11 +1222,7 @@ def select_pictures_for_listing(
             impossible_sources_value=impossible_sources,
             import_source_folder_value=query_params.get("import_source_folder"),
             imported_since_value=imported_since,
-            stack_mate_ids_value=(
-                fetch_scope_allowed_picture_ids(server, request)
-                if character_id == "UNASSIGNED"
-                else None
-            ),
+            assignment_scope_value=assignment_scope,
         )
         if set_filter_ids:
             set_candidate_ids = server.vault.db.run_immediate_read_task(
@@ -1260,11 +1289,9 @@ def select_pictures_for_listing(
     if character_id == "UNASSIGNED" or only_deleted:
         # Token scope enforcement (BOLA): the UNASSIGNED and Scrapheap branches
         # below bypass the set/character/project scope filters applied to the
-        # main query path, so constrain them explicitly.
-        # fetch_scope_allowed_picture_ids returns None for an owner/unscoped
-        # token and the allowed id set otherwise; fail closed when nothing is
-        # in scope rather than falling through to an unfiltered query.
-        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+        # main query path, so constrain them explicitly with the scope read
+        # above; fail closed when nothing is in scope rather than falling
+        # through to an unfiltered query.
         if scope_allowed_ids is not None:
             requested = query_params.get("id")
             # `requested` may be `[]` -- already narrowed to "nothing matches"
@@ -1300,6 +1327,7 @@ def select_pictures_for_listing(
             return server.vault.db.run_immediate_read_task(
                 Picture.find_unassigned,
                 count_only=True,
+                stack_leaders_only=stack_leaders_only,
                 project_id=unassigned_project_id,
                 only_unassigned_project=unassigned_project_only,
                 unassigned_by=unassigned_by,
@@ -1315,6 +1343,7 @@ def select_pictures_for_listing(
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 file_path_prefix=file_path_prefix,
                 import_source_folder=query_params.get("import_source_folder"),
@@ -1335,10 +1364,10 @@ def select_pictures_for_listing(
                 workflow_structural_hashes=workflow_structural_hashes,
                 picture_ids=(
                     [int(i) for i in query_params["id"] if str(i).isdigit()]
-                    if query_params.get("id")
+                    if query_params.get("id") is not None
                     else None
                 ),
-                stack_mate_ids=scope_allowed_ids,
+                assignment_scope=assignment_scope,
             )
         pics = server.vault.db.run_immediate_read_task(
             Picture.find_unassigned,
@@ -1373,6 +1402,7 @@ def select_pictures_for_listing(
             hidden_tags_filter=hidden_tags,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             file_path_prefix=file_path_prefix,
             import_source_folder=query_params.get("import_source_folder"),
@@ -1382,10 +1412,10 @@ def select_pictures_for_listing(
             workflow_structural_hashes=workflow_structural_hashes,
             picture_ids=(
                 [int(i) for i in query_params["id"] if str(i).isdigit()]
-                if query_params.get("id")
+                if query_params.get("id") is not None
                 else None
             ),
-            stack_mate_ids=scope_allowed_ids,
+            assignment_scope=assignment_scope,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
         )
@@ -1410,6 +1440,7 @@ def select_pictures_for_listing(
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 hidden_tags_filter=hidden_tags,
                 guest_session_id=guest_session_id,
@@ -1437,6 +1468,7 @@ def select_pictures_for_listing(
             resolution_bucket=resolution_bucket,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
@@ -1703,6 +1735,7 @@ def select_pictures_for_listing(
                 file_path_prefix=file_path_prefix,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 hidden_tags_filter=hidden_tags,
                 **query_params,
@@ -1728,6 +1761,7 @@ def select_pictures_for_listing(
             file_path_prefix=file_path_prefix,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
@@ -1875,7 +1909,7 @@ def register_routes(router, server):
             if token_scope is not None and token_scope.resource_type == "picture"
             else None
         )
-        return select_pictures_for_listing(
+        pictures = select_pictures_for_listing(
             server=server,
             request=request,
             sort=sort,
@@ -1890,6 +1924,8 @@ def register_routes(router, server):
             scope_character_id=scope_character_id,
             scope_picture_id=scope_picture_id,
         )
+        _narrow_stack_fields(server, request, pictures)
+        return pictures
 
     @router.get(
         "/pictures/stream",
@@ -2006,6 +2042,7 @@ def register_routes(router, server):
             scope_picture_id=scope_picture_id,
             stream_state=stream_state,
         )
+        _narrow_stack_fields(server, request, pictures)
         sql_count = int(stream_state.get("sql_count", 0))
         oneshot = bool(stream_state.get("oneshot", False))
         # `done` is decided purely on the pre-post-filter SQL row count. This

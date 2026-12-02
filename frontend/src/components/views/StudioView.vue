@@ -216,8 +216,8 @@
                 :aria-label="`New name for ${card.name}`"
                 maxlength="200"
                 data-testid="studio-rename"
-                @keydown.enter.prevent="commitRename(card)"
-                @keydown.esc.prevent.stop="renaming = null"
+                @keydown.enter.prevent="!isImeKey($event) && commitRename(card)"
+                @keydown.esc.prevent.stop="!isImeKey($event) && (renaming = null)"
                 @blur="commitRename(card)"
               />
               <span
@@ -466,6 +466,7 @@ import {
   optionValue,
   studioQuery,
 } from "../../utils/studioKinds";
+import { isImeKey } from "../../utils/keyboard";
 
 const emit = defineEmits(["item-sheets", "new-person"]);
 

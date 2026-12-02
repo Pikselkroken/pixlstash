@@ -54,6 +54,9 @@ class ImageEmbeddingTask(BaseTask):
         },
     }
     AESTHETIC_SUPPORTED_CLIP = set(AESTHETIC_MODELS.keys())
+    # A scorer download longer than this many bytes is refused. The larger of
+    # the two scorer files is about 4 MB.
+    AESTHETIC_MAX_BYTES = 16 * 1024 * 1024
 
     _aesthetic_model = None
     _aesthetic_disabled: Optional[bool] = None
@@ -335,6 +338,8 @@ class ImageEmbeddingTask(BaseTask):
         transient inference failure (CLIP/GPU OOM), which must keep retrying. A
         failed picture keeps a NULL embedding, which ``fetch_work`` treats as
         still-missing, so without this a corrupt image is re-selected every sweep.
+        A file whose folder is gone cannot be stat'd to pin that mark to, so it
+        is held as unreachable instead.
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is None or not pids:
@@ -344,11 +349,11 @@ class ImageEmbeddingTask(BaseTask):
             file_path = batch_files.get(pid)
             if not file_path:
                 continue
-            registry.mark_unprocessable(
-                pid,
-                ImageUtils.resolve_picture_path(image_root, str(file_path)),
-                reason="image could not be decoded",
-            )
+            path = ImageUtils.resolve_picture_path(image_root, str(file_path))
+            if not registry.mark_unreachable(pid, str(path)):
+                registry.mark_unprocessable(
+                    pid, path, reason="image could not be decoded"
+                )
 
     @staticmethod
     def _compute_dhash(image: Image.Image, hash_size: int = 8) -> Optional[str]:
@@ -429,10 +434,15 @@ class ImageEmbeddingTask(BaseTask):
             if not os.path.exists(model_path):
                 logger.info("Downloading aesthetic model from %s...", model_url)
                 os.makedirs(os.path.dirname(model_path), exist_ok=True)
-                response = requests.get(model_url, timeout=30)
-                response.raise_for_status()
+                cap = self.AESTHETIC_MAX_BYTES
+                with requests.get(model_url, timeout=30, stream=True) as response:
+                    response.raise_for_status()
+                    # One byte past the cap tells a larger body from one at it.
+                    body = response.raw.read(cap + 1, decode_content=True)
+                if len(body) > cap:
+                    raise ValueError(f"{model_url} sent more than {cap} bytes.")
                 with open(model_path, "wb") as file_handle:
-                    file_handle.write(response.content)
+                    file_handle.write(body)
 
             state_dict = torch.load(model_path, map_location="cpu")
             model = nn.Linear(model_dim, 1)

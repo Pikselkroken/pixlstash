@@ -376,6 +376,11 @@ class ReferenceFolderScanTask(BaseTask):
                 if is_hidden_entry(file_name) or file_name.endswith(_thumb_suffix):
                     continue
                 full_path = os.path.join(root, file_name)
+                if os.path.islink(full_path) and not os.path.exists(full_path):
+                    # os.walk sorts entries with is_dir(), which follows links,
+                    # so a link whose target is missing lands here even when it
+                    # is a folder on an unplugged drive.
+                    unscanned_roots.append(full_path)
                 if _is_supported_file(full_path):
                     disk_paths.add(full_path)
                     if self._is_root:
@@ -759,15 +764,31 @@ class ReferenceFolderScanTask(BaseTask):
                 still_missing = []
             removed_ids = [pic.id for pic in still_missing]
 
-            def delete_removed(session: Session, ids: list[int]) -> None:
+            def delete_removed(session: Session, ids: list[int]) -> list[int]:
+                locked = locked_picture_ids(session, ids)
+                if locked:
+                    logger.info(
+                        "Reference folder %s: keeping %d vanished picture(s) a "
+                        "locked set holds %s",
+                        self._folder_path,
+                        len(locked),
+                        sorted(locked),
+                    )
+                deleted: list[int] = []
                 for pic_id in ids:
+                    if pic_id in locked:
+                        continue
                     pic = session.get(Picture, pic_id)
                     if pic is not None:
                         session.delete(pic)
+                        deleted.append(pic_id)
                 session.commit()
+                return deleted
 
             if removed_ids:
-                self._db.run_task(delete_removed, removed_ids, priority=DBPriority.LOW)
+                removed_ids = self._db.run_task(
+                    delete_removed, removed_ids, priority=DBPriority.LOW
+                )
                 if self._revoke_removed is not None:
                     self._revoke_removed("picture", removed_ids)
                 logger.info(
@@ -1391,6 +1412,9 @@ class ReferenceFolderScanTask(BaseTask):
                     type(exc).__name__,
                     exc,
                 )
+        else:
+            # The lightbox and grid build no URL for a video without a format.
+            img_format = os.path.splitext(file_path)[1].lstrip(".").upper()
 
         # The thumbnail goes to image_root/.pixlstash-thumbnails/, never
         # inside the reference folder where the next scan would index it.

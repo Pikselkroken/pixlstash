@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ref, reactive } from "vue";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { ref, reactive, nextTick } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { useSortStore } from "../stores/useSortStore.js";
 import { useFilterStore } from "../stores/useFilterStore.js";
@@ -8,6 +8,7 @@ import { useInboxStore } from "../stores/useInboxStore.js";
 import { useDedupStore } from "../stores/useDedupStore.js";
 import { useGridFetch } from "./useGridFetch.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
+import { SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore.js";
 import { filterChips } from "../utils/filterChips.js";
 import {
   getPictureCount,
@@ -153,6 +154,29 @@ describe("useGridFetch streaming path", () => {
     expect(countQuery).toContain("sort=CHARACTER_LIKENESS");
     expect(countQuery).toContain("descending=true");
     expect(countQuery).toContain("reference_character_id=7");
+  });
+
+  it("tells the stack fold to keep every row of the Scrapheap, and fold a person's", async () => {
+    getPictureCount.mockResolvedValue({ count: 2 });
+    streamPictures.mockResolvedValue({
+      pictures: [
+        { id: 1, stack_id: 7 },
+        { id: 2, stack_id: 7 },
+      ],
+      done: true,
+      next_offset: 2,
+    });
+    const { grid } = makeHarness();
+    const selection = useSelectionStore();
+
+    selection.selectedCharacter = String(SCRAPHEAP_PICTURES_ID);
+    await grid.fetchAllGridImages({ force: true });
+    expect(streamPictures.mock.calls[0][0]).toContain("only_deleted=true");
+    expect(grid.loadFoldsStacks.value).toBe(false);
+
+    selection.selectedCharacter = "7";
+    await grid.fetchAllGridImages({ force: true });
+    expect(grid.loadFoldsStacks.value).toBe(true);
   });
 
   it("issues a singleton character fetch while a duplicate scan is running", async () => {
@@ -458,5 +482,91 @@ describe("useGridFetch: the Inbox and Imported from", () => {
     // A filter, not the view: its row in the menu adds it to the base itself.
     const base = new URLSearchParams(grid.buildFilterCountBaseQuery());
     expect(base.has("import_source_folder")).toBe(false);
+  });
+});
+
+describe("useGridFetch: a re-read's scroll place stays with its view", () => {
+  // A fetch's request id is its start time in ms, so two fetches started in
+  // one millisecond share it; a ticking clock keeps them apart.
+  let clock;
+  beforeEach(() => {
+    searchPictures.mockReset();
+    let now = Date.now();
+    clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 5));
+  });
+  afterEach(() => {
+    clock.mockRestore();
+  });
+
+  function deferred() {
+    let resolve;
+    const promise = new Promise((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  // A scroller whose scrollTop writes are recorded; tall enough that no
+  // restore is clamped.
+  function scrollView(refs, top) {
+    const view = { top, writes: [] };
+    refs.scrollWrapper.value = {
+      get scrollTop() {
+        return view.top;
+      },
+      set scrollTop(value) {
+        view.top = value;
+        view.writes.push(value);
+      },
+      scrollHeight: 1e7,
+      clientHeight: 100,
+      clientWidth: 400,
+    };
+    return view;
+  }
+
+  // An answer that lands with the view at the top, as a replaced list leaves
+  // it: only a restore moves it.
+  function answerAtTop(view, rows) {
+    return () => {
+      view.top = 0;
+      return Promise.resolve(rows);
+    };
+  }
+
+  it("opens a search started during a re-read that keeps the scroll at the top", async () => {
+    const held = deferred();
+    const { grid, refs } = makeHarness();
+    const view = scrollView(refs, 1200);
+    searchPictures
+      .mockReturnValueOnce(held.promise)
+      .mockImplementationOnce(answerAtTop(view, [{ id: 50 }]));
+    useSearchStore().searchQuery = "coffee";
+
+    refs.preserveScrollOnNextFetch.value = true;
+    const reread = grid.fetchAllGridImages({ force: true });
+    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(1));
+    refs.preserveScrollOnNextFetch.value = false;
+    useSearchStore().searchQuery = "tea";
+    await grid.fetchAllGridImages({ force: true });
+    held.resolve([{ id: 1 }]);
+    await reread;
+    await nextTick();
+
+    expect(refs.allGridImages.value.map((row) => row.id)).toEqual([50]);
+    expect(view.writes).toEqual([]);
+  });
+
+  it("puts the view back after a re-read of the same view", async () => {
+    const { grid, refs } = makeHarness();
+    const view = scrollView(refs, 800);
+    searchPictures.mockImplementationOnce(answerAtTop(view, [{ id: 1 }]));
+    useSearchStore().searchQuery = "coffee";
+
+    refs.preserveScrollOnNextFetch.value = true;
+    await grid.fetchAllGridImages({ force: true });
+    await nextTick();
+
+    expect(view.writes).toEqual([800]);
   });
 });

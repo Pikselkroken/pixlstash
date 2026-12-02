@@ -8,6 +8,10 @@ from sqlalchemy import case
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack, SortMechanism
+from pixlstash.routes.pictures._helpers import (
+    _narrow_stack_fields,
+    _token_scope_clause,
+)
 from pixlstash.services import (
     keep_cover_only_service,
     operation_log_service,
@@ -18,7 +22,10 @@ from pixlstash.services.set_lock_service import (
     enforce_stack_detach_not_locked,
     enforce_stack_membership_not_locked,
 )
-from pixlstash.services.stack_membership import reconcile_stack_membership
+from pixlstash.services.stack_membership import (
+    in_a_live_stack,
+    reconcile_stack_membership,
+)
 from pixlstash.stacking import (
     lead_with_a_still,
     normalize_stack_positions,
@@ -616,6 +623,26 @@ def create_router(server) -> APIRouter:
             .order_by(stack_position_order, Picture.stack_position, Picture.id)
         ).all()
 
+    def _scope_sees_stack(request: Request, stack_id: int) -> bool:
+        """Whether a resource-scoped token holds two live members of the stack.
+
+        The rule ``_narrow_stack_fields`` applies to picture rows: to such a
+        token a stack with fewer is no stack. ``True`` for an owner or
+        unscoped token, without a query.
+        """
+        scope_clause = _token_scope_clause(request)
+        if scope_clause is None:
+            return True
+
+        def fetch_member(session: Session):
+            return session.exec(
+                select(Picture.id)
+                .where(Picture.stack_id == stack_id, in_a_live_stack(scope_clause))
+                .limit(1)
+            ).first()
+
+        return server.vault.db.run_task(fetch_member) is not None
+
     def _stack_order_key(pic, smart_score_by_id: dict[int, float]):
         score = pic.score or 0
         smart_score = smart_score_by_id.get(pic.id, 0.0)
@@ -710,7 +737,9 @@ def create_router(server) -> APIRouter:
             session.add(stack)
             session.commit()
 
-        if ordered_ids:
+        # A token may see only part of the stack, and stores nothing: its order
+        # is computed for this response only.
+        if ordered_ids and server.auth.is_unscoped_owner_request(request):
             server.vault.db.run_task(update_positions, stack_id, ordered_ids)
             # Stack routes fire no event; stack order feeds likeness rankings.
             server.vault.likeness_rankings.clear()
@@ -748,11 +777,12 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Stack not found")
 
         # Scope guard (BOLA): a resource-scoped token only sees stack members
-        # within its grant; if none are in scope, the stack is not visible to it.
+        # within its grant, and a stack it holds fewer than two live members of
+        # is not visible to it.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None:
             pictures = [pic for pic in pictures if pic.id in scope_allowed]
-            if not pictures:
+            if not _scope_sees_stack(request, stack_id):
                 raise HTTPException(status_code=404, detail="Stack not found")
 
         pictures = _ensure_stack_positions(request, stack_id, pictures)
@@ -827,14 +857,15 @@ def create_router(server) -> APIRouter:
         if select_fields is None:
             raise HTTPException(status_code=404, detail="Stack not found")
         # Scope guard (BOLA): restrict to stack members within the token's grant;
-        # a scoped token with no in-scope members must not see the stack.
+        # a scoped token with fewer than two live members in scope must not see
+        # the stack.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None:
             pictures = [pic for pic in pictures if pic.id in scope_allowed]
-            if not pictures:
+            if not _scope_sees_stack(request, stack_id):
                 raise HTTPException(status_code=404, detail="Stack not found")
         # Only apply stack-position ordering when no explicit sort is active;
-        # this also persists positions for stacks that haven't been ordered yet.
+        # the owner's read also stores positions for a stack that has none.
         if sort_mech is None:
             pictures = _ensure_stack_positions(request, stack_id, pictures)
         rows = [
@@ -845,6 +876,7 @@ def create_router(server) -> APIRouter:
         # `metadata_fields()`, which does, and the route's `list[dict]` response
         # model filters nothing (issue #719, §16.6).
         narrow_picture_project_ids(server, request, rows)
+        _narrow_stack_fields(server, request, rows)
         return rows
 
     @router.get(
@@ -867,7 +899,8 @@ def create_router(server) -> APIRouter:
 
         # Scope guard (BOLA): a token not granted the queried picture must not
         # learn its stack, or whether it has one; stack siblings outside the
-        # grant are filtered out.
+        # grant are filtered out, and a stack it holds fewer than two live
+        # members of reads as none.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         if scope_allowed is not None and picture_id not in scope_allowed:
             raise HTTPException(status_code=404, detail="Stack not found")
@@ -878,6 +911,8 @@ def create_router(server) -> APIRouter:
         if not stack_id or not stack:
             return {"stack_id": None, "picture_ids": []}
         if scope_allowed is not None:
+            if not _scope_sees_stack(request, stack_id):
+                return {"stack_id": None, "picture_ids": []}
             pictures = [pic for pic in pictures if pic.id in scope_allowed]
 
         pictures = _ensure_stack_positions(request, stack_id, pictures)

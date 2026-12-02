@@ -21,7 +21,10 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.set_lock_service import (
+    enforce_pictures_not_locked,
+    locked_picture_ids,
+)
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -46,6 +49,7 @@ from pixlstash.utils.library_layout import (
     parse_layout,
 )
 from pixlstash.utils.reference_folder_validator import (
+    NUL_PATH_ERROR,
     validate_reference_folder_conflicts,
     resolve_and_validate_folder_path,
     validate_reference_folder_path,
@@ -348,6 +352,9 @@ def create_router(server) -> APIRouter:
         if not raw_scope:
             return root_real
         if os.path.isabs(raw_scope):
+            # Before realpath, which raises on a NUL byte.
+            if "\x00" in raw_scope:
+                raise HTTPException(status_code=400, detail=NUL_PATH_ERROR)
             # An absolute scope must already sit inside the root. Reduce it to
             # the relative remainder so the user-controlled value flows through
             # resolve_path_within - the traversal sanitizer the rest of this
@@ -792,7 +799,9 @@ def create_router(server) -> APIRouter:
         # Repointing a row is a destination check like the create route's, and
         # for the same reason it runs before the DB task rather than inside it.
         if "folder" in payload.model_fields_set and payload.folder is not None:
-            candidate = os.path.realpath(os.path.normpath(payload.folder))
+            candidate, error = resolve_and_validate_folder_path(payload.folder)
+            if error:
+                raise HTTPException(status_code=400, detail=error)
             # This row is not a conflict with itself: a PATCH may repoint it, or
             # carry the folder unchanged beside another field, and `update`
             # below treats an unchanged path as a no-op. Read here rather than
@@ -1732,6 +1741,11 @@ def create_router(server) -> APIRouter:
             ).all()
             file_paths = [p.file_path for p in pictures if p.file_path]
             picture_ids = [p.id for p in pictures]
+            # The removal deletes these pictures for good, so it is refused
+            # while a locked set holds any of them, as their soft delete is.
+            enforce_pictures_not_locked(
+                session, picture_ids, "remove a reference folder"
+            )
             for pic in pictures:
                 session.delete(pic)
             session.delete(rf)
@@ -1824,6 +1838,9 @@ def create_router(server) -> APIRouter:
         if subpath:
             # Resolve and validate that subpath is inside the reference folder.
             resolved_root = os.path.realpath(root)
+            # Before realpath, which raises on a NUL byte.
+            if "\x00" in subpath:
+                raise HTTPException(status_code=400, detail=NUL_PATH_ERROR)
             resolved_sub = os.path.realpath(subpath)
             if not resolved_sub.startswith(resolved_root + os.sep):
                 raise HTTPException(

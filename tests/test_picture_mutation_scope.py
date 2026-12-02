@@ -31,6 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
+from PIL import Image
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, delete
 
@@ -42,6 +43,7 @@ import pixlstash.routes.pictures._misc as misc_module
 from pixlstash.db_models import Picture, UserToken
 from pixlstash.routes.pictures import _helpers as helpers_module
 from pixlstash.server import Server
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import (
     ensure_share_target,
@@ -430,6 +432,140 @@ def test_create_face_scoped_token_blocked(env, scoped):
     r = anon.post(f"{API}/pictures/{target}/face", json=body, headers=_bearer(tok))
     assert r.status_code == 403, r.text
     r = client.post(f"{API}/pictures/{target}/face", json=body)
+    assert r.status_code == 200, r.text
+
+
+def test_a_face_value_past_float_range_is_not_a_server_error(env):
+    """JSON reads ``1e999`` as infinity, which ``int()`` cannot convert, so a
+    value that large is refused with a 400, as a coordinate or a frame index."""
+    _, client, picture_ids, _ = env
+    url = f"{API}/pictures/{picture_ids[1]}/face"
+    headers = {"Content-Type": "application/json"}
+    r = client.post(url, content=b'{"bbox": [0, 0, 1e999, 10]}', headers=headers)
+    assert r.status_code == 400, r.text
+
+    r = client.post(
+        url, content=b'{"bbox": [0, 0, 1, 1], "frame_index": 1e999}', headers=headers
+    )
+    assert r.status_code == 400, r.text
+
+
+@pytest.mark.parametrize("frame_index", [1e300, -1])
+def test_a_frame_index_out_of_range_is_refused(env, frame_index):
+    """Outside ``0 <= frame_index < 2**31`` a frame index is refused rather
+    than the face being stored on another frame."""
+    _, client, picture_ids, _ = env
+    r = client.post(
+        f"{API}/pictures/{picture_ids[1]}/face",
+        json={"bbox": [0, 0, 1, 1], "frame_index": frame_index},
+    )
+    assert r.status_code == 400, r.text
+
+
+def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
+    """A box is in the picture as shown, so it must lie within those pixels,
+    top-left corner first, with a width and a height.
+
+    The row is 40x30 with a quarter turn (EXIF 6). A stored size may already be
+    turned, so either side may be the shown width: the box must lie in 40x40.
+    """
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+
+    def turn(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height, pic.orientation = 40, 30, 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(turn)
+    url = f"{API}/pictures/{target}/face"
+
+    for bbox in (
+        [0, 0, 1e300, 10],
+        [0, 0, 41, 30],
+        [0, 0, 30, 41],
+        [20, 0, 10, 10],
+        [0, 20, 10, 10],
+        [10, 0, 10, 10],
+        [0, 10, 10, 10.4],
+    ):
+        r = client.post(url, json={"bbox": bbox})
+        assert r.status_code == 400, (bbox, r.text)
+
+    r = client.post(url, json={"bbox": [0, 0, 30, 40]})
+    assert r.status_code == 200, r.text
+    assert r.json()["bbox"] == [0, 0, 30, 40]
+
+
+def test_a_face_box_value_past_32_bits_is_refused_without_a_size(env):
+    """With no recorded size there are no bounds to check, so a coordinate is
+    held below ``2**31`` rather than stored as a 301-digit number."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+
+    def unsized(session):
+        pic = session.get(Picture, target)
+        pic.width = pic.height = None
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(unsized)
+    r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [0, 0, 1e300, 10]})
+    assert r.status_code == 400, r.text
+
+
+def test_a_face_box_is_bounded_as_shown_before_the_orientation_is_recorded(
+    env, tmp_path
+):
+    """A reference folder's pictures are stored before their orientation is,
+    so the route reads it from the file. This one is 40x30 with a quarter turn
+    (EXIF 6), so it shows as 30x40."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+    path = tmp_path / "turned.jpg"
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (40, 30)).save(path, exif=exif)
+
+    def unread(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height, pic.orientation = 40, 30, None
+        pic.file_path = str(path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(unread)
+    url = f"{API}/pictures/{target}/face"
+
+    r = client.post(url, json={"bbox": [0, 0, 30, 40]})
+    assert r.status_code == 200, r.text
+
+
+def test_a_face_box_on_a_turned_tiff_is_bounded_by_its_long_side(env, tmp_path):
+    """Pillow opens a TIFF with a quarter turn (EXIF 6) already turned, so the
+    size import stores for this 80x60 file is the 60x80 it shows. A face in
+    the lower part of the picture lies inside it."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+    path = tmp_path / "turned.tif"
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (80, 60)).save(path, exif=exif)
+    with Image.open(path) as img:
+        stored = img.size
+    assert stored == (60, 80)
+
+    def imported(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height = stored
+        pic.orientation = 6
+        pic.file_path = str(path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(imported)
+    r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [10, 65, 50, 78]})
     assert r.status_code == 200, r.text
 
 

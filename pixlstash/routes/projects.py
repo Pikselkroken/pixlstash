@@ -38,6 +38,7 @@ from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
+from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.project_membership_service import (
     character_project_ids,
     picture_set_project_ids,
@@ -50,6 +51,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_project_fields,
     visible_project_ids,
 )
+from pixlstash.utils.service.export_utils import _WatermarkSink
 
 logger = get_logger(__name__)
 
@@ -809,12 +811,23 @@ def create_router(server) -> APIRouter:
         include_pictures: bool = Query(default=True),
         include_attachments: bool = Query(default=True),
     ):
-        server.auth.require_user_id(request)
+        user_id = server.auth.require_user_id(request)
         token_scope = getattr(request.state, "token_scope", None)
         # Every scoped token, not only a READ one: the attachment opt-in is a
         # property of the grant, so a scope that is not READ must not skip it.
         if token_scope is not None and not token_scope.include_attachments:
             include_attachments = False
+        # A character or set filed under a share link's project can still hold
+        # pictures outside the project.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        watermark_required = token_scope is not None and token_scope.watermark
+        watermark_bytes = (
+            get_user_watermark_bytes(server.hub_engine, user_id)
+            if watermark_required
+            else None
+        )
+        if watermark_required and not watermark_bytes:
+            raise HTTPException(status_code=503, detail="No watermark is available")
 
         def _safe(name: str) -> str:
             """Slugify a name for use as a directory component."""
@@ -887,6 +900,8 @@ def create_router(server) -> APIRouter:
                     ).all()
                     paths = []
                     for pid_inner in pic_ids:
+                        if scope_allowed is not None and pid_inner not in scope_allowed:
+                            continue
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)
@@ -900,6 +915,8 @@ def create_router(server) -> APIRouter:
                     ).all()
                     paths = []
                     for pid_inner in pic_ids:
+                        if scope_allowed is not None and pid_inner not in scope_allowed:
+                            continue
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)
@@ -926,6 +943,9 @@ def create_router(server) -> APIRouter:
         root = _safe(project_data["name"])
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            pictures_sink = (
+                _WatermarkSink(zf, watermark_bytes) if watermark_required else zf
+            )
             # project.json
             zf.writestr(
                 f"{root}/project.json",
@@ -961,7 +981,7 @@ def create_router(server) -> APIRouter:
                         ext = os.path.splitext(file_path)[1].lower()
                         fname = f"{char_slug}_{i:03d}{ext}"
                         try:
-                            zf.write(full, f"{char_dir}/pictures/{fname}")
+                            pictures_sink.write(full, f"{char_dir}/pictures/{fname}")
                         except OSError as exc:
                             logger.debug(
                                 "Failed to add character picture to export ZIP: %s", exc
@@ -990,7 +1010,7 @@ def create_router(server) -> APIRouter:
                         ext = os.path.splitext(file_path)[1].lower()
                         fname = f"{set_slug}_{i:03d}{ext}"
                         try:
-                            zf.write(full, f"{set_dir}/pictures/{fname}")
+                            pictures_sink.write(full, f"{set_dir}/pictures/{fname}")
                         except OSError as exc:
                             logger.debug(
                                 "Failed to add picture set image to export ZIP: %s", exc

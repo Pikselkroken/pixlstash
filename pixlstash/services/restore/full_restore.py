@@ -41,6 +41,7 @@ from pixlstash.db_models.picture_likeness import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
@@ -936,6 +937,7 @@ class FullRestoreMixin:
                 "network mount, verify it is mounted before retrying."
             )
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
         missing: list[int] = []
         total: int = 0
         try:
@@ -951,7 +953,7 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if not os.path.isfile(resolved):
+                            if picture_file_is_gone(resolved, roots):
                                 missing.append(pic.id)
                         except Exception as exc:
                             logger.debug(

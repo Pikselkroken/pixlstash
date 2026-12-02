@@ -28,6 +28,7 @@ tokens, cookie sessions and guest-session cookies keep working.  Over-blocking
 would be its own regression.
 """
 
+import asyncio
 import hashlib
 import tempfile
 import threading
@@ -355,6 +356,63 @@ def test_cookie_session_authenticates_while_a_slow_write_is_in_flight(
     assert response.status_code == 200, response.text
     assert response.json()["username"] == "owner651"
     assert elapsed < FAST_REQUEST_S, f"auth queued behind the writer ({elapsed:.2f}s)"
+
+
+@pytest.mark.parametrize("carried_in", ["header", "query"])
+def test_an_http_token_check_runs_off_the_event_loop(server, owner_client, carried_in):
+    """A token is honoured, and a check that misses the cache runs on a worker
+    thread: it costs a bcrypt verify and a hub read, which on the loop would
+    stall every other request for that long."""
+    token_value, _ = _mint_read_token(owner_client)
+    server.auth._flush_token_cache()  # exercise the check, not the cache
+    loops_seen = []
+    real_bcrypt = auth_module.bcrypt
+
+    def _verify(secret, hashed):
+        try:
+            loops_seen.append(asyncio.get_running_loop())
+        except RuntimeError:
+            loops_seen.append(None)
+        return real_bcrypt.verify(secret, hashed)
+
+    if carried_in == "header":
+        credential = {"headers": {"Authorization": f"Bearer {token_value}"}}
+    else:
+        credential = {"params": {"token": token_value}}
+    stub = SimpleNamespace(verify=_verify, hash=real_bcrypt.hash)
+    with patch.object(auth_module, "bcrypt", stub):
+        response = _token_client(server).get("/users/me/penalised-tags", **credential)
+
+    assert response.status_code == 200, response.text
+    assert loops_seen == [None], "the token was checked on the event loop"
+
+
+def test_a_wrong_token_is_checked_once_per_cache_ttl(server, owner_client):
+    """A value that matched no token is remembered, as a matched one is, so a
+    client repeating a wrong or removed value costs one bcrypt verify per
+    ``_TOKEN_CACHE_TTL``, not one per request."""
+    token_value, _ = _mint_read_token(owner_client)
+    # The real token's prefix, so the check reaches bcrypt.
+    wrong = token_value[:8] + "x" * (len(token_value) - 8)
+    server.auth._flush_token_cache()
+    verified = []
+    real_bcrypt = auth_module.bcrypt
+
+    def _verify(secret, hashed):
+        verified.append(secret)
+        return real_bcrypt.verify(secret, hashed)
+
+    stub = SimpleNamespace(verify=_verify, hash=real_bcrypt.hash)
+    client = _token_client(server)
+    bearer = {"Authorization": f"Bearer {wrong}"}
+    with patch.object(auth_module, "bcrypt", stub):
+        first = client.get("/users/me/penalised-tags", headers=bearer)
+        checked = len(verified)
+        second = client.get("/users/me/penalised-tags", headers=bearer)
+
+    assert (first.status_code, second.status_code) == (401, 401)
+    assert checked > 0
+    assert len(verified) == checked, "the wrong value was checked again"
 
 
 def test_auth_reads_submit_nothing_to_the_writer_queue(server, owner_client):

@@ -777,6 +777,8 @@ def _build_managed_picture(
                 type(exc).__name__,
                 exc,
             )
+    else:
+        img_format = os.path.splitext(abs_path)[1].lstrip(".").upper()
 
     if thumbnail_bytes:
         ImageUtils.write_thumbnail_bytes(image_root, relative_path, thumbnail_bytes)

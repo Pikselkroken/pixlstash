@@ -75,16 +75,19 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
-        if pic.format.lower() != ext.lower():
+        # A video row stored without a format keeps none until the quality
+        # task fills it in from the extension.
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
+        if fmt_lower != ext.lower():
             logger.error(
-                f"Requested extension '{ext}' does not match picture format '{pic.format}' for id={pic.id}"
+                f"Requested extension '{ext}' does not match picture format '{fmt_lower}' for id={pic.id}"
             )
             raise HTTPException(
                 status_code=400,
                 detail="Requested extension does not match picture format",
             )
-
-        fmt_lower = pic.format.lower()
 
         # Determine whether the active token requires a watermark.
         _token_scope = getattr(request.state, "token_scope", None)
@@ -174,6 +177,10 @@ def register_routes(router, server):
         else:
             wm_cache_path = None
 
+        wm_bytes = _get_user_watermark_bytes() if apply_wm else None
+        if apply_wm and not wm_bytes:
+            raise HTTPException(status_code=503, detail="No watermark is available")
+
         if is_heic or apply_wm or needs_transpose:
             try:
                 with Image.open(file_path) as pil_img:
@@ -192,9 +199,7 @@ def register_routes(router, server):
                     if needs_transpose:
                         pil_img = ImageOps.exif_transpose(pil_img)
                     if apply_wm:
-                        wm_bytes = _get_user_watermark_bytes()
-                        if wm_bytes:
-                            pil_img = apply_watermark(pil_img, wm_bytes)
+                        pil_img = apply_watermark(pil_img, wm_bytes)
                     # HEIC/HEIF → JPEG (browser compat);
                     # other formats preserve original so content-type matches URL.
                     if is_heic:
@@ -254,8 +259,9 @@ def register_routes(router, server):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response
 
-        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower)
+        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         response = FileResponse(file_path, media_type=media_type)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'

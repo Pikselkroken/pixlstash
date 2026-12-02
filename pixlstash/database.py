@@ -4,6 +4,7 @@ import hashlib
 import inspect
 import itertools
 import json
+import logging
 import math
 import os
 import stat
@@ -28,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, Session
 from fastapi import HTTPException
+from rapidfuzz import process
 from rapidfuzz.distance import Levenshtein
 
 import numpy as np
@@ -617,16 +619,6 @@ LEVENSHTEIN_STOPWORDS = {
 }
 
 
-def levenshtein_function(a, b):
-    try:
-        if a is None or b is None:
-            return 100.0  # or some large default distance
-        return float(Levenshtein.distance(str(a), str(b)))
-    except Exception as e:
-        logger.error(f"Levenshtein error: {e} (a={a}, b={b})")
-        return 100.0  # fallback value
-
-
 def softmin(distances, beta=1.0):
     if not distances:
         return float("inf")
@@ -656,29 +648,16 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
 
     d_tags = [str(tag).lower() for tag in tags if tag is not None]
 
-    tag_dists = []
-    for tag_value in d_tags:
-        min_dist = 1.0
-        for query_word in d_query_words:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        tag_dists.append(min_dist)
-
-    query_dists = []
-    query_dist_map = {}
-    for query_word in d_query_words:
-        min_dist = 1.0
-        for tag_value in d_tags:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        query_dists.append(min_dist)
-        query_dist_map[query_word] = min_dist
+    # One tags x words matrix in a single C call; both minima below read it.
+    # Per-pair Python calls, twice over, were most of a search's cost (#3033).
+    matrix = process.cdist(
+        d_tags, d_query_words, scorer=Levenshtein.normalized_distance, dtype=np.float64
+    ).tolist()
+    tag_dists = [min([1.0, *row]) for row in matrix]
+    # One entry per query word, repeats included: a repeated word counts twice.
+    query_dists = [
+        min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
+    ]
 
     tag_dists = sorted(tag_dists)
     best_k = min(5, len(tag_dists))
@@ -691,25 +670,27 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     matched_words = sum(1 for dist in query_dists if dist <= good_match_threshold)
     exact_matches = sum(1 for dist in query_dists if dist <= exact_match_threshold)
     coverage = matched_words / len(query_dists) if query_dists else 0.0
-    logger.info(
-        "Best Levenshtein distances for tags '%s': %s (picture_id=%s, best_k=%d, total_tags=%d, mean_best=%.4f, mean_query=%.4f, softmin=%.4f, coverage=%.2f, exact=%d, query_words=%s)",
-        concatenated_tags,
-        best_dists,
-        picture_id,
-        best_k,
-        len(tags),
-        mean_best,
-        mean_query,
-        softmin_value,
-        coverage,
-        exact_matches,
-        d_query_words,
-    )
-    if query_dist_map:
-        logger.info(
+    # Runs once per picture in a search: DEBUG, and skipped whole when off,
+    # or a 36k-picture library writes ~80k lines per query (#3033).
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Best Levenshtein distances for tags '%s': %s (picture_id=%s, best_k=%d, total_tags=%d, mean_best=%.4f, mean_query=%.4f, softmin=%.4f, coverage=%.2f, exact=%d, query_words=%s)",
+            concatenated_tags,
+            best_dists,
+            picture_id,
+            best_k,
+            len(tags),
+            mean_best,
+            mean_query,
+            softmin_value,
+            coverage,
+            exact_matches,
+            d_query_words,
+        )
+        logger.debug(
             "Query word min distances (picture_id=%s): %s",
             picture_id,
-            {word: round(dist, 4) for word, dist in query_dist_map.items()},
+            {w: round(d, 4) for w, d in zip(d_query_words, query_dists)},
         )
 
     # Prioritize query-word matches over non-matching tags.
@@ -896,6 +877,14 @@ SQLITE_BUSY_TIMEOUT_S = 30
 # measured gain (32 MiB -> ~513 MB, 64 MiB -> ~1010 MB across 15 connections).
 SQLITE_CACHE_SIZE_KIB = -16384
 
+# Size the WAL is cut back to when it resets. SQLite keeps the file at its
+# high-water size and has no limit by default, so one long read that pins the
+# checkpoint leaves a WAL of that burst's size on disk until a clean close.
+# SQLite checkpoints automatically at 1000 pages, about 4 MB at the default
+# 4096-byte page; 4 MiB sits just above that, so an ordinary reset keeps the
+# file and only a pinned burst is truncated.
+SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 4 * 1024 * 1024
+
 
 def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None:
     """Apply the documented SQLite connection settings to a raw DBAPI connection.
@@ -925,6 +914,7 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
         cursor.execute("PRAGMA synchronous=NORMAL;")
     cursor.execute(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
     cursor.execute(f"PRAGMA cache_size={SQLITE_CACHE_SIZE_KIB}")
+    cursor.execute(f"PRAGMA journal_size_limit={SQLITE_JOURNAL_SIZE_LIMIT_BYTES}")
     cursor.close()
 
 

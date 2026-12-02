@@ -1,6 +1,7 @@
 """Picture statistics aggregation utilities (/pictures/stats)."""
 
 import dataclasses
+import threading
 import time
 from datetime import datetime
 
@@ -9,6 +10,7 @@ from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Tag, TagPrediction
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
@@ -17,6 +19,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
 )
 from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -69,6 +72,8 @@ class PictureStatsParams:
     penalised_tag_set: set[str] | None
     penalised_cooc_both: bool
     scoped_picture_ids: list[int] | None = None
+    # What the unassigned rule may count for a scoped token; None for the owner.
+    assignment_scope: AssignmentScope | None = None
     favourite_only: bool = False
     colour_filter: list[str] | None = None
     imported_since: datetime | None = None
@@ -94,12 +99,37 @@ def _empty_stats() -> dict:
     }
 
 
-def _build_filtered_picture_subquery(session: Session, params: PictureStatsParams):
+def _unassigned_conditions(session: Session, params: PictureStatsParams) -> list:
+    """Build the No character predicates once per request.
+
+    They materialise the token's assignment scope into temp tables, so the
+    agreement matrix's rebuilt scope reuses them rather than rebuilding them.
+
+    Args:
+        session: Active database session.
+        params: All parsed filter parameters from the request.
+
+    Returns:
+        The predicates, or an empty list when the request is not unassigned.
+    """
+    if params.character_id_raw != "UNASSIGNED":
+        return []
+    return Picture.build_unassigned_conditions(
+        enforce_stack_assignment=True,
+        session=session,
+        assignment_scope=params.assignment_scope,
+    )
+
+
+def _build_filtered_picture_subquery(
+    session: Session, params: PictureStatsParams, unassigned_conditions: list
+):
     """Build the picture-id subquery with all filter predicates applied.
 
     Args:
         session: Active database session.
         params: All parsed filter parameters from the request.
+        unassigned_conditions: :func:`_unassigned_conditions` for this request.
 
     Returns:
         A SQLAlchemy subquery of matching picture ids, or ``None`` when the
@@ -115,10 +145,15 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
 
     # Hard-limit to token-scoped pictures when the request is authorised via
     # a scoped token (picture_set, character, or project).
+    stack_scope = None
     if params.scoped_picture_ids is not None:
         if not params.scoped_picture_ids:
             return None
         pic_q = pic_q.where(Picture.id.in_(params.scoped_picture_ids))
+        if params.stack_state in ("stacked", "unstacked", "unresolved"):
+            stack_scope = Picture.id.in_(
+                scope_id_subquery(session, params.scoped_picture_ids)
+            )
 
     if params.set_filter_ids:
         candidate_ids = fetch_set_candidate_ids(
@@ -179,11 +214,6 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
             return None
         pic_q = pic_q.where(Picture.id.in_(candidate_ids))
     elif params.character_id_raw == "UNASSIGNED":
-        unassigned_conditions = Picture.build_unassigned_conditions(
-            enforce_stack_assignment=True,
-            session=session,
-            stack_mate_ids=params.scoped_picture_ids,
-        )
         pic_q = pic_q.where(*unassigned_conditions)
     elif params.character_id_raw is not None and params.character_id_raw not in (
         "",
@@ -237,7 +267,7 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
         face_filter=params.face_filter,
         stack_state=params.stack_state,
         apply_deleted_filter=False,
-    ).apply(pic_q)
+    ).apply(pic_q, stack_scope)
 
     return pic_q.subquery()
 
@@ -258,18 +288,6 @@ def _compute_basic_counts(
     """
     total = session.exec(select(func.count()).select_from(pic_subq)).one()
 
-    tagged_subq = (
-        select(Tag.picture_id)
-        .where(
-            Tag.picture_id.in_(select(pic_subq.c.id)),
-            ~Tag.tag.like(TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR),
-            Tag.tag.is_not(None),
-        )
-        .distinct()
-        .subquery()
-    )
-    tagged = session.exec(select(func.count()).select_from(tagged_subq)).one()
-
     tag_count_subq = (
         select(
             Tag.picture_id,
@@ -283,9 +301,15 @@ def _compute_basic_counts(
         .group_by(Tag.picture_id)
         .subquery()
     )
-    avg_row = session.exec(select(func.avg(tag_count_subq.c.cnt))).one()
+    # One row per tagged picture, so its row count is the tagged count.
+    tagged, avg_row, total_tags_row = session.exec(
+        select(
+            func.count(),
+            func.avg(tag_count_subq.c.cnt),
+            func.sum(tag_count_subq.c.cnt),
+        ).select_from(tag_count_subq)
+    ).one()
     avg_tags = float(avg_row) if avg_row is not None else 0.0
-    total_tags_row = session.exec(select(func.sum(tag_count_subq.c.cnt))).one()
     total_tags = int(total_tags_row) if total_tags_row is not None else 0
 
     top_tags_q = select(Tag.tag, func.count(Tag.id).label("cnt")).where(
@@ -533,7 +557,9 @@ def _compute_picture_distributions(
     return score_distribution, smart_score_distribution, resolution_distribution
 
 
-def _agreement_scope(session, pic_subq, params: PictureStatsParams):
+def _agreement_scope(
+    session, pic_subq, params: PictureStatsParams, unassigned_conditions: list
+):
     """Return the picture scope the agreement matrix is computed over.
 
     A filter widget must not filter itself. Clicking a cell sets the score and
@@ -550,6 +576,8 @@ def _agreement_scope(session, pic_subq, params: PictureStatsParams):
         session: Active database session.
         pic_subq: The already-built, fully-filtered scope.
         params: All parsed filter parameters from the request.
+        unassigned_conditions: The request's :func:`_unassigned_conditions`,
+            reused rather than rebuilt.
 
     Returns:
         ``pic_subq`` unchanged when none of those predicates is active (the
@@ -572,7 +600,9 @@ def _agreement_scope(session, pic_subq, params: PictureStatsParams):
         smart_score_bucket=None,
     )
     # A subquery has no defined truthiness, so test for None explicitly.
-    rebuilt = _build_filtered_picture_subquery(session, unfiltered)
+    rebuilt = _build_filtered_picture_subquery(
+        session, unfiltered, unassigned_conditions
+    )
     return pic_subq if rebuilt is None else rebuilt
 
 
@@ -822,7 +852,10 @@ def compute_picture_stats(vault, params: PictureStatsParams) -> dict:
     """
 
     def compute(session: Session) -> dict:
-        pic_subq = _build_filtered_picture_subquery(session, params)
+        unassigned_conditions = _unassigned_conditions(session, params)
+        pic_subq = _build_filtered_picture_subquery(
+            session, params, unassigned_conditions
+        )
         if pic_subq is None:
             return _empty_stats()
 
@@ -835,7 +868,9 @@ def compute_picture_stats(vault, params: PictureStatsParams) -> dict:
             session, pic_subq, params
         )
         agreement = _compute_agreement(
-            session, _agreement_scope(session, pic_subq, params), params
+            session,
+            _agreement_scope(session, pic_subq, params, unassigned_conditions),
+            params,
         )
 
         return {
@@ -859,29 +894,46 @@ def compute_picture_stats(vault, params: PictureStatsParams) -> dict:
 # module-level mutable state across routes.
 _stats_cache: dict[str, tuple[float, dict]] = {}
 
+# The key carries every query param, so the entry count is bounded only by the
+# requests of one TTL. One sidebar view asks for up to seven keys (summary,
+# picture, cooc, conf, ...) and a conf entry lists every tag in scope (about
+# 0.35 MB at 6,000 tags), so 64 keeps several views in 22 MB at most.
+STATS_CACHE_MAX_ENTRIES = 64
+
+# Held for the dict operations only, never while computing: the cap's
+# check-then-evict races a concurrent clear or insert without it.
+_stats_cache_lock = threading.Lock()
+
 
 def clear_stats_cache() -> None:
     """Discard all cached /pictures/stats results (e.g. after tag mutations)."""
-    _stats_cache.clear()
+    with _stats_cache_lock:
+        _stats_cache.clear()
 
 
 def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) -> dict:
     """Return cached stats for ``cache_key`` or compute and cache them.
 
-    Expired entries (older than ``STATS_TTL`` seconds) are evicted on access.
+    Expired entries (older than ``STATS_TTL`` seconds) are evicted on access,
+    and the oldest beyond ``STATS_CACHE_MAX_ENTRIES`` when a result is stored.
     """
     now = time.monotonic()
-    for expired_key in [
-        k for k, (ts, _) in list(_stats_cache.items()) if now - ts >= STATS_TTL
-    ]:
-        _stats_cache.pop(expired_key, None)
+    with _stats_cache_lock:
+        for expired_key in [
+            k for k, (ts, _) in list(_stats_cache.items()) if now - ts >= STATS_TTL
+        ]:
+            _stats_cache.pop(expired_key, None)
 
-    cached = _stats_cache.get(cache_key)
+        cached = _stats_cache.get(cache_key)
     if cached is not None:
         ts, data = cached
         if now - ts < STATS_TTL:
             return data
 
     result = compute_picture_stats(vault, params)
-    _stats_cache[cache_key] = (time.monotonic(), result)
+    with _stats_cache_lock:
+        _stats_cache[cache_key] = (time.monotonic(), result)
+        # A dict iterates in insertion order: the first key was stored first.
+        while len(_stats_cache) > STATS_CACHE_MAX_ENTRIES:
+            del _stats_cache[next(iter(_stats_cache))]
     return result

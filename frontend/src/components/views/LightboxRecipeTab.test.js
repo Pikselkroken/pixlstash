@@ -894,6 +894,15 @@ describe("the lightbox Edit tab", () => {
     document.body.appendChild(pane);
     try {
       box.focus();
+      // The Escape that drops an input method's composition is the input method's.
+      box.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          keyCode: 229,
+          bubbles: true,
+        }),
+      );
+      expect(document.activeElement).toBe(box);
       box.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );

@@ -13,6 +13,10 @@ class MissingPixelShaFinder(SimpleMissingFinder):
     the way.
     """
 
+    def __init__(self, database):
+        super().__init__(database)
+        self._suppressed_ids: set[int] = set()
+
     def finder_name(self) -> str:
         return "MissingPixelShaFinder"
 
@@ -22,8 +26,16 @@ class MissingPixelShaFinder(SimpleMissingFinder):
     def _batch_size(self) -> int:
         return PixelShaTask.BATCH_SIZE
 
+    def find_task(self):
+        # Built before the read: on a cache miss it stats every held file, which
+        # on a dropped network share waits for the mount to time out.
+        self._suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
+        return super().find_task()
+
     def _fetch_candidates(self, session, limit: int) -> list:
-        return PixelShaTask.find_pictures_missing_pixel_sha(session, limit)
+        return PixelShaTask.find_pictures_missing_pixel_sha(
+            session, limit, self._suppressed_ids
+        )
 
     def _create_task(self, pictures: list):
         return PixelShaTask(database=self._db, pictures=pictures)
