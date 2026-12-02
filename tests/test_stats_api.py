@@ -102,7 +102,10 @@ def test_tagged_average_and_total_come_from_one_pass_over_the_tags():
 
         def watch(_conn, _cursor, statement, _params, _context, _many):
             collapsed = " ".join(statement.split()).lower()
-            if (
+            # Background finders read through the same engine, and some group
+            # by tag.picture_id too; only the stats reads leave out the
+            # sentinel tags.
+            if "tag.tag not like" in collapsed and (
                 "group by tag.picture_id" in collapsed
                 or "distinct tag.picture_id" in collapsed
             ):
