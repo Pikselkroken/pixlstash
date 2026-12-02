@@ -1243,7 +1243,14 @@ def register_routes(router, server):
     @router.patch(
         "/pictures/{id}",
         summary="Patch picture fields",
-        description="Updates mutable picture fields from query/body parameters, including tag replacement when provided.",
+        description=(
+            "Updates mutable picture fields from query/body parameters, including "
+            "tag replacement when provided. When the request sets `description` "
+            "and the picture's description file was changed outside PixlStash "
+            "since it was last read, the file's text is read in and stored, and "
+            "the whole request is refused with 409 before any field it carries "
+            "is changed: send it again to apply it."
+        ),
         response_model=PicturePatchResponse,
     )
     async def patch_picture(id: str, request: Request):
