@@ -391,7 +391,8 @@ def test_a_face_drawn_or_a_purge_during_detection_costs_the_batch_nothing(
 
     Detection read "photo" and the purged picture as faceless. The detections
     would take the face's slot on the one and name a picture that is gone, and
-    either failure rolls back every picture's faces in the write.
+    either failure rolls back every picture's faces in the write. "photo" also
+    keeps its square crop: the batch's crop frames faces that were not stored.
     """
 
     def purge(session: Session):
@@ -406,18 +407,19 @@ def test_a_face_drawn_or_a_purge_during_detection_costs_the_batch_nothing(
     purged = server.vault.db.run_task(purge)
     before = _state(server, pictures["photo"])
     detected = [5, 5, 25, 25]
+    crop = {"width": 400, "height": 300, "x": 100, "y": 0, "side": 300}
     FaceExtractionTask(server.vault.db, None, [])._flush_to_db(
         [
             Face(picture_id=pid, frame_index=0, face_index=0, bbox=detected)
             for pid in (pictures["photo"], purged, pictures["unextracted"])
         ],
-        [],
+        [(pictures["photo"], crop), (pictures["unextracted"], crop)],
     ).result()
 
     assert _state(server, pictures["photo"]) == before
-    assert [f["bbox"] for f in _state(server, pictures["unextracted"])["faces"]] == [
-        detected
-    ]
+    unextracted = _state(server, pictures["unextracted"])
+    assert [f["bbox"] for f in unextracted["faces"]] == [detected]
+    assert unextracted["crop"] == (100, 0, 300)
     assert not server.vault.db.run_immediate_read_task(
         lambda session: session.exec(
             select(Face).where(Face.picture_id == purged)
