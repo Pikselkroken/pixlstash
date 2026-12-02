@@ -48,6 +48,8 @@ vi.mock("../../api/tagGroups", () => ({
 }));
 
 import RailTags from "./RailTags.vue";
+import { listTags } from "../../api/tags";
+import { notifySessionReset } from "../../utils/apiClient";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -1018,5 +1020,62 @@ describe("colour-named tags", () => {
     expect(chip(wrapper, "blue eyes").attributes("style")).toContain(
       "--chip-ink: 0, 0, 0",
     );
+  });
+});
+
+describe("the library's tag list", () => {
+  const optionTexts = (wrapper) =>
+    wrapper.findAll('[role="option"]').map((o) => o.text());
+
+  beforeEach(() => {
+    vi.mocked(listTags).mockReset();
+    bulkFetchTags
+      .mockReset()
+      .mockImplementation(async (ids) =>
+        ids.map((id) => ({ id, tags: [{ id: id * 10, tag: "man" }] })),
+      );
+  });
+
+  it("completes from the new session's tags only", async () => {
+    const before = await mountTags([1]);
+    const field = before.find(".rail-tags__input");
+    field.element.focus();
+    await field.setValue("fil");
+    await flush();
+    expect(optionTexts(before)).toEqual(["film grain412Tab", "filing cabinet3"]);
+
+    // Log out on a share link, then sign in, within the 30 s the list is kept.
+    notifySessionReset("test");
+    vi.mocked(listTags).mockResolvedValueOnce([{ tag: "film noir", count: 2 }]);
+    const wrapper = await mountTags([2]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("fil");
+    await flush();
+
+    expect(optionTexts(wrapper)).toEqual(["film noir2Tab"]);
+  });
+
+  it("keeps a just-added tag when the mount's older read lands last", async () => {
+    let answerMount;
+    vi.mocked(listTags)
+      .mockImplementationOnce(() => new Promise((r) => (answerMount = r)))
+      .mockResolvedValueOnce([{ tag: "zebra", count: 1 }]);
+    const first = await mountTags([1]);
+    const field = first.find(".rail-tags__input");
+    await field.setValue("zebra");
+    await field.trigger("keydown", { key: "Enter" });
+    await flush();
+    answerMount([{ tag: "film grain", count: 412 }]);
+    await flush();
+
+    // The next picture's rail completes the new tag.
+    const wrapper = await mountTags([2]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("zeb");
+    await flush();
+
+    expect(optionTexts(wrapper)).toEqual(["zebra1Tab"]);
   });
 });

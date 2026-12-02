@@ -634,9 +634,8 @@
 </template>
 
 <script>
-// What every mount completes against and marks as anomalies, read at most
-// every 30 s and shared, so a rail that remounts per selection reads it once.
-const libraryCache = { tags: [], fetchedAt: 0 };
+// What every mount marks as anomalies, read at most every 30 s and shared, so
+// a rail that remounts per selection reads it once.
 const anomalyCache = { tags: new Set(), fetchedAt: 0 };
 const listSerial = { n: 0 };
 </script>
@@ -644,7 +643,6 @@ const listSerial = { n: 0 };
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
-import { listTags } from "../../api/tags";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
 import { getUserConfig } from "../../api/config";
@@ -658,6 +656,7 @@ import {
   splitTagText,
   useTagClipboardStore,
 } from "../../stores/useTagClipboardStore";
+import { useFilterListsStore } from "../../stores/useFilterListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -778,17 +777,13 @@ async function fetchAnomalies() {
   }
 }
 
-const library = ref(libraryCache.tags);
+// What every mount completes against, shared with the search field.
+const filterLists = useFilterListsStore();
+const library = computed(() => filterLists.lists.tags);
 
 async function fetchLibrary({ force = false } = {}) {
-  if (!force && Date.now() - libraryCache.fetchedAt < 30_000) return;
   try {
-    const rows = await listTags();
-    if (Array.isArray(rows)) {
-      libraryCache.tags = rows;
-      libraryCache.fetchedAt = Date.now();
-      library.value = rows;
-    }
+    await filterLists.load("tags", { force });
   } catch (e) {
     console.warn("Couldn't read the tag list; completions stay as they were", e);
   }
