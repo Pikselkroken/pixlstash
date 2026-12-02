@@ -2239,7 +2239,7 @@ object:
 |---|---|
 | `GET /pictures/video-copies/{id}/status` | The status. Never starts anything. |
 | `POST /pictures/video-copies/{id}` `{"confirm": bool}` | `confirm: false` starts a copy estimated at 10 s or less (`preparing`) and only offers a longer one (`offered`, nothing started); `confirm: true` starts it regardless. A copy already made or being made is answered, not restarted. |
-| `GET /pictures/video-copies/{id}.mp4` | The copy (`FileResponse`, so Range and seeking work); 404 when there is none. |
+| `GET /pictures/video-copies/{id}.mp4` | The copy (`FileResponse`, so Range and seeking work); 404 when there is none; 403 for a token that must show the watermark. |
 | `GET /library/video-copies` | Owner only: `{"count", "bytes"}` of the open library's copies. |
 | `DELETE /library/video-copies` | Owner only: removes every finished copy, `{"deleted", "bytes"}`. |
 
@@ -2248,14 +2248,18 @@ object:
 minus the time ffmpeg has run). `failed` is answered once and then forgotten,
 so the next POST retries; `detail` says why in user words. `unavailable` means
 no ffmpeg on this install, an ffmpeg with no H.264 encoder, a picture that is
-not a video, or an original that is missing (`detail` says which, except for a
-picture that is not a video). `format` names the original's codec when it
-is one browsers rarely play (ProRes, HEVC, MPEG-4, ...), else its container
+not a video, an original that is missing, or a token that must show the
+watermark (`detail` says which, except for a picture that is not a video).
+`format` names the original's codec when it is one browsers rarely play
+(ProRes, HEVC, MPEG-4, ...), else its container
 (MOV, MKV, AVI), else null. The picture routes are picture-scoped; **a READ
 share token is refused the POST** by the read-only middleware (POST is not in
 `READ_SAFE_POST_PATHS`), so a share viewer can watch an existing copy through
 the status and `.mp4` routes but cannot start one: the frontend treats a 403
-from the POST like `unavailable`, or reads the status instead.
+from the POST like `unavailable`, or reads the status instead. **A token whose
+grant carries `watermark` is refused both video routes**: no watermark is drawn
+on video, so `GET /pictures/{id}.{ext}` of a video and the copy's `.mp4` both
+answer 403, and the status answers `unavailable` with the reason.
 
 `GET /pictures/waveforms/{id}.json` answers `{"duration", "peaks"}`: 512 peaks
 in [0, 1] of the first audio track, `duration` being the audio's length in
@@ -2620,6 +2624,12 @@ Note the contrast with `/pictures/thumbnails/{id}.webp`, which is *content-addre
 ### Watermarking
 
 The decision to watermark is made server-side per request based on `User.embed_watermark` and the token's scope. The frontend does **not** need to know whether a given URL will be watermarked, but it must regenerate URLs (cache-bust) when watermark settings change.
+
+A video cannot carry the mark, so both video routes (`/pictures/{id}.{ext}` of
+a video, and `/pictures/video-copies/{id}.mp4`) answer 403 to a token whose
+grant carries `watermark`; `utils/watermark.request_requires_watermark` decides
+it for both. Previews (thumbnails, storyboards, face crops, set collages) are
+unmarked by design.
 
 ---
 

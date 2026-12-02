@@ -5,6 +5,23 @@ from io import BytesIO
 
 from PIL import Image
 
+#: Why a token that must carry the watermark is refused a video: the mark is
+#: composited onto still images only, so a video would go out unmarked.
+VIDEO_WATERMARK_REFUSAL = (
+    "This link shows pictures with a watermark, which a video cannot carry."
+)
+
+
+def request_requires_watermark(request) -> bool:
+    """Whether every picture served to *request* must carry the watermark.
+
+    True for a scoped token whose grant carries ``watermark``. The owner (a
+    cookie session or an unscoped ``ALL`` token) has no ``token_scope`` and is
+    never marked.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    return bool(token_scope and getattr(token_scope, "watermark", False))
+
 
 def get_watermark_bytes(user_watermark_image: bytes | None) -> bytes | None:
     """Return *user_watermark_image* when set, the default Watermark.png otherwise.
