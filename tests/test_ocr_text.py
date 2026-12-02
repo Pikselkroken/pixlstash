@@ -12,6 +12,7 @@ from sqlmodel import Session, delete, select, text
 
 from pixlstash.database import (
     OCR_TEXT_MATCH_WEIGHT,
+    SEARCH_MATCH_FLOORS,
     ocr_query_terms,
     ocr_text_match,
     ocr_word_matches,
@@ -19,6 +20,8 @@ from pixlstash.database import (
 from pixlstash.db_models import Picture, Tag
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
+from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS
+from pixlstash.tagger_plugins.sbert import SBERT_MODEL_NAME
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tagger_plugins.florence2 import _words_from_ocr_regions
 from pixlstash.tasks.base_task import TaskPriority
@@ -371,6 +374,17 @@ def test_search_returns_the_pictures_that_answer_the_query(
     names = {id_: name for name, id_ in {**pictures, **described}.items()}
     found = {names[row["id"]] for row in response.json() if row["id"] in names}
     assert found == expected
+
+
+def test_the_match_floors_belong_to_the_search_models():
+    """``SEARCH_MATCH_FLOORS`` are cosines of these two models. Another model
+    needs its floors measured again, as the search tests above do."""
+    assert (CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS, SBERT_MODEL_NAME) == (
+        "ViT-B-32",
+        "laion2b_s34b_b79k",
+        "all-MiniLM-L6-v2",
+    )
+    assert SEARCH_MATCH_FLOORS == {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
 
 
 def test_search_and_metadata_rows_do_not_carry_the_text(server, client, pictures):
