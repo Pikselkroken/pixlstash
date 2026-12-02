@@ -1705,11 +1705,11 @@ def test_a_token_socket_closes_on_waking_from_a_sleep_its_token_expired_in(
     assert closes == [(1008, "Token expired")]
 
 
-def test_a_check_before_the_timer_fires_replaces_the_timer():
+def test_a_broadcasts_check_leaves_the_sockets_timer_pending():
     """A broadcast checks a socket's expiry when the wall clock says the token
-    has expired. If the clock has stepped back by the time the check reads it,
-    the check re-arms, and the timer already pending is cancelled rather than
-    left running beside the new one."""
+    has expired, and can run on another loop than the socket's. If the clock
+    has stepped back by the time the check reads it, the check leaves the
+    socket's timer pending, to check again when it fires."""
     auth = _auth_service(exit_seconds=1.0)
     expiring = WebSocketAuth(
         user_id=1,
@@ -1723,14 +1723,15 @@ def test_a_check_before_the_timer_fires_replaces_the_timer():
             _ClosingSocket(), expiring, auth.admission_generation()
         )
         pending = auth._active_restore_websockets[lease][4]
-        auth.check_websocket_expiry(lease)
-        rearmed = auth._active_restore_websockets[lease][4]
+        await asyncio.to_thread(auth.check_websocket_expiry, lease)
+        kept = auth._active_restore_websockets[lease][4]
+        cancelled = pending.cancelled()
         auth.unregister_authenticated_websocket(lease)
-        return pending, rearmed
+        return pending, kept, cancelled
 
-    pending, rearmed = asyncio.run(run())
-    assert rearmed is not pending
-    assert pending.cancelled(), "the earlier timer is still pending"
+    pending, kept, cancelled = asyncio.run(run())
+    assert kept is pending, "the check armed a timer from another thread"
+    assert not cancelled, "the check cancelled the socket's timer"
 
 
 def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():

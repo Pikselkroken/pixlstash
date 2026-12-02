@@ -940,29 +940,34 @@ class AuthService:
         remaining = (expires_at - datetime.now(timezone.utc)).total_seconds()
         return loop.call_later(
             max(0.0, min(remaining, self._WEBSOCKET_EXPIRY_CHECK_SECONDS)),
-            self.check_websocket_expiry,
-            lease,
+            lambda: self.check_websocket_expiry(lease, rearm=True),
         )
 
-    def check_websocket_expiry(self, lease: int) -> None:
-        """Close the socket if its token has expired by the wall clock, else
-        check again later."""
+    def check_websocket_expiry(self, lease: int, *, rearm: bool = False) -> None:
+        """Close the socket if its token has expired by the wall clock.
+
+        Args:
+            lease: The socket's admission lease.
+            rearm: Arm the next check if the token has not expired. Only the
+                socket's own timer passes it, from the socket's loop: a
+                broadcast can run on another loop, where arming or cancelling
+                the socket's timer is unsafe, and that timer is still pending.
+        """
         with self._restore_admission_condition:
             entry = self._active_restore_websockets.get(lease)
             if entry is None:
                 return
-            websocket, loop, task, auth, pending = entry
+            websocket, loop, task, auth, _expiry = entry
             if datetime.now(timezone.utc) < auth.expires_at:
-                # A broadcast can call this before the pending timer fires.
-                pending.cancel()
-                expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
-                self._active_restore_websockets[lease] = (
-                    websocket,
-                    loop,
-                    task,
-                    auth,
-                    expiry,
-                )
+                if rearm:
+                    expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
+                    self._active_restore_websockets[lease] = (
+                        websocket,
+                        loop,
+                        task,
+                        auth,
+                        expiry,
+                    )
                 return
         self._schedule_websocket_termination(
             websocket, loop, task, auth, code=1008, reason="Token expired"
