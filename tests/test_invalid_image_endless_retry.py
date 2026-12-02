@@ -294,6 +294,39 @@ def test_585_quality_metadata_backfill_marks_instead_of_raising(tmp_path):
         assert valid_pic.format == "JPG"
 
 
+def test_585_quality_metadata_backfill_marks_a_file_cut_short_after_the_decode(
+    tmp_path, monkeypatch
+):
+    """The size is read after the decode, and finds nothing if the file changed."""
+    from types import SimpleNamespace
+
+    from PIL import Image as PILImage
+
+    cut, whole = tmp_path / "cut.png", tmp_path / "whole.png"
+    for path in (cut, whole):
+        PILImage.new("RGB", (8, 8), "red").save(path)
+    decode = ImageUtils.load_image_or_video
+
+    def decode_then_cut(file_path):
+        array = decode(file_path)
+        if str(file_path) == str(cut):
+            cut.write_bytes(b"")  # a copier starting the file over
+        return array
+
+    monkeypatch.setattr(ImageUtils, "load_image_or_video", decode_then_cut)
+    pictures = [
+        SimpleNamespace(id=i, file_path=str(p), format=None, width=None, height=None)
+        for i, p in ((1, cut), (2, whole))
+    ]
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        task = QualityTask(database=vault.db, pictures=pictures)
+        task._backfill_missing_picture_metadata(pictures)
+
+        assert vault.db.unprocessable_images.is_suppressed(1)
+    assert (pictures[0].width, pictures[1].width) == (None, 8)
+
+
 def test_the_suppressed_set_is_built_once_per_window_and_drops_on_a_mark(tmp_path):
     """#1206 item 9b: four finders rebuilt this set on every planner sweep.
 
