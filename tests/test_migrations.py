@@ -2579,7 +2579,8 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
 
 def test_0157_gives_a_video_with_no_format_its_extension():
     """A video row with no format gets its extension, upper-cased, as the scan
-    and the folder import store it; a row with any other extension keeps none.
+    and the folder import store it; a row with any other extension keeps none,
+    and a row that already has a format keeps it.
     """
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
@@ -2590,6 +2591,7 @@ def test_0157_gives_a_video_with_no_format_its_extension():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             for path in ("clip.mp4", "CLIP.MOV", "clip.flv"):
                 _insert_minimal_row(conn, "picture", file_path=path, format=None)
+            _insert_minimal_row(conn, "picture", file_path="kept.mp4", format="MOV")
             conn.execute(
                 "UPDATE alembic_version SET version_num = "
                 "'0156_autoincrement_vault_ids'"
@@ -2601,4 +2603,9 @@ def test_0157_gives_a_video_with_no_format_its_extension():
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             rows = dict(conn.execute("SELECT file_path, format FROM picture"))
-        assert rows == {"clip.mp4": "MP4", "CLIP.MOV": "MOV", "clip.flv": None}
+        assert rows == {
+            "clip.mp4": "MP4",
+            "CLIP.MOV": "MOV",
+            "clip.flv": None,
+            "kept.mp4": "MOV",
+        }
