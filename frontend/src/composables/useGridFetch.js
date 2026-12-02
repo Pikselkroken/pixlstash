@@ -681,6 +681,7 @@ export function useGridFetch(
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
     const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    const fetchKey = buildGridFetchKey();
     if (
       fetchStartedWithPreserveScroll &&
       pendingScrollTop.value === null &&
@@ -690,10 +691,9 @@ export function useGridFetch(
       // view drops it instead of restoring it.
       pendingScrollTop.value = {
         top: scrollWrapper.value.scrollTop,
-        key: buildGridFetchKey(),
+        key: fetchKey,
       };
     }
-    const fetchKey = buildGridFetchKey();
     const now = Date.now();
     if (!force && imagesLoading.value && lastFetchKey.value === fetchKey) {
       const lastActivity = Math.max(
