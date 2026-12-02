@@ -282,18 +282,6 @@ def _compute_basic_counts(
     """
     total = session.exec(select(func.count()).select_from(pic_subq)).one()
 
-    tagged_subq = (
-        select(Tag.picture_id)
-        .where(
-            Tag.picture_id.in_(select(pic_subq.c.id)),
-            ~Tag.tag.like(TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR),
-            Tag.tag.is_not(None),
-        )
-        .distinct()
-        .subquery()
-    )
-    tagged = session.exec(select(func.count()).select_from(tagged_subq)).one()
-
     tag_count_subq = (
         select(
             Tag.picture_id,
@@ -307,9 +295,15 @@ def _compute_basic_counts(
         .group_by(Tag.picture_id)
         .subquery()
     )
-    avg_row = session.exec(select(func.avg(tag_count_subq.c.cnt))).one()
+    # One row per tagged picture, so its row count is the tagged count.
+    tagged, avg_row, total_tags_row = session.exec(
+        select(
+            func.count(),
+            func.avg(tag_count_subq.c.cnt),
+            func.sum(tag_count_subq.c.cnt),
+        ).select_from(tag_count_subq)
+    ).one()
     avg_tags = float(avg_row) if avg_row is not None else 0.0
-    total_tags_row = session.exec(select(func.sum(tag_count_subq.c.cnt))).one()
     total_tags = int(total_tags_row) if total_tags_row is not None else 0
 
     top_tags_q = select(Tag.tag, func.count(Tag.id).label("cnt")).where(
