@@ -469,7 +469,8 @@ def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
     """A box is in the picture as shown, so it must lie within those pixels,
     top-left corner first, with a width and a height.
 
-    The file is 40x30 and carries a quarter turn (EXIF 6), so it shows as 30x40.
+    The row is 40x30 with a quarter turn (EXIF 6). A stored size may already be
+    turned, so either side may be the shown width: the box must lie in 40x40.
     """
     server, client, picture_ids, _ = env
     target = picture_ids[1]
@@ -485,7 +486,8 @@ def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
 
     for bbox in (
         [0, 0, 1e300, 10],
-        [0, 0, 40, 30],
+        [0, 0, 41, 30],
+        [0, 0, 30, 41],
         [20, 0, 10, 10],
         [0, 20, 10, 10],
         [10, 0, 10, 10],
@@ -541,8 +543,33 @@ def test_a_face_box_is_bounded_as_shown_before_the_orientation_is_recorded(
 
     r = client.post(url, json={"bbox": [0, 0, 30, 40]})
     assert r.status_code == 200, r.text
-    r = client.post(url, json={"bbox": [0, 0, 40, 30]})
-    assert r.status_code == 400, r.text
+
+
+def test_a_face_box_on_a_turned_tiff_is_bounded_by_its_long_side(env, tmp_path):
+    """Pillow opens a TIFF with a quarter turn (EXIF 6) already turned, so the
+    size import stores for this 80x60 file is the 60x80 it shows. A face in
+    the lower part of the picture lies inside it."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+    path = tmp_path / "turned.tif"
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (80, 60)).save(path, exif=exif)
+    with Image.open(path) as img:
+        stored = img.size
+    assert stored == (60, 80)
+
+    def imported(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height = stored
+        pic.orientation = 6
+        pic.file_path = str(path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(imported)
+    r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [10, 65, 50, 78]})
+    assert r.status_code == 200, r.text
 
 
 def test_delete_face_scoped_token_blocked(env, scoped):

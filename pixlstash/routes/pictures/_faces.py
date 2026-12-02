@@ -201,7 +201,10 @@ def register_routes(router, server):
                     )
                 shown_w, shown_h = pic.width, pic.height
                 if orientation in (5, 6, 7, 8):
-                    shown_w, shown_h = shown_h, shown_w
+                    # The stored size may already be turned (Pillow opens a
+                    # TIFF turned; the quality stage backfills a decoded size),
+                    # so either side may be the shown width.
+                    shown_w = shown_h = max(pic.width, pic.height)
                 if not (0 <= x1 <= shown_w and 0 <= x2 <= shown_w) or not (
                     0 <= y1 <= shown_h and 0 <= y2 <= shown_h
                 ):
