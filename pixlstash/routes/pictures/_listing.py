@@ -850,6 +850,16 @@ def select_pictures_for_listing(
         query_params.pop("stack_position", None)
     _only_deleted_raw = query_params.pop("only_deleted", None)
     only_deleted = _only_deleted_raw == "true" or _only_deleted_raw is True
+    # What is left reaches ``Picture.find``'s generic ``column == value`` filter.
+    # A Picture attribute that is not a column (``tags`` is a relationship, a
+    # natural typo for ``tag``) makes SQLAlchemy raise there, a 500 (#3034).
+    for key in query_params:
+        if hasattr(Picture, key) and key not in Picture.scalar_fields():
+            hint = " (use the repeatable 'tag' parameter)" if key == "tags" else ""
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot filter pictures by '{key}'{hint}",
+            )
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
