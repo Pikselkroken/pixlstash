@@ -2142,9 +2142,8 @@ class TestResourceScopedReadTokenIsolation:
     def test_an_export_answers_only_the_credential_that_started_it(self, env):
         """Export status and download answer only whoever started the export.
 
-        The task id is all either route takes, so without a creator check any
-        credential that learns one reads the export: a share token the owner's
-        ZIP, or the owner a share link's. Every refusal must be the answer an
+        Each credential sees only its own exports: a share token not the
+        owner's, the owner not a share link's. Every refusal is the answer an
         unknown task id gets, so a refusal does not confirm the id exists.
         The positive controls run last, after every refusal: they prove the
         refused export was neither consumed nor discarded by being asked for.

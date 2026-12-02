@@ -2249,15 +2249,16 @@ minus the time ffmpeg has run). `failed` is answered once and then forgotten,
 so the next POST retries; `detail` says why in user words. `unavailable` means
 no ffmpeg on this install, an ffmpeg with no H.264 encoder, a picture that is
 not a video, an original that is missing, or a token that must show the
-watermark (`detail` says which, except for a picture that is not a video). `format` names the original's codec when it
-is one browsers rarely play (ProRes, HEVC, MPEG-4, ...), else its container
+watermark (`detail` says which, except for a picture that is not a video).
+`format` names the original's codec when it is one browsers rarely play
+(ProRes, HEVC, MPEG-4, ...), else its container
 (MOV, MKV, AVI), else null. The picture routes are picture-scoped; **a READ
 share token is refused the POST** by the read-only middleware (POST is not in
 `READ_SAFE_POST_PATHS`), so a share viewer can watch an existing copy through
 the status and `.mp4` routes but cannot start one: the frontend treats a 403
 from the POST like `unavailable`, or reads the status instead. **A token whose
-grant carries `watermark` gets no video bytes at all**: no watermark is drawn on
-video, so `GET /pictures/{id}.{ext}` of a video and the copy's `.mp4` both
+grant carries `watermark` is refused both video routes**: no watermark is drawn
+on video, so `GET /pictures/{id}.{ext}` of a video and the copy's `.mp4` both
 answer 403, and the status answers `unavailable` with the reason.
 
 `GET /pictures/waveforms/{id}.json` answers `{"duration", "peaks"}`: 512 peaks
@@ -2624,13 +2625,11 @@ Note the contrast with `/pictures/thumbnails/{id}.webp`, which is *content-addre
 
 The decision to watermark is made server-side per request based on `User.embed_watermark` and the token's scope. The frontend does **not** need to know whether a given URL will be watermarked, but it must regenerate URLs (cache-bust) when watermark settings change.
 
-The rule the server holds is that **a token whose grant carries `watermark`
-never receives unmarked picture or video bytes**; where the mark cannot be
-drawn it refuses rather than serve the file plain. One predicate decides it,
-`utils/watermark.request_requires_watermark`. A video cannot carry the mark, so
-both video routes (`/pictures/{id}.{ext}` of a video, and
-`/pictures/video-copies/{id}.mp4`) answer 403 to such a token. Previews
-(thumbnails, storyboards, face crops, set collages) are unmarked by design.
+A video cannot carry the mark, so both video routes (`/pictures/{id}.{ext}` of
+a video, and `/pictures/video-copies/{id}.mp4`) answer 403 to a token whose
+grant carries `watermark`; `utils/watermark.request_requires_watermark` decides
+it for both. Previews (thumbnails, storyboards, face crops, set collages) are
+unmarked by design.
 
 ---
 
