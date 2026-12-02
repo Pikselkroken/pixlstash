@@ -43,6 +43,10 @@ logger = get_logger(__name__)
 # matching table in `utils/image_processing/orientation.py`.
 BROWSER_ORIENTED_FORMATS = {"jpg", "jpeg"}
 
+# Before #3047 a server with no watermark wrote UNMARKED renders under the old
+# "_watermarked" suffix. A new name means none of those is ever served.
+WATERMARK_CACHE_SUFFIX = "_watermarked-v2"
+
 
 def register_routes(router, server):
     @router.get(
@@ -122,7 +126,8 @@ def register_routes(router, server):
         # Transcode to JPEG on-the-fly so the overlay image loads correctly.
         # Watermark compositing also requires PIL, so we share this branch.
         #
-        # Disk cache for watermarked images: stored as {stem}_watermarked.{ext}
+        # Disk cache for watermarked images: stored as
+        # {stem}{WATERMARK_CACHE_SUFFIX}{ext}
         # next to the original. Valid while the cached file is at least as new as
         # the source. Served directly via FileResponse so the browser can also
         # cache it by ETag.
@@ -154,13 +159,19 @@ def register_routes(router, server):
             reencoding or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
+        # Refused before the cache is even looked at, so no cached file can
+        # stand in for a watermark this server cannot draw.
+        wm_bytes = _get_user_watermark_bytes() if apply_wm else None
+        if apply_wm and not wm_bytes:
+            raise HTTPException(status_code=503, detail="No watermark is available")
+
         # Reference-folder pictures are the user's own files in the user's own
         # folders; this library does not write beside them. They render per
         # request.
         cacheable = not (pic.file_path and os.path.isabs(pic.file_path))
         if not is_heic and cacheable and (apply_wm or needs_transpose):
             file_stem, file_ext = os.path.splitext(file_path)
-            suffix = "_watermarked" if apply_wm else "_oriented"
+            suffix = WATERMARK_CACHE_SUFFIX if apply_wm else "_oriented"
             wm_cache_path = f"{file_stem}{suffix}{file_ext}"
             if os.path.isfile(wm_cache_path):
                 try:
@@ -189,10 +200,6 @@ def register_routes(router, server):
                     )
         else:
             wm_cache_path = None
-
-        wm_bytes = _get_user_watermark_bytes() if apply_wm else None
-        if apply_wm and not wm_bytes:
-            raise HTTPException(status_code=503, detail="No watermark is available")
 
         if is_heic or apply_wm or needs_transpose:
             try:
