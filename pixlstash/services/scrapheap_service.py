@@ -1494,7 +1494,11 @@ def file_location_is_unreachable(file_path: str, roots: tuple[str, ...]) -> bool
     try:
         with os.scandir(location) as entries:
             return next(entries, None) is None
-    except OSError:
+    except FileNotFoundError:
+        # A missing folder is the usual unplugged drive, not an error.
+        return True
+    except OSError as exc:
+        logger.warning("%s; its files count as unreachable, not deleted", exc)
         return True
 
 

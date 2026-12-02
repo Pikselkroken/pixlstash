@@ -11,6 +11,7 @@ purge that ever runs is the one a test drives explicitly.
 """
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -2181,6 +2182,27 @@ def test_startup_cleanup_keeps_a_picture_on_an_empty_mount_point(server, tmp_pat
     server._cleanup_missing_pictures()
 
     assert _get_picture(server, pic_id) is not None
+
+
+def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, caplog):
+    """A library folder that cannot be listed for another reason than being
+    gone still counts as unreachable, and the log names the error, so a
+    permissions problem does not read as an unplugged drive."""
+    folder = str(tmp_path / "locked")
+    os.makedirs(folder)
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if path == folder:
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    unreachable = scrapheap_service.file_location_is_unreachable(
+        os.path.join(folder, "a.png"), (folder,)
+    )
+
+    assert unreachable and "[Errno 13] Permission denied" in caplog.text
 
 
 def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
