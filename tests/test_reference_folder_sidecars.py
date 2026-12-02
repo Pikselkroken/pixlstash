@@ -779,6 +779,36 @@ def test_a_tags_file_changed_a_second_after_a_write_back_is_read_in(server, tmp_
     assert _picture_tags(server, pic_id) == ["black", "cat", "dog", "tabby"]
 
 
+def test_a_tag_with_capitals_removed_in_pixlstash_stays_removed_over_a_changed_tags_file(
+    server, tmp_path
+):
+    """Tags compare as the file's are read, so ``Tabby`` is the file's ``tabby``.
+
+    A tag nobody edited keeps the spelling it was added with.
+    """
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["long_hair"])
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "Tabby"})
+    assert resp.status_code == 200, resp.text
+    tag_id = next(t["id"] for t in resp.json()["tags"] if t["tag"] == "Tabby")
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    assert _read(tags_path) == "long_hair, Tabby"
+    written = _picture(server, pic_id).tags_file_mtime
+    _write(tags_path, "long_hair, Tabby, dog")
+    os.utime(tags_path, (written + 50, written + 50))
+
+    resp = client.delete(f"/pictures/{pic_id}/tags/{tag_id}")
+    assert resp.status_code == 200, resp.text
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == ["dog", "long_hair"]
+
+    assert _split(_read(tags_path)) == ["dog", "long_hair"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["dog", "long_hair"]
+
+
 def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
     server, tmp_path
 ):

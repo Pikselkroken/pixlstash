@@ -296,6 +296,7 @@ def sync_picture_sidecar(
     # Import here to avoid circular imports between db_models and utils.
     from pixlstash.db_models import Picture, Tag
     from pixlstash.services.set_lock_service import locked_picture_ids
+    from pixlstash.services.tag_group_defaults import normalise_tag
     from pixlstash.utils.service.smart_score_invalidation import (
         invalidate_on_anomaly_change,
     )
@@ -338,19 +339,25 @@ def sync_picture_sidecar(
                 mtime = get_sidecar_mtime(recorded)
                 raw = read_caption_text(recorded)
                 if raw is not None:
-                    merged = [
-                        t for t in parse_caption_tags(raw) if t not in edited_tags
-                    ]
-                    merged += [
-                        t for t in current_tags if t in edited_tags and t not in merged
-                    ]
-                    added = [t for t in merged if t not in current_tags]
+                    # The file's tags are read in `normalise_tag` form and the
+                    # picture's keep the spelling they were added with, so
+                    # both are compared in that form.
+                    edited = {normalise_tag(t) for t in edited_tags}
+                    merged = {t: t for t in parse_caption_tags(raw) if t not in edited}
+                    for t in current_tags:
+                        if normalise_tag(t) in edited:
+                            merged.setdefault(normalise_tag(t), t)
+                    present = {normalise_tag(t) for t in current_tags}
+                    added = [t for key, t in merged.items() if key not in present]
                     # The empty-tag sentinel goes only when tags remain.
                     gone = [
                         row
                         for row in tag_rows
-                        if row.tag not in merged
-                        and (merged or not is_tag_sentinel(row.tag))
+                        if (
+                            merged
+                            if is_tag_sentinel(row.tag)
+                            else normalise_tag(row.tag) not in merged
+                        )
                     ]
                     if added or gone:
                         _logger.info(
