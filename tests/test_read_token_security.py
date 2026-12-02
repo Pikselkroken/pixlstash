@@ -100,8 +100,10 @@ from pixlstash.server import Server
 from pixlstash.services.workflow_hash import asset_reference, normalized_filename
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
+from tests.authz_guard import assert_real_route
 from tests.test_workflow_identity import _graph as _workflow_graph
 from tests.utils import (
+    bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
     upload_pictures_and_wait,
@@ -2136,6 +2138,82 @@ class TestResourceScopedReadTokenIsolation:
             f"Export for set A (1 picture) reported total={status['total']}; "
             "out-of-scope pictures from set B may have been included"
         )
+
+    def test_an_export_answers_only_the_credential_that_started_it(self, env):
+        """Export status and download answer only whoever started the export.
+
+        The task id is all either route takes, so without a creator check any
+        credential that learns one reads the export: a share token the owner's
+        ZIP, or the owner a share link's. Every refusal must be the answer an
+        unknown task id gets, so a refusal does not confirm the id exists.
+        The positive controls run last, after every refusal: they prove the
+        refused export was neither consumed nor discarded by being asked for.
+        """
+        api = env.server.api
+        status_path = f"{API}/pictures/export/status"
+        download = f"{API}/pictures/export/download/{{task_id}}"
+        assert_real_route(api, "GET", status_path)
+        assert_real_route(
+            api,
+            "GET",
+            download.format(task_id="x"),
+            template=f"{API}/pictures/export/download/{{task_id}}",
+        )
+        owner = env.owner_client
+        token_a = bearer_client(env.server, env.token_a)
+        # A second link onto the very same set: same scope, another principal.
+        other_a = bearer_client(
+            env.server,
+            mint_read_token(
+                owner,
+                "second set A token",
+                resource_type="picture_set",
+                resource_id=env.set_a,
+            ),
+        )
+
+        def completed_export(client) -> str:
+            r = client.get(f"{API}/pictures/export")
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(status_path, params={"task_id": task_id})
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            return task_id
+
+        def answers(client, task_id):
+            # Raw bytes, not .json(): a leaked download is a ZIP.
+            return tuple(
+                (r.status_code, r.headers.get("content-type"), r.content[:200])
+                for r in (
+                    client.get(status_path, params={"task_id": task_id}),
+                    client.get(download.format(task_id=task_id)),
+                )
+            )
+
+        owners = completed_export(owner)
+        tokens = completed_export(token_a)
+        unknown = answers(owner, "00000000-0000-4000-8000-000000000000")
+        assert unknown[0][0] == 404 and unknown[1][0] == 404, unknown
+
+        for client, task_id, who in (
+            (token_a, owners, "a share token on the owner's export"),
+            (other_a, owners, "a second share token on the owner's export"),
+            (other_a, tokens, "a share token on another token's export"),
+            (owner, tokens, "the owner on a share token's export"),
+        ):
+            assert answers(client, task_id) == unknown, who
+
+        for client, task_id in ((owner, owners), (token_a, tokens)):
+            r = client.get(download.format(task_id=task_id))
+            assert r.status_code == 200, r.text
+            with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                assert zf.namelist(), "the creator's export came back empty"
 
     # -- Batch POST endpoints (READ_SAFE_POST_PATHS) must scope-filter -------
     #
