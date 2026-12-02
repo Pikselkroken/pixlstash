@@ -46,6 +46,7 @@ from sqlalchemy import text
 from sqlmodel import Session, delete, select, update
 from urllib.parse import quote
 
+from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import (
     Character,
     DeletedFileLog,
@@ -2748,23 +2749,27 @@ def test_text_search_reads_offset_and_limit_as_the_route_types_them(
 def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     server, client, monkeypatch
 ):
-    """``GET /pictures/export?query=`` encodes its query before queuing the search.
-
-    Export by query uses only the SBERT encoder, on ``"A photo of " + query``.
+    """``GET /pictures/export?query=`` encodes its query before queuing the
+    search, and searches as ``/pictures/search`` does: both encoders on the
+    query as typed, the read-text weight and the match floors.
     """
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 
     _run_export(server, client, "a red bicycle")
 
     assert [(name, text) for name, text, _, _ in encodes] == [
-        ("sbert", "A photo of a red bicycle"),
-    ], "export must encode 'A photo of <query>' once, with SBERT only"
-    assert encodes[0][2] is not writer, (
-        "the export query encode ran on the DB writer thread"
-    )
+        ("sbert", "a red bicycle"),
+        ("clip", "a red bicycle"),
+    ], "export must encode the query once per encoder, SBERT first"
+    for name, _, thread, _ in encodes:
+        assert thread is not writer, (
+            f"the {name} export query encode ran on the DB writer thread"
+        )
     assert len(searches) == 1, searches
     assert searches[0]["query_embedding"] is encodes[0][3]
-    assert searches[0].get("clip_query_embedding") is None
+    assert searches[0]["clip_query_embedding"] is encodes[1][3]
+    assert searches[0]["match_floors"] == SEARCH_MATCH_FLOORS
+    assert searches[0]["text_match_weight"] == OCR_TEXT_MATCH_WEIGHT
 
 
 def _run_export(server, client, query):
