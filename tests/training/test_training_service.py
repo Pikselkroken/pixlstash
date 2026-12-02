@@ -3042,14 +3042,15 @@ def _stack_the_run(hub, run_id, *files):
         for position, (path, step) in enumerate(files):
             conn.execute(
                 "INSERT INTO model (file_kind, kind, sha256, provenance, "
-                "training_run_id, training_step, stack_id, stack_position) "
-                "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                "training_run_id, training_step, stack_id, stack_position, "
+                "created_at) VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?, ?)",
                 (
                     hashlib.sha256(path.read_bytes()).hexdigest(),
                     run_id,
                     step,
                     stack_id,
                     position,
+                    now,
                 ),
             )
     return stack_id
@@ -3104,7 +3105,8 @@ def test_a_run_trained_longer_completed_from_the_shelf_keeps_its_cover(
     hub, repo_dir, tmp_path
 ):
     """The import of a run trained longer leaves the cover and its attachment
-    where the owner put them, and so does completing it from the shelf."""
+    where the owner put them and counts this stretch's files, and so does
+    completing it from the shelf."""
     settled = []
     service, job, checkpoints, importer = _a_finished_run_left_running(
         hub,
@@ -3114,13 +3116,24 @@ def test_a_run_trained_longer_completed_from_the_shelf_keeps_its_cover(
     )
     final, stepped = checkpoints
     _stack_the_run(hub, job["id"], (stepped, 2), (final, None))
+    # Step 2 is the earlier stretch's final, shelved before the run went on.
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET created_at = '2026-01-01T00:00:00+00:00' "
+            "WHERE training_step = 2"
+        )
     training_runs.update_run(
-        hub, job["uuid"], continued_from_step=2, continued_at=now_iso()
+        hub,
+        job["uuid"],
+        continued_from_step=2,
+        continued_at="2026-01-02T00:00:00+00:00",
     )
 
     service.reconcile_on_startup()
 
-    assert _job_status(hub, job["uuid"]).status == "completed"
+    run = _job_status(hub, job["uuid"])
+    assert run.status == "completed"
+    assert "; 1 file(s) on the shelf" in run.report
     assert settled == []
 
 

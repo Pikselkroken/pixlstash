@@ -2115,7 +2115,7 @@ class TrainingService:
 
         Args:
             run_dir: The run folder.
-            info: The run's fields (``id``).
+            info: The run's fields (``id``, ``continued_at``).
             final_in_folder: Whether the trainer's end found the final in
                 ``run_dir``.
 
@@ -2123,7 +2123,7 @@ class TrainingService:
             ``{"stack_id", "imported"}`` like the importer's answer, or None.
         """
         rows = self._hub.fetchall(
-            "SELECT sha256, stack_id, training_step FROM model "
+            "SELECT sha256, stack_id, training_step, created_at FROM model "
             "WHERE training_run_id = ?",
             (info["id"],),
         )
@@ -2159,7 +2159,10 @@ class TrainingService:
         # stretch, and its new final has none until its import lands.
         if any(file_digest(c.path) not in shelved for c in reversed(checkpoints)):
             return None
-        return {"stack_id": rows[0]["stack_id"], "imported": len(rows)}
+        # Like its import, a run trained longer counts this stretch's models.
+        since = info.get("continued_at")
+        imported = sum(1 for row in rows if since is None or row["created_at"] >= since)
+        return {"stack_id": rows[0]["stack_id"], "imported": imported}
 
     # ------------------------------------------------------------------
     # Persistence helpers
