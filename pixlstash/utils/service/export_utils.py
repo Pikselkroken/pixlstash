@@ -1004,7 +1004,7 @@ class ExportUtils:
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
-        if params.get("watermark_bytes"):
+        if "watermark_bytes" in params:
             sink = _WatermarkSink(sink, params["watermark_bytes"])
         export_type_d = params["export_type_d"]
         caption_mode_d = params["caption_mode_d"]
@@ -1556,9 +1556,18 @@ class ExportUtils:
             params = ExportUtils._parse_export_params(request, background_data)
             token_scope = getattr(request.state, "token_scope", None)
             if token_scope is not None and token_scope.watermark:
-                params["watermark_bytes"] = get_user_watermark_bytes(
+                watermark_bytes = get_user_watermark_bytes(
                     server.hub_engine, request.state.auth_user_id
                 )
+                if not watermark_bytes:
+                    logger.warning(
+                        "Export task %s refused: the token requires a watermark "
+                        "and none is available",
+                        task_id,
+                    )
+                    export_tasks[task_id]["status"] = "failed"
+                    return
+                params["watermark_bytes"] = watermark_bytes
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params

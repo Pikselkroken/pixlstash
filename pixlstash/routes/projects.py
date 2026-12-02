@@ -820,11 +820,14 @@ def create_router(server) -> APIRouter:
         # A character or set filed under a share link's project can still hold
         # pictures outside the project.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        watermark_required = token_scope is not None and token_scope.watermark
         watermark_bytes = (
             get_user_watermark_bytes(server.hub_engine, user_id)
-            if token_scope is not None and token_scope.watermark
+            if watermark_required
             else None
         )
+        if watermark_required and not watermark_bytes:
+            raise HTTPException(status_code=503, detail="No watermark is available")
 
         def _safe(name: str) -> str:
             """Slugify a name for use as a directory component."""
@@ -941,7 +944,7 @@ def create_router(server) -> APIRouter:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             pictures_sink = (
-                _WatermarkSink(zf, watermark_bytes) if watermark_bytes else zf
+                _WatermarkSink(zf, watermark_bytes) if watermark_required else zf
             )
             # project.json
             zf.writestr(

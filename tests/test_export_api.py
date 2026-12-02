@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.server import Server
+from pixlstash.services import share_service
 from pixlstash.utils.service.export_utils import (
     _safe_archive_stem,
     _unique_export_stem,
@@ -176,6 +177,22 @@ def _exported_pictures(client, project_id):
     return {"zip": zip_member, "project": project_member}
 
 
+def _project_holding(client, pid) -> int:
+    """A project whose one set holds picture *pid*."""
+    from tests.utils import API_PREFIX
+
+    resp = client.post(f"{API_PREFIX}/picture_sets", json={"name": "S"})
+    set_id = resp.json()["picture_set"]["id"]
+    resp = client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
+    assert resp.status_code == 200, resp.text
+    project_id = client.post(f"{API_PREFIX}/projects", json={"name": "P"}).json()["id"]
+    resp = client.patch(
+        f"{API_PREFIX}/picture_sets/{set_id}", json={"project_id": project_id}
+    )
+    assert resp.status_code == 200, resp.text
+    return project_id
+
+
 def _pixels(data: bytes) -> bytes:
     with Image.open(BytesIO(data)) as img:
         return img.convert("RGBA").tobytes()
@@ -205,17 +222,7 @@ def test_a_watermark_token_exports_its_pictures_watermarked(picture):
     temp_dir, client, server = _setup()
     try:
         pid = _upload_picture(client) if picture == "photo" else _upload_cut_out(client)
-        resp = client.post(f"{API_PREFIX}/picture_sets", json={"name": "S"})
-        set_id = resp.json()["picture_set"]["id"]
-        resp = client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
-        assert resp.status_code == 200, resp.text
-        project_id = client.post(f"{API_PREFIX}/projects", json={"name": "P"}).json()[
-            "id"
-        ]
-        resp = client.patch(
-            f"{API_PREFIX}/picture_sets/{set_id}", json={"project_id": project_id}
-        )
-        assert resp.status_code == 200, resp.text
+        project_id = _project_holding(client, pid)
         original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
         marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
         plain = bearer_client(server, mint_read_token(client, "plain", watermark=False))
@@ -234,6 +241,54 @@ def test_a_watermark_token_exports_its_pictures_watermarked(picture):
                 "zip": True,
                 "project": True,
             }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_watermark_token_is_refused_both_exports_when_no_watermark_is_available(
+    monkeypatch,
+):
+    """With no custom watermark and no bundled Watermark.png, a token marked
+    "watermark" gets neither export rather than the originals; the owner still
+    exports them."""
+    from tests.utils import API_PREFIX
+
+    monkeypatch.setattr(share_service, "get_default_watermark_bytes", lambda: None)
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        project_id = _project_holding(client, pid)
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+
+        resp = marked.get(
+            f"{API_PREFIX}/pictures/export",
+            params={"keep_generation_data": "true", "caption_mode": "none"},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        deadline = time.time() + 30
+        while (
+            status := marked.get(
+                f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+            ).json()["status"]
+        ) == "in_progress" and time.time() < deadline:
+            time.sleep(0.2)
+        refused = {
+            "zip": status,
+            "project": marked.get(
+                f"{API_PREFIX}/projects/{project_id}/export"
+            ).status_code,
+        }
+        assert refused == {"zip": "failed", "project": 503}
+
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        exported = _exported_pictures(client, project_id)
+        assert {k: v == original for k, v in exported.items()} == {
+            "zip": True,
+            "project": True,
+        }
     finally:
         server.close()
         temp_dir.cleanup()
