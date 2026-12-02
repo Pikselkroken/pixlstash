@@ -165,13 +165,14 @@ afterEach(() => {
  */
 function connect({
   openModel,
+  gridContainer = ref(null),
   refreshSidebar = vi.fn(),
   refreshSidebarDebounced = vi.fn(),
 } = {}) {
   host = mount({
     setup() {
       useUpdatesSocket({
-        gridContainer: ref(null),
+        gridContainer,
         refreshSidebar,
         refreshSidebarDebounced,
         refreshSidebarPicturesDebounced: vi.fn(),
@@ -664,6 +665,19 @@ describe("the view-changed pill while the tagger runs", () => {
     host.unmount();
     host = null;
     expect(wsStore.sortChangedExternalIds).toEqual([]);
+  });
+});
+
+describe("useUpdatesSocket: the grid calls the realtime sync makes", () => {
+  it("keep their options, so a Scrapheap comeback does not flash as new", () => {
+    const insertGridImagesById = vi.fn();
+    connect({ gridContainer: ref({ insertGridImagesById }) });
+
+    realtimeDeps.grid.insertGridImagesById([7], { highlight: false });
+
+    expect(insertGridImagesById).toHaveBeenCalledWith([7], {
+      highlight: false,
+    });
   });
 });
 

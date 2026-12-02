@@ -287,8 +287,8 @@ export function useUpdatesSocket({
   // delegates to the ImageGrid template-ref's defineExpose'd methods (Tier-3
   // imperative API), no-oping safely if the grid isn't mounted yet.
   const gridApi = {
-    insertGridImagesById: (ids) =>
-      gridContainer.value?.insertGridImagesById?.(ids),
+    insertGridImagesById: (ids, options) =>
+      gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
     refreshThumbnailUrls: (ids) =>
