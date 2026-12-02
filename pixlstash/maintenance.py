@@ -144,10 +144,11 @@ class MaintenanceMixin:
                     len(locked),
                     sorted(locked),
                 )
-            logger.warning(
-                "Startup missing-file cleanup removing %s stale picture records.",
-                len(ids) - len(locked),
-            )
+            if len(locked) < len(ids):
+                logger.warning(
+                    "Startup missing-file cleanup removing %s stale picture records.",
+                    len(ids) - len(locked),
+                )
             deleted = []
             pictures = session.exec(select(Picture).where(Picture.id.in_(ids))).all()
             for pic in pictures:

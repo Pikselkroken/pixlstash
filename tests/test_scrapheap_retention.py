@@ -2291,6 +2291,29 @@ def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path, caplog):
     assert not os.path.isfile(gone_thumb)
 
 
+def test_startup_cleanup_warns_of_nothing_when_every_missing_row_is_locked(
+    server, tmp_path, caplog
+):
+    """When the lock filter keeps every missing record, the cleanup removes
+    nothing and logs no removal warning."""
+    frozen_id, frozen = _make_reference_picture(
+        server, str(tmp_path / "present"), "frozen.png", allow_delete=True
+    )
+    _lock_picture_in_set(server, frozen_id)
+    # The folder still lists something, so it is not an empty mount point.
+    (tmp_path / "present" / "notes.txt").write_text("kept")
+    os.remove(frozen)
+
+    server._cleanup_missing_pictures()
+
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "pixlstash.maintenance" and r.levelname == "WARNING"
+    ] == []
+    assert _get_picture(server, frozen_id) is not None
+
+
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────
 
 
