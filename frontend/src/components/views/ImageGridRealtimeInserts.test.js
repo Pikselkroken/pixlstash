@@ -7,6 +7,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
 import { useSearchStore } from "../../stores/useSearchStore.js";
+import { useWsStore } from "../../stores/useWsStore.js";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
   dedupStoreMock: { scan: { status: "idle" } },
@@ -68,10 +69,11 @@ import ImageGrid from "./ImageGrid.vue";
 
 const ALL_PICTURES_ID = "ALL";
 
-function mountGrid() {
+function mountGrid({ stubs = {} } = {}) {
   return mount(ImageGrid, {
     shallow: true,
     global: {
+      stubs,
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
@@ -157,6 +159,24 @@ describe("a picture the realtime path inserts", () => {
 
     expect(wrapper.vm.allGridImages.map((img) => String(img?.id))).not.toContain(
       "300",
+    );
+    wrapper.unmount();
+  });
+});
+
+describe("the New pictures pill", () => {
+  it("offers to refresh a search's results rather than promise the pictures", async () => {
+    // Its click runs the search again, which may not match them.
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    useSearchStore().searchQuery = "beach";
+    useWsStore().addPendingExternalImportIds([300, 301]);
+    await settle(wrapper);
+
+    const pill = wrapper.find('[data-testid="pending-imports-pill"]');
+    expect(pill.text().replace(/\s+/g, " ")).toBe(
+      "2 pictures added - Refresh results",
     );
     wrapper.unmount();
   });
