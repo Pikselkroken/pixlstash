@@ -233,6 +233,35 @@ def test_a_symlink_planted_at_the_partial_name_is_not_written_through(
     assert (chosen / "loras" / "Planted.safetensors").read_bytes() == adapter_bytes
 
 
+def test_a_subfolder_swapped_for_a_link_after_the_check_is_not_written_through(
+    hub, target, adapter_bytes, linked, tmp_path, monkeypatch
+):
+    """Wrong if anything lands outside: the subfolder became a link between
+    the containment check and the create, which O_NOFOLLOW does not cover."""
+    chosen, _ = target
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        os.symlink(outside, tmp_path / "probe", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    subfolder = chosen / "loras" / "SDXL"
+    original_require_space = model_downloads.require_space
+
+    def swap_then_check(path, total):
+        os.rmdir(subfolder)
+        os.symlink(outside, subfolder, target_is_directory=True)
+        return original_require_space(path, total)
+
+    monkeypatch.setattr(model_downloads, "require_space", swap_then_check)
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _wait(start_download(hub, "SDXL\\Swapped.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert "changed after the download was checked" in done["error"]
+    assert list(outside.iterdir()) == []
+
+
 def test_a_partial_file_left_by_a_killed_download_does_not_block_the_next(
     hub, target, adapter_bytes, linked
 ):

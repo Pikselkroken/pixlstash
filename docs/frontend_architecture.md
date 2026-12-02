@@ -363,6 +363,8 @@ than a sticky preference.
 
 This exists because a share link inherits whatever pathname the owner minted it from — Settings is a dialog, not a route, so `AccountSection.shareUrl` builds `/project/5?token=…` from `window.location.pathname` (issue #717). Without the narrowing the recipient's grid sends `project_id=5`, which the AuthzGate refuses for a character/set token (empty visible-project set), and the grid comes back empty with nothing said to the owner. It lives **here rather than in `App.vue`'s mount-time scoped-session block** for two reasons: this store is the single writer of the grid's project scope, and a mount-time write loses to the next route tick (Back onto the shared link would re-break it). `App.vue`'s block keeps normalising what is *selected*. Both directions are covered in `stores/scopedSessionProjectScope.test.js`, which asserts the query string on the wire and pins the mount ordering the defect depended on.
 
+**The URL's set filter is narrowed the same way** (`scopeSetsToSession`, which runs first), because the AuthzGate refuses a scoped token's `set_id` / `set_ids` for a set the token cannot see. The URL's sets the token can see are kept and the rest dropped: a `picture_set` token sees its own set (and filters by it when the URL names none it can see); a `project` token sees the sets linked to its project, which are exactly the rows `GET /picture_sets` returned it (`useEntityListsStore().pictureSets`), and keeps every set on its own project's set route; a `character` / `picture` token sees none. A project token's set list arrives after the first route tick, so `startRouteSync` also watches that list and re-applies the route when it changes; the watched value is empty for every other session, so it never re-runs theirs.
+
 The pin specs `route-as-truth.spec.js` and `project-scope.spec.js` characterise the user-visible half of this contract.
 
 ### 4.6 Auth-context transitions — the session-reset chokepoint
@@ -952,6 +954,9 @@ is spent on the one thing that needs it. One pane, no steps:
   a second yes for one gesture. Every edit marks the count stale, the bar reads
   `counting…` *instead of* the old number, and the primary is inert until a
   fresh count lands. A number that lags the tree is worse than no number.
+  A count read that fails reads `count unavailable` (still inert) instead of
+  `counting…`, since no count is coming; the next edit, or opening the dialog
+  again, counts again.
 - **Saves are debounced 500 ms.** `v-select multiple` emits per item toggle and
   every save re-counts.
 - **The migration runs in passes and echoes one `batch_id`**, which is what makes
@@ -1249,7 +1254,7 @@ Actual file upload engine. Props: `backendUrl`, `selectedCharacterId`, `allPictu
 
 A caret at the start of each run's band (`arriving-fold`, `aria-expanded`) folds the run to that band: the stage, the progress bar, the chips and Cancel / Done stay, and the upload note and the tiles go. The fold is per run and is forgotten when the run leaves.
 
-**Once a batch's last byte is sent, the server owns it.** The server unpacks a zip inside the staging request, which for a multi-GB archive takes minutes with no upload progress. So the no-progress watchdog only watches while bytes are still going out. Once the body is sent, the batch deadline (sized from the batch's bytes) restarts once for the server's share of the work, and a failure is reported rather than retried: the server may already have staged the files, and re-sending them staged every file once per attempt. A batch that fails cancels its session, which also stops an unpack still running on the server. Phase B has no poll cap: the server never reaps a session whose import task is pending or running, so the client polls until the stage is terminal, however long a large import takes. A server that went away answers 404 or not at all, and the poll fails.
+**Once a batch's last byte is sent, the server owns it.** The server unpacks a zip inside the staging request, which for a multi-GB archive takes minutes with no upload progress. So the no-progress watchdog only watches while bytes are still going out, and while they are, it alone decides, so a slow link still sending is never cut off. Before the first byte the request may be queued for one of the browser's connections to the host, and a fixed minute bounds that wait. Once the body is sent, the batch deadline (sized from the batch's bytes) starts for the server's share of the work, and a failure is reported rather than retried: the server may already have staged the files, and re-sending them staged every file once per attempt. A batch that fails cancels its session, which also stops an unpack still running on the server. Phase B has no poll cap: the server never reaps a session whose import task is pending or running, so the client polls until the stage is terminal, however long a large import takes. A server that went away answers 404 or not at all, and the poll fails.
 
 **Scrapheap matches are restored.** A staged file whose content matches a soft-deleted picture is reported by the backend in its own bucket (`scrapheaped_count` / `scrapheaped_picture_ids`, integration §10.1): it is not imported again, and the backend restores the picture instead (one undoable operation). Its arriving tile reads "Restored" with a Show link, and the completion headline is built from the buckets it names ("Restored N pictures from the Scrapheap"), so a run of scrapheap matches can no longer print "All files were duplicates".
 
@@ -8908,6 +8913,17 @@ inside its lightboxes, so the rail is empty on `/studio`.
   someone already in the scene swaps places instead. A box dragged off the
   stage and let go over the shelf comes out. Native HTML5 drag from the shelf,
   pointer events for the boxes, as before.
+- **A standing person's box shorter than `SMALLEST_FOLLOWED_HEIGHT` (0.4 of
+  the frame) is warned about** (`.scene-small`, a `warning` chip just
+  outside the box, on the side with more of the stage): below it the image
+  model was measured drawing them about 0.36 of the picture high whatever the
+  box said, so the chip says they will likely come out bigger and to frame
+  closer. It shows on the selected box (being placed or sized) and on a
+  person's drop preview, never on every box at once; a hidden `role="status"`
+  beside the stage says it to a screen reader. A person whose pose or doing
+  words say lying, seated, kneeling or crouching (`NOT_STANDING`) is left
+  out: their box is low by design and wants a rule of its own. The 0.4 comes
+  from one spot in one scene, so it is the one constant to tune.
 - **A box holds its stand-in's picture** (an outfit's front angle, else a
   full-figure picture, else the headshot; a prop's first angle) at
   `--opacity-stand-in`. Every picture is drawn before every outline

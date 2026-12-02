@@ -227,8 +227,11 @@ function setUnfiled(name) {
 }
 
 function scheduleWrite(patch) {
-  // The count on the bar now describes a layout nobody is looking at.
+  // The count on the bar now describes a layout nobody is looking at, and so
+  // does any count read still in flight: it must not land.
   countStale.value = true;
+  countUnavailable.value = false;
+  previewSeq += 1;
   editSeq += 1;
   const seq = editSeq;
   window.clearTimeout(saveTimer);
@@ -264,9 +267,15 @@ async function save(next, seq = ++editSeq) {
       const stored = await getLayoutSettings();
       if (seq === editSeq) applySettings(stored);
     } catch {
-      // Already covered by the error above.
+      // Already covered by the error above. No count is coming either.
+      if (seq === editSeq) countUnavailable.value = true;
+      return;
+    } finally {
+      if (seq === editSeq) settledEditSeq = seq;
     }
-    if (seq === editSeq) settledEditSeq = seq;
+    // The builder shows the stored layout again, so count that one, unless a
+    // newer edit will count its own.
+    if (seq === editSeq) await refreshPreview();
   }
 }
 
@@ -295,6 +304,13 @@ const preview = ref(null);
 const previewing = ref(false);
 /** The count on the bar no longer describes the layout on screen. */
 const countStale = ref(true);
+/**
+ * Stale, and no count is coming: the count read failed. The bar says "count
+ * unavailable" rather than "counting…", which would otherwise stay up with
+ * nothing being counted. Move stays inert, since the count is still stale.
+ */
+const countUnavailable = ref(false);
+let previewSeq = 0;
 const migrating = ref(false);
 /** Undo is one request with no per-pass progress, so its bar is indeterminate. */
 const undoing = ref(false);
@@ -456,19 +472,28 @@ const canMove = computed(
  * reason to throw one away.
  */
 async function refreshPreview() {
+  // Only the latest call writes the bar: an older count, or an older failure,
+  // that lands after it describes a layout or sweep the owner has moved on from.
+  const seq = ++previewSeq;
   if (!isOn.value) {
     preview.value = null;
     countStale.value = false;
+    previewing.value = false;
     return;
   }
+  countUnavailable.value = false;
   previewing.value = true;
   try {
-    preview.value = await getLayoutMigrationPreview({
+    const next = await getLayoutMigrationPreview({
       sweepUnfiled: sweepUnfiled.value,
     });
+    if (seq !== previewSeq) return;
+    preview.value = next;
     countStale.value = false;
   } catch (err) {
+    if (seq !== previewSeq) return;
     preview.value = null;
+    countUnavailable.value = true;
     // Only when the run has not already said something more specific: "the
     // move stopped part way, press Move again" is what the owner has to act
     // on, and a failed re-count on top of it is the lesser fact.
@@ -477,7 +502,7 @@ async function refreshPreview() {
         errorDetail(err) || err?.message || "Could not count what would move.";
     }
   } finally {
-    previewing.value = false;
+    if (seq === previewSeq) previewing.value = false;
   }
 }
 
@@ -869,7 +894,10 @@ function netDelta(row) {
             role="status"
             aria-live="polite"
           >
-            <template v-if="previewing || countStale">
+            <template v-if="countUnavailable">
+              <div class="layout-consequence__num">count unavailable</div>
+            </template>
+            <template v-else-if="previewing || countStale">
               <div class="layout-consequence__num">counting…</div>
             </template>
             <template v-else-if="lastRun">

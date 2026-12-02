@@ -1,3 +1,53 @@
+# [2.0.4] [Security:Moderate]
+
+## Thank you, @DiddyMoe
+
+- **A huge thank you to [@DiddyMoe](https://github.com/DiddyMoe)**, who
+  contributed 35 of the pull requests in this release. Most of the fixes
+  below are theirs: share links that now see only what they cover, imports
+  dropped on the right target, model downloads that agree on a name whatever
+  its case, snapshot restores and live updates fixes, and many more.
+  PixlStash is a sturdier app for it.
+
+## Share links and security
+
+- Deleting a project, set, person or picture now revokes its share links;
+  before, a link kept working and could open a new item created later.
+  Restoring a set or person from a snapshot also ends its links.
+- Share links to picture sets and characters made before this version stop
+  working once, the first time each library is opened; share them again.
+- Share links now see only the pictures they cover: not stacked pictures
+  outside the link, the whole Scrapheap, other sets' ids, or the owner's
+  ComfyUI address and installed nodes.
+- Fixed: the web page route served files beside the built frontend without
+  sign-in, and an expiring full-access token kept its session after expiry.
+- On Windows, the files PixlStash creates for itself are now readable only by
+  your account, as on Linux and macOS.
+
+## Import and export
+
+- Very large zips upload once and no longer freeze the app, and long imports
+  no longer time out or add duplicate pictures.
+- Export has a Whole stacks switch to export every picture in a stack, not
+  just its cover.
+- Fixed: files dropped on a set, person, Project Files or the grid now go
+  where they were dropped, and model files only to the model shelf.
+
+## Fixes
+
+- Model downloads treat names that differ only in case as one model, and a
+  download that arrives the wrong size is discarded.
+- Grid fixes: blank cards after a reload, stacking more than 500 duplicate
+  groups, a failed bulk delete leaving pictures behind, slow Unassigned and
+  Scrapheap views during imports, and keys in dialogs reaching the grid.
+- Folders no longer count pictures from sibling folders with a similar name.
+- Deleting a person whose reference set is locked is refused instead of
+  deleting the set.
+- Open tabs now reconnect when the server restarts instead of showing an
+  error page, and snapshot restores of very many pictures no longer fail.
+- Invalid `offset` and `limit` values in the API are refused instead of
+  failing with a server error, and unknown API addresses return 404.
+
 # [2.0.3]
 
 - Fixed: on Windows with a non-Latin system language (Cyrillic, for example),

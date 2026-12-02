@@ -6176,7 +6176,10 @@ watch(
     gridReady.value = false;
     emptyStateDelayPassed.value = false;
     if (preserveScrollOnNextFetch.value && scrollWrapper.value) {
-      pendingScrollTop.value = scrollWrapper.value.scrollTop;
+      pendingScrollTop.value = {
+        top: scrollWrapper.value.scrollTop,
+        key: buildGridFetchKey(),
+      };
     } else {
       pendingScrollTop.value = null;
     }
@@ -6765,6 +6768,7 @@ const {
   gridReady,
   lastFetchError,
   lastFetchSuccess,
+  loadFoldsStacks,
   smartScoreLoadingVisible,
   buildGridFetchKey,
   buildPictureIdsQueryParams,
@@ -6975,6 +6979,7 @@ const {
     setStackReorderHoverSide,
     selectedImageIds,
     preserveScrollOnNextFetch,
+    loadFoldsStacks,
   },
   props,
   emit,
