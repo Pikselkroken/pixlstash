@@ -9,6 +9,7 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 - tag write-back updates only the tags sidecar, leaving the description alone.
 """
 
+import logging
 import math
 import os
 import shutil
@@ -707,7 +708,7 @@ def test_a_tag_removed_in_pixlstash_stays_removed_over_a_changed_tags_file(
     assert _picture_tags(server, pic_id) == ["black"]
 
 
-def test_a_tag_removed_outside_stays_removed_over_a_tag_edit(server, tmp_path):
+def test_a_tag_removed_outside_stays_removed_over_a_tag_edit(server, tmp_path, caplog):
     """A tag the changed file dropped is not written back by a tag added in PixlStash."""
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
@@ -716,8 +717,13 @@ def test_a_tag_removed_outside_stays_removed_over_a_tag_edit(server, tmp_path):
         server, folder_id, folder_dir, ("cat, black", "cat"), None
     )
 
-    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    with caplog.at_level(logging.INFO, logger="pixlstash.utils.service.caption_utils"):
+        resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
     assert resp.status_code == 200, resp.text
+    assert (
+        f"Picture {pic_id}: read in tags file {paths['tags']} changed outside "
+        "PixlStash: added [], removed ['black']"
+    ) in caplog.messages
     assert sorted(t["tag"] for t in resp.json()["tags"]) == ["cat", "tabby"]
 
     assert _split(_read(paths["tags"])) == ["cat", "tabby"]
@@ -765,7 +771,7 @@ def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
 
 
 def test_a_description_edit_reads_in_a_description_file_changed_outside(
-    server, tmp_path
+    server, tmp_path, caplog
 ):
     """A description edit over a file edited outside is refused once, with the file read in.
 
@@ -778,9 +784,14 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
         server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
     )
 
-    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    with caplog.at_level(logging.INFO, logger="pixlstash.utils.service.caption_utils"):
+        resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
     assert resp.status_code == 409, resp.text
     assert _picture(server, pic_id).description == "A black cat."
+    assert (
+        f"Picture {pic_id}: read in description file {paths['description']} "
+        "changed outside PixlStash: 'A black cat.'"
+    ) in caplog.messages
     assert _read(paths["description"]) == "A black cat."
 
     resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})

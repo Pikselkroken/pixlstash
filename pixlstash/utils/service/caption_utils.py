@@ -241,6 +241,13 @@ def read_in_outside_description(server, pic_id: int) -> bool:
         changed = content != (description_caption_content(pic_db.description) or None)
         if changed:
             pic_db.description = content
+            _logger.info(
+                "Picture %s: read in description file %s changed outside "
+                "PixlStash: %.80r",
+                _pic_id,
+                recorded,
+                content,
+            )
         pic_db.description_file_mtime = mtime
         session.add(pic_db)
         session.commit()
@@ -346,6 +353,14 @@ def sync_picture_sidecar(
                         and (merged or not is_tag_sentinel(row.tag))
                     ]
                     if added or gone:
+                        _logger.info(
+                            "Picture %s: read in tags file %s changed outside "
+                            "PixlStash: added %s, removed %s",
+                            _pic_id,
+                            recorded,
+                            added,
+                            [row.tag for row in gone if not is_tag_sentinel(row.tag)],
+                        )
                         with invalidate_on_anomaly_change(
                             session, [_pic_id], context="sidecar tag merge"
                         ):
