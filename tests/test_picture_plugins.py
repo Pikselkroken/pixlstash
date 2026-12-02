@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, select
 
+from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
@@ -22,6 +23,7 @@ from pixlstash.services import plugin_service
 from pixlstash.services.library_generation_coordinator import (
     LibraryGenerationCoordinator,
 )
+from tests.utils import quiesce_background_work
 
 API_PREFIX = "/api/v1"
 
@@ -698,6 +700,64 @@ def test_a_plugin_import_stores_the_full_hashes_it_knows():
             )
             assert duplicate_ids == [output_id]
             assert stored_full_sha(output_id) == expected
+
+
+def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
+    """With no captions in the request each picture's stored description is
+    its caption, and a description that is only pending holds PixlStash's
+    marker, which is not the picture's text."""
+    from pixlstash.image_plugins.base import ImagePlugin
+    from pixlstash.image_plugins.service import apply_plugin_to_pictures
+
+    seen: list[list[str]] = []
+
+    class RecordsCaptions(ImagePlugin):
+        name = "test-records-captions"
+        display_name = "test-records-captions"
+
+        def parameter_schema(self):
+            return []
+
+        def run(
+            self,
+            images,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+            captions=None,
+        ):
+            seen.append(list(captions))
+            return [(_make_png_bytes((9, 9, n)), ".png") for n in range(len(images))]
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            # The describer would replace the marker before the run reads it.
+            quiesce_background_work(server)
+
+            def add_sources(session: Session) -> list[int]:
+                pics = []
+                for color, description in (
+                    ((1, 2, 3), make_description_sentinel("test-describer")),
+                    ((4, 5, 6), "a red square"),
+                ):
+                    pic = ImageUtils.create_picture_from_bytes(
+                        image_root_path=server.vault.image_root,
+                        image_bytes=_make_png_bytes(color),
+                    )
+                    pic.description = description
+                    pics.append(pic)
+                session.add_all(pics)
+                session.commit()
+                return [pic.id for pic in pics]
+
+            source_ids = server.vault.db.run_task(add_sources)
+
+            apply_plugin_to_pictures(
+                server, RecordsCaptions(), source_ids, {}, stack=False
+            )
+
+    assert seen == [["", "a red square"]]
 
 
 def test_encoded_plugin_output_is_returned_untouched():

@@ -17,6 +17,7 @@ from PIL import Image, ImageOps, PngImagePlugin
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
+from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
@@ -1128,7 +1129,7 @@ class ExportUtils:
 
                     caption_text = None
                     if caption_mode_d == "description":
-                        caption_text = pic.description or ""
+                        caption_text = description_caption_content(pic.description)
                         if not caption_text:
                             caption_text = CaptionUtils.build_tag_caption(
                                 pic, tag_format_d
@@ -1310,7 +1311,7 @@ class ExportUtils:
 
     @staticmethod
     def _captions_and_tags(pics) -> tuple[list[str], list[list[str]]]:
-        captions = [pic.description or "" for pic in pics]
+        captions = [description_caption_content(pic.description) for pic in pics]
         tags = [CaptionUtils.build_tag_caption(pic).split(", ") for pic in pics]
         return captions, [[t for t in row if t] for row in tags]
 

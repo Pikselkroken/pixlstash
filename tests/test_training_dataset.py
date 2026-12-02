@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import select
 
-from pixlstash.db_models import Face, Picture, Tag
+from pixlstash.db_models import Face, Picture, Tag, make_description_sentinel
 from pixlstash.server import Server
 from pixlstash.utils.service.export_utils import ExportUtils
 from tests.utils import quiesce_background_work, upload_pictures_and_wait
@@ -387,6 +387,49 @@ def test_training_captions_reads_each_pictures_caption_and_tags(env):
     assert captions == ["An elderly man reading in a garden.", ""]
     assert tags[0] == []
     assert sorted(tags[1]) == ["beard", "old man"]
+
+
+def test_a_description_still_pending_is_no_caption(env):
+    """While a picture waits to be described its description column holds
+    PixlStash's marker, not text: a description-captioned dataset falls back
+    to its tags, the sample prompts read no caption, and the Train dialog
+    counts it undescribed."""
+    client, server = env
+    quiesce_background_work(server)
+    set_id = _create_set(client, "PendingDescriptionSet")
+
+    def place(session):
+        rel = "pending_description.png"
+        shutil.copy(
+            os.path.join(PICTURES_DIR, "Bad1.png"),
+            os.path.join(server.vault.image_root, rel),
+        )
+        pic = Picture(
+            file_path=rel,
+            imported_at=datetime.now(timezone.utc),
+            description=make_description_sentinel("test-describer"),
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        session.add(Tag(picture_id=pic.id, tag="beard"))
+        session.commit()
+        return pic.id
+
+    _add_to_set(client, set_id, server.vault.db.run_task(place))
+
+    captions = ExportUtils.training_captions(server, set_id=set_id)[0]
+    undescribed = ExportUtils.training_facts(server, set_id=set_id)["undescribed"]
+    with tempfile.TemporaryDirectory() as dest_dir:
+        ExportUtils.build_training_dataset(
+            server, dest_dir=dest_dir, set_id=set_id, caption_mode="description"
+        )
+        with open(os.path.join(dest_dir, "image_00001.txt"), encoding="utf-8") as fh:
+            written = fh.read().strip()
+
+    assert captions == [""]
+    assert undescribed == 1
+    assert written == "beard"
 
 
 def test_training_facts_count_untagged_near_copies_and_other_people(env):

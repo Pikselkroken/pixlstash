@@ -16,6 +16,7 @@ from pixlstash.db_models import (
     PictureStack,
     Tag,
     TAG_PENDING_SENTINEL,
+    description_caption_content,
 )
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
@@ -778,7 +779,9 @@ def apply_plugin_to_pictures(
     if captions and len(captions) == len(loaded):
         resolved_captions: list[str] = [str(c or "") for c in captions]
     else:
-        resolved_captions = [str(pic.description or "") for pic, *_ in loaded]
+        resolved_captions = [
+            description_caption_content(pic.description) for pic, *_ in loaded
+        ]
 
     def progress_cb(payload):
         progress_events.append(payload)
