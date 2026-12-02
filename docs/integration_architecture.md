@@ -4180,7 +4180,8 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    implies the row is still in the queue.** Every `review_id` the caller sent
    is cleared once acted on, whether or not anything changed. A `review_id`
    lands in `skipped_review_ids` when it had a genuine removal or addition to
-   make but the entity name it needed could not be resolved uniquely (backend §24.5) —
+   make but the entity name it needed could not be resolved uniquely, or the
+   set it changes is locked (backend §24.5) —
    the client must not read an empty `applied_picture_ids` as "nothing was
    asked for" without also checking whether anything was skipped.
 
