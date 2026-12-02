@@ -38,6 +38,11 @@ _WS_SNAPSHOT_EVENT_TYPES = {
     EventType.RESTORE_FAILED: "restore_failed",
 }
 
+# Library-switch closes still waiting on their peer after the switch stopped
+# waiting. The event loop holds tasks only weakly, so this holds them until
+# they finish.
+_closes_awaiting_peer: set[asyncio.Task] = set()
+
 
 # Why a card changed, as the wire carries it (v1.12 B4). Closed on purpose and
 # degraded rather than rejected, exactly like ``CHANGE_KINDS`` below: an emit
@@ -109,9 +114,12 @@ class WsBroadcasterMixin:
                 logger.debug("WebSocket close during library switch failed: %s", exc)
 
         async def close_within_bound(client) -> None:
+            closing = asyncio.create_task(close(client))
+            _closes_awaiting_peer.add(closing)
+            closing.add_done_callback(_closes_awaiting_peer.discard)
             try:
                 await asyncio.wait_for(
-                    asyncio.shield(close(client)),
+                    asyncio.shield(closing),
                     timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
                 )
             except TimeoutError:
