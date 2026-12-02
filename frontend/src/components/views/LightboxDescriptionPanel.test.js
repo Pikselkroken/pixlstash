@@ -34,6 +34,7 @@ vi.mock("vuetify/components", () => ({
 }));
 
 import LightboxDescriptionPanel from "./LightboxDescriptionPanel.vue";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const IMAGE = { id: 7, description: "a quiet harbour" };
 
@@ -91,6 +92,29 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     await w.setProps({ image: { id: 7, description: "restored text" } });
     await w.vm.$nextTick();
     expect(w.find("textarea").element.value).toBe("restored text");
+  });
+});
+
+describe("LightboxDescriptionPanel - a description file changed outside", () => {
+  it("a reset the server refuses does not offer to save text", async () => {
+    patchPicture.mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          detail:
+            "The picture's description file was changed outside PixlStash " +
+            "and has been read in. Save again to replace it with your text.",
+        },
+      },
+    });
+    const w = mountPanel();
+    await w.vm.refreshDescription();
+
+    expect(patchPicture).toHaveBeenCalledWith(7, { description: null });
+    expect(useNoticeStore().notices.at(-1).text).toBe(
+      "Couldn't reset the description. Its description file was changed " +
+        "outside PixlStash and has been read in. Reset again to replace it.",
+    );
   });
 });
 

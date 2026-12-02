@@ -729,10 +729,15 @@ async function refreshDescription(model = null) {
     cancelEditDescription();
   } catch (err) {
     console.error("Failed to reset description", err);
-    noticeStore.error(
-      `Couldn't reset the description. ${errorDetail(err) || err?.message || "Please try again."}`,
-      { key: "description-reset" },
-    );
+    // The server's 409 asks for the request to be sent again "with your
+    // text", which fits a save; a reset has no text to send.
+    const reason =
+      err?.response?.status === 409
+        ? "Its description file was changed outside PixlStash and has been read in. Reset again to replace it."
+        : errorDetail(err) || err?.message || "Please try again.";
+    noticeStore.error(`Couldn't reset the description. ${reason}`, {
+      key: "description-reset",
+    });
   } finally {
     isDescriptionRefreshing.value = false;
   }
