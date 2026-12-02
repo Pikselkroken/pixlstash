@@ -13,7 +13,7 @@ from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
     attach_sidecars,
-    resolve_typed_sidecar,
+    known_sidecar_paths,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
@@ -68,12 +68,14 @@ class WatchFolderImportTask(BaseTask):
 
     @staticmethod
     def _input_outside_folder(file_path: str, folder: str) -> Optional[str]:
-        """The first file importing *file_path* would read that resolves
+        """The first file importing *file_path* could read that resolves
         outside *folder*, or ``None``.
 
         A file or sidecar in a watch folder can be a link to anywhere, and the
-        hash, the import and the sidecar reads follow it. A refused file is not
-        retried: the finder offers it again only once it changes.
+        hash, the import and the sidecar reads follow it. Every sidecar name
+        the import probes is checked by its path before anything reads it, so
+        what a file outside holds cannot decide the refusal. A refused file is
+        not retried: the finder offers it again only once it changes.
         """
 
         def is_inside(path: str) -> bool:
@@ -86,9 +88,9 @@ class WatchFolderImportTask(BaseTask):
         if not is_inside(file_path):
             return file_path
         for sidecar_type in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
-            sidecar = resolve_typed_sidecar(file_path, sidecar_type, None)
-            if sidecar is not None and not is_inside(sidecar):
-                return sidecar
+            for sidecar in known_sidecar_paths(file_path, sidecar_type):
+                if not is_inside(sidecar):
+                    return sidecar
         return None
 
     def _run_task(self):

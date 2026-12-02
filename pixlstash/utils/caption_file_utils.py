@@ -194,6 +194,15 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
     return kind, excerpt
 
 
+def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
+    """The paths the known conventions give a *sidecar_type* sidecar of
+    *image_path*, in the order `resolve_typed_sidecar` probes them."""
+    return [
+        sidecar_path(image_path, suffix)
+        for suffix in _KNOWN_SUFFIXES.get(sidecar_type, ())  # type: ignore[arg-type]
+    ]
+
+
 def resolve_typed_sidecar(
     image_path: str, sidecar_type: str, configured_suffix: str | None
 ) -> str | None:
@@ -218,8 +227,7 @@ def resolve_typed_sidecar(
             return None
         return candidate if os.path.isfile(candidate) else None
 
-    for suffix in _KNOWN_SUFFIXES.get(sidecar_type, ()):  # type: ignore[arg-type]
-        candidate = sidecar_path(image_path, suffix)
+    for candidate in known_sidecar_paths(image_path, sidecar_type):
         if not os.path.isfile(candidate):
             continue
         # Unambiguous suffixes classify by name; the trailing ".txt" needs the
