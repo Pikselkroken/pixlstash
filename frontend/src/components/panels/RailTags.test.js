@@ -269,7 +269,9 @@ describe("one picture's tags", () => {
 
   it("tint by the tagger's confidence, surest first, a hand-added tag at full", async () => {
     const wrapper = await mountTags([5]);
-    expect(listTagPredictions).toHaveBeenCalledWith(5, {});
+    expect(listTagPredictions).toHaveBeenCalledWith(5, {
+      signal: expect.any(AbortSignal),
+    });
     const names = wrapper
       .findAll(".rail-tags__chips .rail-chip--conf")
       .map((c) => c.attributes("data-tag"));
