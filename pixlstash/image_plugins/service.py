@@ -90,14 +90,22 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
         return None
     try:
         with Image.open(source_path) as src:
-            keys = list(getattr(src, "text", None) or {})
-            if keys:
+            text = dict(getattr(src, "text", None) or {})
+            if text:
                 # The output's pixels are upright (the loader turned them). The
                 # same turn here takes the orientation out of the XMP and a
                 # ``Raw profile type exif`` chunk, either of which would turn
                 # the output again.
-                ImageOps.exif_transpose(src, in_place=True)
-            text = {key: src.info[key] for key in keys}
+                try:
+                    ImageOps.exif_transpose(src, in_place=True)
+                except Exception as exc:
+                    # The loader's turn failed on this EXIF too, so the pixels
+                    # kept their orientation and the text keeps it as well.
+                    logger.debug(
+                        "Kept the PNG text chunks of %s unturned: %s", source_path, exc
+                    )
+                else:
+                    text = {key: src.info[key] for key in text}
     except Exception as exc:
         logger.warning(
             "Could not read PNG text chunks from %s; plugin output will carry no "

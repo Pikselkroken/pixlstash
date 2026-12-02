@@ -459,6 +459,25 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
             assert 'xmp:Rating="4"' in out.text["XML:com.adobe.xmp"]
 
 
+def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable():
+    """An EXIF chunk Pillow cannot parse still loads through the video path,
+    and must not cost the output the source's other text chunks."""
+    from PIL import PngImagePlugin
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "bad-exif.png")
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", "\nexif\n       4\nzzzz\n")
+        info.add_text("workflow", '{"1": {"class_type": "KSampler", "inputs": {}}}')
+        Image.new("RGB", (24, 32), color=(10, 20, 30)).save(source, pnginfo=info)
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert (
+                out.text.get("workflow")
+                == '{"1": {"class_type": "KSampler", "inputs": {}}}'
+            )
+
+
 def test_plugin_output_invents_no_metadata_when_the_source_has_none():
     with tempfile.TemporaryDirectory() as temp_dir:
         for name, fmt in (("plain.png", "PNG"), ("plain.jpg", "JPEG")):
