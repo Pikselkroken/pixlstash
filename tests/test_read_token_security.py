@@ -59,8 +59,10 @@ never import a picture, so they only pay the (cheap) boot.
 import asyncio
 import io
 import json
+import os
 import tempfile
 import time
+import zipfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -564,6 +566,7 @@ def _reset_two_set_library(env) -> None:
     * the ComfyUI model/LoRA vocab columns, seeded straight onto the pictures;
     * a stack spanning both sets;
     * project membership of a picture or a set;
+    * a set's lock;
     * **set membership**. This one is the trap: forming a stack is
       stack-atomic for picture-set membership, so stacking ``pic_b`` onto
       ``pic_a`` pulls ``pic_b`` into Set A - and Set A is the scope every
@@ -597,6 +600,7 @@ def _reset_two_set_library(env) -> None:
         session.exec(delete(PictureStack))
         session.exec(delete(PictureProjectMember))
         session.exec(delete(PictureSetProjectMember))
+        session.exec(update(PictureSet).values(locked=False))
         session.exec(delete(PictureSetMember))
         session.add(PictureSetMember(set_id=env.set_a, picture_id=env.pic_a))
         session.add(PictureSetMember(set_id=env.set_b, picture_id=env.pic_b))
@@ -1435,6 +1439,384 @@ class TestResourceScopedReadTokenIsolation:
         assert _prove_token_reads(env.server, token, set_id=env.set_a) == {env.pic_a}, (
             "a project token can no longer filter by a set in its project"
         )
+
+    def test_project_token_reads_no_set_member_outside_its_project(self, env):
+        """A set filed under the project shows a project token only the members
+        inside the project.
+
+        Both sets are filed under the project and locked. ``pic_b`` was in the
+        project and left it, which nothing stops while Set B still holds it.
+        """
+
+        def _file_both(session: Session):
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    PictureProjectMember(picture_id=picture_id, project_id=env.project)
+                )
+            for set_id in (env.set_a, env.set_b):
+                session.add(
+                    PictureSetProjectMember(set_id=set_id, project_id=env.project)
+                )
+                session.get(PictureSet, set_id).locked = True
+            session.commit()
+
+        def _pic_b_leaves_the_project(session: Session):
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.picture_id == env.pic_b
+                )
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_file_both)
+        env.server.vault.db.run_task(_pic_b_leaves_the_project)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        assert _prove_token_reads(env.server, token) == {env.pic_a}
+
+        def _reads(client, headers=None):
+            seen = {}
+            for name, set_id in (("a", env.set_a), ("b", env.set_b)):
+                r = client.get(f"{API}/picture_sets/{set_id}", headers=headers)
+                assert r.status_code == 200, r.text
+                seen[f"set {name} pictures"] = {p["id"] for p in r.json()["pictures"]}
+                r = client.get(
+                    f"{API}/picture_sets/{set_id}",
+                    params={"info": True},
+                    headers=headers,
+                )
+                assert r.status_code == 200, r.text
+                seen[f"set {name} picture_count"] = r.json()["picture_count"]
+                r = client.get(f"{API}/picture_sets/{set_id}/members", headers=headers)
+                assert r.status_code == 200, r.text
+                seen[f"set {name} members"] = set(r.json()["picture_ids"])
+                r = client.get(
+                    f"{API}/picture_sets/{set_id}/thumbnail", headers=headers
+                )
+                seen[f"set {name} thumbnail"] = r.status_code
+            r = client.get(f"{API}/picture_sets/locked-members", headers=headers)
+            assert r.status_code == 200, r.text
+            for entry in r.json()["sets"]:
+                name = {env.set_a: "a", env.set_b: "b"}[entry["id"]]
+                seen[f"set {name} locked members"] = set(entry["picture_ids"])
+            return seen
+
+        assert _reads(
+            TestClient(env.server.api), {"Authorization": f"Bearer {token}"}
+        ) == {
+            "set a pictures": {env.pic_a},
+            "set a picture_count": 1,
+            "set a members": {env.pic_a},
+            "set a thumbnail": 200,
+            "set b pictures": set(),
+            "set b picture_count": 0,
+            "set b members": set(),
+            "set b thumbnail": 404,
+            "set a locked members": {env.pic_a},
+            "set b locked members": set(),
+        }
+        assert _reads(env.owner_client) == {
+            "set a pictures": {env.pic_a},
+            "set a picture_count": 1,
+            "set a members": {env.pic_a},
+            "set a thumbnail": 200,
+            "set b pictures": {env.pic_b},
+            "set b picture_count": 1,
+            "set b members": {env.pic_b},
+            "set b thumbnail": 200,
+            "set a locked members": {env.pic_a},
+            "set b locked members": {env.pic_b},
+        }
+
+    def test_project_token_set_thumbnail_is_never_the_owners_collage(self, env):
+        """A set holding pictures in and outside the project: the owner's
+        collage shows both, and a project token must never be sent it.
+
+        The owner's render saves its PNG before its metadata, and the file is
+        streamed after the handler returns. The test writes the owner's
+        collage back to the owner's cache file after the token's render, which
+        is the state a concurrent owner render leaves between those steps.
+        """
+
+        def _file_mixed_set(session: Session):
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=env.pic_b))
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(
+                PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_file_mixed_set)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        link = TestClient(env.server.api)
+        headers = {"Authorization": f"Bearer {token}"}
+        url = f"{API}/picture_sets/{env.set_a}/thumbnail"
+
+        owner_first = env.owner_client.get(url)
+        assert owner_first.status_code == 200, owner_first.text
+        link_first = link.get(url, headers=headers)
+        assert link_first.status_code == 200, link_first.text
+        assert link_first.content != owner_first.content
+
+        owner_cache = os.path.join(
+            env.server.vault.image_root,
+            "tmp",
+            "set_thumbnails",
+            f"picture_set_{env.set_a}.png",
+        )
+        with open(owner_cache, "wb") as handle:
+            handle.write(owner_first.content)
+
+        link_again = link.get(url, headers=headers)
+        assert link_again.status_code == 200, link_again.text
+        assert link_again.content == link_first.content, (
+            "a project token was sent the owner's collage of a set holding "
+            "a picture outside the project"
+        )
+        owner_again = env.owner_client.get(url)
+        assert owner_again.status_code == 200, owner_again.text
+        assert owner_again.content == owner_first.content
+
+    def test_project_token_exports_no_picture_outside_its_project(self, env):
+        """A project link's export packages only the project's pictures.
+
+        Both sets and a character are filed under the project, but only
+        ``pic_a`` is in it. Set B holds ``pic_b``, and the character has a face
+        on each picture. The two pictures differ in size, which tells them apart
+        in the archive.
+        """
+
+        def _file(session: Session):
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            for set_id in (env.set_a, env.set_b):
+                session.add(
+                    PictureSetProjectMember(set_id=set_id, project_id=env.project)
+                )
+            character = Character(name="Ref")
+            session.add(character)
+            session.flush()
+            session.add(
+                CharacterProjectMember(
+                    character_id=character.id, project_id=env.project
+                )
+            )
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    Face(
+                        picture_id=picture_id,
+                        face_index=90,
+                        character_id=character.id,
+                    )
+                )
+            session.commit()
+
+        env.server.vault.db.run_task(_file)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        assert _prove_token_reads(env.server, token) == {env.pic_a}
+
+        def _exported(client, headers=None):
+            r = client.get(f"{API}/projects/{env.project}/export", headers=headers)
+            assert r.status_code == 200, r.text
+            seen = {}
+            with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                for name in zf.namelist():
+                    if "/pictures/" not in name:
+                        continue
+                    folder = name.split("/")[1]
+                    with Image.open(io.BytesIO(zf.read(name))) as img:
+                        size = img.size[0]
+                    seen.setdefault(folder, []).append(size)
+            return {folder: sorted(sizes) for folder, sizes in seen.items()}
+
+        assert _exported(
+            TestClient(env.server.api), {"Authorization": f"Bearer {token}"}
+        ) == {"characters": [64], "picture_sets": [64]}
+        assert _exported(env.owner_client) == {
+            "characters": [48, 64],
+            "picture_sets": [48, 64],
+        }
+
+    def test_project_token_reads_no_character_picture_outside_its_project(self, env):
+        """A character filed under the project shows a project link only its
+        faces, reference pictures and counts inside the project.
+
+        The character has a face on ``pic_a``, which is in the project, and one
+        on ``pic_b``, which is not.
+        """
+
+        def _file(session: Session):
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            character = Character(name="Ref")
+            session.add(character)
+            session.flush()
+            session.add(
+                CharacterProjectMember(
+                    character_id=character.id, project_id=env.project
+                )
+            )
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    Face(
+                        picture_id=picture_id,
+                        face_index=90,
+                        character_id=character.id,
+                        features=b"\0" * 16,
+                    )
+                )
+            session.commit()
+            return character.id
+
+        character_id = env.server.vault.db.run_task(_file)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        assert _prove_token_reads(env.server, token) == {env.pic_a}
+
+        def _reads(client, headers=None):
+            seen = {}
+            url = f"{API}/characters/{character_id}"
+            r = client.get(f"{url}/faces", headers=headers)
+            assert r.status_code == 200, r.text
+            seen["faces"] = {f["picture_id"] for f in r.json()["faces"]}
+            r = client.get(f"{url}/reference_pictures", headers=headers)
+            assert r.status_code == 200, r.text
+            seen["reference pictures"] = set(r.json()["reference_picture_ids"])
+            r = client.get(f"{url}/summary", headers=headers)
+            assert r.status_code == 200, r.text
+            seen["summary count"] = r.json()["image_count"]
+            r = client.get(
+                f"{API}/characters", params={"include_counts": True}, headers=headers
+            )
+            assert r.status_code == 200, r.text
+            seen["list count"] = [
+                c["image_count"] for c in r.json() if c["id"] == character_id
+            ]
+            return seen
+
+        assert _reads(
+            TestClient(env.server.api), {"Authorization": f"Bearer {token}"}
+        ) == {
+            "faces": {env.pic_a},
+            "reference pictures": {env.pic_a},
+            "summary count": 1,
+            "list count": [1],
+        }
+        assert _reads(env.owner_client) == {
+            "faces": {env.pic_a, env.pic_b},
+            "reference pictures": {env.pic_a, env.pic_b},
+            "summary count": 2,
+            "list count": [2],
+        }
+
+    def test_project_token_thumbnail_crops_no_picture_outside_its_project(self, env):
+        """A project link's character thumbnail never crops a picture outside
+        the project, from the pin, the reference set, the faces, the owner's
+        cached crop or its own crop cached before the picture left.
+
+        The face on ``pic_a`` is on a later frame and cannot be cropped. While
+        ``pic_b``, the reference set's only picture, is in the project too, the
+        link crops it. Once ``pic_b`` leaves, the link has nothing to show
+        (404), and every 200 it could get would be a crop of ``pic_b``.
+        """
+
+        def _file(session: Session):
+            for picture_id in (env.pic_a, env.pic_b):
+                session.add(
+                    PictureProjectMember(picture_id=picture_id, project_id=env.project)
+                )
+            character = Character(name="Ref", reference_picture_set_id=env.set_b)
+            session.add(character)
+            session.flush()
+            session.add(
+                CharacterProjectMember(
+                    character_id=character.id, project_id=env.project
+                )
+            )
+            for picture_id, frame_index in ((env.pic_a, 1), (env.pic_b, 0)):
+                session.add(
+                    Face(
+                        picture_id=picture_id,
+                        frame_index=frame_index,
+                        face_index=90,
+                        character_id=character.id,
+                        bbox=[4, 4, 28, 28],
+                    )
+                )
+            session.commit()
+            return character.id
+
+        def _pin(picture_id):
+            def _write(session: Session):
+                session.get(Character, character_id).thumbnail_picture_id = picture_id
+                session.commit()
+
+            env.server.vault.db.run_task(_write)
+
+        def _pic_b_leaves_the_project(session: Session):
+            session.exec(
+                delete(PictureProjectMember).where(
+                    PictureProjectMember.picture_id == env.pic_b
+                )
+            )
+            session.commit()
+
+        character_id = env.server.vault.db.run_task(_file)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        assert _prove_token_reads(env.server, token) == {env.pic_a, env.pic_b}
+        url = f"{API}/characters/{character_id}/thumbnail"
+        link = TestClient(env.server.api)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        seen = {}
+        # The link's crop of pic_b is cached under the pin, pic_a, which is
+        # still the pin after pic_b leaves.
+        _pin(env.pic_a)
+        seen["link, both in project"] = link.get(url, headers=headers).status_code
+        env.server.vault.db.run_task(_pic_b_leaves_the_project)
+        assert _prove_token_reads(env.server, token) == {env.pic_a}
+        seen["link, pic_b left"] = link.get(url, headers=headers).status_code
+        # The owner's crop of pic_b is cached under the same pin.
+        seen["owner, pin in project"] = env.owner_client.get(url).status_code
+        seen["link, pin in project"] = link.get(url, headers=headers).status_code
+        _pin(env.pic_b)
+        seen["link, pin outside project"] = link.get(url, headers=headers).status_code
+        seen["owner, pin outside project"] = env.owner_client.get(url).status_code
+        assert seen == {
+            "link, both in project": 200,
+            "link, pic_b left": 404,
+            "owner, pin in project": 200,
+            "link, pin in project": 404,
+            "link, pin outside project": 404,
+            "owner, pin outside project": 200,
+        }
 
     def test_person_and_set_tokens_filter_by_no_foreign_set(self, env):
         """A person token sees no set, as a picture token does. A set token may
@@ -2407,6 +2789,54 @@ class TestResourceScopedReadTokenIsolation:
         assert r.json() == {str(env.set_a): [env.pic_a]}, (
             "membership leaked the sibling and its set"
         )
+
+    def test_a_link_reading_a_stack_stores_no_order(self, env):
+        """A link that reads a stack with no stored order leaves it unordered.
+
+        The link sees only ``pic_a`` of the stack, so an order stored from its
+        read would make ``pic_a`` the owner's cover. The owner's read still
+        stores the order.
+        """
+
+        def _stack_without_order(session: Session) -> int:
+            stack = PictureStack()
+            session.add(stack)
+            session.commit()
+            session.refresh(stack)
+            for picture_id in (env.pic_a, env.pic_b):
+                pic = session.get(Picture, picture_id)
+                pic.stack_id = stack.id
+                pic.stack_position = None
+                session.add(pic)
+            session.commit()
+            return stack.id
+
+        def _positions(session: Session) -> dict:
+            return {
+                pic.id: pic.stack_position
+                for pic in session.exec(
+                    select(Picture).where(Picture.id.in_([env.pic_a, env.pic_b]))
+                ).all()
+            }
+
+        stack_id = env.server.vault.db.run_task(_stack_without_order)
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+        for path in (
+            f"/stacks/{stack_id}",
+            f"/stacks/{stack_id}/pictures",
+            f"/pictures/{env.pic_a}/stack",
+        ):
+            r = client.get(f"{API}{path}", headers=hdr)
+            assert r.status_code == 200, f"{path}: {r.text}"
+            assert env.server.vault.db.run_task(_positions) == {
+                env.pic_a: None,
+                env.pic_b: None,
+            }, f"a set link's read of {path} stored a stack order"
+
+        r = env.owner_client.get(f"{API}/stacks/{stack_id}")
+        assert r.status_code == 200, r.text
+        assert set(env.server.vault.db.run_task(_positions).values()) == {0, 1}
 
     def test_membership_names_only_the_sets_a_token_can_see(self, env):
         """A picture in a private set too does not name that set to a token."""

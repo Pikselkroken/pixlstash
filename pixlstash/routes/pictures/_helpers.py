@@ -363,14 +363,25 @@ def _token_scope_clause(request: Request):
         return None
     resource_id = token_scope.resource_id
     if token_scope.resource_type == "picture_set":
-        return exists().where(
-            PictureSetMember.picture_id == Picture.id,
-            PictureSetMember.set_id == resource_id,
+        # Correlate only Picture: a set's member query already selects from
+        # PictureSetMember, which this test must still read on its own.
+        return (
+            exists()
+            .where(
+                PictureSetMember.picture_id == Picture.id,
+                PictureSetMember.set_id == resource_id,
+            )
+            .correlate(Picture)
         )
     if token_scope.resource_type == "character":
-        return exists().where(
-            Face.picture_id == Picture.id,
-            Face.character_id == resource_id,
+        # As above: a character's count queries already select from Face.
+        return (
+            exists()
+            .where(
+                Face.picture_id == Picture.id,
+                Face.character_id == resource_id,
+            )
+            .correlate(Picture)
         )
     if token_scope.resource_type == "project":
         return project_membership_exists_clause(resource_id, Picture)

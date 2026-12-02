@@ -1,0 +1,1 @@
+- Fixed: checking an API token or share link that the server had not seen in the last few minutes paused every other request, live updates included, for as long as the check took.
