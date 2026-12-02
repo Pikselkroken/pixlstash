@@ -114,7 +114,14 @@ class WatchFolderImportTask(BaseTask):
             if not file_path:
                 continue
 
-            folder = candidate["resolved_folder"]
+            folder = candidate.get("resolved_folder")
+            if not folder:
+                logger.warning(
+                    "Not importing watched file %s: no watch folder to check it in",
+                    file_path,
+                )
+                self._processed_count += 1
+                continue
             outside = self._input_outside_folder(file_path, folder)
             if outside is not None:
                 logger.warning(
