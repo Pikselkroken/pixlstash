@@ -951,8 +951,10 @@ class AuthService:
             entry = self._active_restore_websockets.get(lease)
             if entry is None:
                 return
-            websocket, loop, task, auth, _expiry = entry
+            websocket, loop, task, auth, pending = entry
             if datetime.now(timezone.utc) < auth.expires_at:
+                # A broadcast can call this before the pending timer fires.
+                pending.cancel()
                 expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
                 self._active_restore_websockets[lease] = (
                     websocket,

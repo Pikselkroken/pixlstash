@@ -1615,6 +1615,34 @@ def test_a_token_socket_closes_on_waking_from_a_sleep_its_token_expired_in(
     assert closes == [(1008, "Token expired")]
 
 
+def test_a_check_before_the_timer_fires_replaces_the_timer():
+    """A broadcast checks a socket's expiry when the wall clock says the token
+    has expired. If the clock has stepped back by the time the check reads it,
+    the check re-arms, and the timer already pending is cancelled rather than
+    left running beside the new one."""
+    auth = _auth_service(exit_seconds=1.0)
+    expiring = WebSocketAuth(
+        user_id=1,
+        is_owner=True,
+        token_public_id="tok-public",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    async def run():
+        lease = auth.register_authenticated_websocket(
+            _ClosingSocket(), expiring, auth.admission_generation()
+        )
+        pending = auth._active_restore_websockets[lease][4]
+        auth.check_websocket_expiry(lease)
+        rearmed = auth._active_restore_websockets[lease][4]
+        auth.unregister_authenticated_websocket(lease)
+        return pending, rearmed
+
+    pending, rearmed = asyncio.run(run())
+    assert rearmed is not pending
+    assert pending.cancelled(), "the earlier timer is still pending"
+
+
 def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():
     """A socket whose loop has closed cannot have its close scheduled; the log
     names the socket and keeps the traceback of why."""
