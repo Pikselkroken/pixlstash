@@ -24,6 +24,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import png_text_after_turn
 from pixlstash.utils.watermark import apply_watermark, get_watermark_bytes
 
 from ._helpers import MEDIA_TYPE_BY_FORMAT
@@ -185,6 +186,7 @@ def register_routes(router, server):
                     # silently lost its graph would be a worse bug than the one
                     # this branch exists to fix.
                     pil_img.load()
+                    source_info = pil_img.info
                     # Turned FIRST, so anything composited below lands the right
                     # way up. `exif_transpose` also drops the orientation tag it
                     # has just applied, so the result cannot be turned twice.
@@ -193,11 +195,7 @@ def register_routes(router, server):
                     # The text chunks are the str values of the image's info,
                     # taken after the turn, which removes an orientation kept
                     # in the XMP or a ``Raw profile type exif`` chunk.
-                    png_text = {
-                        key: value
-                        for key, value in pil_img.info.items()
-                        if isinstance(value, str)
-                    }
+                    png_text = png_text_after_turn(source_info, pil_img.info)
                     if apply_wm:
                         wm_bytes = _get_user_watermark_bytes()
                         if wm_bytes:

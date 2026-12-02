@@ -474,6 +474,8 @@ def test_a_resized_copy_of_a_picture_turned_by_xmp_or_raw_exif_is_not_turned_aga
         img.load()
         assert img.size == (16, 24)
         assert img.getexif().get(0x0112) is None
+        if img.format == "PNG":
+            assert isinstance(img.info["XML:com.adobe.xmp"], PngImagePlugin.iTXt)
 
 
 def test_max_long_edge_never_enlarges_and_keeps_a_small_picture_untouched(library):

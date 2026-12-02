@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 from passlib.hash import bcrypt
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
@@ -812,6 +812,8 @@ def test_a_served_png_turned_by_its_xmp_carries_the_xmp_without_the_turn(
         'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6">'
         "<dc:description>a cat</dc:description></rdf:Description></rdf:RDF>"
         "</x:xmpmeta>",
+        lang="x-default",
+        tkey="XMP",
     )
     buf = io.BytesIO()
     image.save(buf, format="PNG", pnginfo=info)
@@ -826,7 +828,10 @@ def test_a_served_png_turned_by_its_xmp_carries_the_xmp_without_the_turn(
         served.load()
         assert served.size == (48, 64), "expected the turned render"
         assert served.getexif().get(0x0112) is None
-        assert "a cat" in served.info["XML:com.adobe.xmp"]
+        xmp = served.info["XML:com.adobe.xmp"]
+        assert "a cat" in xmp
+        assert isinstance(xmp, PngImagePlugin.iTXt), "expected an iTXt chunk"
+        assert (xmp.lang, xmp.tkey) == ("x-default", "XMP")
 
 
 def test_the_grid_projection_carries_the_orientation(client, server):

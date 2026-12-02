@@ -34,6 +34,7 @@ from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_directory
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import png_text_after_turn
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.export_utils import (
     _safe_archive_stem,
@@ -353,6 +354,7 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
         # The turned image's: the turn also takes the orientation out of its
         # XMP and a PNG's ``Raw profile type exif`` chunk.
         info = dict(out.info)
+        png_text = png_text_after_turn(img.info, out.info)
     if resized:
         out.thumbnail((max_long_edge, max_long_edge), Image.LANCZOS)
     if watermark_bytes:
@@ -378,9 +380,8 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
             save_kwargs["exif"] = exif.tobytes()
         if fmt == "PNG":
             pnginfo = PngImagePlugin.PngInfo()
-            for key, value in info.items():
-                if isinstance(value, str):
-                    pnginfo.add_text(key, value)
+            for key, value in png_text.items():
+                pnginfo.add_text(key, value)
             save_kwargs["pnginfo"] = pnginfo
         elif info.get("xmp"):
             save_kwargs["xmp"] = info["xmp"]
