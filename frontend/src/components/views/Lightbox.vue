@@ -1133,7 +1133,12 @@
                       Filters…
                     </AppButton>
                   </template>
-                  <div class="lightbox-comfy-panel">
+                  <!-- An input method's Escape stops here, or Vuetify's
+                       window listener closes the menu (as in AppDialog). -->
+                  <div
+                    class="lightbox-comfy-panel"
+                    @keydown.esc="isImeKey($event) && $event.stopPropagation()"
+                  >
                     <div class="lightbox-comfy-header">Filters</div>
                     <div class="lightbox-comfy-body">
                       <div
@@ -1289,6 +1294,7 @@ import {
 } from "../../utils/zoomMath";
 import { nextFreeCharacterName } from "../../utils/characterCreateFlow.js";
 import { bareDigit } from "../../utils/shortcutKeys";
+import { isImeKey } from "../../utils/keyboard";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -3438,7 +3444,7 @@ function handleKeydown(e) {
 
   // The tag field takes its own Escape (RailTags), one layer per press.
   if (isDescriptionEditing.value || isAddingTag.value) {
-    if (e.key === "Escape" && isDescriptionEditing.value) {
+    if (e.key === "Escape" && isDescriptionEditing.value && !isImeKey(e)) {
       descriptionPanelRef.value?.cancelEditDescription();
     }
     return;
@@ -3459,7 +3465,7 @@ function handleKeydown(e) {
         // Nothing is typed into a slider or a checkbox: a Refine slider
         // just let go of must not stop Escape clearing the selection.
         target.blur();
-      } else if (target.closest(".edit-pane") && !e.isComposing) {
+      } else if (target.closest(".edit-pane") && !isImeKey(e)) {
         // A text field in the Edit tab (the instruction box) lets go on Escape
         // and nothing more: the next Escape carries on down the order below.
         e.preventDefault();

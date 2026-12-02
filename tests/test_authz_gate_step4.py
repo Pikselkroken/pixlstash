@@ -740,8 +740,12 @@ def test_integration_scoped_list_pass_through_not_overblocked(env, stacked_env):
     The two real stack routes are used now, and every path is checked against the
     mounted route table before it is requested, so a rename fails loudly here
     instead of dissolving into a fallback 200.
+
+    The set token is used because stacking pulled B into its set, so it sees
+    the whole stack; to the picture token a stack of which it sees one member
+    is no stack at all.
     """
-    anon, tok = env["anon"], stacked_env["pic_token"]
+    anon, tok = env["anon"], env["tokens"]["set"]
     paths = (
         f"{API}/pictures",
         f"{API}/pictures/stream",
@@ -764,31 +768,34 @@ def test_integration_stack_pictures_does_not_leak_out_of_scope_members(
     env, stacked_env
 ):
     """``GET /stacks/{id}/pictures`` - one of the three historical whole-library
-    BOLA leaks - filters stack members down to the caller's grant.
+    BOLA leaks - does not show a caller a stack it holds fewer than two
+    members of.
 
     Both directions. The stack holds A (granted to the picture token) and B (not):
-    the scoped caller reaches the stack but must see A only, while the owner must
-    still see both, because over-blocking is its own regression. A picture token
-    for a stack non-member must not learn the stack exists at all.
+    to the picture token that is no stack, so it gets the missing-stack 404. The
+    set token, whose set stacking widened to B, and the owner still see both,
+    because over-blocking is its own regression. A picture token for a stack
+    non-member must not learn the stack exists at all.
     """
     anon, tok = env["anon"], stacked_env["pic_token"]
     path = f"{API}/stacks/{stacked_env['stack_id']}/pictures"
     assert_real_route(env["server"].api, "GET", path)
     with _enforcing(env["server"]):
-        # In scope: reachable, but the out-of-scope sibling is filtered out.
+        # One member in scope: the stack is not disclosed.
         r = anon.get(path, headers=_bearer(tok))
-        assert r.status_code == 200, f"in-scope stack read must pass: {r.text}"
-        ids = {row["id"] for row in r.json()}
-        assert ids == {env["pic_a"]}, (
-            f"stack listing leaked out-of-scope members: expected only "
-            f"{env['pic_a']}, got {sorted(ids)}"
+        assert r.status_code == 404, (
+            f"a token granting one stack member must not see the stack; "
+            f"got {r.status_code}: {r.text}"
         )
 
-        # Not over-blocked: the owner still sees the whole stack.
-        r = env["owner"].get(path)
-        assert r.status_code == 200, r.text
-        owner_ids = {row["id"] for row in r.json()}
-        assert owner_ids == {env["pic_a"], env["pic_b"]}, sorted(owner_ids)
+        # Not over-blocked: a token granting both, and the owner, see the stack.
+        for r in (
+            anon.get(path, headers=_bearer(env["tokens"]["set"])),
+            env["owner"].get(path),
+        ):
+            assert r.status_code == 200, r.text
+            ids = {row["id"] for row in r.json()}
+            assert ids == {env["pic_a"], env["pic_b"]}, sorted(ids)
 
         # No member in scope at all => the stack must not be disclosed.
         r = anon.get(path, headers=_bearer(stacked_env["outsider_token"]))
@@ -805,22 +812,29 @@ def test_integration_picture_stack_does_not_leak_out_of_scope_membership(
     class: it must not tell an out-of-scope caller which stack a picture is in,
     nor name that stack's out-of-scope members.
 
-    Both directions: A (granted) resolves to the stack but lists only A; B
-    (ungranted) is refused outright; the owner still sees both members.
+    Both directions: A (granted, the only member in scope) reads as unstacked;
+    B (ungranted) is refused outright; the set token, which sees both members,
+    and the owner still resolve the stack.
     """
     anon, tok = env["anon"], stacked_env["pic_token"]
     in_scope = f"{API}/pictures/{env['pic_a']}/stack"
     out_of_scope = f"{API}/pictures/{env['pic_b']}/stack"
     assert_real_route(env["server"].api, "GET", in_scope)
     with _enforcing(env["server"]):
-        # In scope: resolves, but members outside the grant are stripped.
+        # One member in scope: the picture reads as unstacked.
         r = anon.get(in_scope, headers=_bearer(tok))
         assert r.status_code == 200, f"in-scope picture's stack must resolve: {r.text}"
         body = r.json()
-        assert body["id"] == stacked_env["stack_id"], body
-        assert body["picture_ids"] == [env["pic_a"]], (
-            f"stack members leaked outside the grant: {body['picture_ids']}"
-        )
+        assert (body["id"], body["stack_id"], body["picture_ids"]) == (
+            None,
+            None,
+            [],
+        ), f"a one-member stack was shown outside the grant: {body}"
+
+        r = anon.get(in_scope, headers=_bearer(env["tokens"]["set"]))
+        assert r.status_code == 200, r.text
+        assert r.json()["id"] == stacked_env["stack_id"], r.text
+        assert sorted(r.json()["picture_ids"]) == sorted([env["pic_a"], env["pic_b"]])
 
         # Out of scope: the caller must not learn B's stack membership.
         r = anon.get(out_of_scope, headers=_bearer(tok))
@@ -843,12 +857,19 @@ def test_integration_stack_detail_does_not_leak_out_of_scope_members(env, stacke
     assert_real_route(env["server"].api, "GET", path)
     with _enforcing(env["server"]):
         r = anon.get(path, headers=_bearer(stacked_env["pic_token"]))
-        assert r.status_code == 200, f"in-scope stack detail must pass: {r.text}"
-        assert r.json()["picture_ids"] == [env["pic_a"]], r.json()
+        assert r.status_code == 404, (
+            f"a token granting one stack member must not see the stack; "
+            f"got {r.status_code}: {r.text}"
+        )
 
-        r = env["owner"].get(path)
-        assert r.status_code == 200, r.text
-        assert sorted(r.json()["picture_ids"]) == sorted([env["pic_a"], env["pic_b"]])
+        for r in (
+            anon.get(path, headers=_bearer(env["tokens"]["set"])),
+            env["owner"].get(path),
+        ):
+            assert r.status_code == 200, r.text
+            assert sorted(r.json()["picture_ids"]) == sorted(
+                [env["pic_a"], env["pic_b"]]
+            )
 
         r = anon.get(path, headers=_bearer(stacked_env["outsider_token"]))
         assert r.status_code == 404, (

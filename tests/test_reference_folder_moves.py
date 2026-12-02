@@ -270,6 +270,30 @@ def test_deleted_file_is_still_removed(server, tmp_path):
     ]
 
 
+def test_a_dangling_folder_link_keeps_its_pictures(server, tmp_path):
+    """A folder link whose drive is unplugged keeps its rows; a deleted folder does not."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _make_image(os.path.join(folder_dir, "ext", "away.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "gone", "deleted.png"), (7, 200, 90))
+    _run_scan(server, folder_id, folder_dir)
+    assert len(_pictures(server, folder_dir)) == 3
+
+    # `ext` becomes a link to a drive that is then unplugged.
+    drive = str(tmp_path / "drive" / "ext")
+    os.renames(os.path.join(folder_dir, "ext"), drive)
+    os.symlink(drive, os.path.join(folder_dir, "ext"))
+    os.rename(str(tmp_path / "drive"), str(tmp_path / "unplugged"))
+    os.remove(os.path.join(folder_dir, "gone", "deleted.png"))
+    os.rmdir(os.path.join(folder_dir, "gone"))
+    _run_scan(server, folder_id, folder_dir)
+
+    assert sorted(
+        os.path.relpath(p.file_path, folder_dir) for p in _pictures(server, folder_dir)
+    ) == [os.path.join("ext", "away.png"), "kept.png"]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     """A named pipe named like a picture is not read: opening one waits for a
@@ -328,6 +352,51 @@ def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_
         "the same digest at a different size is a different file; pairing them "
         "would rebind one picture's tags and memberships onto another's file"
     )
+
+
+def test_a_removal_keeps_a_picture_a_locked_set_holds(server, tmp_path):
+    """A locked set's membership cannot change, so a vanished file leaves its
+    picture's row; one in an unlocked set beside it is still removed."""
+    folder_dir = str(tmp_path / "refs-locked-removal")
+    folder_id = _make_folder(server, folder_dir)
+    frozen = _make_image(os.path.join(folder_dir, "frozen.png"), (10, 20, 30))
+    loose = _make_image(os.path.join(folder_dir, "loose.png"), (90, 160, 40))
+    # A folder left with no files at all reads as unmounted and keeps its rows.
+    kept = _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    ids = {os.path.basename(p.file_path): p.id for p in _pictures(server, folder_dir)}
+
+    def _add_sets(session: Session):
+        frozen_set = PictureSet(name="Frozen removal set", locked=True)
+        open_set = PictureSet(name="Open removal set")
+        session.add_all([frozen_set, open_set])
+        session.commit()
+        session.add(
+            PictureSetMember(set_id=frozen_set.id, picture_id=ids["frozen.png"])
+        )
+        session.add(PictureSetMember(set_id=open_set.id, picture_id=ids["loose.png"]))
+        session.commit()
+        return frozen_set.id
+
+    frozen_set = server.vault.db.run_task(_add_sets)
+
+    os.remove(frozen)
+    os.remove(loose)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert {p.id: p.file_path for p in _pictures(server, folder_dir)} == {
+        ids["frozen.png"]: frozen,
+        ids["kept.png"]: kept,
+    }
+    set_ids = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id == ids["frozen.png"]
+            )
+        ).all()
+    )
+    assert set_ids == [frozen_set]
+    assert result["removed_count"] == 1
 
 
 def test_a_scrapheap_row_does_not_swallow_an_unrelated_new_file(server, tmp_path):
@@ -975,6 +1044,10 @@ def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_
     doomed = _make_image(os.path.join(folder_dir, "gone.png"), (40, 50, 60))
     _run_scan(server, folder_id, folder_dir)
     [pic] = _pictures(server, folder_dir)
+    # The folder still lists something, so the picture was deleted rather than
+    # left behind on an unplugged drive.
+    with open(os.path.join(folder_dir, "notes.txt"), "w") as handle:
+        handle.write("kept")
     link = _share(owner, pic.id)
     assert _link_status(server, link, pic.id) == 200
 
@@ -990,3 +1063,48 @@ def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_
     assert _link_status(server, link, pic.id) in {401, 403}, (
         "the purged picture's link survived the purge"
     )
+
+
+def test_the_missing_file_purge_keeps_the_pictures_of_an_empty_mount_point(
+    server, tmp_path
+):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    away = _make_image(os.path.join(folder_dir, "away.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = _pictures(server, folder_dir)
+
+    os.remove(away)
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic.id - 1
+    task = finder.find_task()
+    assert task is not None
+    task._run_task()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is not None
+
+
+def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
+    server, tmp_path
+):
+    """Below a reference folder that is there, a missing file was deleted,
+    even when it leaves its own folder empty."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (10, 20, 30))
+    gone = _make_image(os.path.join(folder_dir, "sub", "gone.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+
+    os.remove(gone)
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic.id - 1
+    task = finder.find_task()
+    assert task is not None
+    task._run_task()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None

@@ -457,13 +457,24 @@
           data-testid="pending-imports-pill"
           @click="emit('load-pending-imports')"
         >
-          {{ wsStore.pendingExternalImportCount }}
-          {{
-            wsStore.pendingExternalImportCount === 1
-              ? "new picture"
-              : "new pictures"
-          }}
-          - Load
+          <!-- The click runs the search again, and the new pictures may not
+               match it: say what the click does, not that they will show. -->
+          <template v-if="searchResultsActive">
+            {{ wsStore.pendingExternalImportCount }}
+            {{
+              wsStore.pendingExternalImportCount === 1 ? "picture" : "pictures"
+            }}
+            added - Refresh results
+          </template>
+          <template v-else>
+            {{ wsStore.pendingExternalImportCount }}
+            {{
+              wsStore.pendingExternalImportCount === 1
+                ? "new picture"
+                : "new pictures"
+            }}
+            - Load
+          </template>
         </AppButton>
         <AppButton
           v-if="wsStore.sortChangedExternalCount > 0"
@@ -6176,7 +6187,10 @@ watch(
     gridReady.value = false;
     emptyStateDelayPassed.value = false;
     if (preserveScrollOnNextFetch.value && scrollWrapper.value) {
-      pendingScrollTop.value = scrollWrapper.value.scrollTop;
+      pendingScrollTop.value = {
+        top: scrollWrapper.value.scrollTop,
+        key: buildGridFetchKey(),
+      };
     } else {
       pendingScrollTop.value = null;
     }
@@ -6765,6 +6779,7 @@ const {
   gridReady,
   lastFetchError,
   lastFetchSuccess,
+  loadFoldsStacks,
   smartScoreLoadingVisible,
   buildGridFetchKey,
   buildPictureIdsQueryParams,
@@ -6772,6 +6787,7 @@ const {
   fetchAllGridImages,
   fetchAllPicturesCount,
   debouncedFetchAllGridImages,
+  gridLoadEpoch,
 } = useGridFetch(
   {
     allGridImages,
@@ -6975,6 +6991,7 @@ const {
     setStackReorderHoverSide,
     selectedImageIds,
     preserveScrollOnNextFetch,
+    loadFoldsStacks,
   },
   props,
   emit,
@@ -7090,6 +7107,8 @@ const {
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
+  searchResultsActive,
+  gridLoadEpoch,
 });
 
 // The lightbox flips its own copy at once; a refused change puts it back there
@@ -8864,6 +8883,7 @@ defineExpose({
   repositionImageBySmartScore,
   refreshSmartScoreForImage,
   isImagesLoading: () => imagesLoading.value,
+  isSearchResultsActive: () => searchResultsActive.value,
   isLightboxOpen: () => lightboxOpen.value,
   markLightboxDeferredRefresh,
   hasPendingGridImages,

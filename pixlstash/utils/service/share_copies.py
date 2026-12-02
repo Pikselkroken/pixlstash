@@ -335,12 +335,18 @@ def _finish(entry: dict, directory: str, name: str, metadata: str) -> dict:
     return entry
 
 
-def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
+def _reencode(
+    source, max_long_edge, watermark_bytes, keep_generation_data, keep_alpha=True
+):
     """Resize and/or watermark *source*; ``(bytes, format, resized)`` or ``None``.
 
     ``None`` means "copy it as it is instead": an animated image (re-encoding
     every frame is out of scope), or a picture already within *max_long_edge*
     with no watermark asked for, which a re-encode would only degrade.
+
+    *keep_alpha* false leaves a watermarked picture flat, as the picture route
+    serves it: the watermark is drawn into the colour channels only, so a
+    transparent corner would hide it.
     """
     with Image.open(source) as img:
         if getattr(img, "is_animated", False):
@@ -362,7 +368,8 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
         # transparent area stays transparent.
         alpha = (
             out.convert("RGBA").getchannel("A")
-            if out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info
+            if keep_alpha
+            and (out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info)
             else None
         )
         out = apply_watermark(out, watermark_bytes)

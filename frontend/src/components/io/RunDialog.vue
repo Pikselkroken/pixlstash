@@ -6,7 +6,7 @@
     :subtitle="subtitle"
     :persistent="submitting || dirty"
     @close="close"
-    @keydown.esc="onEscape"
+    @keydown.esc="!isImeKey($event) && onEscape($event)"
   >
     <!-- Focusable, for the one failure that takes the control holding focus
          with it: a save that landed and could not be read again (`keep`). -->
@@ -1115,7 +1115,7 @@
             label="Name of the new workflow"
             :readonly="Boolean(saving)"
             @enter="saveAsNew"
-            @keydown.esc="backFromName"
+            @keydown.esc="!isImeKey($event) && backFromName()"
             @keydown.stop
           />
           <AppButton
@@ -1436,6 +1436,7 @@ import RunReasonNotice from "./RunReasonNotice.vue";
 import PromptAssistGroup from "./PromptAssistGroup.vue";
 import RunResetChip from "./RunResetChip.vue";
 import UpscaleChoice from "./UpscaleChoice.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   /**

@@ -9,9 +9,15 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag, TAG_PENDING_SENTINEL
-from pixlstash.utils.caption_file_utils import attach_sidecars
+from pixlstash.utils.caption_file_utils import (
+    SIDECAR_TYPE_DESCRIPTION,
+    SIDECAR_TYPE_TAGS,
+    attach_sidecars,
+    resolve_typed_sidecar,
+)
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.stacking import (
     assign_picture_to_stack,
     get_or_create_stack_for_picture,
@@ -60,6 +66,31 @@ class WatchFolderImportTask(BaseTask):
     def on_cancel(self) -> None:
         self._stop_event.set()
 
+    @staticmethod
+    def _input_outside_folder(file_path: str, folder: str) -> Optional[str]:
+        """The first file importing *file_path* would read that resolves
+        outside *folder*, or ``None``.
+
+        A file or sidecar in a watch folder can be a link to anywhere, and the
+        hash, the import and the sidecar reads follow it. A refused file is not
+        retried: the finder offers it again only once it changes.
+        """
+
+        def is_inside(path: str) -> bool:
+            try:
+                resolve_path_within(folder, path)
+            except ValueError:
+                return False
+            return True
+
+        if not is_inside(file_path):
+            return file_path
+        for sidecar_type in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
+            sidecar = resolve_typed_sidecar(file_path, sidecar_type, None)
+            if sidecar is not None and not is_inside(sidecar):
+                return sidecar
+        return None
+
     def _run_task(self):
         new_pictures = []
         stack_assignments = []
@@ -79,6 +110,19 @@ class WatchFolderImportTask(BaseTask):
                 break
             file_path = candidate.get("file_path")
             if not file_path:
+                continue
+
+            folder = candidate["resolved_folder"]
+            outside = self._input_outside_folder(file_path, folder)
+            if outside is not None:
+                logger.warning(
+                    "Not importing watched file %s: %s leads outside the watch "
+                    "folder %s",
+                    file_path,
+                    outside,
+                    folder,
+                )
+                self._processed_count += 1
                 continue
 
             try:

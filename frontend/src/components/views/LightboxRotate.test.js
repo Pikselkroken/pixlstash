@@ -23,6 +23,8 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { createVuetify } from "vuetify";
+import { VMenu } from "vuetify/components";
 
 // Statically imported for the same reason LightboxUndo.test.js gives:
 // `vi.mock` is hoisted anyway, and a lazy import only moves the cost of
@@ -255,6 +257,49 @@ describe("Lightbox - Quick changes over a selection", () => {
     press("[");
     await flush();
     expect(rotateCalls()).toEqual([{ picture_ids: [7], direction: "ccw" }]);
+  });
+});
+
+describe("Lightbox - the Filters menu", () => {
+  it("stays open on an input method's Escape in a filter's field", async () => {
+    // The real menu, whose Escape is Vuetify's own window listener.
+    const { "v-menu": _, ...stubs } = STUBS;
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: 7,
+        allImages: [{ id: 7, format: "jpg", tags: [] }],
+        availablePlugins: [{ name: "blur" }],
+        backendUrl: "http://test",
+        tagUpdate: { key: 0, pictureIds: [] },
+        descriptionUpdate: { key: 0, pictureIds: [] },
+        smartScoreUpdate: { key: 0, pictureIds: [] },
+      },
+      global: {
+        plugins: [createVuetify({ components: { VMenu } })],
+        stubs: {
+          ...stubs,
+          PluginParametersUI: { template: "<input class='filter-field' />" },
+        },
+      },
+      attachTo: document.body,
+    });
+    await wrapper.setProps({ open: true });
+    await flush();
+    wrapper.vm.pluginMenuOpen = true;
+    await flush();
+    // Vuetify marks the open menu the top overlay a timer later; only then
+    // does its Escape listener act.
+    await flush();
+    const field = document.querySelector(".lightbox-comfy-panel .filter-field");
+    press("Escape", { target: field, isComposing: true });
+    press("Escape", { target: field, keyCode: 229 });
+    await flush();
+    expect(wrapper.vm.pluginMenuOpen).toBe(true);
+    press("Escape", { target: field });
+    await flush();
+    expect(wrapper.vm.pluginMenuOpen).toBe(false);
+    expect(wrapper.emitted("close")).toBeUndefined();
   });
 });
 

@@ -9,6 +9,7 @@ from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.reference_folder_validator import resolve_and_validate_folder_path
 
 from .base_task_finder import BaseTaskFinder
 from .watch_folder_import_task import WatchFolderImportTask
@@ -75,6 +76,10 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         self._pending_stats: dict[str, tuple[tuple[int, float, float], float]] = {}
         self._dispatched_stats: dict[str, tuple[int, float, float]] = {}
         self._seen_lock = threading.Lock()
+        # Folder id -> why the path rules refused it on the last scan, so a
+        # folder that stays refused is reported once, and one that was missing
+        # in between is reported again. Only the WorkPlanner thread uses it.
+        self._refused_by_folder: dict[int, str] = {}
 
     def finder_name(self) -> str:
         return "MissingWatchFolderImportFinder"
@@ -109,6 +114,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         total_candidates = 0
         last_checked_updates = {}
         observed_paths: set[str] = set()
+        refused_before = self._refused_by_folder
+        self._refused_by_folder = {}
 
         for entry in watch_folders:
             if entry.id is None:
@@ -118,8 +125,24 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
 
             if not folder or not os.path.isdir(folder):
                 continue
+            # Checked on every pass, not only when the folder is added: a saved
+            # row can lead somewhere the rules refuse. Walk ``resolved``, the
+            # path that was checked, so a link in the saved path that is
+            # re-pointed after the check is not followed.
+            resolved, refusal = resolve_and_validate_folder_path(folder)
+            if refusal is not None:
+                if refused_before.get(int(entry.id)) != refusal:
+                    logger.warning(
+                        "MissingWatchFolderImportFinder: not scanning watch "
+                        "folder %s (%s): %s",
+                        folder,
+                        resolved,
+                        refusal,
+                    )
+                self._refused_by_folder[int(entry.id)] = refusal
+                continue
 
-            for root, _, files in os.walk(folder):
+            for root, _, files in os.walk(resolved):
                 for file_name in files:
                     file_path = os.path.join(root, file_name)
                     if not self._is_supported_file(file_path):
@@ -137,6 +160,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                                 "file_path": file_path,
                                 "delete_after_import": delete_after_import,
                                 "import_source_folder": folder,
+                                "resolved_folder": resolved,
                             }
                         )
 

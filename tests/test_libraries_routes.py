@@ -419,6 +419,8 @@ class TestSwitching:
             "private_dir": str(private_dir),
             "library_uuid": lease.library_uuid,
             "generation": lease.generation,
+            # The owner's own, so the 404 below is the switch and not ownership.
+            "principal": ("owner",),
         }
         try:
             server.library_switch.switch_to(spare_library.uuid)

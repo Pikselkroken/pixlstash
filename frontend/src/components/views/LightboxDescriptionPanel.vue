@@ -279,7 +279,7 @@
             @focus="onFieldFocus"
             @click="!readOnly && startEditDescription()"
             @keydown.enter.prevent="
-              isEditingDescription && !$event.shiftKey && saveDescription()
+              !isImeKey($event) && isEditingDescription && !$event.shiftKey && saveDescription()
             "
             @keydown="handleDescriptionEditorKey"
             @blur="onFieldBlur"
@@ -362,6 +362,7 @@ import {
   flattenWords,
   joinPictureText,
 } from "../../composables/usePictureText";
+import { isImeKey } from "../../utils/keyboard";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -739,7 +740,7 @@ async function refreshDescription(model = null) {
 }
 
 function handleDescriptionEditorKey(event) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !isImeKey(event)) {
     event.preventDefault();
     cancelEditDescription();
     return;

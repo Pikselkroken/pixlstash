@@ -12,12 +12,16 @@ from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.server import Server
+from pixlstash.services import share_service
+from pixlstash.utils import watermark as watermark_utils
 from pixlstash.utils.service.export_utils import (
     _safe_archive_stem,
     _unique_export_stem,
 )
+from tests.utils import bearer_client, mint_read_token
 from tests.utils import upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
@@ -146,6 +150,193 @@ def test_project_export_produces_valid_zip():
         with zipfile.ZipFile(buf) as zf:
             names = zf.namelist()
         assert any("project.json" in n for n in names)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _exported_pictures(client, project_id):
+    """The picture members of a ZIP export and of a project export, by export."""
+    from tests.utils import API_PREFIX
+
+    resp = client.get(
+        f"{API_PREFIX}/pictures/export",
+        params={"keep_generation_data": "true", "caption_mode": "none"},
+    )
+    assert resp.status_code == 200, resp.text
+    task_id = resp.json()["task_id"]
+    _wait_for_export(client, task_id)
+    resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        (zip_member,) = [zf.read(n) for n in zf.namelist()]
+    resp = client.get(f"{API_PREFIX}/projects/{project_id}/export")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        (project_member,) = [zf.read(n) for n in zf.namelist() if "/pictures/" in n]
+    return {"zip": zip_member, "project": project_member}
+
+
+def _project_holding(client, pid) -> int:
+    """A project whose one set holds picture *pid*."""
+    from tests.utils import API_PREFIX
+
+    resp = client.post(f"{API_PREFIX}/picture_sets", json={"name": "S"})
+    set_id = resp.json()["picture_set"]["id"]
+    resp = client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
+    assert resp.status_code == 200, resp.text
+    project_id = client.post(f"{API_PREFIX}/projects", json={"name": "P"}).json()["id"]
+    resp = client.patch(
+        f"{API_PREFIX}/picture_sets/{set_id}", json={"project_id": project_id}
+    )
+    assert resp.status_code == 200, resp.text
+    return project_id
+
+
+def _pixels(data: bytes) -> bytes:
+    with Image.open(BytesIO(data)) as img:
+        return img.convert("RGBA").tobytes()
+
+
+def _upload_cut_out(client) -> int:
+    """A picture whose bottom-right corner, where the watermark goes, is transparent."""
+    img = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    img.paste((200, 40, 40, 255), (0, 0, 256, 256))
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    result = upload_pictures_and_wait(
+        client, [("file", ("cut-out.png", buf, "image/png"))]
+    )
+    assert result["status"] == "completed"
+    return result["results"][0]["picture_id"]
+
+
+@pytest.mark.parametrize("picture", ["photo", "cut-out"])
+def test_a_watermark_token_exports_its_pictures_watermarked(picture):
+    """A token marked "watermark" exports what the picture route serves it,
+    and a transparent corner does not hide the watermark; without the mark,
+    and for the owner, an export carries the original."""
+    from tests.utils import API_PREFIX
+
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client) if picture == "photo" else _upload_cut_out(client)
+        project_id = _project_holding(client, pid)
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+        plain = bearer_client(server, mint_read_token(client, "plain", watermark=False))
+
+        served = _pixels(marked.get(f"{API_PREFIX}/pictures/{pid}.png").content)
+        assert served != _pixels(original)
+        exported = _exported_pictures(marked, project_id)
+        assert {k: _pixels(v) == served for k, v in exported.items()} == {
+            "zip": True,
+            "project": True,
+        }
+
+        for who in (client, plain):
+            exported = _exported_pictures(who, project_id)
+            assert {k: v == original for k, v in exported.items()} == {
+                "zip": True,
+                "project": True,
+            }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_watermark_token_is_refused_both_exports_when_no_watermark_is_available(
+    monkeypatch,
+):
+    """With no custom watermark and no bundled Watermark.png, a token marked
+    "watermark" gets neither export rather than the originals; the owner still
+    exports them."""
+    from tests.utils import API_PREFIX
+
+    monkeypatch.setattr(share_service, "get_default_watermark_bytes", lambda: None)
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        project_id = _project_holding(client, pid)
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+
+        resp = marked.get(
+            f"{API_PREFIX}/pictures/export",
+            params={"keep_generation_data": "true", "caption_mode": "none"},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        deadline = time.time() + 30
+        while (
+            status := marked.get(
+                f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+            ).json()["status"]
+        ) == "in_progress" and time.time() < deadline:
+            time.sleep(0.2)
+        refused = {
+            "zip": status,
+            "project": marked.get(
+                f"{API_PREFIX}/projects/{project_id}/export"
+            ).status_code,
+        }
+        assert refused == {"zip": "failed", "project": 503}
+
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        exported = _exported_pictures(client, project_id)
+        assert {k: v == original for k, v in exported.items()} == {
+            "zip": True,
+            "project": True,
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_available(
+    monkeypatch,
+):
+    """The exports' siblings: with no watermark available at all, the picture
+    route and the share link answer a watermark token or link with a 503
+    rather than the original; without the watermark both serve the original."""
+    from tests.utils import API_PREFIX
+
+    monkeypatch.setattr(watermark_utils, "get_default_watermark_bytes", lambda: None)
+    monkeypatch.setattr(share_service, "get_default_watermark_bytes", lambda: None)
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        served = {}
+        for wm in (True, False):
+            token = mint_read_token(client, f"token {wm}", watermark=wm)
+            link = mint_read_token(
+                client,
+                f"link {wm}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=wm,
+            )
+            responses = {
+                "picture": bearer_client(server, token).get(
+                    f"{API_PREFIX}/pictures/{pid}.png"
+                ),
+                # Absolute, so the conftest leaves the path unprefixed.
+                "share link": TestClient(server.api).get(
+                    f"http://testserver/share/{link}.png"
+                ),
+            }
+            served[wm] = {
+                k: r.status_code if r.status_code != 200 else r.content == original
+                for k, r in responses.items()
+            }
+        assert served == {
+            True: {"picture": 503, "share link": 503},
+            False: {"picture": True, "share link": True},
+        }
     finally:
         server.close()
         temp_dir.cleanup()

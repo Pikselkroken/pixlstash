@@ -50,7 +50,11 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.routes.pictures._helpers import _enrich_stack_counts, _token_scope_clause
+from pixlstash.routes.pictures._helpers import (
+    _enrich_stack_counts,
+    _narrow_stack_fields,
+    _token_scope_clause,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
@@ -1454,6 +1458,7 @@ def create_router(server) -> APIRouter:
 
         # A stack sibling can fall outside a share token's grant.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        stack_scope = _token_scope_clause(request)
 
         # If any picture in the set belongs to a stack, treat the entire stack
         # as part of the set - mirroring how stacks work in the regular view.
@@ -1492,6 +1497,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1518,6 +1524,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1547,6 +1554,7 @@ def create_router(server) -> APIRouter:
                 tags_rejected_filter=tags_rejected_filter,
                 tags_confidence_above_filter=tags_confidence_above_filter,
                 tags_confidence_below_filter=tags_confidence_below_filter,
+                stack_scope=stack_scope,
             )
             return [
                 pic.dict(
@@ -1566,6 +1574,7 @@ def create_router(server) -> APIRouter:
         # raw `Picture.project_id` from `metadata_fields()` and need the same
         # treatment, one payload shape at a time (issue #719, §16.6).
         narrow_picture_project_ids(server, request, pictures)
+        _narrow_stack_fields(server, request, pictures)
         set_payload = safe_model_dict(picture_set)
         narrow_project_fields(set_payload, set_project_ids, visible_projects)
         return {"pictures": pictures, "set": set_payload}

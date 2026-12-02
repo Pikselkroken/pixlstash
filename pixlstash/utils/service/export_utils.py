@@ -10,12 +10,14 @@ import sys
 import tempfile
 import unicodedata
 import zipfile
+from io import BytesIO
 
 from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
+from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -248,6 +250,56 @@ class _StripGenerationDataSink:
             if stripped is not None:
                 data = stripped
         self._sink.writestr(arcname, data)
+
+
+class _WatermarkSink:
+    """Wrap an export sink so every picture member carries the token's watermark.
+
+    A token the owner marked "watermark" is served watermarked originals by
+    ``GET /pictures/{id}.{ext}`` and the share link; this holds its exports to
+    the same. Text members (captions, sidecars) pass through. A picture that
+    cannot be watermarked (a video, an animated image, an unreadable file) is
+    left out rather than sent as it is.
+    """
+
+    def __init__(self, sink, watermark_bytes: bytes):
+        self._sink = sink
+        self._watermark_bytes = watermark_bytes
+
+    def _write_watermarked(self, source, arcname: str) -> None:
+        # share_copies imports this module at its top.
+        from pixlstash.utils.service.share_copies import _REENCODE_EXT, _reencode
+
+        try:
+            # Generation data is kept here and left to _StripGenerationDataSink.
+            reencoded = _reencode(
+                source, None, self._watermark_bytes, True, keep_alpha=False
+            )
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            logger.warning(
+                "Left %s out of the export: could not watermark it: %s", arcname, exc
+            )
+            return
+        if reencoded is None:
+            logger.warning(
+                "Left %s out of the export: an animated picture is not watermarked",
+                arcname,
+            )
+            return
+        data, fmt, _resized = reencoded
+        stem, ext = os.path.splitext(arcname)
+        if Image.registered_extensions().get(ext.lower()) != fmt:
+            arcname = f"{stem}{_REENCODE_EXT[fmt]}"
+        self._sink.writestr(arcname, data)
+
+    def write(self, full_path: str, arcname: str) -> None:
+        self._write_watermarked(full_path, arcname)
+
+    def writestr(self, arcname: str, data) -> None:
+        if isinstance(data, str):
+            self._sink.writestr(arcname, data)
+            return
+        self._write_watermarked(BytesIO(data), arcname)
 
 
 class ExportUtils:
@@ -947,10 +999,13 @@ class ExportUtils:
 
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
-        they are.
+        they are. ``params["watermark_bytes"]`` (a watermark token's export)
+        watermarks every picture member.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
+        if "watermark_bytes" in params:
+            sink = _WatermarkSink(sink, params["watermark_bytes"])
         export_type_d = params["export_type_d"]
         caption_mode_d = params["caption_mode_d"]
         include_character_name_enabled = params["include_character_name_enabled"]
@@ -1499,6 +1554,20 @@ class ExportUtils:
         temp_export_dir = None
         try:
             params = ExportUtils._parse_export_params(request, background_data)
+            token_scope = getattr(request.state, "token_scope", None)
+            if token_scope is not None and token_scope.watermark:
+                watermark_bytes = get_user_watermark_bytes(
+                    server.hub_engine, request.state.auth_user_id
+                )
+                if not watermark_bytes:
+                    logger.warning(
+                        "Export task %s refused: the token requires a watermark "
+                        "and none is available",
+                        task_id,
+                    )
+                    export_tasks[task_id]["status"] = "failed"
+                    return
+                params["watermark_bytes"] = watermark_bytes
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params

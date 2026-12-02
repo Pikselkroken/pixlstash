@@ -33,8 +33,8 @@
           :aria-label="`New name for ${item.name}`"
           maxlength="200"
           data-testid="studio-item-rename"
-          @keydown.enter.prevent="commitTitle"
-          @keydown.esc.prevent.stop="renamingTitle = false"
+          @keydown.enter.prevent="!isImeKey($event) && commitTitle()"
+          @keydown.esc.prevent.stop="!isImeKey($event) && (renamingTitle = false)"
           @blur="commitTitle"
         />
         <span
@@ -381,6 +381,7 @@ import {
   STUDIO_KINDS,
   kindStyle,
 } from "../../utils/studioKinds";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   kind: { type: String, required: true },

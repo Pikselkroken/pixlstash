@@ -105,6 +105,8 @@ describe("inserting new pictures into the fetched rows", () => {
       triggerNewImageHighlight,
       updateVisibleThumbnails: vi.fn(),
       removeImagesById: vi.fn(),
+      searchResultsActive: ref(false),
+      gridLoadEpoch: ref(0),
     };
     return { scoring: useGridScoring(deps), ...deps };
   }
@@ -220,5 +222,18 @@ describe("inserting new pictures into the fetched rows", () => {
     expect(listPicturesByIds).toHaveBeenCalledTimes(1);
     expect(listPicturesByIds.mock.calls[0][0]).toHaveLength(1000);
     expect(debouncedFetchAllGridImages).not.toHaveBeenCalled();
+  });
+
+  it("leaves search results as they are for a picture already among them", async () => {
+    listPicturesByIds.mockClear();
+    // A scrapheap Undo while the removed tile is still mounted as a ghost.
+    const { scoring, debouncedFetchAllGridImages, searchResultsActive } =
+      mountScoring([{ id: 1, created_at: day(1) }], "DATE", true);
+    searchResultsActive.value = true;
+
+    await scoring.insertGridImagesById([1], { highlight: false });
+
+    expect(debouncedFetchAllGridImages).not.toHaveBeenCalled();
+    expect(listPicturesByIds).not.toHaveBeenCalled();
   });
 });

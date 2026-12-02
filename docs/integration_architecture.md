@@ -416,7 +416,7 @@ number as its stack badge.
 - **`stack_count` is the field name because it is the derived, listing-only
   value the client re-reads.** The server computes it per stack over the LIVE
   members the caller can see, in the `fields=grid` projection
-  (`_enrich_stack_counts`), and
+  (`_enrich_stack_counts`; a share link that sees fewer than two gets 0), and
   `GET /pictures/{id}/metadata` does not carry it at all, so the per-card
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.
@@ -2239,7 +2239,7 @@ object:
 |---|---|
 | `GET /pictures/video-copies/{id}/status` | The status. Never starts anything. |
 | `POST /pictures/video-copies/{id}` `{"confirm": bool}` | `confirm: false` starts a copy estimated at 10 s or less (`preparing`) and only offers a longer one (`offered`, nothing started); `confirm: true` starts it regardless. A copy already made or being made is answered, not restarted. |
-| `GET /pictures/video-copies/{id}.mp4` | The copy (`FileResponse`, so Range and seeking work); 404 when there is none. |
+| `GET /pictures/video-copies/{id}.mp4` | The copy (`FileResponse`, so Range and seeking work); 404 when there is none; 403 for a token that must show the watermark. |
 | `GET /library/video-copies` | Owner only: `{"count", "bytes"}` of the open library's copies. |
 | `DELETE /library/video-copies` | Owner only: removes every finished copy, `{"deleted", "bytes"}`. |
 
@@ -2248,14 +2248,18 @@ object:
 minus the time ffmpeg has run). `failed` is answered once and then forgotten,
 so the next POST retries; `detail` says why in user words. `unavailable` means
 no ffmpeg on this install, an ffmpeg with no H.264 encoder, a picture that is
-not a video, or an original that is missing (`detail` says which, except for a
-picture that is not a video). `format` names the original's codec when it
-is one browsers rarely play (ProRes, HEVC, MPEG-4, ...), else its container
+not a video, an original that is missing, or a token that must show the
+watermark (`detail` says which, except for a picture that is not a video).
+`format` names the original's codec when it is one browsers rarely play
+(ProRes, HEVC, MPEG-4, ...), else its container
 (MOV, MKV, AVI), else null. The picture routes are picture-scoped; **a READ
 share token is refused the POST** by the read-only middleware (POST is not in
 `READ_SAFE_POST_PATHS`), so a share viewer can watch an existing copy through
 the status and `.mp4` routes but cannot start one: the frontend treats a 403
-from the POST like `unavailable`, or reads the status instead.
+from the POST like `unavailable`, or reads the status instead. **A token whose
+grant carries `watermark` is refused both video routes**: no watermark is drawn
+on video, so `GET /pictures/{id}.{ext}` of a video and the copy's `.mp4` both
+answer 403, and the status answers `unavailable` with the reason.
 
 `GET /pictures/waveforms/{id}.json` answers `{"duration", "peaks"}`: 512 peaks
 in [0, 1] of the first audio track, `duration` being the audio's length in
@@ -2458,7 +2462,7 @@ The backend's `OriginClientMiddleware` captures the header into `request.state.o
 The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/composables/useGridRealtimeSync.js) (App.vue keeps only socket lifecycle). For each picture event, in order:
 
 1. **Own-origin echo** (`origin_client_id === myClientId`) → **suppress** (the optimistic local op already applied it). **Exception:** an `updated` event whose `fields` include a *server-computed* sort field (`smart_score`, `character_likeness`) that is also the **active sort** → single-card `refreshSmartScoreForImage`/`refreshGridImage` reconcile, never a reload (the optimistic guess can diverge from server truth).
-2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight (a refetch of the view instead when more than 1,000 of the pictures are not on screen, since every id rides in one URL); `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
+2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight (a refetch of the view instead when more than 1,000 of the pictures are not on screen, since every id rides in one URL; the "New pictures" pill instead while search results show, since an insert cannot place a picture in a search's ranking); `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
 3. **External** (`source: "external"`) →
    - `added` → the primary-coloured **"New pictures"** pill (never auto-inserts under the user);
    - `removed` → removed **silently** in place (never leave a 404-clickable card);
@@ -2620,6 +2624,12 @@ Note the contrast with `/pictures/thumbnails/{id}.webp`, which is *content-addre
 ### Watermarking
 
 The decision to watermark is made server-side per request based on `User.embed_watermark` and the token's scope. The frontend does **not** need to know whether a given URL will be watermarked, but it must regenerate URLs (cache-bust) when watermark settings change.
+
+A video cannot carry the mark, so both video routes (`/pictures/{id}.{ext}` of
+a video, and `/pictures/video-copies/{id}.mp4`) answer 403 to a token whose
+grant carries `watermark`; `utils/watermark.request_requires_watermark` decides
+it for both. Previews (thumbnails, storyboards, face crops, set collages) are
+unmarked by design.
 
 ---
 

@@ -28,6 +28,7 @@
 
 <script setup>
 import { nextTick, onMounted, ref, useId, watch } from "vue";
+import { isImeKey } from "../../utils/keyboard";
 
 // `useId`, not a counter: inside <script setup> a counter restarts for every
 // instance, and two open fields would share one id.
@@ -74,10 +75,10 @@ watch(draft, (value) => emit("update:modelValue", value));
  */
 function onKeydown(event) {
   event.stopPropagation();
-  if (event.key === "Enter") {
+  if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     emit("submit");
-  } else if (event.key === "Escape") {
+  } else if (event.key === "Escape" && !isImeKey(event)) {
     event.preventDefault();
     emit("cancel");
   }

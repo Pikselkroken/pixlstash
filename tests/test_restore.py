@@ -510,6 +510,187 @@ def test_full_restore_drops_row_for_missing_file(server):
     )
 
 
+def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_path):
+    """A picture whose folder is gone, or behind a link into such a folder, is
+    on an unplugged drive: restore keeps its row, and its preview says so."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    away = _add_picture(server, filename=str(drive / "away.jpg"))
+    linked_path = _create_file(server, "linked.jpg")
+    os.remove(linked_path)
+    os.symlink(str(drive / "away.jpg"), linked_path)
+    linked = _add_picture(server, filename="linked.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert _get_picture(server, away.id) is not None
+    assert _get_picture(server, linked.id) is not None
+    assert report.missing_files_count == 0
+    assert preview.summary["missing_files"] == 0, preview.summary
+
+
+def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):
+    """A link into a folder that is there, to a file that is not, is a deleted
+    file: the link is judged by what it points at."""
+    linked_path = _create_file(server, "dead.jpg")
+    os.remove(linked_path)
+    os.symlink(str(tmp_path / "dead.jpg"), linked_path)
+    # The link's folder lists another file, so its file is gone rather than on
+    # an unplugged drive.
+    (tmp_path / "notes.txt").write_text("kept")
+    dead = _add_picture(server, filename="dead.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert (
+        preview.summary["missing_files"],
+        report.missing_files_count,
+        _get_picture(server, dead.id),
+    ) == (1, 1, None)
+
+
+def test_restore_resource_keeps_a_picture_on_an_unplugged_drive(server, tmp_path):
+    """A picture restore judges the file as the full restore does: one on an
+    unplugged drive is restored, and its preview does not call it missing."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    pic = _add_picture(server, filename=str(drive / "away.jpg"))
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _del(session):
+        session.delete(session.get(Picture, pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_del)
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+
+    assert (
+        [w for w in preview.warnings if "missing on disk" in w],
+        report.missing_files_count,
+        _get_picture(server, pic.id) is not None,
+    ) == ([], 0, True)
+
+
+def test_restore_batch_asks_for_a_missing_character_of_a_picture_on_an_unplugged_drive(
+    server, tmp_path
+):
+    """The batch pre-flight keeps such a picture too, so a character its face
+    needs is asked for before anything is written."""
+    from pixlstash.services.restore import MissingDependenciesError
+
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    pic = _add_picture(server, filename=str(drive / "away.jpg"))
+
+    def _setup(session):
+        character = Character(name="away")
+        session.add(character)
+        session.commit()
+        session.refresh(character)
+        session.add(
+            Face(
+                picture_id=pic.id,
+                frame_index=0,
+                face_index=0,
+                character_id=character.id,
+                bbox_="[0,0,1,1]",
+            )
+        )
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(delete_characters, [character_id])
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    with pytest.raises(MissingDependenciesError) as exc_info:
+        server.vault.restore_service.restore_batch(
+            cp.id, [{"type": "picture", "id": pic.id}]
+        )
+    assert character_id in exc_info.value.missing["characters"]
+
+
+def test_restores_keep_a_picture_on_an_empty_mount_point(server, tmp_path):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures through a restore."""
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    open(mount / "away.jpg", "wb").close()
+
+    def _add_folder(session):
+        session.add(ReferenceFolder(folder=str(mount), label="refs", status="active"))
+        session.commit()
+
+    server.vault.db.run_task(_add_folder)
+    pic = _add_picture(server, filename=str(mount / "away.jpg"))
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _del(session):
+        session.delete(session.get(Picture, pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_del)
+    os.remove(mount / "away.jpg")
+
+    restore = server.vault.restore_service
+    resource_preview = restore.preview_resource(cp.id, "picture", pic.id)
+    resource_report = restore.restore_resource(cp.id, "picture", pic.id)
+    full_preview = restore.preview_full(cp.id)
+    full_report = restore.restore_full(cp.id)
+
+    assert (
+        [w for w in resource_preview.warnings if "missing on disk" in w],
+        resource_report.missing_files_count,
+        full_preview.summary["missing_files"],
+        full_report.missing_files_count,
+        _get_picture(server, pic.id) is not None,
+    ) == ([], 0, 0, 0, True)
+
+
+def test_delete_forever_of_a_file_deleted_by_hand_is_not_restored(server):
+    """A file deleted by hand inside a library folder that is there is gone,
+    even when it was its folder's last one: Delete forever records it as
+    removed, and neither restore brings the picture back."""
+    os.makedirs(os.path.join(server.vault.image_root, "emptied"))
+    last = _create_file(server, "emptied/last.jpg")
+    pic = _add_picture(server, filename="emptied/last.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    os.remove(last)
+    _set_deleted(server, pic.id, datetime.now(timezone.utc))
+    _empty_scrapheap_via_http(server)
+    path_sha = DeletedFileLog.hash_path("emptied/last.jpg")
+    ledger = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(DeletedFileLog.file_removed).where(
+                DeletedFileLog.path_sha == path_sha
+            )
+        ).all()
+    )
+
+    restore = server.vault.restore_service
+    restore.restore_resource(cp.id, "picture", pic.id)
+    after_resource_restore = _get_picture(server, pic.id)
+    restore.restore_full(cp.id)
+
+    assert (ledger, after_resource_restore, _get_picture(server, pic.id)) == (
+        [True],
+        None,
+        None,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Full restore with dry_run=True: DB is not modified
 # ---------------------------------------------------------------------------
