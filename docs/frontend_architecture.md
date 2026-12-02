@@ -952,6 +952,9 @@ is spent on the one thing that needs it. One pane, no steps:
   a second yes for one gesture. Every edit marks the count stale, the bar reads
   `counting…` *instead of* the old number, and the primary is inert until a
   fresh count lands. A number that lags the tree is worse than no number.
+  A count read that fails reads `count unavailable` (still inert) instead of
+  `counting…`, since no count is coming; the next edit, or opening the dialog
+  again, counts again.
 - **Saves are debounced 500 ms.** `v-select multiple` emits per item toggle and
   every save re-counts.
 - **The migration runs in passes and echoes one `batch_id`**, which is what makes
