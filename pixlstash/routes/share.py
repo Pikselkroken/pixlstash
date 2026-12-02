@@ -81,6 +81,15 @@ def create_router(server) -> APIRouter:
             return _not_found
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
+        wm_bytes = (
+            share_service.get_user_watermark_bytes(
+                server.hub_engine, matched_token.user_id
+            )
+            if apply_wm
+            else None
+        )
+        if apply_wm and not wm_bytes:
+            return HTMLResponse(content="503 Service Unavailable", status_code=503)
 
         # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
         # For watermarked images, re-encode in the original format so the URL
@@ -89,11 +98,7 @@ def create_router(server) -> APIRouter:
             try:
                 with Image.open(file_path) as pil_img:
                     if apply_wm:
-                        wm_bytes = share_service.get_user_watermark_bytes(
-                            server.hub_engine, matched_token.user_id
-                        )
-                        if wm_bytes:
-                            pil_img = apply_watermark(pil_img, wm_bytes)
+                        pil_img = apply_watermark(pil_img, wm_bytes)
 
                     # Determine output format: HEIC/HEIF → JPEG (browser compat);
                     # other formats → preserve original so content-type matches URL.
