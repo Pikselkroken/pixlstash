@@ -257,6 +257,22 @@ describe("ImageGrid - plugin run whose output already exists", () => {
   });
 });
 
+// A plugin reads each picture's stored description as its caption. Grid rows
+// carry none, so a caption sent from the grid could only be blank.
+describe("ImageGrid - a plugin run's captions", () => {
+  it("leaves them to the server", async () => {
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "blur", [42, 43]);
+
+    const [, body] = apiPost.mock.calls.find(([url]) =>
+      String(url).endsWith("/pictures/plugins/blur"),
+    );
+    expect(body.picture_ids).toEqual([42, 43]);
+    expect(body).not.toHaveProperty("captions");
+    wrapper.unmount();
+  });
+});
+
 // The lightbox's filter menu asks for its result as a before / after; the
 // lightbox opens it only while the reader is still on the source picture.
 describe("ImageGrid - a filter run from the lightbox", () => {
