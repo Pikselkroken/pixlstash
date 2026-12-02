@@ -50,7 +50,7 @@ import io
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -270,6 +270,9 @@ class CommitResult:
     sets_created: int = 0
     sets_matched: int = 0
     tags_created: int = 0
+    #: Existing sets a folder was matched to that are locked, so none of the
+    #: folder's pictures were filed into them.
+    skipped_locked_set_ids: list[int] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -1290,13 +1293,15 @@ def _link_pictures(
         resolved[folder_relpath] = (project_id, character_id, set_id, tag_names)
     # A folder matched to an existing set that is locked files into no set: a
     # locked set's membership cannot change.
+    matched_set_ids = {
+        set_id for _, _, set_id, _ in resolved.values() if set_id is not None
+    }
     open_set_ids = set(
         drop_locked_set_ids(
-            session,
-            {set_id for _, _, set_id, _ in resolved.values()},
-            "file a folder's pictures into its set",
+            session, matched_set_ids, "file a folder's pictures into its set"
         )
     )
+    result.skipped_locked_set_ids = sorted(matched_set_ids - open_set_ids)
 
     # The owner accepted these folders as tags, so every pair is a human POS and
     # belongs in the label ledger. Without it the tags do not survive: these

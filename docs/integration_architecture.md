@@ -3915,7 +3915,8 @@ The result, once `status` is `completed`:
   "projects_created": 12, "projects_matched": 1,
   "people_created": 114, "people_matched": 4,
   "sets_created": 31, "sets_matched": 0,
-  "tags_created": 4
+  "tags_created": 4,
+  "skipped_locked_set_ids": []  // matched sets that are locked: nothing filed into them
 }
 ```
 

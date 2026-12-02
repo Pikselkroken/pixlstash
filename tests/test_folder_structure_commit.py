@@ -906,7 +906,7 @@ def test_a_folder_matched_to_a_locked_set_adds_no_member(owner_env):
             ],
             os.path.join(image_root, "locked-target"),
             image_root,
-            CommitResult(),
+            result,
         )
         session.commit()
 
@@ -917,11 +917,22 @@ def test_a_folder_matched_to_a_locked_set_adds_no_member(owner_env):
                 )
             ).all()
 
-        return members(locked_set.id), members(open_set.id), into_open.id
+        return (
+            members(locked_set.id),
+            members(open_set.id),
+            into_open.id,
+            locked_set.id,
+        )
 
-    locked_members, open_members, into_open_id = server.vault.db.run_task(scenario)
+    result = CommitResult()
+    locked_members, open_members, into_open_id, locked_set_id = (
+        server.vault.db.run_task(scenario)
+    )
     assert locked_members == [], "a locked set's membership cannot change"
     assert open_members == [into_open_id], "an unlocked set must still be filed"
+    assert result.as_dict()["skipped_locked_set_ids"] == [locked_set_id], (
+        "the result must say which matched set was locked"
+    )
 
 
 def test_a_folder_tag_survives_the_tagger_reaching_the_picture(owner_env):
