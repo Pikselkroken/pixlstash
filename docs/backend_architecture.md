@@ -6305,9 +6305,9 @@ and updates `file_path` on the existing row instead.
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
   managed picture's edits back by the same settings. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
-  never recorded, or a recorded one whose mtime moved by more than FAT's 2 s
-  since it was read or written (`changed_since_recorded`: edited outside
-  PixlStash), is left for the scan (`writeback_target`), never replaced by an
+  never recorded, or a recorded one whose mtime changed since it was read or
+  written (`changed_since_recorded`: edited outside PixlStash), is left for
+  the scan (`writeback_target`), never replaced by an
   edit (the explicit `POST /reference-folders/{folder_id}/metadata/export`
   does replace it: the owner asked for the database's copy); a tag edit first
   reads a changed tags file in, as the scan does, and applies the edit over it:

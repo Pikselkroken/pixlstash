@@ -116,17 +116,12 @@ def get_sidecar_mtime(path: str) -> float | None:
         return None
 
 
-# FAT keeps a file's mtime to 2 s, so a move or copy onto it shifts the mtime
-# by up to that much with no edit at all.
-_MTIME_TOLERANCE_S = 2.0
-
-
 def changed_since_recorded(path: str, stored_mtime: float | None) -> bool:
     """Whether *path* was edited since PixlStash recorded *stored_mtime* for it."""
     if stored_mtime is None:
         return False
     mtime = get_sidecar_mtime(path)
-    return mtime is None or abs(mtime - stored_mtime) > _MTIME_TOLERANCE_S
+    return mtime is None or mtime != stored_mtime
 
 
 def sidecar_path(image_path: str, suffix: str) -> str:

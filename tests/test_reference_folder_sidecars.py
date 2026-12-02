@@ -750,6 +750,35 @@ def test_a_tag_list_saved_over_a_changed_tags_file_applies_only_its_change(
     assert _picture_tags(server, pic_id) == ["black", "tabby"]
 
 
+def test_a_tags_file_changed_a_second_after_a_write_back_is_read_in(server, tmp_path):
+    """An outside edit within a second of PixlStash's own write is kept."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"])
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "black"})
+    assert resp.status_code == 200, resp.text
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    assert _read(tags_path) == "cat, black"
+    written = _picture(server, pic_id).tags_file_mtime
+    _write(tags_path, "cat, black, dog")
+    os.utime(tags_path, (written + 1, written + 1))
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == [
+        "black",
+        "cat",
+        "dog",
+        "tabby",
+    ]
+
+    assert _split(_read(tags_path)) == ["black", "cat", "dog", "tabby"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "cat", "dog", "tabby"]
+
+
 def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
     server, tmp_path
 ):
@@ -917,10 +946,11 @@ def test_moving_sidecars_leaves_one_changed_outside_for_the_scan(
 def test_an_edit_after_a_move_that_rounded_the_mtimes_is_written(
     server, tmp_path, monkeypatch
 ):
-    """A move onto FAT, which keeps mtimes to 2 s, is not an outside edit.
+    """An edit after a move onto FAT, which keeps mtimes to 2 s, is written.
 
-    The moved sidecars' mtimes no longer match the recorded ones to the
-    fraction; an edit is still written back, and the next scan keeps it.
+    The moved sidecars' mtimes no longer match the recorded ones, so the edit
+    reads them in first; their text is unchanged, the edit is written back,
+    and the next scan keeps it.
     """
     monkeypatch.setattr(server, "running_in_docker", lambda: False)
     client = _login_client(server)
