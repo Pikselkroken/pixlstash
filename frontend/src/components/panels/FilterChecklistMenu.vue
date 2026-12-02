@@ -28,7 +28,7 @@
           "
           @keydown.down.prevent="move(1)"
           @keydown.up.prevent="move(-1)"
-          @keydown.enter.prevent="toggleHighlighted"
+          @keydown.enter.prevent="!isImeKey($event) && toggleHighlighted()"
         />
       </div>
       <div
@@ -93,6 +93,7 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { formatCount } from "../../utils/filterChips";
 import KeyCap from "../widgets/KeyCap.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const MAX_SHOWN = 50;
 

@@ -144,6 +144,7 @@ import {
   UNASSIGNED_PICTURES_ID,
   useViewStore,
 } from "../../stores/useViewStore";
+import { isImeKey } from "../../utils/keyboard";
 
 // Publishes id → name maps for the ImageGrid breadcrumb. The sidebar is the
 // authoritative name source (it fetches these lists); see useEntityNamesStore.
@@ -3297,8 +3298,9 @@ function onFindKeydown(event) {
     if (!findQuery.value) return;
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     findQuery.value = "";
-  } else if (event.key === "Enter") {
+  } else if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     findMatches.value[0]?.();
   }

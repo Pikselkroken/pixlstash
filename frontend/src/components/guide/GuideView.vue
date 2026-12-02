@@ -32,7 +32,7 @@
         placeholder="Search the guide"
         label="Search the guide"
         data-testid="guide-search"
-        @keydown.enter="onSearchEnter"
+        @keydown.enter="!isImeKey($event) && onSearchEnter()"
       />
     </div>
 
@@ -117,6 +117,7 @@ import {
   TASK_COUNT,
 } from "../../guide/browse";
 import { CONCEPT_BY_ID, useGuideStore } from "../../stores/useGuideStore";
+import { isImeKey } from "../../utils/keyboard";
 
 const route = useRoute();
 const router = useRouter();

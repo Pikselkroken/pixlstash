@@ -27,6 +27,7 @@
  */
 import { ref } from "vue";
 import { VIcon } from "vuetify/components";
+import { isImeKey } from "../../utils/keyboard";
 
 defineProps({
   modelValue: { type: String, default: "" },
@@ -41,6 +42,7 @@ function onEsc(event) {
   if (!event.target.value) return;
   event.preventDefault();
   event.stopPropagation();
+  if (isImeKey(event)) return;
   emit("update:modelValue", "");
 }
 

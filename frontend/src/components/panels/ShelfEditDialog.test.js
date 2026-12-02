@@ -447,10 +447,9 @@ describe("Set trigger words", () => {
     const store = select([row(1, recorded(["old"]))]);
     const wrapper = await open();
     await wrapper.find("textarea").setValue("new");
-    await wrapper.find("textarea").trigger("keydown", {
-      key: "Enter",
-      isComposing: true,
-    });
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await wrapper.find("textarea").trigger("keydown", { key: "Enter", ...init });
+    }
     expect(store.editSelected).not.toHaveBeenCalled();
     await wrapper.find("textarea").trigger("keydown", { key: "Enter" });
     expect(store.editSelected).toHaveBeenCalledWith({ trigger_words: ["new"] });
