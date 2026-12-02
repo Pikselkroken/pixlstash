@@ -437,8 +437,7 @@ def test_create_face_scoped_token_blocked(env, scoped):
 
 def test_a_face_value_past_float_range_is_not_a_server_error(env):
     """JSON reads ``1e999`` as infinity, which ``int()`` cannot convert, so a
-    value that large takes the route's not-a-number answer: 400 for a
-    coordinate, frame 0 for a frame index."""
+    value that large is refused with a 400, as a coordinate or a frame index."""
     _, client, picture_ids, _ = env
     url = f"{API}/pictures/{picture_ids[1]}/face"
     headers = {"Content-Type": "application/json"}
@@ -448,21 +447,19 @@ def test_a_face_value_past_float_range_is_not_a_server_error(env):
     r = client.post(
         url, content=b'{"bbox": [0, 0, 1, 1], "frame_index": 1e999}', headers=headers
     )
-    assert r.status_code == 200, r.text
-    assert r.json()["frame_index"] == 0
+    assert r.status_code == 400, r.text
 
 
 @pytest.mark.parametrize("frame_index", [1e300, -1])
-def test_a_frame_index_out_of_range_is_frame_zero(env, frame_index):
-    """Outside ``0 <= frame_index < 2**31`` a frame index takes the route's
-    answer for one that is not a number."""
+def test_a_frame_index_out_of_range_is_refused(env, frame_index):
+    """Outside ``0 <= frame_index < 2**31`` a frame index is refused rather
+    than the face being stored on another frame."""
     _, client, picture_ids, _ = env
     r = client.post(
         f"{API}/pictures/{picture_ids[1]}/face",
         json={"bbox": [0, 0, 1, 1], "frame_index": frame_index},
     )
-    assert r.status_code == 200, r.text
-    assert r.json()["frame_index"] == 0
+    assert r.status_code == 400, r.text
 
 
 def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):

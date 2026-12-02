@@ -177,12 +177,15 @@ def register_routes(router, server):
                 status_code=400,
                 detail="bbox must be [x1, y1, x2, y2], top-left corner first, with a width and a height",
             )
+        frame_range = "frame_index must be at least 0 and below 2**31"
         try:
             frame_index = int(frame_index)
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError):
             frame_index = 0
+        except OverflowError:
+            raise HTTPException(status_code=400, detail=frame_range)
         if not 0 <= frame_index < 2**31:
-            frame_index = 0
+            raise HTTPException(status_code=400, detail=frame_range)
 
         def create_face(session: Session):
             pic = session.get(Picture, pic_id)
