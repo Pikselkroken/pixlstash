@@ -1,6 +1,6 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -87,3 +87,23 @@ def require_hub(
     if hub is None:
         raise HTTPException(status_code=503, detail=detail)
     return hub
+
+
+async def read_json_object(request: Request) -> dict:
+    """The request body as a JSON object, or a 422 saying why it is not one.
+
+    For a handler that reads its body itself instead of declaring a model.
+    ``json.loads`` refuses a body nested too deep with RecursionError, and an
+    integer longer than Python's 4300-digit limit with a plain ValueError.
+    """
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(
+            status_code=422, detail="The request body could not be read as JSON."
+        ) from exc
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=422, detail="The request body must be a JSON object."
+        )
+    return body

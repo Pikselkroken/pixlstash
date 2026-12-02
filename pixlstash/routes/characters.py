@@ -59,7 +59,9 @@ from pixlstash.services.set_lock_service import (
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
+from pixlstash.routes._helpers import read_json_object
 from pixlstash.routes.pictures import FaceListResponse
+from pixlstash.routes.pictures._helpers import _token_scope_clause
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.field_allowlist import (
     CHARACTER_EXTRA_SERVABLE_FIELDS,
@@ -615,6 +617,7 @@ def create_router(server) -> APIRouter:
         characters,
         narrowed_by_char: dict[int, list[int]],
         visible_projects: set[int] | None,
+        scope_clause=None,
     ) -> tuple[dict[int, int], dict[int, int] | None]:
         """Global and primary-project picture counts for every listed character.
 
@@ -652,6 +655,8 @@ def create_router(server) -> APIRouter:
             narrowed_by_char: Each character's scope-narrowed project ids.
             visible_projects: The result of :func:`visible_project_ids` for this
                 request.
+            scope_clause: The request's :func:`_token_scope_clause`, which
+                narrows the global count to the pictures a share link can read.
 
         Returns:
             ``(global_counts, project_counts)``. ``global_counts`` is always
@@ -663,7 +668,9 @@ def create_router(server) -> APIRouter:
         if not char_ids:
             return {}, {}
 
-        global_counts = _character_picture_counts(session, char_ids)
+        global_counts = _character_picture_counts(
+            session, char_ids, [scope_clause] if scope_clause is not None else None
+        )
         if not _may_learn_a_project_scoped_count(visible_projects):
             # No project visibility: skip the bucketing entirely, so there is no
             # project-derived aggregate to serialise and one fewer query to run.
@@ -858,11 +865,17 @@ def create_router(server) -> APIRouter:
                 except (TypeError, ValueError):
                     raise HTTPException(status_code=400, detail="Invalid project_id")
 
+            # A character filed under a share link's project can have pictures
+            # outside the project.
+            scope_clause = _token_scope_clause(request)
+
             def count_assigned(session: Session, character_id: int) -> int:
                 conditions = [
                     Face.character_id == character_id,
                     Picture.deleted.is_(False),
                 ]
+                if scope_clause is not None:
+                    conditions.append(scope_clause)
                 if assigned_project_unassigned:
                     conditions.append(_project_unassigned_membership())
                 elif assigned_project_id is not None:
@@ -912,6 +925,7 @@ def create_router(server) -> APIRouter:
         Returns:
             A dict containing reference picture ids.
         """
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def fetch_reference_pictures(session: Session, character_id: int):
             faces = select_reference_faces_for_character(
@@ -924,6 +938,8 @@ def create_router(server) -> APIRouter:
             for face in faces:
                 pic_id = getattr(face, "picture_id", None)
                 if pic_id is None or pic_id in seen:
+                    continue
+                if scope_allowed is not None and pic_id not in scope_allowed:
                     continue
                 seen.add(pic_id)
                 picture_ids.append(pic_id)
@@ -969,7 +985,7 @@ def create_router(server) -> APIRouter:
     )
     async def patch_character(id: int, request: Request):
         origin_client_id = getattr(request.state, "origin_client_id", None)
-        data = await request.json()
+        data = await read_json_object(request)
         name = data.get("name")
         description = data.get("description")
         # Sentinel, because ``null`` is a meaningful value here: it clears the
@@ -1420,12 +1436,17 @@ def create_router(server) -> APIRouter:
         # order is definition order, so this must stay ABOVE that route. Its
         # POST/DELETE siblings live in `characters_faces.py` and are unaffected:
         # they differ by method, and Starlette falls through a path-only match.
+        scope_clause = _token_scope_clause(request)
+
         def fetch_faces(session: Session):
             # Ordered by id to reproduce the row set and order that the
             # `Character.faces` relationship produced on the old path.
-            rows = session.exec(
-                select(Face).where(Face.character_id == id).order_by(Face.id)
-            ).all()
+            query = select(Face).where(Face.character_id == id)
+            if scope_clause is not None:
+                query = query.join(Picture, Picture.id == Face.picture_id).where(
+                    scope_clause
+                )
+            rows = session.exec(query.order_by(Face.id)).all()
             return [face.to_public_dict() for face in rows]
 
         return {"faces": server.vault.db.run_immediate_read_task(fetch_faces)}
@@ -1476,10 +1497,19 @@ def create_router(server) -> APIRouter:
             thumbnail_cache_version = 10
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
+            # A character filed under a share link's project can have pictures
+            # outside the project, so a link crops only from its own pictures
+            # and caches that crop apart from the owner's.
+            scope_clause = _token_scope_clause(request)
+            scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+            cache_name = f"character_{id}"
+            if scope_clause is not None:
+                token_scope = request.state.token_scope
+                cache_name += f"_{token_scope.resource_type}_{token_scope.resource_id}"
             cache_path = resolve_path_within(
-                cache_dir, f"character_{id}{THUMBNAIL_EXTENSION}"
+                cache_dir, f"{cache_name}{THUMBNAIL_EXTENSION}"
             )
-            meta_path = resolve_path_within(cache_dir, f"character_{id}.json")
+            meta_path = resolve_path_within(cache_dir, f"{cache_name}.json")
 
             def fetch_best_picture_id(session: Session, character_id: int):
                 candidates = (
@@ -1490,6 +1520,8 @@ def create_router(server) -> APIRouter:
                         Picture.deleted.is_(False),
                     )
                 )
+                if scope_clause is not None:
+                    candidates = candidates.where(scope_clause)
                 # A pinned picture wins outright, but only while it still holds
                 # a face of this character (the same query, narrowed) - the pin
                 # is a plain id, so a purged or reassigned picture has to fall
@@ -1543,11 +1575,17 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "r", encoding="utf-8") as handle:
                         meta = json.load(handle)
+                    # The crop can come from a fallback picture rather than
+                    # ``picture_id``, so a link also needs it still in its grant.
                     if (
                         meta.get("picture_id") == best_picture.get("picture_id")
                         and meta.get("pinned_picture_id")
                         == best_picture.get("pinned_picture_id")
                         and meta.get("version") == thumbnail_cache_version
+                        and (
+                            scope_allowed is None
+                            or meta.get("cropped_picture_id") in scope_allowed
+                        )
                     ):
                         return conditional_file_response(
                             request, cache_path, media_type="image/webp"
@@ -1602,6 +1640,8 @@ def create_router(server) -> APIRouter:
             if not (best_pic and best_face) and ref_set and ref_set.members:
                 pics = sorted(members, key=lambda p: p.score or 0, reverse=True)
                 for pic in pics:
+                    if scope_allowed is not None and pic.id not in scope_allowed:
+                        continue
                     faces = server.vault.db.run_immediate_read_task(
                         Face.find, picture_id=pic.id
                     )
@@ -1616,6 +1656,11 @@ def create_router(server) -> APIRouter:
             if not best_pic or not best_face:
                 for face in char.faces:
                     if not _on_frame_0(face):
+                        continue
+                    if (
+                        scope_allowed is not None
+                        and face.picture_id not in scope_allowed
+                    ):
                         continue
                     pic = server.vault.db.run_immediate_read_task(
                         Picture.find,
@@ -1695,6 +1740,7 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "w", encoding="utf-8") as handle:
                         meta_payload = dict(best_picture)
+                        meta_payload["cropped_picture_id"] = best_pic.id
                         meta_payload["version"] = thumbnail_cache_version
                         json.dump(meta_payload, handle)
                 except Exception as exc:
@@ -1792,7 +1838,8 @@ def create_router(server) -> APIRouter:
         include_counts: bool = Query(
             default=False,
             description=(
-                "When true, every row carries ``image_count`` (whole-vault) and "
+                "When true, every row carries ``image_count`` (whole-vault, or "
+                "the pictures a share link can read) and "
                 "``project_image_count`` (this row's own project). Both cost a "
                 "constant number of extra queries for the whole listing. "
                 "Defaults to false, so existing callers pay nothing."
@@ -1883,7 +1930,11 @@ def create_router(server) -> APIRouter:
                 project_counts: dict[int, int] | None = {}
                 if include_counts:
                     global_counts, project_counts = _inline_character_counts(
-                        session, characters, narrowed_by_char, visible_projects
+                        session,
+                        characters,
+                        narrowed_by_char,
+                        visible_projects,
+                        _token_scope_clause(request),
                     )
 
                 rows = []
