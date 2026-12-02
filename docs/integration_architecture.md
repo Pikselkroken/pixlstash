@@ -416,7 +416,7 @@ number as its stack badge.
 - **`stack_count` is the field name because it is the derived, listing-only
   value the client re-reads.** The server computes it per stack over the LIVE
   members the caller can see, in the `fields=grid` projection
-  (`_enrich_stack_counts`), and
+  (`_enrich_stack_counts`; a share link that sees fewer than two gets 0), and
   `GET /pictures/{id}/metadata` does not carry it at all, so the per-card
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.

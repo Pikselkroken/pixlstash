@@ -19,6 +19,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
 )
 from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -144,10 +145,15 @@ def _build_filtered_picture_subquery(
 
     # Hard-limit to token-scoped pictures when the request is authorised via
     # a scoped token (picture_set, character, or project).
+    stack_scope = None
     if params.scoped_picture_ids is not None:
         if not params.scoped_picture_ids:
             return None
         pic_q = pic_q.where(Picture.id.in_(params.scoped_picture_ids))
+        if params.stack_state in ("stacked", "unstacked", "unresolved"):
+            stack_scope = Picture.id.in_(
+                scope_id_subquery(session, params.scoped_picture_ids)
+            )
 
     if params.set_filter_ids:
         candidate_ids = fetch_set_candidate_ids(
@@ -261,7 +267,7 @@ def _build_filtered_picture_subquery(
         face_filter=params.face_filter,
         stack_state=params.stack_state,
         apply_deleted_filter=False,
-    ).apply(pic_q)
+    ).apply(pic_q, stack_scope)
 
     return pic_q.subquery()
 

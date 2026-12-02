@@ -63,7 +63,9 @@ from ._helpers import (
     _enrich_scrapheap_retention,
     _enrich_stack_counts,
     _face_cluster_ids,
+    _narrow_stack_fields,
     _get_hidden_tags_from_request,
+    _token_scope_clause,
 )
 
 
@@ -824,6 +826,7 @@ def select_pictures_for_listing(
     file_path_prefix = query_params.pop("file_path_prefix", None) or None
     face_filter = query_params.pop("face_filter", None)
     stack_state = query_params.pop("stack_state", None)
+    stack_scope = _token_scope_clause(request)
     impossible_sources = query_params.pop("impossible_sources", None)
     workflow_structural_hashes = _resolve_workflow_filter(server, query_params)
     if workflow_structural_hashes is not None:
@@ -838,6 +841,13 @@ def select_pictures_for_listing(
     query_params.pop(
         "stack_leaders_only", None
     )  # already consumed as an explicit kwarg; must not leak into **query_params
+    query_params.pop("stack_scope", None)  # server-side kwarg; must not leak either
+    if stack_scope is not None:
+        # The stored stack fields are global, so filtering on them would tell a
+        # link what its rows' narrowed stack fields hide; to it they filter
+        # nothing.
+        query_params.pop("stack_id", None)
+        query_params.pop("stack_position", None)
     _only_deleted_raw = query_params.pop("only_deleted", None)
     only_deleted = _only_deleted_raw == "true" or _only_deleted_raw is True
     set_mode = normalize_set_mode(set_mode_raw)
@@ -1144,7 +1154,7 @@ def select_pictures_for_listing(
             import_source_folder=import_source_folder_value,
             imported_since=imported_since_value,
             apply_deleted_filter=False,
-        ).apply(query)
+        ).apply(query, stack_scope)
 
         return list(session.exec(query).all())
 
@@ -1323,6 +1333,7 @@ def select_pictures_for_listing(
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 file_path_prefix=file_path_prefix,
                 import_source_folder=query_params.get("import_source_folder"),
@@ -1381,6 +1392,7 @@ def select_pictures_for_listing(
             hidden_tags_filter=hidden_tags,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             file_path_prefix=file_path_prefix,
             import_source_folder=query_params.get("import_source_folder"),
@@ -1418,6 +1430,7 @@ def select_pictures_for_listing(
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 hidden_tags_filter=hidden_tags,
                 guest_session_id=guest_session_id,
@@ -1445,6 +1458,7 @@ def select_pictures_for_listing(
             resolution_bucket=resolution_bucket,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
@@ -1711,6 +1725,7 @@ def select_pictures_for_listing(
                 file_path_prefix=file_path_prefix,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 hidden_tags_filter=hidden_tags,
                 **query_params,
@@ -1736,6 +1751,7 @@ def select_pictures_for_listing(
             file_path_prefix=file_path_prefix,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
@@ -1883,7 +1899,7 @@ def register_routes(router, server):
             if token_scope is not None and token_scope.resource_type == "picture"
             else None
         )
-        return select_pictures_for_listing(
+        pictures = select_pictures_for_listing(
             server=server,
             request=request,
             sort=sort,
@@ -1898,6 +1914,8 @@ def register_routes(router, server):
             scope_character_id=scope_character_id,
             scope_picture_id=scope_picture_id,
         )
+        _narrow_stack_fields(server, request, pictures)
+        return pictures
 
     @router.get(
         "/pictures/stream",
@@ -2014,6 +2032,7 @@ def register_routes(router, server):
             scope_picture_id=scope_picture_id,
             stream_state=stream_state,
         )
+        _narrow_stack_fields(server, request, pictures)
         sql_count = int(stream_state.get("sql_count", 0))
         oneshot = bool(stream_state.get("oneshot", False))
         # `done` is decided purely on the pre-post-filter SQL row count. This

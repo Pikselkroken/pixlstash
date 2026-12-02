@@ -9,6 +9,7 @@ from datetime import datetime
 from enum import Enum, auto, IntEnum
 from sqlalchemy import Float, Index, String, desc, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import LargeBinary
 from sqlmodel import (
     Boolean,
@@ -850,6 +851,7 @@ class Picture(LibraryScoped, table=True):
         tags_filter: Optional[List[str]] = None,
         tags_rejected_filter: Optional[List[str]] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
     ) -> List["Picture"]:
         """
         Hybrid semantic search: combines fuzzy tag search (levenshtein SQL function) and embedding similarity (cosine_similarity SQL function).
@@ -1019,7 +1021,7 @@ class Picture(LibraryScoped, table=True):
             only_deleted=only_deleted,
             include_deleted=include_deleted,
             include_unimported=include_unimported,
-        ).apply(stmt)
+        ).apply(stmt, stack_scope)
 
         results = session.exec(stmt).all()
 
@@ -1148,6 +1150,7 @@ class Picture(LibraryScoped, table=True):
         hidden_tags_filter: Optional[List[str]] = None,
         face_filter: Optional[str] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
         impossible_sources: Optional[List[str]] = None,
         min_score: Optional[int] = None,
         max_score: Optional[int] = None,
@@ -1261,7 +1264,7 @@ class Picture(LibraryScoped, table=True):
             include_deleted=include_deleted,
             include_unimported=include_unimported,
         )
-        query = predicate_filter.apply(query)
+        query = predicate_filter.apply(query, stack_scope)
 
         # A stack leader is either an unstacked picture or the picture with
         # stack_position == 0 in its stack.  This inline condition replaces the
@@ -1362,9 +1365,18 @@ class Picture(LibraryScoped, table=True):
                 # loose pictures after real stacks if a client deep-links this
                 # mechanism outside the stacked-only view where the UI offers
                 # it. The PK join is one-to-one and cannot duplicate pictures.
-                query = query.outerjoin(PictureStack, PictureStack.id == cls.stack_id)
+                stack_join = PictureStack.id == cls.stack_id
+                loose = cls.stack_id.is_(None)
+                if stack_scope is not None:
+                    # For a link, only a stack it sees ranks as one. Imported
+                    # here because stack_membership imports this module.
+                    from pixlstash.services.stack_membership import in_a_live_stack
+
+                    stack_join &= in_a_live_stack(stack_scope)
+                    loose = PictureStack.id.is_(None)
+                query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
-                    cls.stack_id.is_(None).asc(),
+                    loose.asc(),
                     PictureStack.updated_at.desc()
                     if sort_mech.descending
                     else PictureStack.updated_at.asc(),
@@ -1538,6 +1550,7 @@ class Picture(LibraryScoped, table=True):
         hidden_tags_filter: Optional[List[str]] = None,
         face_filter: Optional[str] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
         impossible_sources: Optional[List[str]] = None,
         file_path_prefix: Optional[str] = None,
         import_source_folder: Optional[str] = None,
@@ -1622,7 +1635,7 @@ class Picture(LibraryScoped, table=True):
             imported_since=imported_since,
             workflow_structural_hashes=workflow_structural_hashes,
             apply_deleted_filter=False,
-        ).apply(query)
+        ).apply(query, stack_scope)
 
         leader_scope: list = []
         if stack_leaders_only:
@@ -1709,11 +1722,16 @@ class Picture(LibraryScoped, table=True):
                     Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
                 )
             elif sort_mech.key == SortMechanism.Keys.STACK_UPDATED_AT:
-                query = query.outerjoin(
-                    PictureStack, PictureStack.id == Picture.stack_id
-                )
+                stack_join = PictureStack.id == Picture.stack_id
+                loose = Picture.stack_id.is_(None)
+                if stack_scope is not None:
+                    from pixlstash.services.stack_membership import in_a_live_stack
+
+                    stack_join &= in_a_live_stack(stack_scope)
+                    loose = PictureStack.id.is_(None)
+                query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
-                    Picture.stack_id.is_(None).asc(),
+                    loose.asc(),
                     PictureStack.updated_at.desc()
                     if sort_mech.descending
                     else PictureStack.updated_at.asc(),
