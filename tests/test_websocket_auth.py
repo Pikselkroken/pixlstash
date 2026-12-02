@@ -1453,6 +1453,70 @@ def test_a_broadcast_closes_a_socket_past_its_tokens_expiry(
         assert _closed_once(server, by_read, read_codes, "Token expired")
 
 
+def test_overlapping_broadcasts_close_an_expired_tokens_socket_once(
+    server, owner_client, monkeypatch
+):
+    """A socket closed for its expired token stays registered until its handler
+    ends, which can take ``_RESTORE_SOCKET_EXIT_SECONDS``, and a broadcast can
+    start while an earlier one still waits on a send. Only one of them
+    schedules the close."""
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    minted = _mint(owner_client, scope="ALL", expires_at=later.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+    scheduled = []
+    schedule = server.auth._schedule_websocket_termination
+
+    def _record_schedule(websocket, *args, **kwargs):
+        scheduled.append((websocket, kwargs["reason"]))
+        schedule(websocket, *args, **kwargs)
+
+    monkeypatch.setattr(
+        server.auth, "_schedule_websocket_termination", _record_schedule
+    )
+    held, release = threading.Event(), threading.Event()
+
+    def _hold_first_send(websocket):
+        send_json = websocket.send_json
+
+        async def _send_json(data, mode="text"):
+            if not held.is_set():
+                held.set()
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            await send_json(data, mode=mode)
+
+        monkeypatch.setattr(websocket, "send_json", _send_json)
+
+    class _TwoHoursOn(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    def _broadcast():
+        return asyncio.run_coroutine_threadsafe(
+            server._broadcast_ws_event(
+                EventType.CHANGED_PICTURES, {"picture_ids": [1]}
+            ),
+            server._ws_loop,
+        )
+
+    with _updates_socket(token_session) as session_ws:
+        by_session = _tracked_socket(server, session_ws, "expired-overlap")
+        with _updates_socket(owner_client) as owner_ws:
+            _hold_first_send(_tracked_socket(server, owner_ws, "password-held"))
+            monkeypatch.setattr(broadcaster_module, "datetime", _TwoHoursOn)
+            monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursOn)
+            first = _broadcast()
+            try:
+                assert held.wait(5), "the first broadcast never reached its send"
+                _broadcast().result(timeout=5)
+            finally:
+                release.set()
+            first.result(timeout=5)
+
+    assert [reason for ws, reason in scheduled if ws is by_session] == ["Token expired"]
+
+
 class _ClosingSocket:
     """A server-side socket that, as uvicorn does, wakes its handler on close."""
 
