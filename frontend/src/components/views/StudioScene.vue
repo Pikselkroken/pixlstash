@@ -200,6 +200,10 @@
               @select-all="selectedTakes = scene.takes.map((t) => t.picture_id)"
             />
           </div>
+          <!-- Always there, so the warning is announced when it appears. -->
+          <span class="visually-hidden" role="status" data-testid="scene-small-status">{{
+            selectedSmall ? SMALL_WARNING : ""
+          }}</span>
           <div
             ref="stageEl"
             class="scene-stage"
@@ -286,6 +290,16 @@
                 }}<span class="scene-mark__chev"><v-icon size="12">mdi-chevron-down</v-icon></span>
               </button>
               <span v-if="mark.words" class="scene-mark__words">{{ mark.words }}</span>
+              <!-- Too short for the engine to follow: said while it is
+                   placed or sized, on the selected box only. -->
+              <span
+                v-if="mark.small && isSelected(mark)"
+                class="scene-small"
+                :class="smallClass(mark.box)"
+                aria-hidden="true"
+                :data-testid="`scene-small-${mark.key}`"
+                ><v-icon size="12">mdi-alert-outline</v-icon>{{ SMALL_WARNING }}</span
+              >
               <span
                 v-if="isSelected(mark)"
                 class="scene-mark__handle"
@@ -314,6 +328,13 @@
               data-testid="scene-drop"
             >
               <span class="scene-drop__cap">{{ dropPreview.caption }}</span>
+              <span
+                v-if="dropPreview.small"
+                class="scene-small"
+                :class="smallClass(dropPreview.box)"
+                data-testid="scene-small-drop"
+                ><v-icon size="12">mdi-alert-outline</v-icon>{{ SMALL_WARNING }}</span
+              >
             </div>
           </div>
         </div>
@@ -1252,19 +1273,53 @@ function selectLocation() {
   selection.value = null;
 }
 
+// ── A box too short to be followed ────────────────────────────────────────
+// Below this share of the picture's height the image model stops following a
+// standing person's box: it draws them about 0.36 of the picture high
+// whatever the box says, and starts to leave the spot. Measured at one spot in
+// one scene, so it is one number to tune.
+const SMALLEST_FOLLOWED_HEIGHT = 0.4;
+const SMALL_WARNING = "They'll likely come out bigger than this box. Frame closer so it can be taller.";
+// A lying, seated, kneeling or crouching person's box is low by design and
+// needs a rule of its own; until it has one, their words keep them out of the
+// warning.
+const NOT_STANDING = /\b(lie|lies|lying|laying|reclin\w*|sit|sits|sitting|sat|seated|kneel\w*|knelt|crouch\w*|squat\w*)\b/i;
+
+/** Whether a person's *box* is too short for the engine to keep them that
+ * small, said by their pose and doing *words*. */
+function tooSmallToFollow(box, words) {
+  return box[3] < SMALLEST_FOLLOWED_HEIGHT && !NOT_STANDING.test(words);
+}
+
+/** The warning goes on whichever side of the box has more of the stage,
+ * under the name tab when the tab is there too, and grows toward the stage's
+ * middle: a short box leaves at least 0.3 of the stage on one side, room for
+ * the chip, so the stage's edge does not cut it. */
+function smallClass([x, y, w, h]) {
+  return {
+    "scene-small--above": y > 1 - (y + h),
+    "scene-small--under-tag": y < 0.06,
+    "scene-small--end": x + w / 2 > 0.5,
+  };
+}
+
 // ── the marks on the stage ────────────────────────────────────────────────
 const marks = computed(() => {
   if (!draft.value) return [];
-  const people = draft.value.cast.map((m, i) => ({
-    key: `person-${i}`,
-    type: "person",
-    index: i,
-    box: m.box || [0.1 + i * 0.2, 0.2, 0.18, 0.7],
-    label: personName(m.character_id),
-    words: m.pose || m.doing,
-    picture: personPicture(m),
-    face: personFace(m, personPicture(m)),
-  }));
+  const people = draft.value.cast.map((m, i) => {
+    const box = m.box || [0.1 + i * 0.2, 0.2, 0.18, 0.7];
+    return {
+      key: `person-${i}`,
+      type: "person",
+      index: i,
+      box,
+      label: personName(m.character_id),
+      words: m.pose || m.doing,
+      small: tooSmallToFollow(box, `${m.pose || ""} ${m.doing || ""}`),
+      picture: personPicture(m),
+      face: personFace(m, personPicture(m)),
+    };
+  });
   const things = draft.value.props.map((p, i) => {
     const holder = p.held_by != null ? draft.value.cast.find((m) => m.character_id === p.held_by) : null;
     const own = p.box || [0.45, 0.6, 0.12, 0.2];
@@ -1290,6 +1345,8 @@ const marks = computed(() => {
   });
   return [...people, ...things];
 });
+
+const selectedSmall = computed(() => marks.value.some((m) => m.small && isSelected(m)));
 
 const isSelected = (mark) =>
   selection.value?.type === mark.type && selection.value.index === mark.index;
@@ -1388,7 +1445,7 @@ function startDrag(event, mark, mode) {
 // ── Dragging between the shelf and the stage ──────────────────────────────
 const shelfRef = ref(null);
 const shelfDrag = ref(null); // { kind, id } on its way from the shelf
-const dropPreview = ref(null); // { box, caption } where it would land
+const dropPreview = ref(null); // { box, caption, small } where it would land
 const dropTarget = ref(""); // the key of the box a drop would recast
 const landing = ref(""); // the kind of a box dragged off the stage over the shelf
 
@@ -1451,7 +1508,12 @@ function onStageDragOver(event) {
     return;
   }
   const box = dropBox(drag, event);
-  dropPreview.value = { box, caption: `${shelfName(drag)} · ${placeWords(box)}` };
+  dropPreview.value = {
+    box,
+    caption: `${shelfName(drag)} · ${placeWords(box)}`,
+    // Someone new has no pose yet: they stand.
+    small: drag.kind === "cast" && tooSmallToFollow(box, ""),
+  };
 }
 
 // Left for good, not onto a box inside: by the pointer, since drag events do
@@ -2463,6 +2525,49 @@ onBeforeUnmount(() => {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+}
+
+/* A box too short to be followed: a warning fill with its own dark label
+   (on-warning, 6.99:1), so it reads over any location picture. Outside the
+   box, since a short box has no room inside; the tab is 15px, so space-5
+   clears it. */
+.scene-small {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  left: -2px;
+  z-index: var(--z-raised);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: max-content;
+  max-width: 220px;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--v-theme-warning));
+  color: rgb(var(--v-theme-on-warning));
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+  pointer-events: none;
+}
+
+.scene-small :deep(.v-icon) {
+  flex: none;
+  margin-top: var(--space-1);
+}
+
+.scene-small--under-tag {
+  top: calc(100% + var(--space-5));
+}
+
+.scene-small--above {
+  top: auto;
+  bottom: calc(100% + var(--space-5));
+}
+
+.scene-small--end {
+  left: auto;
+  right: -2px;
 }
 
 .scene-mark__handle {
