@@ -15,6 +15,7 @@ import { VIcon } from "vuetify/components";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
 import { useGuideStore } from "../../stores/useGuideStore";
+import { isImeKey } from "../../utils/keyboard";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
 
 const props = defineProps({
@@ -160,7 +161,7 @@ function onAct(event) {
 
 // Esc ends the wizard and nothing else: a menu or dialog it rings stays open.
 function onKeydown(event) {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || isImeKey(event)) return;
   event.stopPropagation();
   guide.endWizard();
 }
