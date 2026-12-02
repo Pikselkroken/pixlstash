@@ -8,10 +8,13 @@ import asyncio
 import uuid
 from typing import TYPE_CHECKING
 
+from fastapi import HTTPException
+
 from pixlstash.event_types import EventType
 from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.image_plugins.service import apply_plugin_to_pictures
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.edit_copies import _PinnedVaultServer
 
 if TYPE_CHECKING:
     from pixlstash.image_plugins.base import ImagePlugin
@@ -60,7 +63,8 @@ async def run_plugin_on_pictures(
     result dict from the plugin, enriched with ``status: "success"``.
 
     Args:
-        server: Application server (provides vault for event notification).
+        server: Application server; the run reads and writes the vault of a
+            library lease it holds until its worker exits.
         name: Plugin name to run.
         picture_ids: List of picture IDs to process.
         parameters: Plugin-specific parameter dict.
@@ -75,6 +79,7 @@ async def run_plugin_on_pictures(
 
     Raises:
         ValueError: If the plugin name is not found.
+        HTTPException: 503 if the library is switching or unavailable.
         RuntimeError: If plugin execution fails with an unexpected error.
     """
 
@@ -89,7 +94,16 @@ async def run_plugin_on_pictures(
     if plugin is None:
         raise ValueError(f"Plugin not found: {name!r}")
 
-    vault: "Vault" = server.vault
+    # The worker's own lease: a cancel releases the request's, and the worker
+    # goes on importing, so a switch must wait for it and its vault stay put.
+    lease = server.library_coordinator.acquire_read()
+    if lease is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Library is switching or unavailable. Try again.",
+        )
+    vault: "Vault" = lease.vault
+    pinned = _PinnedVaultServer(server, vault)
     plugin_run_id = str(uuid.uuid4())
 
     def _emit_progress(progress_payload: dict) -> None:
@@ -140,7 +154,7 @@ async def run_plugin_on_pictures(
         )
         try:
             result = apply_plugin_to_pictures(
-                server,
+                pinned,
                 plugin,
                 picture_ids,
                 parameters,
@@ -200,8 +214,18 @@ async def run_plugin_on_pictures(
             )
         return result
 
+    def _leased_run() -> dict:
+        try:
+            return _run()
+        finally:
+            server.library_coordinator.release_read(lease)
+
+    # Shielded so a cancel never drops a run still waiting for a thread, which
+    # would never release its lease; the callback reads the result nobody awaits.
+    worker = asyncio.ensure_future(asyncio.to_thread(_leased_run))
+    worker.add_done_callback(lambda done: done.cancelled() or done.exception())
     try:
-        result = await asyncio.to_thread(_run)
+        result = await asyncio.shield(worker)
     except ValueError:
         raise
     except Exception as exc:
