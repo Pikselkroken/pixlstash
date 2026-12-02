@@ -3069,3 +3069,31 @@ def test_a_run_whose_folder_cannot_be_listed_is_not_counted_as_landed(
 
     assert len(importer.calls) == 1
     assert _job_status(hub, job["uuid"]).status == "error"
+
+
+def test_a_run_whose_final_was_taken_off_is_not_completed_from_an_unlistable_folder(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """The import takes the final first, and ``delete_after_import`` takes it off
+    the folder, so a crash can leave the other files neither on the shelf nor
+    gone. A folder that cannot be listed then shows none of them: that is not
+    the folder the import emptied."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    _shelve(hub, job["id"], final)
+    final.unlink()
+    run_dir = str(stepped.parent)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path) == run_dir:
+            raise PermissionError(13, "Permission denied", run_dir)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"

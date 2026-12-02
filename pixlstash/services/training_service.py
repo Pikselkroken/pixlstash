@@ -2130,6 +2130,10 @@ class TrainingService:
             # A folder that lists no checkpoint could not be read (the final was
             # there when the trainer's end was read), so nothing shows it landed.
             return None
+        if not checkpoints:
+            # read_run reads a folder it cannot list as empty, which is not the
+            # folder the import emptied: listing it again raises for it.
+            os.scandir(run_dir).close()
         # The final first: a run trained longer has models from its earlier
         # stretch, and its new final has none until its import lands.
         if any(file_digest(c.path) not in shelved for c in reversed(checkpoints)):
