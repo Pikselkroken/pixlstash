@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import select
 from typing import Literal, Optional
 
-from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import (
     Face,
     Picture,
@@ -26,6 +25,7 @@ from pixlstash.utils.service.filter_helpers import (
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    text_search_arguments,
 )
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
@@ -389,8 +389,7 @@ def register_routes(router, server):
         # Encoded here, never inside the database task: the DB writer is one
         # thread, and an encode there holds every write for a model call.
         try:
-            query_embedding = server.vault.generate_text_embedding(query)
-            clip_query_embedding = server.vault.generate_clip_text_embedding(query)
+            search_arguments = text_search_arguments(server.vault, query)
         except CpuQueryEncodersNotReadyError as exc:
             # 503 rather than a 500: nothing is wrong with the request; the
             # CPU query encoders failed to load at start-up.
@@ -445,10 +444,7 @@ def register_routes(router, server):
                 session,
                 query,
                 words,
-                query_embedding=query_embedding,
-                clip_query_embedding=clip_query_embedding,
-                text_match_weight=OCR_TEXT_MATCH_WEIGHT,
-                match_floors=SEARCH_MATCH_FLOORS,
+                **search_arguments,
                 offset=semantic_offset,
                 limit=semantic_limit,
                 threshold=threshold,
