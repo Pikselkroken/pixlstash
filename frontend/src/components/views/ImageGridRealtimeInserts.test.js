@@ -6,6 +6,7 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
+import { useGridStore } from "../../stores/useGridStore.js";
 import { useSearchStore } from "../../stores/useSearchStore.js";
 import { useWsStore } from "../../stores/useWsStore.js";
 
@@ -178,6 +179,50 @@ describe("the New pictures pill", () => {
     expect(pill.text().replace(/\s+/g, " ")).toBe(
       "2 pictures added - Refresh results",
     );
+    wrapper.unmount();
+  });
+});
+
+describe("the View changed externally pill", () => {
+  it("does not flash a picture it brings back as new", async () => {
+    // A picture restored from the Scrapheap in another tab raises this pill;
+    // one that is new to the results (an import) still flashes.
+    let rows = [{ id: 1 }, { id: 2 }];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith("/pictures/search")
+          ? { data: rows }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+    rows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
+    useWsStore().addSortChangedExternalIds([3]);
+    await settle(wrapper);
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 2000);
+      await wrapper.find('[data-testid="sort-changed-pill"]').trigger("click");
+      expect(wrapper.emitted("load-sort-changed")).toHaveLength(1);
+      // What the click's handler, `loadSortChangedExternal`, then does.
+      useWsStore().clearSortChangedExternalIds();
+      useGridStore().wsUpdateKey = Date.now();
+      useGridStore().refreshGridVersion();
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await settle(wrapper);
+
+    const flashing = wrapper
+      .findAll(".thumbnail-card")
+      .map((card) => card.classes().includes("thumbnail-card-new"));
+    expect(flashing).toEqual([false, false, false, true]);
     wrapper.unmount();
   });
 });

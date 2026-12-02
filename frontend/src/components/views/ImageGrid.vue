@@ -482,7 +482,7 @@
           variant="primary"
           icon-left="refresh"
           data-testid="sort-changed-pill"
-          @click="emit('load-sort-changed')"
+          @click="handleSortChangedPillClick"
         >
           View changed externally - Refresh
         </AppButton>
@@ -2776,6 +2776,16 @@ watch(
     preserveScrollOnNextFetch.value = true;
   },
 );
+
+// The pill names pictures already in the library, back from the Scrapheap or
+// changed elsewhere, never imports: count them as seen so the reload its click
+// asks for does not flash them as new.
+function handleSortChangedPillClick() {
+  for (const id of wsStore.sortChangedExternalIds) {
+    previousImageIds.add(getPictureId(id));
+  }
+  emit("load-sort-changed");
+}
 
 watch(
   () => wsStore.wsTagUpdate,
