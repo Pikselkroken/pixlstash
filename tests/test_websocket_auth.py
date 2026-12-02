@@ -1708,8 +1708,10 @@ def test_a_token_socket_closes_on_waking_from_a_sleep_its_token_expired_in(
 def test_a_broadcasts_check_leaves_the_sockets_timer_pending():
     """A broadcast checks a socket's expiry when the wall clock says the token
     has expired, and can run on another loop than the socket's. If the clock
-    has stepped back by the time the check reads it, the check leaves the
-    socket's timer pending, to check again when it fires."""
+    steps back before the check reads it, the check finds the token unexpired.
+    The test sets up that state directly, a token still an hour from expiry
+    checked from another thread, and the check leaves the socket's timer
+    pending, to check again when it fires."""
     auth = _auth_service(exit_seconds=1.0)
     expiring = WebSocketAuth(
         user_id=1,
