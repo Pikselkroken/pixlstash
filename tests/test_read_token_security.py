@@ -3058,11 +3058,13 @@ class TestResourceScopedReadTokenIsolation:
         assert _counts(env.token_a, set_path) == {env.pic_a: 2}
         assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 2}
 
-    def test_character_and_project_links_count_only_the_stack_members_they_see(
-        self, env
-    ):
-        """A character or project link's ``stack_count`` stays inside its grant."""
+    def test_character_and_project_links_stack_only_the_members_they_see(self, env):
+        """A character or project link counts, filters and opens a stack by the
+        members in its grant, as a set link does."""
         self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        stack_id = env.server.vault.db.run_task(
+            lambda session: session.get(Picture, env.pic_a).stack_id
+        )
 
         def _add_character(session: Session) -> int:
             character = Character(name="Stack count")
@@ -3091,36 +3093,51 @@ class TestResourceScopedReadTokenIsolation:
             )
             session.commit()
 
-        def _counts(token):
-            client = TestClient(env.server.api)
-            client.headers["Authorization"] = f"Bearer {token}"
+        def _seen(client):
             r = client.get(
                 f"{API}/pictures",
                 params={"fields": "grid", "stack_leaders_only": "true"},
             )
             assert r.status_code == 200, r.text
-            return {row["id"]: row.get("stack_count") for row in r.json()}
+            counts = {row["id"]: row.get("stack_count") for row in r.json()}
+            filtered = []
+            for state in ("stacked", "unstacked"):
+                r = client.get(f"{API}/pictures", params={"stack_state": state})
+                assert r.status_code == 200, r.text
+                filtered.append(len(r.json()))
+            routes = [
+                client.get(f"{API}{path}").status_code
+                for path in (f"/stacks/{stack_id}", f"/stacks/{stack_id}/pictures")
+            ]
+            return counts, filtered, routes
 
-        tokens = {
-            kind: mint_read_token(
+        clients = {"owner": env.owner_client}
+        for kind, resource_id in (
+            ("character", character_id),
+            ("project", env.project),
+        ):
+            token = mint_read_token(
                 env.owner_client,
                 f"{kind} token",
                 resource_type=kind,
                 resource_id=resource_id,
             )
-            for kind, resource_id in (
-                ("character", character_id),
-                ("project", env.project),
-            )
-        }
+            clients[kind] = TestClient(env.server.api)
+            clients[kind].headers["Authorization"] = f"Bearer {token}"
+        stacked = ({env.pic_a: 2}, [2, 0], [200, 200])
         try:
             env.server.vault.db.run_task(_cover, env.pic_a)
-            for kind, token in tokens.items():
-                assert _counts(token) == {env.pic_a: 0}, kind
-            # Positive control: once the sibling is covered too, both links count it.
+            assert {kind: _seen(client) for kind, client in clients.items()} == {
+                "owner": stacked,
+                "character": ({env.pic_a: 0}, [0, 1], [404, 404]),
+                "project": ({env.pic_a: 0}, [0, 1], [404, 404]),
+            }
+            # Positive control: once the sibling is covered too, both links see
+            # the stack as the owner does.
             env.server.vault.db.run_task(_cover, env.pic_b)
-            for kind, token in tokens.items():
-                assert _counts(token) == {env.pic_a: 2}, kind
+            assert {kind: _seen(client) for kind, client in clients.items()} == (
+                dict.fromkeys(clients, stacked)
+            )
         finally:
             env.server.vault.db.run_task(_uncover)
 
