@@ -67,9 +67,10 @@ def text_search_arguments(vault, query: str) -> dict:
     answer *query*: both query embeddings, the read-text weight and the match
     floors.
 
-    ``/pictures/search`` and the export of a search view both pass these, so
-    an export holds what the grid showed. The encodes run on the caller's
-    thread; see ``Picture.semantic_search`` for why never in a database task.
+    ``/pictures/search`` and the export of a search both pass these, so an
+    export of a search holds the same pictures the search answers. The encodes
+    run on the caller's thread; see ``Picture.semantic_search`` for why never
+    in a database task.
 
     Raises:
         CpuQueryEncodersNotReadyError: The query encoders failed to load.
