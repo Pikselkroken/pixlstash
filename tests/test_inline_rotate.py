@@ -806,7 +806,9 @@ def test_a_served_png_turned_by_its_xmp_carries_the_xmp_without_the_turn(
     info = PngInfo()
     info.add_itxt(
         "XML:com.adobe.xmp",
-        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description '
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" '
         'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6">'
         "<dc:description>a cat</dc:description></rdf:Description></rdf:RDF>"
         "</x:xmpmeta>",
