@@ -24,7 +24,12 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.watermark import apply_watermark, get_watermark_bytes
+from pixlstash.utils.watermark import (
+    VIDEO_WATERMARK_REFUSAL,
+    apply_watermark,
+    get_watermark_bytes,
+    request_requires_watermark,
+)
 
 from ._helpers import MEDIA_TYPE_BY_FORMAT
 
@@ -87,8 +92,16 @@ def register_routes(router, server):
         fmt_lower = pic.format.lower()
 
         # Determine whether the active token requires a watermark.
-        _token_scope = getattr(request.state, "token_scope", None)
-        apply_wm = bool(_token_scope and getattr(_token_scope, "watermark", False))
+        apply_wm = request_requires_watermark(request)
+        if apply_wm and pic.is_video:
+            # The watermark is drawn on still images only; a video would leave
+            # here whole and unmarked.
+            logger.info(
+                "Refused video picture id=%s to watermark token %s",
+                pic.id,
+                getattr(request.state, "token_public_id", None),
+            )
+            raise HTTPException(status_code=403, detail=VIDEO_WATERMARK_REFUSAL)
 
         def _get_user_watermark_bytes() -> bytes | None:
             user_id = getattr(request.state, "auth_user_id", None)

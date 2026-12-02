@@ -46,6 +46,10 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.watermark import (
+    VIDEO_WATERMARK_REFUSAL,
+    request_requires_watermark,
+)
 
 
 logger = get_logger(__name__)
@@ -721,11 +725,16 @@ def register_routes(router, server):
         summary="Get the playable copy status of a video",
         description=(
             "Whether a browser-playable MP4 copy of this video exists, is being "
-            "made, or could be made, with an estimate. Never starts one."
+            "made, or could be made, with an estimate. Never starts one. "
+            "`unavailable` for a token that must show the watermark."
         ),
         response_model=dict,
     )
-    def get_video_copy_status(id: int):
+    def get_video_copy_status(request: Request, id: int):
+        if request_requires_watermark(request):
+            # The copy route refuses such a token, so "ready" would only send
+            # the player to a 403.
+            return _copy_answer("unavailable", detail=VIDEO_WATERMARK_REFUSAL)
         return copy_status(id)[0]
 
     @router.post(
@@ -766,11 +775,22 @@ def register_routes(router, server):
     @router.get(
         "/pictures/video-copies/{id}.mp4",
         summary="Get the playable copy of a video",
-        description="The MP4 copy made by `POST /pictures/video-copies/{id}`; 404 when there is none.",
+        description=(
+            "The MP4 copy made by `POST /pictures/video-copies/{id}`; 404 when "
+            "there is none, 403 for a token that must show the watermark."
+        ),
         response_class=FileResponse,
         responses={200: {"content": {"video/mp4": {}}}},
     )
-    def get_video_copy(id: int):
+    def get_video_copy(request: Request, id: int):
+        if request_requires_watermark(request):
+            # A copy is the whole video, and no watermark is drawn on video.
+            logger.info(
+                "Refused video copy of picture %s to watermark token %s",
+                id,
+                getattr(request.state, "token_public_id", None),
+            )
+            raise HTTPException(status_code=403, detail=VIDEO_WATERMARK_REFUSAL)
         vault = server.vault
         source = ImageUtils.resolve_picture_path(vault.image_root, video_file_path(id))
         with copy_jobs_lock:
