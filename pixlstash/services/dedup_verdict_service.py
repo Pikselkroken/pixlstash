@@ -36,7 +36,10 @@ module calls it and adds the three the design requires on top:
   an embedding that belong to one specific picture), and inventing detection data
   is worse than not unioning. Instead, when the group's members between them
   reference exactly **one** character, every member that does not already carry
-  it gets ``Picture.pending_character_id`` set - the shipped deferred-assignment
+  it gives it to its largest unnamed face
+  (:func:`~pixlstash.services.move_reconciliation_service.add_person`), in the
+  verdict's own transaction, or, if its faces have not been read yet, gets
+  ``Picture.pending_character_id`` set - the shipped deferred-assignment
   mechanism that the face-extraction task consumes. A group spanning several
   characters is left alone and logged; the members keep their own faces, which is
   the non-lossy outcome.
@@ -107,6 +110,7 @@ from pixlstash.db_models.tag import Tag, is_tag_sentinel
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.move_reconciliation_service import add_person
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK as ID_CHUNK
 from pixlstash.services.dedup_tier_service import (
     DedupScope,
@@ -120,9 +124,6 @@ from pixlstash.services.dedup_tier_service import (
     # of "poses a decision" keeps the list, the counts and the bulk run from
     # ever disagreeing again.
     live_groups_filter,
-)
-from pixlstash.services.folder_structure_commit_service import (
-    resolve_pending_people_with_faces,
 )
 from pixlstash.services.set_lock_service import (
     LOCKED_STATUS_CODE,
@@ -371,8 +372,8 @@ def apply_metadata_union_in_session(
 ) -> dict[str, Any]:
     """Union tags, membership, score and (where safe) characters across a stack.
 
-    Additive only. See the module docstring for why characters go through
-    ``pending_character_id`` rather than through fabricated ``Face`` rows.
+    Additive only. See the module docstring for how characters reach a
+    member's faces without fabricated ``Face`` rows.
 
     Args:
         session: Pre-opened session. Not committed here - the caller owns the
@@ -454,9 +455,10 @@ def apply_metadata_union_in_session(
         for pic in pictures:
             if int(pic.id) in assigned or pic.pending_character_id == character_id:
                 continue
-            pic.pending_character_id = character_id
-            session.add(pic)
-            characters_pending += 1
+            # Here, not after the commit: the caller captures the operation's
+            # after-state from this session, and undo restores only what it holds.
+            if add_person(session, pic, character_id):
+                characters_pending += 1
     elif len(character_ids) > 1:
         logger.info(
             "[dedup-verdict] stack over pictures %s references %d characters %s; "
@@ -1773,9 +1775,6 @@ def apply_stack_verdict(
         source,
         origin_client_id,
     )
-    resolve_pending_people_with_faces(
-        vault, result.event_picture_ids, origin="Duplicate merge"
-    )
     _notify_pictures_changed(vault, result.event_picture_ids, origin_client_id, source)
     return result
 
@@ -1886,9 +1885,6 @@ def apply_verdict_batch(
         origin_client_id,
     )
     event_picture_ids = report.pop("event_picture_ids", [])
-    resolve_pending_people_with_faces(
-        vault, event_picture_ids, origin="Duplicate merge"
-    )
     _notify_pictures_changed(vault, event_picture_ids, origin_client_id, source)
     return report
 
@@ -1958,7 +1954,6 @@ def bulk_auto_stack(
     )
     if not report.get("dry_run"):
         event_picture_ids = report.pop("event_picture_ids", [])
-        resolve_pending_people_with_faces(vault, event_picture_ids, origin="Auto-stack")
         # One post-commit announcement over the full stack-expanded affected set.
         _notify_pictures_changed(
             vault,

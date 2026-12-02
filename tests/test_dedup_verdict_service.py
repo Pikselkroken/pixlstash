@@ -483,21 +483,28 @@ def _person_state(server, ids):
     return _run(server, read)
 
 
-def test_a_stack_verdict_gives_its_person_to_the_face_already_found(server):
+def test_a_stack_verdict_gives_its_person_to_the_face_already_found_undoably(server):
     ids = _seed_person_pair(server)
     _scan(server)
 
     verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    assert _person_state(server, ids) == (None, ids["alice"])
 
+    operation_log_service.undo(server.vault)
+    assert _person_state(server, ids) == (None, None)
+
+    operation_log_service.redo(server.vault)
     assert _person_state(server, ids) == (None, ids["alice"])
 
 
-def test_keep_cover_only_gives_its_person_to_the_face_already_found(server):
+def test_keep_cover_only_gives_its_person_to_the_face_already_found_undoably(server):
     ids = _seed_person_pair(server, stacked=True)
 
     keep_cover_only_service.keep_cover_only(server.vault, stack_ids=[ids["stack"]])
-
     assert _person_state(server, ids) == (None, ids["alice"])
+
+    operation_log_service.undo(server.vault)
+    assert _person_state(server, ids) == (None, None)
 
 
 def test_a_redo_gives_its_person_to_a_face_found_since_the_undo(server):
@@ -2631,13 +2638,8 @@ def test_auto_stack_still_plans_a_group_that_folds_a_stack_in(server):
     assert {_picture(server, pid).stack_id for pid in ids} == {stack_id}
 
 
-def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response(
-    monkeypatch,
-):
+def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
-    monkeypatch.setattr(
-        verdicts, "resolve_pending_people_with_faces", lambda *_, **__: 0
-    )
 
     class FakeDatabase:
         def run_task(self, func, *args):

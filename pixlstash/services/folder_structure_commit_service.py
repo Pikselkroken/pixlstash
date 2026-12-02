@@ -1429,10 +1429,10 @@ def resolve_pending_people_with_faces(
     completion hook, but only for the pictures it just extracted. A write that
     sets one on a picture whose faces are already there calls this after its
     commit: the folder mapping's `_link_pictures` (extraction routinely
-    finishes before the mapping runs), a duplicate merge's metadata union, and
-    an undo or redo that replays a pending person. Pictures whose extraction
-    has not run are left alone on purpose: the resolver treats "no face rows"
-    as "extraction found nothing" and would discard the pending id.
+    finishes before the mapping runs), and an undo or redo that replays a
+    pending person. Pictures whose extraction has not run are left alone on
+    purpose: the resolver treats "no face rows" as "extraction found nothing"
+    and would discard the pending id.
 
     Args:
         vault: The vault whose write committed.

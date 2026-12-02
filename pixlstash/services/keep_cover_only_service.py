@@ -98,9 +98,6 @@ from pixlstash.hub.workflows import filed_instance_hashes, recipes_missing_a_mod
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service, scrapheap_service
 from pixlstash.services.dedup_verdict_service import apply_metadata_union_in_session
-from pixlstash.services.folder_structure_commit_service import (
-    resolve_pending_people_with_faces,
-)
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_sets_for_pictures,
@@ -542,10 +539,10 @@ def _character_loss(
     in either direction is a bug: predicting a loss the union prevents skips a
     stack for nothing, and missing one destroys a character link.
 
-    * The union assigns a character to the cover: through
-      ``pending_character_id``, never a fabricated ``Face`` row, only when the
-      stack references **exactly one** character. That case therefore loses
-      nothing and is not reported here.
+    * The union assigns a character to the cover: to its largest unnamed face,
+      or through ``pending_character_id`` until its faces are read, never a
+      fabricated ``Face`` row, only when the stack references **exactly one**
+      character. That case therefore loses nothing and is not reported here.
     * With more than one character the union writes nothing, so every character
       the cover does not already hold walks out with its copy.
 
@@ -1287,9 +1284,6 @@ def keep_cover_only(
         recipes,
         None if expected_picture_ids is None else list(expected_picture_ids),
         before_write,
-    )
-    resolve_pending_people_with_faces(
-        vault, result["event_picture_ids"], origin="Keep cover only"
     )
     moved = result.get("picture_ids_moved") or []
     covers = result.get("cover_picture_ids") or []

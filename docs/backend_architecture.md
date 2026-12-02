@@ -7450,10 +7450,12 @@ Stacking applies the metadata union onto every member:
 **Characters are the one honest limitation.** A face carries a bbox and an
 embedding that belong to one specific picture, so a true face-to-character union
 would mean fabricating `Face` rows. Instead, when the group's members between them
-reference exactly **one** character, members that do not already carry it get
-`Picture.pending_character_id` (the shipped deferred-assignment mechanism the face
-extraction task consumes). A group spanning several characters is left alone and
-logged.
+reference exactly **one** character, members that do not already carry it give it
+to their largest unnamed face (`move_reconciliation_service.add_person`) in the
+verdict's own transaction, so the operation log records it and undo takes it back,
+or, if their faces have not been read yet, get `Picture.pending_character_id` (the
+shipped deferred-assignment mechanism the face extraction task consumes). A group
+spanning several characters is left alone and logged.
 
 The union writes tags and scores, which are curation state, so it calls
 `enforce_pictures_not_locked` first: a locked-set member makes the union a 423
@@ -7994,8 +7996,9 @@ soft-deleted to the Scrapheap.
   the worst outcome available. `character_only_on_copy`, the union refuses to
   guess across several characters, which is right when *stacking* (nothing is
   lost) but here would **destroy** a link whose only carrier leaves; the single
-  unambiguous character is propagated onto the cover as `pending_character_id`
-  and is therefore not a skip. `single_member`: fewer than two live members.
+  unambiguous character is propagated onto the cover's largest unnamed face, or
+  as `pending_character_id` until its faces are read, and is therefore not a
+  skip. `single_member`: fewer than two live members.
   Siblings in the same request still proceed, matching the shipped bulk
   soft-delete's skip-and-report behaviour. A defence-in-depth
   `enforce_pictures_not_locked` runs over the eligible members before any write,
@@ -8787,10 +8790,10 @@ picture_ids, *, origin)` hands those of one write's pictures that hold a
 `pending_character_id` and at least one face row to
 `Vault._process_pending_character_assignments`, after `run_task` returns; a
 picture with no face row is left for extraction. Its callers: the folder
-structure commit's two passes; a duplicate merge's metadata union, through
-`apply_stack_verdict`, `apply_verdict_batch`, `bulk_auto_stack` and
-`keep_cover_only`; and the undo, redo and batch undo wrappers
-(`operation_log_service._finish`) when the restore wrote the pending person.
+structure commit's two passes, and the undo, redo and batch undo wrappers
+(`operation_log_service._finish`) when the restore wrote the pending person. A
+duplicate merge's metadata union names the face itself, inside the verdict's
+transaction, so that the operation records it.
 
 #### Nearest-ancestor-wins, tags are not exclusive
 
