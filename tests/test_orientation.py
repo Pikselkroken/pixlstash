@@ -26,6 +26,7 @@ import piexif
 import pytest
 from PIL import Image, ImageOps, PngImagePlugin
 
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_NORMAL,
     ROTATE_180,
@@ -606,3 +607,17 @@ def test_import_records_a_corrupt_orientation_as_normal(tmp_path):
     )
 
     assert picture.orientation == ORIENTATION_NORMAL
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "TIFF"])
+def test_face_boxes_on_a_turned_picture_scale_back_to_its_full_size(tmp_path, fmt):
+    """Pillow opens a TIFF with orientation 5-8 already turned; a JPEG it does not."""
+    path = tmp_path / f"picture.{fmt.lower()}"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 60)).save(path, fmt, exif=exif.tobytes())
+
+    bgr, inv_scale = ImageUtils.load_image_bgr_reduced(str(path), 40)
+
+    assert bgr.shape[:2] == (40, 30)
+    assert inv_scale == 2.0
