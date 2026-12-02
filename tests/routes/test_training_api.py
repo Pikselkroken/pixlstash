@@ -678,6 +678,7 @@ def test_job_status_owner_works():
         assert body["step"] == 1500
         assert body["progress"] == 0.5
         assert body["latest_loss"] == 0.4
+        assert body["latest_step_non_finite"] is False
     finally:
         _teardown(temp_dir, server)
 
@@ -689,6 +690,26 @@ def test_job_status_progress_stops_at_one_past_the_planned_total():
         r = owner.get(f"/training/jobs/{job_id}/status")
         assert r.status_code == 200, r.text
         assert r.json()["progress"] == 1.0
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_job_status_reports_the_last_finite_loss_after_a_diverged_step():
+    """A latest step whose loss is not finite is said; the loss is the last finite one."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        head = '{"step": 1, "loss": 0.5}, {"step": 2, "loss": 0.4}'
+        # As stored before such a step was flagged, and as the loss reader stores it now.
+        for last in (
+            '{"step": 3, "loss": Infinity}',
+            '{"step": 3, "loss": null, "non_finite": true}',
+        ):
+            job_id, _ = _seed_job(server, loss_curve=f"[{head}, {last}]")
+            r = owner.get(f"/training/jobs/{job_id}/status")
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["latest_loss"] == 0.4, last
+            assert body["latest_step_non_finite"] is True, last
     finally:
         _teardown(temp_dir, server)
 

@@ -220,10 +220,17 @@ def _redact_job(payload: dict) -> dict:
 
 
 def _latest_loss(loss_curve) -> float | None:
-    """Return the loss value of the last point in a loss curve, if any."""
-    if not isinstance(loss_curve, list) or not loss_curve:
+    """Return the loss of the last point in a loss curve that is not flagged non-finite."""
+    if not isinstance(loss_curve, list):
         return None
-    last = loss_curve[-1]
+    last = next(
+        (
+            p
+            for p in reversed(loss_curve)
+            if not (isinstance(p, dict) and p.get("non_finite"))
+        ),
+        None,
+    )
     if isinstance(last, dict) and "loss" in last:
         try:
             return float(last["loss"])
@@ -820,7 +827,11 @@ def create_router(server) -> APIRouter:
         )
         latest_loss: Optional[float] = Field(
             default=None,
-            description="Loss value of the most recent loss-curve point, if any.",
+            description="Loss value of the most recent loss-curve point whose loss is finite, if any.",
+        )
+        latest_step_non_finite: bool = Field(
+            False,
+            description="Whether the most recent loss-curve point's loss was not finite.",
         )
         progress: float = Field(
             0.0,
@@ -2212,7 +2223,8 @@ def create_router(server) -> APIRouter:
         job = training_runs.get_run(hub, library_uuid, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Training job not found")
-        loss_curve = _parse_json_field(job["loss_curve"], "loss_curve", job["uuid"])
+        loss_curve = _stored_loss_curve(job["loss_curve"], job["uuid"])
+        last_point = loss_curve[-1] if loss_curve else None
         total = job["total_steps"] or 0
         # A trainer can report a step past its planned total; the fraction stops at 1.
         progress = min(job["step"] / total, 1.0) if total > 0 else 0.0
@@ -2224,6 +2236,8 @@ def create_router(server) -> APIRouter:
                 "step": job["step"],
                 "total_steps": job["total_steps"],
                 "latest_loss": _latest_loss(loss_curve),
+                "latest_step_non_finite": isinstance(last_point, dict)
+                and bool(last_point.get("non_finite")),
                 "progress": progress,
                 "info": job["report"] or job["error"],
             }
