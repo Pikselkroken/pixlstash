@@ -668,8 +668,8 @@ describe("the view-changed pill while the tagger runs", () => {
   });
 });
 
-describe("useUpdatesSocket: the grid calls the realtime sync makes", () => {
-  it("keep their options, so a Scrapheap comeback does not flash as new", () => {
+describe("useUpdatesSocket: the grid adapter", () => {
+  it("passes insert options on, so a Scrapheap comeback does not flash as new", () => {
     const insertGridImagesById = vi.fn();
     connect({ gridContainer: ref({ insertGridImagesById }) });
 
