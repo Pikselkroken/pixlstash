@@ -174,6 +174,10 @@ def register_routes(router, server):
         else:
             wm_cache_path = None
 
+        wm_bytes = _get_user_watermark_bytes() if apply_wm else None
+        if apply_wm and not wm_bytes:
+            raise HTTPException(status_code=503, detail="No watermark is available")
+
         if is_heic or apply_wm or needs_transpose:
             try:
                 with Image.open(file_path) as pil_img:
@@ -192,9 +196,7 @@ def register_routes(router, server):
                     if needs_transpose:
                         pil_img = ImageOps.exif_transpose(pil_img)
                     if apply_wm:
-                        wm_bytes = _get_user_watermark_bytes()
-                        if wm_bytes:
-                            pil_img = apply_watermark(pil_img, wm_bytes)
+                        pil_img = apply_watermark(pil_img, wm_bytes)
                     # HEIC/HEIF → JPEG (browser compat);
                     # other formats preserve original so content-type matches URL.
                     if is_heic:

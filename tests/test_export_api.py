@@ -16,6 +16,7 @@ from PIL import Image
 
 from pixlstash.server import Server
 from pixlstash.services import share_service
+from pixlstash.utils import watermark as watermark_utils
 from pixlstash.utils.service.export_utils import (
     _safe_archive_stem,
     _unique_export_stem,
@@ -288,6 +289,53 @@ def test_a_watermark_token_is_refused_both_exports_when_no_watermark_is_availabl
         assert {k: v == original for k, v in exported.items()} == {
             "zip": True,
             "project": True,
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_available(
+    monkeypatch,
+):
+    """The exports' siblings: with no watermark available at all, the picture
+    route and the share link answer a watermark token or link with a 503
+    rather than the original; without the watermark both serve the original."""
+    from tests.utils import API_PREFIX
+
+    monkeypatch.setattr(watermark_utils, "get_default_watermark_bytes", lambda: None)
+    monkeypatch.setattr(share_service, "get_default_watermark_bytes", lambda: None)
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        served = {}
+        for wm in (True, False):
+            token = mint_read_token(client, f"token {wm}", watermark=wm)
+            link = mint_read_token(
+                client,
+                f"link {wm}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=wm,
+            )
+            responses = {
+                "picture": bearer_client(server, token).get(
+                    f"{API_PREFIX}/pictures/{pid}.png"
+                ),
+                # Absolute, so the conftest leaves the path unprefixed.
+                "share link": TestClient(server.api).get(
+                    f"http://testserver/share/{link}.png"
+                ),
+            }
+            served[wm] = {
+                k: r.status_code if r.status_code != 200 else r.content == original
+                for k, r in responses.items()
+            }
+        assert served == {
+            True: {"picture": 503, "share link": 503},
+            False: {"picture": True, "share link": True},
         }
     finally:
         server.close()
