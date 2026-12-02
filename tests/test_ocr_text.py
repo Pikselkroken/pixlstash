@@ -25,6 +25,8 @@ from pixlstash.tasks.base_task import TaskPriority
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
 from pixlstash.tasks.ocr_task import OCR_MIN_TEXT_SCORE, OcrTask
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 RECEIPT = (
     "BAKERY No.4\nHARBOUR ST. 12\n14/09/2026 10:42\nSourdough 6.50\n"
@@ -252,11 +254,14 @@ def engine():
 
 @pytest.fixture
 def described(server, pictures, engine, monkeypatch):
-    """Four pictures embedded by the real models, searched with real queries.
+    """Five pictures embedded by the real models, searched with real queries.
 
     A flamingo known only by its look (CLIP), a lion known only by its caption
-    (SBERT), a lighthouse known only by its tags, and a whale with all three:
-    look, caption and tags.
+    (SBERT), a lighthouse known only by its tags, a whale with all three:
+    look, caption and tags, and a generated picture of a person whose text
+    embedding also holds the name, the prompt, the model and the LoRA, as the
+    library builds it. The person is named here; the library takes the name
+    from an assigned face.
 
     The engine is not handed to the vault, whose finders would then start
     work on this module's pictures; only the query encoders are.
@@ -287,7 +292,15 @@ def described(server, pictures, engine, monkeypatch):
             "A humpback whale leaping out of the blue ocean with its fins spread.",
             ["whale", "ocean", "water", "splash", "outdoors", "no_humans"],
         ),
+        "clementine": (
+            good.parent / "Bad1.png",
+            "A woman with short brown hair in a black leather jacket leaning "
+            "against a wall covered in graffiti.",
+            ["1girl", "solo", "brown_hair", "short_hair", "jacket"]
+            + ["leather_jacket", "smile", "graffiti", "wall", "realistic"],
+        ),
     }
+    people = {"clementine": "Clementine"}
     pics = {}
     for name, (path, caption, _) in rows.items():
         pic = Picture(text_score=0.0, description=caption)
@@ -295,8 +308,18 @@ def described(server, pictures, engine, monkeypatch):
             image = Image.open(path).convert("RGB")
             (embedding,) = engine.clip_service.encode_image_batch([image])
             pic.image_embedding = embedding.tobytes()
+            metadata = ImageUtils.extract_embedded_metadata(path)
+            info = extract_comfy_workflow_info(metadata) or {}
+            pic.comfyui_positive_prompt = info.get("positive_prompt")
+            pic.comfyui_models = json.dumps(info.get("models") or [])
+            pic.comfyui_loras = json.dumps(info.get("loras") or [])
         if caption:
-            (embedding,) = engine.text_embedding_workflow.encode([pic])
+            data = pic.text_embedding_data()
+            if name in people:
+                data["characters"] = [{"name": people[name], "description": None}]
+            (embedding,) = engine.text_embedding_workflow.encode(
+                [SimpleNamespace(text_embedding_data=lambda data=data: data)]
+            )
             pic.text_embedding = embedding.tobytes()
         pics[name] = pic
 
@@ -326,6 +349,10 @@ def described(server, pictures, engine, monkeypatch):
         ("flamingo", {"flamingo"}),
         ("lion", {"lion"}),
         ("lighthouse", {"lighthouse"}),
+        # By the name and the prompt; the caption alone scores 0.04.
+        ("clementine", {"clementine"}),
+        # By its tag: the prompt takes the text cosine from 0.39 to 0.13.
+        ("graffiti", {"clementine"}),
         ("blorptastic wuzzle", set()),
         ("submarine", set()),
     ],
