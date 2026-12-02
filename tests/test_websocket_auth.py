@@ -413,7 +413,8 @@ def test_broadcast_closes_a_peer_that_stopped_reading_without_holding_the_rest(
         ]
     try:
         asyncio.run(broadcast_twice())
-        remaining = list(server._ws_clients)
+        with server._ws_clients_lock:
+            remaining = list(server._ws_clients)
     finally:
         with server._ws_clients_lock:
             server._ws_clients = saved
