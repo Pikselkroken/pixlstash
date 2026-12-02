@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.server import Server
 from pixlstash.db_models.import_folder import ImportFolder
@@ -708,7 +709,11 @@ def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
     read waits for a writer, which would hold the import task for good."""
     pipe = str(tmp_path / "pipe.png")
     with named_pipe(pipe) as freed:
-        task = WatchFolderImportTask(None, [{"file_path": pipe}], total_candidates=1)
+        task = WatchFolderImportTask(
+            None,
+            [{"file_path": pipe, "resolved_folder": str(tmp_path)}],
+            total_candidates=1,
+        )
         result = task.run()
 
     assert freed == [], "the import opened the named pipe"
@@ -781,3 +786,38 @@ def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeyp
     assert [c["file_path"] for c in task._candidate_files] == [
         os.path.join(os.path.realpath(real), "picture.png")
     ]
+
+
+def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
+    tmp_path, monkeypatch
+):
+    """Anyone who can write to the folder can link to any file the server may
+    read. Wrong if a picture whose file or sidecar leads outside the folder is
+    imported, or if the folder's own picture and sidecar are not."""
+    outside = tmp_path / "outside"
+    watch = tmp_path / "watch"
+    outside.mkdir()
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
+    (outside / "notes.txt").write_text("Private notes kept outside the folder.")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "captioned.png")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    (watch / "own.txt").write_text("A calm lake at dawn.")
+    try:
+        (watch / "linked.png").symlink_to(outside / "secret.png")
+        (watch / "captioned.txt").symlink_to(outside / "notes.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    imported = {(pic.original_file_name, pic.description) for pic in pictures}
+    assert imported == {("own.png", "A calm lake at dawn.")}

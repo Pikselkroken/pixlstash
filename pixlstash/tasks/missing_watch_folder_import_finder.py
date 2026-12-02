@@ -160,6 +160,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                                 "file_path": file_path,
                                 "delete_after_import": delete_after_import,
                                 "import_source_folder": folder,
+                                "resolved_folder": resolved,
                             }
                         )
 
