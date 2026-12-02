@@ -1382,6 +1382,26 @@ describe("the GPU queue in the task manager", () => {
     expect(tagRow.find(".visually-hidden").text()).toBe(", 2.0/s · 8 to go");
   });
 
+  it("shows no figure by a task that reports no count", () => {
+    // The file cleanup has nothing of its own to count and reports 0 of 0.
+    const tasksStore = setGpu(gpuAnswer({ leases: [] }));
+    tasksStore.workerSnapshots = {
+      MissingFilePurgeTask: {
+        label: "missing_file_purge",
+        current: 0,
+        total: 0,
+        running: true,
+        active: true,
+      },
+    };
+    localStorage.setItem("pixlstash:tasks:pixlstash-fold", "1");
+    const wrapper = mount(TasksPanel, globalOpts);
+    const rows = wrapper.findAll('[data-testid="tm-pixl-child"]');
+    expect(rows.map((row) => row.find(".tm-child-name").text())).toEqual([
+      "File cleanup",
+    ]);
+  });
+
   it("checks off a worker that has finished, with no chart and no figure", () => {
     const tasksStore = setGpu(gpuAnswer({ leases: [] }));
     tasksStore.workerSnapshots = {
