@@ -233,7 +233,6 @@ DEFERRED_FROM_GATE = frozenset(
         "test_predicate_filter.py",
         "test_quality_task_shutdown.py",
         "test_reference_folder_listing_count_parity.py",
-        "test_reference_folder_sidecars.py",
         "test_server_external_listener.py",
         "test_server_simple.py",
         "test_smart_score_invalidation.py",
