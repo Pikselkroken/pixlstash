@@ -186,6 +186,7 @@ class TrainingService:
         *,
         request_gpu: Callable[[str, str, int, int], Lease],
         import_run: Callable[[str, dict], dict],
+        settle_cover: Callable[[dict, int], str | None],
         notify: Callable[[EventType, dict], None],
         config_provider: Callable[[str], dict],
         dataset_builder: Callable[..., dict],
@@ -216,6 +217,11 @@ class TrainingService:
                 ``import_run(run_dir, job_info)`` where ``run_dir`` is the
                 ai-toolkit run folder holding the checkpoints. Returns a dict
                 describing what landed. Raising marks the job ``error``.
+            settle_cover: Does what ``import_run`` does once the files are on
+                the shelf (the step chosen as the cover, the cover attached to
+                the job's character or set), called as
+                ``settle_cover(job_info, stack_id)`` for a run whose import
+                landed before ``completed`` was written. Safe to call again.
             notify: Emits an event (``event_type, data``) to the UI/listeners.
             config_provider: Returns the owner's settings for a training
                 plugin, called as ``config_provider(trainer_name)``.
@@ -248,6 +254,7 @@ class TrainingService:
         self._image_root = image_root
         self._request_gpu = request_gpu
         self._import_run = import_run
+        self._settle_cover = settle_cover
         self._notify = notify
         self._config_provider = config_provider
         self._dataset_builder = dataset_builder
@@ -2014,6 +2021,10 @@ class TrainingService:
                 landed = self._landed_on_shelf(run_dir, info, final is not None)
                 if landed is None and final:
                     landed = self._import_run(run_dir, info)
+                elif landed is not None and info.get("continued_from_step") is None:
+                    # A run trained longer keeps its cover and attachment, as
+                    # its import does.
+                    self._settle_cover(info, landed["stack_id"])
                 if landed is not None:
                     report = (
                         f"Trained {info['name']} to step {progress.step}; "

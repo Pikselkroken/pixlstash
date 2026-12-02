@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pixlstash import vault as vault_module
 from pixlstash.event_types import EventType
 from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.hub.db import now_iso
@@ -151,6 +152,10 @@ class _RecordingImport:
         return {"stack_id": 7, "imported": 1, "cover_sha256": "a" * 64}
 
 
+def _no_settle(info: dict, stack_id: int) -> None:
+    """Stands in for the vault's cover step on a run completed from the shelf."""
+
+
 class _CapturingNotify:
     """Capture emitted (event_type, data) tuples."""
 
@@ -245,6 +250,7 @@ def _make_service(
         os.path.dirname(hub.path),
         request_gpu=lease.request,
         import_run=importer or _RecordingImport(),
+        settle_cover=_no_settle,
         notify=notify,
         config_provider=lambda *_: {
             "repo_path": repo_dir,
@@ -2097,6 +2103,7 @@ def test_memory_a_dead_trainer_kept_is_named_not_released(hub, repo_dir, monkeyp
         os.path.dirname(hub.path),
         request_gpu=_StubLease().request,
         import_run=_RecordingImport(),
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
         config_provider=lambda *_: {},
         dataset_builder=_make_dataset_builder(),
@@ -2153,6 +2160,7 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
         request_gpu=asked.request,
         adopt_gpu=adopted.request,
         import_run=_RecordingImport(),
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
         config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
         dataset_builder=_make_dataset_builder(),
@@ -2214,6 +2222,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         os.path.dirname(hub.path),
         request_gpu=_StubLease().request,
         import_run=importer,
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
         config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
         dataset_builder=_make_dataset_builder(),
@@ -2890,7 +2899,7 @@ def test_a_set_aside_that_fails_midway_leaves_the_folder_as_it_was(
     assert sorted(os.listdir(handle.save_root)) == before
 
 
-def _a_finished_run_left_running(hub, repo_dir, tmp_path):
+def _a_finished_run_left_running(hub, repo_dir, tmp_path, settle_cover=_no_settle):
     """A run left ``running`` whose trainer finished, saving two checkpoints.
 
     Its importer is refused, as the shelf refuses a file it already holds.
@@ -2933,6 +2942,7 @@ def _a_finished_run_left_running(hub, repo_dir, tmp_path):
         os.path.dirname(hub.path),
         request_gpu=_StubLease().request,
         import_run=importer,
+        settle_cover=settle_cover,
         notify=_CapturingNotify(),
         config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
         dataset_builder=_make_dataset_builder(),
@@ -3017,6 +3027,101 @@ def test_a_run_whose_import_took_its_files_off_is_completed_from_the_shelf(
     final = _job_status(hub, job["uuid"])
     assert (final.status, final.error) == ("completed", None)
     assert importer.calls == []
+
+
+def _stack_the_run(hub, run_id, *files):
+    """Register *files* as one stack the run made, the first as its cover, as
+    the vault's importer does. Each is ``(path, step)``; returns the stack id."""
+    now = now_iso()
+    with hub.transaction() as conn:
+        stack_id = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('landed', ?, ?)",
+            (now, now),
+        ).lastrowid
+        for position, (path, step) in enumerate(files):
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id, training_step, stack_id, stack_position) "
+                "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                (
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                    run_id,
+                    step,
+                    stack_id,
+                    position,
+                ),
+            )
+    return stack_id
+
+
+def test_a_run_completed_from_the_shelf_gets_its_chosen_cover_and_attachment(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """The import's last steps make the step chosen while the run trained its
+    cover and attach that cover to the job's set, so a crash can land the files
+    without them. The run completed from the shelf gets both."""
+    held: dict[str, list] = {}
+
+    def fetch(vault, *, sha256=None):
+        return {
+            sha256: [
+                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
+            ]
+        }
+
+    def replace(vault, sha256, wanted):
+        held[sha256] = list(wanted)
+        return []
+
+    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
+    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: vault_module._settle_trained_cover(
+            SimpleNamespace(_hub=hub), info, stack_id
+        ),
+    )
+    final, stepped = checkpoints
+    stack_id = _stack_the_run(hub, job["id"], (final, None), (stepped, 2))
+    training_runs.update_run(hub, job["uuid"], cover_step=2)
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "completed"
+    cover = hub.fetchone(
+        "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+        (stack_id,),
+    )
+    stepped_sha = hashlib.sha256(stepped.read_bytes()).hexdigest()
+    assert cover["sha256"] == stepped_sha
+    assert held == {stepped_sha: [("set", _SET_ID)]}
+
+
+def test_a_run_trained_longer_completed_from_the_shelf_keeps_its_cover(
+    hub, repo_dir, tmp_path
+):
+    """The import of a run trained longer leaves the cover and its attachment
+    where the owner put them, and so does completing it from the shelf."""
+    settled = []
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: settled.append(stack_id),
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (stepped, 2), (final, None))
+    training_runs.update_run(
+        hub, job["uuid"], continued_from_step=2, continued_at=now_iso()
+    )
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "completed"
+    assert settled == []
 
 
 def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
