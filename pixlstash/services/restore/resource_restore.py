@@ -466,6 +466,7 @@ class ResourceRestoreMixin:
             resource_id=resource_id,
         )
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
         snap_engine = snapshot_engine(abs_snapshot)
         try:
             with Session(snap_engine) as snap_session:
@@ -504,7 +505,7 @@ class ResourceRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved):
+                            if picture_file_is_gone(resolved, roots):
                                 report.missing_files_count += 1
                                 logger.info(
                                     "RestoreService: skipping picture id=%d "
@@ -633,6 +634,7 @@ class ResourceRestoreMixin:
             "projects": [],
         }
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
         snap_engine = snapshot_engine(upgraded_snapshot)
         try:
             with Session(snap_engine) as snap_session:
@@ -665,7 +667,7 @@ class ResourceRestoreMixin:
                                 resolved = ImageUtils.resolve_picture_path(
                                     vault_root, pic.file_path
                                 )
-                                if picture_file_is_gone(resolved):
+                                if picture_file_is_gone(resolved, roots):
                                     continue
                             except Exception as exc:
                                 logger.debug(

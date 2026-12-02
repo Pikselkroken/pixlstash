@@ -937,6 +937,7 @@ class FullRestoreMixin:
                 "network mount, verify it is mounted before retrying."
             )
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
         missing: list[int] = []
         total: int = 0
         try:
@@ -952,7 +953,7 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved):
+                            if picture_file_is_gone(resolved, roots):
                                 missing.append(pic.id)
                         except Exception as exc:
                             logger.debug(

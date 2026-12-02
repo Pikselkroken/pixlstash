@@ -1085,3 +1085,26 @@ def test_the_missing_file_purge_keeps_the_pictures_of_an_empty_mount_point(
     assert task is not None
     task._run_task()
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is not None
+
+
+def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
+    server, tmp_path
+):
+    """Below a reference folder that is there, a missing file was deleted,
+    even when it leaves its own folder empty."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (10, 20, 30))
+    gone = _make_image(os.path.join(folder_dir, "sub", "gone.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+
+    os.remove(gone)
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic.id - 1
+    task = finder.find_task()
+    assert task is not None
+    task._run_task()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None

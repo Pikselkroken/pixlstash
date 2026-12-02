@@ -3535,13 +3535,6 @@ class TestShareLinkDiesWithItsObject:
     def test_the_start_up_missing_file_cleanup_ends_the_links_it_orphans(self, env):
         owner = env.owner_client
         pic_id = _seed_picture(env.server, deleted=False)  # no file on disk
-        # Its folder is there and lists another file, so the file is gone; a
-        # missing or empty folder reads as an unplugged drive, which the
-        # cleanup keeps.
-        folder = os.path.join(env.server.vault.image_root, "share-link-reuse")
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "notes.txt"), "w") as handle:
-            handle.write("kept")
         link = mint_read_token(
             owner, "orphan link", resource_type="picture", resource_id=pic_id
         )

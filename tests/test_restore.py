@@ -659,6 +659,38 @@ def test_restores_keep_a_picture_on_an_empty_mount_point(server, tmp_path):
     ) == ([], 0, 0, 0, True)
 
 
+def test_delete_forever_of_a_file_deleted_by_hand_is_not_restored(server):
+    """A file deleted by hand inside a library folder that is there is gone,
+    even when it was its folder's last one: Delete forever records it as
+    removed, and neither restore brings the picture back."""
+    os.makedirs(os.path.join(server.vault.image_root, "emptied"))
+    last = _create_file(server, "emptied/last.jpg")
+    pic = _add_picture(server, filename="emptied/last.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    os.remove(last)
+    _set_deleted(server, pic.id, datetime.now(timezone.utc))
+    _empty_scrapheap_via_http(server)
+    path_sha = DeletedFileLog.hash_path("emptied/last.jpg")
+    ledger = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(DeletedFileLog.file_removed).where(
+                DeletedFileLog.path_sha == path_sha
+            )
+        ).all()
+    )
+
+    restore = server.vault.restore_service
+    restore.restore_resource(cp.id, "picture", pic.id)
+    after_resource_restore = _get_picture(server, pic.id)
+    restore.restore_full(cp.id)
+
+    assert (ledger, after_resource_restore, _get_picture(server, pic.id)) == (
+        [True],
+        None,
+        None,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Full restore with dry_run=True: DB is not modified
 # ---------------------------------------------------------------------------

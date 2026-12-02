@@ -655,6 +655,7 @@ class PreviewMixin:
                 return sidecar.get(str(pid))
             return scanned_hash
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
         missing_files = 0
         pictures_to_revert = 0
         pictures_unchanged = 0
@@ -669,7 +670,7 @@ class PreviewMixin:
             if file_path:
                 try:
                     resolved = ImageUtils.resolve_picture_path(vault_root, file_path)
-                    file_ok = not picture_file_is_gone(resolved)
+                    file_ok = not picture_file_is_gone(resolved, roots)
                 except Exception:
                     file_ok = False
             if not file_ok:
@@ -864,11 +865,12 @@ class PreviewMixin:
 
             if snap_pic:
                 if snap_pic.file_path:
+                    roots = (vault_root, *self._vault.reference_folder_roots())
                     try:
                         resolved = ImageUtils.resolve_picture_path(
                             vault_root, snap_pic.file_path
                         )
-                        file_ok = not picture_file_is_gone(resolved)
+                        file_ok = not picture_file_is_gone(resolved, roots)
                     except Exception:
                         file_ok = False
                 if not file_ok:

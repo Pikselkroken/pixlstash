@@ -119,6 +119,7 @@ class MaintenanceMixin:
             logger.info("No pictures found for startup missing-file cleanup.")
             return
 
+        roots = (self.vault.image_root, *self.vault.reference_folder_roots())
         missing_ids = []
         for row in rows:
             pic_id, file_path = row
@@ -127,7 +128,7 @@ class MaintenanceMixin:
                 resolved = ImageUtils.resolve_picture_path(
                     self.vault.image_root, file_path
                 )
-            if not resolved or picture_file_is_gone(resolved):
+            if not resolved or picture_file_is_gone(resolved, roots):
                 missing_ids.append(pic_id)
 
         if not missing_ids:

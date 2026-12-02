@@ -33,7 +33,9 @@ class MissingFilePurgeTask(BaseTask):
 
     BATCH_SIZE = 250
 
-    def __init__(self, database, pictures: list, revoke_removed=None):
+    def __init__(
+        self, database, pictures: list, revoke_removed=None, reference_folder_roots=None
+    ):
         """Initialise the task.
 
         Args:
@@ -42,6 +44,10 @@ class MissingFilePurgeTask(BaseTask):
                 expose ``id``, ``file_path``, and ``pixel_sha`` attributes).
             revoke_removed: ``Vault.revoke_share_links``, called the moment
                 pictures are purged, before anything can take their ids.
+            reference_folder_roots: ``Vault.reference_folder_roots``, read when
+                a file is missing to judge its location (see
+                ``file_location_is_unreachable``). Without it only the image
+                root counts as a library folder.
         """
         picture_ids = [p.id for p in (pictures or []) if getattr(p, "id", None)]
         super().__init__(
@@ -51,6 +57,7 @@ class MissingFilePurgeTask(BaseTask):
         self._db = database
         self._pictures = pictures or []
         self._revoke_removed = revoke_removed
+        self._reference_folder_roots = reference_folder_roots
 
     @property
     def priority(self) -> TaskPriority:
@@ -80,15 +87,18 @@ class MissingFilePurgeTask(BaseTask):
             return {"purged": 0, "repaired": 0, "deferred": 0}
 
         # PixlStash's own recorded moves come before the location check:
-        # moving a folder's last file out leaves the folder empty, which reads
-        # as unreachable.
+        # moving a reference folder's last file out leaves it empty, which
+        # reads as unreachable.
         repairs, deferred, missing = self._separate_our_own_moves(missing)
 
+        roots = (image_root,)
+        if self._reference_folder_roots is not None:
+            roots += self._reference_folder_roots()
         unreachable = 0
         reachable = []
         for pic in missing:
             resolved = resolved_paths[pic.id]
-            if file_location_is_unreachable(resolved):
+            if file_location_is_unreachable(resolved, roots):
                 # The file is absent because its LOCATION is absent - an
                 # unmounted reference folder or a dropped network share -
                 # not because it was deleted. Purging here would delete a
@@ -99,10 +109,10 @@ class MissingFilePurgeTask(BaseTask):
                 unreachable += 1
                 logger.warning(
                     "MissingFilePurgeTask: SKIPPING picture %s - its "
-                    "location is unreachable (parent directory missing or "
-                    "empty at "
-                    "%s; unmounted reference folder or network vault?). Not "
-                    "purging, because the file may still exist.",
+                    "location is unreachable (the library folder holding %s, "
+                    "or a link target's folder, is missing or empty; unplugged "
+                    "drive or network share?). Not purging, because the file "
+                    "may still exist.",
                     pic.id,
                     resolved,
                 )
