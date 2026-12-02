@@ -75,16 +75,19 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
-        if pic.format.lower() != ext.lower():
+        # A video row stored without a format keeps none until the quality
+        # task fills it in from the extension.
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
+        if fmt_lower != ext.lower():
             logger.error(
-                f"Requested extension '{ext}' does not match picture format '{pic.format}' for id={pic.id}"
+                f"Requested extension '{ext}' does not match picture format '{fmt_lower}' for id={pic.id}"
             )
             raise HTTPException(
                 status_code=400,
                 detail="Requested extension does not match picture format",
             )
-
-        fmt_lower = pic.format.lower()
 
         # Determine whether the active token requires a watermark.
         _token_scope = getattr(request.state, "token_scope", None)
@@ -254,8 +257,9 @@ def register_routes(router, server):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response
 
-        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower)
+        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         response = FileResponse(file_path, media_type=media_type)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'

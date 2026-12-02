@@ -52,6 +52,7 @@ MEDIA_TYPE_BY_FORMAT = {
     "gif": "image/gif",
     "bmp": "image/bmp",
     "tiff": "image/tiff",
+    "tif": "image/tiff",
     "avif": "image/avif",
     "mp4": "video/mp4",
     "webm": "video/webm",
