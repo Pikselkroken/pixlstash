@@ -681,14 +681,19 @@ export function useGridFetch(
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
     const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    const fetchKey = buildGridFetchKey();
     if (
       fetchStartedWithPreserveScroll &&
       pendingScrollTop.value === null &&
       scrollWrapper.value
     ) {
-      pendingScrollTop.value = scrollWrapper.value.scrollTop;
+      // The place belongs to the view it was recorded in: a load for another
+      // view drops it instead of restoring it.
+      pendingScrollTop.value = {
+        top: scrollWrapper.value.scrollTop,
+        key: fetchKey,
+      };
     }
-    const fetchKey = buildGridFetchKey();
     const now = Date.now();
     if (!force && imagesLoading.value && lastFetchKey.value === fetchKey) {
       const lastActivity = Math.max(
@@ -1670,8 +1675,11 @@ export function useGridFetch(
     if (!initialRender.value) {
       updateVisibleThumbnails();
     }
-    if (pendingScrollTop.value !== null && scrollWrapper.value) {
-      const targetTop = pendingScrollTop.value;
+    const place = pendingScrollTop.value;
+    if (place !== null && place.key !== fetchKey) {
+      pendingScrollTop.value = null;
+    } else if (place !== null && scrollWrapper.value) {
+      const targetTop = place.top;
       pendingScrollTop.value = null;
       nextTick(() => {
         if (!scrollWrapper.value) return;

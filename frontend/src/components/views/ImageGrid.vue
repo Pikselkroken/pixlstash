@@ -6176,7 +6176,10 @@ watch(
     gridReady.value = false;
     emptyStateDelayPassed.value = false;
     if (preserveScrollOnNextFetch.value && scrollWrapper.value) {
-      pendingScrollTop.value = scrollWrapper.value.scrollTop;
+      pendingScrollTop.value = {
+        top: scrollWrapper.value.scrollTop,
+        key: buildGridFetchKey(),
+      };
     } else {
       pendingScrollTop.value = null;
     }
