@@ -13,6 +13,10 @@ class MissingPixelShaFinder(SimpleMissingFinder):
     the way.
     """
 
+    def __init__(self, database):
+        super().__init__(database)
+        self._suppressed_ids: set[int] = set()
+
     def finder_name(self) -> str:
         return "MissingPixelShaFinder"
 
