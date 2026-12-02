@@ -14,8 +14,11 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from pixlstash.db_models import Picture
+from pixlstash.routes.pictures._serving import WATERMARK_CACHE_SUFFIX
 from pixlstash.server import Server
 from pixlstash.services import share_service
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils import watermark as watermark_utils
 from pixlstash.utils.service.export_utils import (
     _safe_archive_stem,
@@ -337,6 +340,55 @@ def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_ava
             True: {"picture": 503, "share link": 503},
             False: {"picture": True, "share link": True},
         }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+@pytest.mark.parametrize("watermark", ["missing", "available"])
+def test_an_unmarked_cached_render_is_never_served_to_a_watermark_token(
+    monkeypatch, watermark
+):
+    """A server once missing its watermark wrote the original's pixels into the
+    watermark cache. A watermark token is refused while the watermark is still
+    missing, and gets a freshly marked render once it is back - never the
+    unmarked file. The owner still gets the original."""
+    from tests.utils import API_PREFIX
+
+    if watermark == "missing":
+        monkeypatch.setattr(
+            watermark_utils, "get_default_watermark_bytes", lambda: None
+        )
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        pic = server.vault.db.run_immediate_read_task(
+            lambda session: Picture.find(session, id=pid)
+        )[0]
+        stem, ext = os.path.splitext(
+            ImageUtils.resolve_picture_path(server.vault.image_root, pic.file_path)
+        )
+        # The suffix used before the fix, and with no watermark even today's.
+        suffixes = ["_watermarked"]
+        if watermark == "missing":
+            suffixes.append(WATERMARK_CACHE_SUFFIX)
+        for suffix in suffixes:
+            planted = f"{stem}{suffix}{ext}"
+            with open(planted, "wb") as f:
+                f.write(original)
+            future = time.time() + 60
+            os.utime(planted, (future, future))
+
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+        resp = marked.get(f"{API_PREFIX}/pictures/{pid}.png")
+        if watermark == "missing":
+            assert resp.status_code == 503
+        else:
+            assert resp.status_code == 200
+            assert _pixels(resp.content) != _pixels(original)
+        assert client.get(f"{API_PREFIX}/pictures/{pid}.png").content == original
     finally:
         server.close()
         temp_dir.cleanup()
