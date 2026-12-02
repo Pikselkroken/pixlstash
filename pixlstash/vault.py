@@ -372,6 +372,8 @@ class Vault:
             # The two sweeps that delete pictures revoke their share links on
             # the spot, before anything can take the ids.
             revoke_share_links=self.revoke_share_links,
+            # The purge judges a missing file by the library folder holding it.
+            reference_folder_roots=self.reference_folder_roots,
         )
         from pixlstash.tasks import (
             TaskType,
