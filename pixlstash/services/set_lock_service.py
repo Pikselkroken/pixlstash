@@ -297,7 +297,8 @@ def drop_locked_set_ids(
         session: Pre-opened DB session.
         set_ids: Candidate ``PictureSet`` ids to propagate into.
         action: Short human-facing phrase naming the propagation, for the log.
-        picture_ids: Optional pictures that would have been added, for the log.
+        picture_ids: Optional pictures that would have been added or removed,
+            for the log.
 
     Returns:
         Sorted list of the unlocked ids among *set_ids*.
@@ -308,7 +309,7 @@ def drop_locked_set_ids(
     locked = locked_set_ids(session, ids)
     if locked:
         logger.warning(
-            "Skipped '%s' into %d locked set(s) %s for picture(s) %s - a locked "
+            "Skipped '%s' for %d locked set(s) %s and picture(s) %s - a locked "
             "set's membership cannot change; the unlocked sets %s still applied",
             action,
             len(locked),
