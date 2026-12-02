@@ -1383,6 +1383,7 @@ import {
   isInFoldersTree,
   assignmentRing,
 } from "../../utils/modelShelf";
+import { isImeKey } from "../../utils/keyboard";
 
 // Settings lives in App.vue's sidebar dialog, so the toolbar's Settings button
 // asks for it the way the duplicates queue does. The stats toggle needs no
@@ -3825,7 +3826,7 @@ async function commitRename() {
  */
 function onRenameKeydown(event) {
   event.stopPropagation();
-  if (event.key !== "Enter" && event.key !== "Escape") return;
+  if ((event.key !== "Enter" && event.key !== "Escape") || isImeKey(event)) return;
   event.preventDefault();
   const key = editingRowKey.value;
   if (event.key === "Enter") commitRename();

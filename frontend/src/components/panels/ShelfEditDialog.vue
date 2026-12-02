@@ -16,7 +16,7 @@
         class="sed-input"
         type="text"
         placeholder="Leave empty to use the filename"
-        @keydown.enter.prevent="submit"
+        @keydown.enter.prevent="!isImeKey($event) && submit()"
       />
     </label>
 
@@ -83,7 +83,7 @@
           class="sed-input"
           type="text"
           placeholder="lora, lokr, loha, dora, oft…"
-          @keydown.enter.prevent="submit"
+          @keydown.enter.prevent="!isImeKey($event) && submit()"
         />
       </label>
 

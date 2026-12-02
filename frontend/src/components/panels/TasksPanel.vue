@@ -672,7 +672,7 @@
                   :readonly="Boolean(busy)"
                   :class="{ 'tm-offer-refused': Boolean(busy) }"
                   @enter="saveAsNew(run.offer)"
-                  @keydown.esc="backFromName(run.offer)"
+                  @keydown.esc="!isImeKey($event) && backFromName(run.offer)"
                   @keydown.stop
                 />
                 <div class="tm-offer-acts">
@@ -822,6 +822,7 @@ import AppInput from "../widgets/AppInput.vue";
 import ComfyuiIcon from "../widgets/ComfyuiIcon.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import RunAnywayDialog from "./RunAnywayDialog.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const root = ref(null);
 

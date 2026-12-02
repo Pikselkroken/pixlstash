@@ -415,6 +415,7 @@ function onTab(event) {
 function onEsc(event) {
   if (!query.value) return;
   event.stopPropagation();
+  if (isImeKey(event)) return;
   query.value = "";
 }
 

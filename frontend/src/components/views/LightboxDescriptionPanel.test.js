@@ -72,6 +72,20 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     expect(document.activeElement).not.toBe(area.element);
   });
 
+  it("does not save or cancel on an input method's Enter or Escape", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    await area.trigger("focus");
+    await area.setValue("a louder harbour");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await area.trigger("keydown", { key: "Enter", ...init });
+      await area.trigger("keydown", { key: "Escape", ...init });
+    }
+    expect(patchPicture).not.toHaveBeenCalled();
+    expect(w.vm.isEditingDescription).toBe(true);
+    w.unmount();
+  });
+
   it("cancel blurs the field and signals editing-finished too", async () => {
     const w = mountPanel();
     const area = w.find("textarea");

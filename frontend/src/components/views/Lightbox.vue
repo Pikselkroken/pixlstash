@@ -3439,7 +3439,7 @@ function handleKeydown(e) {
 
   // The tag field takes its own Escape (RailTags), one layer per press.
   if (isDescriptionEditing.value || isAddingTag.value) {
-    if (e.key === "Escape" && isDescriptionEditing.value) {
+    if (e.key === "Escape" && isDescriptionEditing.value && !isImeKey(e)) {
       descriptionPanelRef.value?.cancelEditDescription();
     }
     return;

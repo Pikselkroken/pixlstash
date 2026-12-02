@@ -667,7 +667,7 @@
             :placeholder="picker.type === 'person' ? 'Find a person' : 'Find a prop'"
             :aria-label="picker.type === 'person' ? 'Find a person' : 'Find a prop'"
             data-testid="scene-picker-find"
-            @keydown.enter.prevent="pickerRows[0] && pick(pickerRows[0])"
+            @keydown.enter.prevent="!isImeKey($event) && pickerRows[0] && pick(pickerRows[0])"
           />
         </label>
         <button
@@ -760,6 +760,7 @@ import {
   kindStyle,
   optionValue,
 } from "../../utils/studioKinds";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   sceneId: { type: Number, required: true },
@@ -1572,6 +1573,7 @@ function onPickerKey(event) {
   if (event.key === "Escape" || event.key === "Tab") {
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     closePicker({ refocus: true });
     return;
   }
