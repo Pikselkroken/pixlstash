@@ -1,0 +1,1 @@
+- LoRAs trained with the MiniMax H3 Image, MiniMax H3, Krea 2 Raw, FLUX.2 Klein 9B Base and MOSS-Image Base recipes now show their base model, so the MiniMax H3 Image sheet and the LoRA lists offer them.

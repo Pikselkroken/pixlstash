@@ -229,6 +229,7 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
             "flux2klein",
             "black-forest-labs/FLUX.2-klein-4B",
             "black-forest-labs/FLUX.2-klein-9B",
+            "black-forest-labs/FLUX.2-klein-base-9B",
         ],
     },
     "Chroma1 HD": {
@@ -339,7 +340,7 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "mark": ["Krea", "2"],
         "role": "RAW",
         "maker": "Krea",
-        "aliases": ["krea2raw", "krea raw"],
+        "aliases": ["krea2raw", "krea raw", "krea/Krea-2-Raw"],
     },
     "Krea 2 Turbo": {
         "family": "krea2",
@@ -392,7 +393,7 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "video",
         "mark": ["MINI", "H3"],
         "maker": "MiniMax",
-        "aliases": [],
+        "aliases": ["Comfy-Org/MiniMax-H3"],
     },
     # MiniMax's own still-image model (2026-11), not H3 video drawing a frame:
     # ComfyUI loads it as another architecture (`minimax_h3_image`), so an H3
@@ -402,14 +403,14 @@ KNOWN_BASE_MODELS: dict[str, dict] = {
         "modality": "image",
         "mark": ["MINI", "H3I"],
         "maker": "MiniMax",
-        "aliases": ["MiniMaxAI/MiniMax-H3-Image"],
+        "aliases": ["MiniMaxAI/MiniMax-H3-Image", "Comfy-Org/MiniMax-H3-Image"],
     },
     # --- OpenMOSS -------------------------------------------------------------
     "MOSS-Image": {
         "family": "moss_image",
         "modality": "image",
         "mark": ["MOSS"],
-        "aliases": [],
+        "aliases": ["OpenMOSS-Team/MOSS-Image-Base"],
     },
     # --- SDXL-architecture community bases ------------------------------------
     # family='sdxl' is the load-compatibility fact; the canonical name is the

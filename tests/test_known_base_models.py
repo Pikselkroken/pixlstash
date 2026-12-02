@@ -13,6 +13,7 @@ import pytest
 
 from pixlstash.services.comfyui_recipe_service import CLIP_TYPE_BY_FAMILY
 from pixlstash.services.workflow_card_service import ShelfMark, _mark_fields
+from pixlstash.training import presets
 from pixlstash.utils.known_base_models import (
     COMPANION_LAYOUTS,
     FAMILY_ICONS,
@@ -149,6 +150,21 @@ def test_minimax_h3_image_is_a_model_of_its_own():
         "MiniMax H3",
         "filename",
     )
+
+
+def test_every_training_recipe_base_folds_to_its_family():
+    """A trained LoRA's base model is its recipe's `model.name_or_path`
+    (`run_importer`), read through `family_of`. One that does not fold left the
+    LoRA with no family, so the H3 Image sheet and the LoRA lists never offered it."""
+    expected = {
+        "minimax-h3-image-model": "minimax_h3_image",
+        "minimax-h3-image": "minimax_h3",
+        "minimax-h3-motion": "minimax_h3",
+    }
+    for preset in presets.list_presets():
+        family = family_of(preset["locked"]["model.name_or_path"])
+        assert family is not None, preset["id"]
+        assert family == expected.get(preset["id"], family), preset["id"]
 
 
 def test_moss_image_is_named_by_its_file_and_loads_its_encoder_as_itself():
