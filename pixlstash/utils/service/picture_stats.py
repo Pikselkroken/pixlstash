@@ -10,6 +10,7 @@ from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Tag, TagPrediction
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
@@ -70,6 +71,8 @@ class PictureStatsParams:
     penalised_tag_set: set[str] | None
     penalised_cooc_both: bool
     scoped_picture_ids: list[int] | None = None
+    # What the unassigned rule may count for a scoped token; None for the owner.
+    assignment_scope: AssignmentScope | None = None
     favourite_only: bool = False
     colour_filter: list[str] | None = None
     imported_since: datetime | None = None
@@ -95,12 +98,37 @@ def _empty_stats() -> dict:
     }
 
 
-def _build_filtered_picture_subquery(session: Session, params: PictureStatsParams):
+def _unassigned_conditions(session: Session, params: PictureStatsParams) -> list:
+    """Build the No character predicates once per request.
+
+    They materialise the token's assignment scope into temp tables, so the
+    agreement matrix's rebuilt scope reuses them rather than rebuilding them.
+
+    Args:
+        session: Active database session.
+        params: All parsed filter parameters from the request.
+
+    Returns:
+        The predicates, or an empty list when the request is not unassigned.
+    """
+    if params.character_id_raw != "UNASSIGNED":
+        return []
+    return Picture.build_unassigned_conditions(
+        enforce_stack_assignment=True,
+        session=session,
+        assignment_scope=params.assignment_scope,
+    )
+
+
+def _build_filtered_picture_subquery(
+    session: Session, params: PictureStatsParams, unassigned_conditions: list
+):
     """Build the picture-id subquery with all filter predicates applied.
 
     Args:
         session: Active database session.
         params: All parsed filter parameters from the request.
+        unassigned_conditions: :func:`_unassigned_conditions` for this request.
 
     Returns:
         A SQLAlchemy subquery of matching picture ids, or ``None`` when the
@@ -180,11 +208,6 @@ def _build_filtered_picture_subquery(session: Session, params: PictureStatsParam
             return None
         pic_q = pic_q.where(Picture.id.in_(candidate_ids))
     elif params.character_id_raw == "UNASSIGNED":
-        unassigned_conditions = Picture.build_unassigned_conditions(
-            enforce_stack_assignment=True,
-            session=session,
-            stack_mate_ids=params.scoped_picture_ids,
-        )
         pic_q = pic_q.where(*unassigned_conditions)
     elif params.character_id_raw is not None and params.character_id_raw not in (
         "",
@@ -534,7 +557,9 @@ def _compute_picture_distributions(
     return score_distribution, smart_score_distribution, resolution_distribution
 
 
-def _agreement_scope(session, pic_subq, params: PictureStatsParams):
+def _agreement_scope(
+    session, pic_subq, params: PictureStatsParams, unassigned_conditions: list
+):
     """Return the picture scope the agreement matrix is computed over.
 
     A filter widget must not filter itself. Clicking a cell sets the score and
@@ -551,6 +576,8 @@ def _agreement_scope(session, pic_subq, params: PictureStatsParams):
         session: Active database session.
         pic_subq: The already-built, fully-filtered scope.
         params: All parsed filter parameters from the request.
+        unassigned_conditions: The request's :func:`_unassigned_conditions`,
+            reused rather than rebuilt.
 
     Returns:
         ``pic_subq`` unchanged when none of those predicates is active (the
@@ -573,7 +600,9 @@ def _agreement_scope(session, pic_subq, params: PictureStatsParams):
         smart_score_bucket=None,
     )
     # A subquery has no defined truthiness, so test for None explicitly.
-    rebuilt = _build_filtered_picture_subquery(session, unfiltered)
+    rebuilt = _build_filtered_picture_subquery(
+        session, unfiltered, unassigned_conditions
+    )
     return pic_subq if rebuilt is None else rebuilt
 
 
@@ -823,7 +852,10 @@ def compute_picture_stats(vault, params: PictureStatsParams) -> dict:
     """
 
     def compute(session: Session) -> dict:
-        pic_subq = _build_filtered_picture_subquery(session, params)
+        unassigned_conditions = _unassigned_conditions(session, params)
+        pic_subq = _build_filtered_picture_subquery(
+            session, params, unassigned_conditions
+        )
         if pic_subq is None:
             return _empty_stats()
 
@@ -836,7 +868,9 @@ def compute_picture_stats(vault, params: PictureStatsParams) -> dict:
             session, pic_subq, params
         )
         agreement = _compute_agreement(
-            session, _agreement_scope(session, pic_subq, params), params
+            session,
+            _agreement_scope(session, pic_subq, params, unassigned_conditions),
+            params,
         )
 
         return {

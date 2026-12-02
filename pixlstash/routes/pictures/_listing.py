@@ -29,6 +29,7 @@ from pixlstash.db_models import (
     SortMechanism,
 )
 from pixlstash.db_models.guest_score import GuestScore
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import (
@@ -39,6 +40,7 @@ from pixlstash.scoring import (
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
     fetch_set_candidate_ids,
     normalize_set_mode,
@@ -1024,7 +1026,7 @@ def select_pictures_for_listing(
         impossible_sources_value: list[str] | None = None,
         import_source_folder_value: str | None = None,
         imported_since_value: datetime | None = None,
-        stack_mate_ids_value: set[int] | None = None,
+        assignment_scope_value: AssignmentScope | None = None,
     ):
         if deleted_only:
             query = select(Picture.id).where(
@@ -1049,7 +1051,7 @@ def select_pictures_for_listing(
                 assignment_unassigned_project=assignment_unassigned_project,
                 unassigned_by=unassigned_by,
                 session=session,
-                stack_mate_ids=stack_mate_ids_value,
+                assignment_scope=assignment_scope_value,
             )
             query = select(Picture.id).where(
                 *unassigned_conditions,
@@ -1148,6 +1150,17 @@ def select_pictures_for_listing(
 
     logger.info("Getting pictures with project id = %s", project_id_raw)
 
+    # The token's scope, read once for whichever branch below needs it.
+    # fetch_scope_allowed_picture_ids returns None for an owner/unscoped token
+    # and the allowed id set otherwise; the assignment scope is what the
+    # unassigned rule may count for that token (None for the owner).
+    scope_allowed_ids = None
+    assignment_scope = None
+    if character_id == "UNASSIGNED" or only_deleted:
+        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+    if character_id == "UNASSIGNED":
+        assignment_scope = fetch_assignment_scope(server, request, scope_allowed_ids)
+
     if sort_mech and sort_mech.key == SortMechanism.Keys.CHARACTER_LIKENESS:
         # Counting does not need the likeness reference (it only counts the
         # candidate/character filter), so the reference is required for the
@@ -1189,11 +1202,7 @@ def select_pictures_for_listing(
             impossible_sources_value=impossible_sources,
             import_source_folder_value=query_params.get("import_source_folder"),
             imported_since_value=imported_since,
-            stack_mate_ids_value=(
-                fetch_scope_allowed_picture_ids(server, request)
-                if character_id == "UNASSIGNED"
-                else None
-            ),
+            assignment_scope_value=assignment_scope,
         )
         if set_filter_ids:
             set_candidate_ids = server.vault.db.run_immediate_read_task(
@@ -1260,11 +1269,9 @@ def select_pictures_for_listing(
     if character_id == "UNASSIGNED" or only_deleted:
         # Token scope enforcement (BOLA): the UNASSIGNED and Scrapheap branches
         # below bypass the set/character/project scope filters applied to the
-        # main query path, so constrain them explicitly.
-        # fetch_scope_allowed_picture_ids returns None for an owner/unscoped
-        # token and the allowed id set otherwise; fail closed when nothing is
-        # in scope rather than falling through to an unfiltered query.
-        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+        # main query path, so constrain them explicitly with the scope read
+        # above; fail closed when nothing is in scope rather than falling
+        # through to an unfiltered query.
         if scope_allowed_ids is not None:
             requested = query_params.get("id")
             # `requested` may be `[]` -- already narrowed to "nothing matches"
@@ -1339,7 +1346,7 @@ def select_pictures_for_listing(
                     if query_params.get("id") is not None
                     else None
                 ),
-                stack_mate_ids=scope_allowed_ids,
+                assignment_scope=assignment_scope,
             )
         pics = server.vault.db.run_immediate_read_task(
             Picture.find_unassigned,
@@ -1386,7 +1393,7 @@ def select_pictures_for_listing(
                 if query_params.get("id") is not None
                 else None
             ),
-            stack_mate_ids=scope_allowed_ids,
+            assignment_scope=assignment_scope,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
         )
