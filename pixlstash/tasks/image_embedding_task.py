@@ -338,6 +338,8 @@ class ImageEmbeddingTask(BaseTask):
         transient inference failure (CLIP/GPU OOM), which must keep retrying. A
         failed picture keeps a NULL embedding, which ``fetch_work`` treats as
         still-missing, so without this a corrupt image is re-selected every sweep.
+        A file whose folder is gone cannot be stat'd to pin that mark to, so it
+        is held as unreachable instead.
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is None or not pids:
@@ -347,11 +349,11 @@ class ImageEmbeddingTask(BaseTask):
             file_path = batch_files.get(pid)
             if not file_path:
                 continue
-            registry.mark_unprocessable(
-                pid,
-                ImageUtils.resolve_picture_path(image_root, str(file_path)),
-                reason="image could not be decoded",
-            )
+            path = ImageUtils.resolve_picture_path(image_root, str(file_path))
+            if not registry.mark_unreachable(pid, str(path)):
+                registry.mark_unprocessable(
+                    pid, path, reason="image could not be decoded"
+                )
 
     @staticmethod
     def _compute_dhash(image: Image.Image, hash_size: int = 8) -> Optional[str]:

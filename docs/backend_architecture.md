@@ -7391,7 +7391,13 @@ empty; tier 2 then commits **after each bucket**, so a bucket's groups appear in
 the queue the moment that bucket finishes and `scanned_buckets` advances with it;
 tier 3 appends last. Restarting a scan is safe because persistence is an upsert.
 The finder `depends_on` `PIXEL_SHA` and `IMAGE_EMBEDDING` so a scan reports honest
-counts rather than a partially hashed library.
+counts rather than a partially hashed library. A picture whose drive is gone, or
+whose file cannot be read, is held out of both by the unprocessable-image
+registry (#585) until its drive comes back, its file changes or the server
+restarts, so a scan runs without it rather than waiting for it. A read that fails
+for want of file handles or memory, is interrupted, or on Windows meets a file
+another program has open, is retried instead, since that can clear without the
+file changing.
 
 **A commit is not a scheduling boundary; a queued callback is.** The database has
 one writer thread (§13), so the original task's per-bucket commits still held that
