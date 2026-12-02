@@ -478,6 +478,33 @@ def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable():
             )
 
 
+def test_plugin_png_output_keeps_a_text_chunk_written_after_an_animated_pngs_frames():
+    """Pillow lists such a chunk in ``text`` but not in ``info`` once the file
+    is back on its first frame."""
+    import struct
+    import zlib
+
+    workflow = b'{"1": {"class_type": "KSampler", "inputs": {}}}'
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "late-text.png")
+        buffer = BytesIO()
+        first, second = (Image.new("RGB", (24, 32), color=c) for c in ("red", "blue"))
+        first.save(buffer, "PNG", save_all=True, append_images=[second])
+        data = buffer.getvalue()
+        body = b"tEXt" + b"workflow\0" + workflow
+        chunk = (
+            struct.pack(">I", len(body) - 4)
+            + body
+            + struct.pack(">I", zlib.crc32(body))
+        )
+        iend = data.rindex(b"IEND") - 4
+        with open(source, "wb") as handle:
+            handle.write(data[:iend] + chunk + data[iend:])
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert out.text.get("workflow") == workflow.decode()
+
+
 def test_plugin_output_invents_no_metadata_when_the_source_has_none():
     with tempfile.TemporaryDirectory() as temp_dir:
         for name, fmt in (("plain.png", "PNG"), ("plain.jpg", "JPEG")):
