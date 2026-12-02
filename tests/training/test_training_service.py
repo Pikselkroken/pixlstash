@@ -3177,12 +3177,13 @@ def test_a_run_whose_folder_cannot_be_listed_is_not_counted_as_landed(
 
 
 def test_a_run_whose_final_was_taken_off_is_not_completed_from_an_unlistable_folder(
-    hub, repo_dir, tmp_path, monkeypatch
+    hub, repo_dir, tmp_path, monkeypatch, caplog
 ):
     """The import takes the final first, and ``delete_after_import`` takes it off
     the folder, so a crash can leave the other files neither on the shelf nor
     gone. A folder that cannot be listed then shows none of them: that is not
-    the folder the import emptied."""
+    the folder the import emptied, and the log names the folder rather than a
+    failed import."""
     service, job, checkpoints, importer = _a_finished_run_left_running(
         hub, repo_dir, tmp_path
     )
@@ -3202,3 +3203,5 @@ def test_a_run_whose_final_was_taken_off_is_not_completed_from_an_unlistable_fol
     service.reconcile_on_startup()
 
     assert _job_status(hub, job["uuid"]).status == "error"
+    assert f"run folder {run_dir} could not be listed" in caplog.text
+    assert "importing the run to the shelf failed" not in caplog.text
