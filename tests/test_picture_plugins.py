@@ -460,18 +460,23 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
 
 
 def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable():
-    """An EXIF chunk Pillow cannot parse still loads through the video path,
-    and must not cost the output the source's other text chunks."""
+    """An EXIF chunk Pillow cannot parse must not cost the output the source's
+    other text chunks. The output is saved straight from the pixels, because
+    only some platforms' OpenCV loads such a file (Windows' does not)."""
     from PIL import PngImagePlugin
+
+    from pixlstash.image_plugins.service import _save_output_images
 
     with tempfile.TemporaryDirectory() as temp_dir:
         source = os.path.join(temp_dir, "bad-exif.png")
         info = PngImagePlugin.PngInfo()
         info.add_text("Raw profile type exif", "\nexif\n       4\nzzzz\n")
         info.add_text("workflow", '{"1": {"class_type": "KSampler", "inputs": {}}}')
-        Image.new("RGB", (24, 32), color=(10, 20, 30)).save(source, pnginfo=info)
+        pixels = Image.new("RGB", (24, 32), color=(10, 20, 30))
+        pixels.save(source, pnginfo=info)
 
-        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+        output_bytes, _ext = _save_output_images(pixels, "PNG", source)
+        with Image.open(BytesIO(output_bytes)) as out:
             assert (
                 out.text.get("workflow")
                 == '{"1": {"class_type": "KSampler", "inputs": {}}}'
