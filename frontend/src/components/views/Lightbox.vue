@@ -1133,7 +1133,12 @@
                       Filters…
                     </AppButton>
                   </template>
-                  <div class="lightbox-comfy-panel">
+                  <!-- An input method's Escape stops here, or Vuetify's
+                       window listener closes the menu (as in AppDialog). -->
+                  <div
+                    class="lightbox-comfy-panel"
+                    @keydown.esc="isImeKey($event) && $event.stopPropagation()"
+                  >
                     <div class="lightbox-comfy-header">Filters</div>
                     <div class="lightbox-comfy-body">
                       <div
