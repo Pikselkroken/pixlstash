@@ -257,8 +257,9 @@ def register_routes(router, server):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response
 
-        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower)
+        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         response = FileResponse(file_path, media_type=media_type)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
