@@ -1299,7 +1299,7 @@ def register_routes(router, server):
             f"Updating picture id={id} with params: {params} and json_body: {json_body}"
         )
         updated = False
-        tags_replaced = False
+        edited_tags: set[str] = set()
         updated_fields = {}
         for key, value in params.items():
             # Validate the key against the mapped CLASS, not the instance:
@@ -1333,16 +1333,20 @@ def register_routes(router, server):
                         session: Session,
                         pid: int,
                         new_tags: list[str],
-                    ) -> None:
+                    ) -> list[str]:
                         # Tag replacement is label data - frozen on a locked pic.
                         enforce_pictures_not_locked(
                             session, [pid], "replace tags on a locked picture"
                         )
+                        old_tags = session.exec(
+                            select(Tag.tag).where(Tag.picture_id == pid)
+                        ).all()
                         session.exec(delete(Tag).where(Tag.picture_id == pid))
                         session.add_all([Tag(picture_id=pid, tag=t) for t in new_tags])
                         session.flush()
+                        return list(old_tags)
 
-                    operation_log_service.run_recorded_metadata_task(
+                    old_tags, _ = operation_log_service.run_recorded_metadata_task(
                         server.vault,
                         _replace_tags,
                         pic_id,
@@ -1353,7 +1357,7 @@ def register_routes(router, server):
                         **operation_log_service.request_context(request),
                     )
                     updated = True
-                    tags_replaced = True
+                    edited_tags = set(old_tags) ^ set(tag_values)
                 continue
             if key == "score":
                 try:
@@ -1419,7 +1423,7 @@ def register_routes(router, server):
             )
 
         # Write back description to caption sidecar when enabled.
-        sync_picture_sidecar(server, picture_id, tags_edited=tags_replaced)
+        sync_picture_sidecar(server, picture_id, edited_tags=edited_tags)
 
         return {"status": "success", "picture": safe_model_dict(pic)}
 

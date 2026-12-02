@@ -6310,8 +6310,9 @@ and updates `file_path` on the existing row instead.
   PixlStash), is left for the scan (`writeback_target`), never replaced by an
   edit (the explicit `POST /reference-folders/{folder_id}/metadata/export`
   does replace it: the owner asked for the database's copy); a tag edit first
-  adds a changed tags file's tags to the picture's and writes the union
-  (`sync_picture_sidecar`'s `tags_edited`), and a description edit first
+  reads a changed tags file in, as the scan does, and applies the edit over it:
+  the edited tags follow the picture and every other tag follows the file
+  (`sync_picture_sidecar`'s `edited_tags`), and a description edit first
   reads a changed description file in and answers 409, so the owner saves
   again over what it says (`read_in_outside_description`); a
   pending-description sentinel never reaches a file (`description_caption_content`); and one

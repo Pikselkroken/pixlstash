@@ -143,8 +143,8 @@ class RestoreClearedTagsResponse(BaseModel):
     )
 
 
-def _sync_sidecar(server, pic_id: int) -> list[dict]:
-    return sync_picture_sidecar(server, pic_id)
+def _sync_sidecar(server, pic_id: int, edited_tags: list[str]) -> list[dict]:
+    return sync_picture_sidecar(server, pic_id, edited_tags=edited_tags)
 
 
 def create_router(server) -> APIRouter:
@@ -243,7 +243,7 @@ def create_router(server) -> APIRouter:
                     },
                 )
 
-            fresh_tags = _sync_sidecar(server, pic_id)
+            fresh_tags = _sync_sidecar(server, pic_id, [tag])
 
             return {"status": "success", "tags": fresh_tags}
         except HTTPException:
@@ -339,14 +339,15 @@ def create_router(server) -> APIRouter:
                     # Manually removing an anomaly tag is a human NEG decision - record it
                     # before the delete so the reviewed negative survives the lost Tag row.
                     record_human_label_if_relevant(session, pic_id, target.tag, NEG)
+                    removed = target.tag
                     session.delete(target)
                     session.flush()
                     recompute_anomaly_tag_uncertainty(session, pic_id)
                 session.flush()
                 session.refresh(pic)
-                return pic
+                return removed
 
-            operation_log_service.run_recorded_metadata_task(
+            removed, _ = operation_log_service.run_recorded_metadata_task(
                 server.vault,
                 update_picture,
                 pic_id,
@@ -365,7 +366,7 @@ def create_router(server) -> APIRouter:
                 },
             )
 
-            fresh_tags = _sync_sidecar(server, pic_id)
+            fresh_tags = _sync_sidecar(server, pic_id, [removed])
 
             return {"status": "success", "tags": fresh_tags}
         except HTTPException:
@@ -447,7 +448,7 @@ def create_router(server) -> APIRouter:
                 "change_kind": "updated",
             },
         )
-        fresh_tags = _sync_sidecar(server, pic_id)
+        fresh_tags = _sync_sidecar(server, pic_id, [tag_value])
         return {"status": "success", "tags": fresh_tags}
 
     @router.delete(
@@ -478,6 +479,7 @@ def create_router(server) -> APIRouter:
             if not pic_list:
                 raise HTTPException(status_code=404, detail="Picture not found")
             pic = pic_list[0]
+            cleared = [t.tag for t in pic.tags]
             # Clearing tags leaves the prediction ledger intact, but an applied Tag row
             # is itself an input to the anomaly penalty (a model prediction is only
             # charged when the defect is visible in the tag list), so dropping an anomaly
@@ -495,9 +497,9 @@ def create_router(server) -> APIRouter:
                 recompute_anomaly_tag_uncertainty(session, pic_id)
             session.flush()
             session.refresh(pic)
-            return pic
+            return cleared
 
-        operation_log_service.run_recorded_metadata_task(
+        cleared, _ = operation_log_service.run_recorded_metadata_task(
             server.vault,
             do_clear,
             pic_id,
@@ -514,7 +516,7 @@ def create_router(server) -> APIRouter:
                 "change_kind": "updated",
             },
         )
-        fresh_tags = _sync_sidecar(server, pic_id)
+        fresh_tags = _sync_sidecar(server, pic_id, cleared)
         return {"status": "success", "tags": fresh_tags}
 
     @router.post(
@@ -560,7 +562,11 @@ def create_router(server) -> APIRouter:
                 },
             )
             for pid in touched:
-                _sync_sidecar(server, pid)
+                _sync_sidecar(
+                    server,
+                    pid,
+                    [r["tag"] for r in result["removed"] if r["picture_id"] == pid],
+                )
         return {"status": "success", **result}
 
     @router.post(
@@ -595,7 +601,7 @@ def create_router(server) -> APIRouter:
                 },
             )
             for pid in touched:
-                _sync_sidecar(server, pid)
+                _sync_sidecar(server, pid, [t for p, t in pairs if p == pid])
         return {"status": "success", "restored": result["restored"]}
 
     @router.get(

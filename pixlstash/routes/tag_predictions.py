@@ -231,7 +231,7 @@ def create_router(server) -> APIRouter:
             EventType.CHANGED_PICTURES,
             {"picture_ids": [pic_id], "origin_client_id": origin_client_id},
         )
-        sync_picture_sidecar(server, pic_id)
+        sync_picture_sidecar(server, pic_id, edited_tags=[tag])
         return {"status": "confirmed", "tag": tag}
 
     @router.post(

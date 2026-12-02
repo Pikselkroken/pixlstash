@@ -642,8 +642,8 @@ def _split(text):
 def test_a_tag_edit_keeps_a_tags_file_changed_outside_pixlstash(server, tmp_path):
     """A tag edit over a tags file edited outside since it was read in keeps both.
 
-    The file's tags are added to the picture's before the union is written;
-    the description file, which the edit did not touch, is left for the scan.
+    The file is read in and the added tag applied over it; the description
+    file, which the edit did not touch, is left for the scan.
     """
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
@@ -666,7 +666,7 @@ def test_a_tag_edit_keeps_a_tags_file_changed_outside_pixlstash(server, tmp_path
 def test_an_edit_that_leaves_the_tags_leaves_a_changed_tags_file_for_the_scan(
     server, tmp_path
 ):
-    """Only a tag edit adds a changed tags file's tags; a tag removed outside stays removed."""
+    """Only a tag edit reads a changed tags file in; a tag removed outside stays removed."""
     client = _login_client(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
@@ -680,6 +680,68 @@ def test_an_edit_that_leaves_the_tags_leaves_a_changed_tags_file_for_the_scan(
     assert _read(paths["tags"]) == "cat"
     _run_scan(server, folder_id, folder_dir)
     assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_a_tag_removed_in_pixlstash_stays_removed_over_a_changed_tags_file(
+    server, tmp_path
+):
+    """Removing a tag the changed file still lists removes it from both."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+    tag_id = next(
+        t["id"]
+        for t in client.get(f"/pictures/{pic_id}/tags").json()["tags"]
+        if t["tag"] == "cat"
+    )
+
+    resp = client.delete(f"/pictures/{pic_id}/tags/{tag_id}")
+    assert resp.status_code == 200, resp.text
+    assert [t["tag"] for t in resp.json()["tags"]] == ["black"]
+
+    assert _read(paths["tags"]) == "black"
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black"]
+
+
+def test_a_tag_removed_outside_stays_removed_over_a_tag_edit(server, tmp_path):
+    """A tag the changed file dropped is not written back by a tag added in PixlStash."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat, black", "cat"), None
+    )
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == ["cat", "tabby"]
+
+    assert _split(_read(paths["tags"])) == ["cat", "tabby"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["cat", "tabby"]
+
+
+def test_a_tag_list_saved_over_a_changed_tags_file_applies_only_its_change(
+    server, tmp_path
+):
+    """PATCH replaces the picture's old tags with its new ones in the file read in."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"tags": ["tabby"]})
+    assert resp.status_code == 200, resp.text
+
+    assert _split(_read(paths["tags"])) == ["black", "tabby"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "tabby"]
 
 
 def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(

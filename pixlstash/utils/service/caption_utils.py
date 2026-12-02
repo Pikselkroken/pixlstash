@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Collection
 
 from sqlmodel import Session, select
 
@@ -249,7 +250,7 @@ def read_in_outside_description(server, pic_id: int) -> bool:
 
 
 def sync_picture_sidecar(
-    server, pic_id: int, *, tags_edited: bool = True
+    server, pic_id: int, *, edited_tags: Collection[str] = ()
 ) -> list[dict]:
     """Write current tags and description back to their sidecar files.
 
@@ -267,8 +268,9 @@ def sync_picture_sidecar(
       never replaced: nothing has read it in yet, so it is left to the scan
       (`writeback_target`). Nor is a recorded sidecar edited outside PixlStash
       since it was last read or written: the scan reads that edit in. When
-      *tags_edited*, the tags file's tags are first added to the picture's and
-      the union is written, so neither the file's tags nor the edit is lost.
+      the caller edited tags, such a tags file is read in first, as the scan
+      reads it, and the edit is applied over it: the *edited_tags* follow the
+      picture, every other tag follows the file.
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
 
@@ -279,7 +281,7 @@ def sync_picture_sidecar(
     Args:
         server: The Server instance providing vault/db access.
         pic_id: Primary key of the Picture.
-        tags_edited: The caller changed the picture's tags.
+        edited_tags: The tags the caller added to or removed from the picture.
 
     Returns:
         List of ``{"id": ..., "tag": ...}`` dicts for all non-sentinel tags.
@@ -321,7 +323,7 @@ def sync_picture_sidecar(
         if rf.sync_tags:
             recorded = recorded_sidecar(image_path, pic_db.tags_file)
             if (
-                tags_edited
+                edited_tags
                 and recorded
                 and changed_since_recorded(recorded, pic_db.tags_file_mtime)
                 and not locked_picture_ids(session, [_pic_id])
@@ -329,16 +331,26 @@ def sync_picture_sidecar(
                 mtime = get_sidecar_mtime(recorded)
                 raw = read_caption_text(recorded)
                 if raw is not None:
-                    added = [
-                        t for t in parse_caption_tags(raw) if t not in current_tags
+                    merged = [
+                        t for t in parse_caption_tags(raw) if t not in edited_tags
                     ]
-                    if added:
+                    merged += [
+                        t for t in current_tags if t in edited_tags and t not in merged
+                    ]
+                    added = [t for t in merged if t not in current_tags]
+                    # The empty-tag sentinel goes only when tags remain.
+                    gone = [
+                        row
+                        for row in tag_rows
+                        if row.tag not in merged
+                        and (merged or not is_tag_sentinel(row.tag))
+                    ]
+                    if added or gone:
                         with invalidate_on_anomaly_change(
                             session, [_pic_id], context="sidecar tag merge"
                         ):
-                            for row in tag_rows:
-                                if is_tag_sentinel(row.tag):
-                                    session.delete(row)
+                            for row in gone:
+                                session.delete(row)
                             session.add_all(
                                 [Tag(picture_id=_pic_id, tag=t) for t in added]
                             )
