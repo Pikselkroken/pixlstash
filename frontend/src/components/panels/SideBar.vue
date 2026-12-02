@@ -3827,10 +3827,11 @@ async function readSidebarCounts() {
 // One count pass at a time. A pass reads its counts one after another, so a
 // slow read holds a browser connection for as long as it takes, and passes run
 // side by side would each hold one. A call during a pass owes one pass after
-// it, shared by every call until it starts; its promise is what those callers
-// await, so each still reads counts taken after its own change. Owing a pass
-// supersedes the running one: that pass writes no more counts and does not
-// clear a flash the owed pass was asked for.
+// it, shared by every call until it starts. Owing a pass supersedes the
+// running one: that pass writes no more counts and does not clear a flash the
+// owed pass was asked for. The last pass asked for runs to the end, so the
+// counts catch up with every change, but a caller's promise settles when the
+// pass it joined ends: for a superseded pass, before the newer one writes.
 let sidebarCountPass = null;
 let owedSidebarCountPass = null;
 let sidebarUnmounted = false;
