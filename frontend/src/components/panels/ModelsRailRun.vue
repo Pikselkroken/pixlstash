@@ -339,8 +339,7 @@ const curve = computed(() => live.value?.loss_curve ?? []);
 // give one run two losses. One point (no chart) smooths to itself.
 const loss = computed(() => {
   const value =
-    chartRef.value?.latestSmoothed ??
-    Number(curve.value[curve.value.length - 1]?.loss);
+    chartRef.value?.latestSmoothed ?? curve.value[curve.value.length - 1]?.loss;
   if (value == null || !Number.isFinite(value)) return "";
   return value < 0.01 ? value.toExponential(2) : value.toFixed(3);
 });

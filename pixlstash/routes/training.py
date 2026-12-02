@@ -143,23 +143,22 @@ def _parse_json_field(raw: str | None, field_name: str, job_uuid: str | None = N
 
 
 def _stored_loss_curve(raw: str | None, job_uuid: str) -> list | None:
-    """A run's stored loss curve without points whose loss is not finite.
+    """A run's stored loss curve, a point whose loss is not finite flagged.
 
-    The loss reader leaves such points out, but a stored curve can still hold
-    a diverged step's ``Infinity``, which the response would carry as null and
-    a chart draw as 0.
+    A stored curve can hold a diverged step's ``Infinity``, which the response
+    would carry as a bare null and a chart draw as 0. Such a point is answered
+    as the loss reader writes one: no loss, and ``non_finite`` set.
     """
     curve = _parse_json_field(raw, "loss_curve", job_uuid)
     if not isinstance(curve, list):
         return None
     return [
-        point
+        {**point, "loss": None, "non_finite": True}
+        if isinstance(point, dict)
+        and isinstance(point.get("loss"), float)
+        and not math.isfinite(point["loss"])
+        else point
         for point in curve
-        if not (
-            isinstance(point, dict)
-            and isinstance(point.get("loss"), float)
-            and not math.isfinite(point["loss"])
-        )
     ]
 
 
@@ -726,7 +725,10 @@ def create_router(server) -> APIRouter:
         )
         loss_curve: Optional[list] = Field(
             default=None,
-            description="Parsed list of {step, loss} points, if recorded.",
+            description=(
+                "Parsed list of {step, loss} points, if recorded. A step whose "
+                "loss is not finite has loss null and non_finite true."
+            ),
         )
         rendered_config: Optional[dict] = Field(
             default=None,

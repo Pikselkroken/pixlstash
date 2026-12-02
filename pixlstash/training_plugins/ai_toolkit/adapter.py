@@ -1496,8 +1496,10 @@ class AiToolkitPlugin(TrainerBackend):
 
         Returns:
             A ``(loss_curve, max_step)`` tuple. ``loss_curve`` is a list of
-            ``{"step": int, "loss": float}`` dicts ordered by step; ``max_step``
-            is the highest logged step or ``None`` if unavailable.
+            ``{"step": int, "loss": float}`` dicts ordered by step, a step whose
+            loss is not finite as ``{"step": int, "loss": None, "non_finite":
+            True}``; ``max_step`` is the highest logged step or ``None`` if
+            unavailable.
         """
         if not os.path.exists(handle.loss_db_path):
             return [], None
@@ -1528,12 +1530,14 @@ class AiToolkitPlugin(TrainerBackend):
                 time.sleep(0.05 * (attempt + 1))
                 continue
 
-            # A diverged step logs inf, which JSON has no number for: the API
-            # would answer it as null and the chart draw it as 0.
+            # A diverged step logs inf, or NaN, which SQLite stores as NULL.
+            # JSON has no number for either, so the step keeps its place with
+            # no loss and a flag the chart marks.
             loss_curve = [
                 {"step": int(step), "loss": float(value)}
-                for step, value in rows
                 if value is not None and math.isfinite(value)
+                else {"step": int(step), "loss": None, "non_finite": True}
+                for step, value in rows
             ]
             return loss_curve, max_step
 

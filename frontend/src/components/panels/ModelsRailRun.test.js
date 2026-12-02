@@ -314,6 +314,19 @@ describe("the rail's training card", () => {
     expect(wrapper.find('[data-testid="mrr-shelve"]').exists()).toBe(false);
   });
 
+  it("shows no loss when the only step's loss was not finite", async () => {
+    const wrapper = await openRail(
+      { card: failedCard },
+      {
+        ...failedLive,
+        loss_curve: [{ step: 10, loss: null, non_finite: true }],
+      },
+    );
+    expect(wrapper.find("[data-section='progress']").text()).not.toContain(
+      "Loss",
+    );
+  });
+
   it("claims no pictures went unrecorded when the live view could not be read", async () => {
     setActivePinia(createPinia());
     getTrainingJobLive.mockRejectedValue(new Error("offline"));

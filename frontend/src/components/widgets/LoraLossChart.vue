@@ -7,7 +7,10 @@
  * static anyway; no draw animation is used).
  *
  * Props:
- *   curve: Array<{ step:number, loss:number }>  the loss curve from a job.
+ *   curve: Array<{ step:number, loss:number }>  the loss curve from a job. A
+ *     step whose loss was not finite comes as { step, loss: null,
+ *     non_finite: true }: it is marked in the error colour, with a tooltip,
+ *     rather than plotted, and a stretch of such steps is one marker.
  *   xScale: (step) => fraction in [0, 1] of the plot width. Injected by the
  *     Training runs view (#2118) so the curve shares the sample grid's step
  *     axis; omitted, the steps are spread linearly over the width.
@@ -23,6 +26,7 @@
  * Drawn in teal, the chart hue, in the shelf's run band and the live view alike.
  */
 import { computed, onMounted, onUnmounted, ref, watch, nextTick } from "vue";
+import Tooltip from "./Tooltip.vue";
 
 const props = defineProps({
   curve: { type: Array, default: () => [] },
@@ -36,6 +40,8 @@ const props = defineProps({
 
 // The weight of each new point in the smoothed line: a 20-point EMA.
 const SMOOTHING = 2 / 21;
+// The plot's inset from the canvas edges, in px.
+const PAD = 4;
 
 const canvasRef = ref(null);
 const showTable = ref(false);
@@ -43,23 +49,83 @@ let resizeObserver = null;
 
 const points = computed(() =>
   (props.curve || [])
+    .filter((p) => !p.non_finite)
     .map((p) => ({ step: Number(p.step), loss: Number(p.loss) }))
     .filter((p) => Number.isFinite(p.step) && Number.isFinite(p.loss)),
 );
 
+/** Each run of steps whose loss was not finite, with no plotted point between. */
+const nonFinite = computed(() => {
+  const stretches = [];
+  let open = null;
+  for (const p of props.curve || []) {
+    if (!p.non_finite) open = null;
+    else if (open) {
+      open.to = Number(p.step);
+      open.count += 1;
+    } else {
+      open = { from: Number(p.step), to: Number(p.step), count: 1 };
+      stretches.push(open);
+    }
+  }
+  return stretches;
+});
+
 const hasData = computed(() => points.value.length >= 2);
+
+const nonFiniteSummary = computed(() => {
+  const stretches = nonFinite.value;
+  if (!stretches.length) return "";
+  const count = stretches.reduce((n, s) => n + s.count, 0);
+  const first = stretches[0].from;
+  return count === 1
+    ? `Loss not finite at step ${first}.`
+    : `Loss not finite at ${count} steps, the first at step ${first}.`;
+});
 
 const summary = computed(() => {
   const pts = points.value;
-  if (!pts.length) return "No loss data recorded for this run.";
+  const flagged = nonFiniteSummary.value;
+  if (!pts.length) return flagged || "No loss data recorded for this run.";
   const first = pts[0];
   const last = pts[pts.length - 1];
   return (
     `Training loss from ${formatLoss(first.loss)} at step ${first.step} ` +
     `to ${formatLoss(last.loss)} at step ${last.step} ` +
-    `over ${pts.length} recorded points.`
+    `over ${pts.length} recorded points.` +
+    (flagged ? ` ${flagged}` : "")
   );
 });
+
+// Where a step falls across the plot, 0 to 1. The marked steps count, so a
+// run that diverged at its end keeps those steps on the axis.
+const stepFraction = computed(() => {
+  if (props.xScale) return props.xScale;
+  const steps = [
+    ...points.value.map((p) => p.step),
+    ...nonFinite.value.flatMap((s) => [s.from, s.to]),
+  ];
+  const minStep = Math.min(...steps);
+  const stepRange = Math.max(...steps) - minStep || 1;
+  return (step) => (step - minStep) / stepRange;
+});
+
+/** A marker's box over the canvas: the x that `draw` gives its steps, ±2px. */
+function nonFiniteStyle({ from, to }) {
+  const padX = props.xScale ? 0 : PAD;
+  const plotW = `(100% - ${2 * padX}px)`;
+  const at = stepFraction.value;
+  return {
+    left: `calc(${padX - 2}px + ${plotW} * ${at(from)})`,
+    width: `calc(4px + ${plotW} * ${at(to) - at(from)})`,
+  };
+}
+
+function nonFiniteTip({ from, to }) {
+  return from === to
+    ? `Loss not finite at step ${from}`
+    : `Loss not finite at steps ${from} to ${to}`;
+}
 
 function formatLoss(v) {
   if (!Number.isFinite(v)) return "-";
@@ -118,7 +184,7 @@ function draw() {
   const pts = points.value;
   if (pts.length < 2) return;
 
-  const pad = 4;
+  const pad = PAD;
   // An injected scale owns the whole width: its fractions are column centres,
   // which must land under the columns, so there is no side padding to add.
   const padX = props.xScale ? 0 : pad;
@@ -130,10 +196,9 @@ function draw() {
   const maxStep = Math.max(...steps);
   const minLoss = Math.min(...losses);
   const maxLoss = Math.max(...losses);
-  const stepRange = maxStep - minStep || 1;
   const lossRange = maxLoss - minLoss || 1;
 
-  const fraction = props.xScale || ((step) => (step - minStep) / stepRange);
+  const fraction = stepFraction.value;
   const xOf = (step) => padX + fraction(step) * plotW;
   // Invert y: lower loss is higher on the chart.
   const yOf = (loss) => pad + (1 - (loss - minLoss) / lossRange) * plotH;
@@ -244,13 +309,21 @@ watch(
 <template>
   <div class="lora-loss-chart">
     <figure class="lora-loss-figure" role="group" :aria-label="summary">
-      <canvas
-        v-show="hasData"
-        ref="canvasRef"
-        class="lora-loss-canvas"
-        :style="{ height: `${height}px` }"
-        aria-hidden="true"
-      ></canvas>
+      <div v-show="hasData" class="lora-loss-plot">
+        <canvas
+          ref="canvasRef"
+          class="lora-loss-canvas"
+          :style="{ height: `${height}px` }"
+          aria-hidden="true"
+        ></canvas>
+        <span
+          v-for="stretch in nonFinite"
+          :key="stretch.from"
+          class="lora-loss-nonfinite"
+          :style="nonFiniteStyle(stretch)"
+          ><Tooltip :text="nonFiniteTip(stretch)" activator="parent"
+        /></span>
+      </div>
       <p v-if="!hasData" class="lora-loss-empty">{{ emptyText }}</p>
       <figcaption
         class="lora-loss-caption"
@@ -306,10 +379,21 @@ watch(
   margin: 0;
 }
 
+.lora-loss-plot {
+  position: relative;
+}
+
 .lora-loss-canvas {
   display: block;
   width: 100%;
   height: 80px;
+}
+
+.lora-loss-nonfinite {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(var(--v-theme-error), 0.5);
 }
 
 .lora-loss-empty {
