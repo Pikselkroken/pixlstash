@@ -13727,7 +13727,8 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   "passport-style" go, "photography" becomes "presentation"), adds no photo
   look whatever `photo_look` says, and closes the prose, or the MOSS summary,
   with the style's sentence (`STYLES`, unprobed). The client sends no
-  `prompt_assist` then, since the sheet context's finish is a photo look. Every panel's caption carries the whole character,
+  `prompt_assist` then, since the sheet context's finish is a photo look.
+  The More angles dialog sends no `style` yet, so its wide view is a photo. Every panel's caption carries the whole character,
   build included (a different build draws a different face), and the summary
   asks for the `background` given, a plain light-grey studio by default (only
   the summary says it; no probe has measured how well each model keeps it, or
