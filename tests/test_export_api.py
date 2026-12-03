@@ -731,6 +731,27 @@ def test_the_whole_scrapheap_view_exports_its_pictures():
         gc.collect()
 
 
+def test_a_binned_stack_exports_each_binned_picture():
+    """The Scrapheap lists every binned picture on its own, never a stack's
+    cover alone, so an export without whole stacks takes each one."""
+    temp_dir, client, server = _setup()
+    try:
+        first = _upload_picture(client, "Bad1.png")
+        second = _upload_picture(client, "Bad2.png")
+        resp = client.post("/stacks", json={"picture_ids": [first, second]})
+        assert resp.status_code == 200, resp.text
+        for picture_id in (first, second):
+            assert client.delete(f"/pictures/{picture_id}").status_code == 200
+        selection = [("id", first), ("id", second)]
+
+        assert _exported_stems(client, selection) == ["Bad1", "Bad2"]
+        assert _exported_stems(client, [("only_deleted", "true")]) == ["Bad1", "Bad2"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # Export to folder (#291): writes straight onto the host disk instead of
 # packaging a ZIP to download, then opens the destination in the host file

@@ -909,8 +909,12 @@ class ExportUtils:
             "deduplication."
         )
 
+        # The Scrapheap lists every binned picture on its own, so only live
+        # stacks collapse to their cover.
         if not params.get("include_stack_members"):
-            pics = ExportUtils._deduplicate_stacks(pics)
+            binned = [p for p in pics if p.deleted]
+            live = [p for p in pics if not p.deleted]
+            pics = ExportUtils._deduplicate_stacks(live) + binned
         logger.debug(
             f"Export task {task_id}: {len(pics)} pictures after stack deduplication."
         )
