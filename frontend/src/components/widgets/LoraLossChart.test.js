@@ -59,4 +59,14 @@ describe("the loss chart", () => {
       ["3", "0.600"],
     ]);
   });
+
+  it("says the loss was not finite when too few points are left to chart", () => {
+    const wrapper = mount(LoraLossChart, {
+      props: { compact: true, curve: [{ step: 1, loss: 0.9 }, flagged(2)] },
+      global: { stubs },
+    });
+    expect(wrapper.find(".lora-loss-empty").text()).toBe(
+      "Not enough loss data to chart. Loss not finite at step 2.",
+    );
+  });
 });

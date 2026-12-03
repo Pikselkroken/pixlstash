@@ -89,6 +89,13 @@ const nonFiniteSummary = computed(() => {
     : `Loss not finite at ${count} steps, the first at step ${first}.`;
 });
 
+// A compact chart hides its caption, so its empty note names the flagged steps.
+const emptyMessage = computed(() =>
+  props.compact && nonFiniteSummary.value
+    ? `${props.emptyText} ${nonFiniteSummary.value}`
+    : props.emptyText,
+);
+
 const summary = computed(() => {
   const pts = points.value;
   const flagged = nonFiniteSummary.value;
@@ -336,7 +343,7 @@ watch(
             :describe="false"
         /></span>
       </div>
-      <p v-if="!hasData" class="lora-loss-empty">{{ emptyText }}</p>
+      <p v-if="!hasData" class="lora-loss-empty">{{ emptyMessage }}</p>
       <figcaption
         class="lora-loss-caption"
         :class="{ 'visually-hidden': compact }"
