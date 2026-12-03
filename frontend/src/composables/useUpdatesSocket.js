@@ -291,15 +291,9 @@ export function useUpdatesSocket({
       gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
-    refreshThumbnailUrls: (ids) =>
-      gridContainer.value?.refreshThumbnailUrls?.(ids),
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,
-    repositionImageByScore: (id, score) =>
-      gridContainer.value?.repositionImageByScore?.(id, score),
-    repositionImageBySmartScore: (id) =>
-      gridContainer.value?.repositionImageBySmartScore?.(id),
     refreshSmartScoreForImage: (id) =>
       gridContainer.value?.refreshSmartScoreForImage?.(id),
     removeImagesById: (ids) => gridContainer.value?.removeImagesById?.(ids),

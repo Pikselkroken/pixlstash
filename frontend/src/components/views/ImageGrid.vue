@@ -482,7 +482,7 @@
           variant="primary"
           icon-left="refresh"
           data-testid="sort-changed-pill"
-          @click="emit('load-sort-changed')"
+          @click="handleSortChangedPillClick"
         >
           View changed externally - Refresh
         </AppButton>
@@ -2776,6 +2776,19 @@ watch(
     preserveScrollOnNextFetch.value = true;
   },
 );
+
+// Count the pill's pictures as seen so the reload its click asks for does not
+// flash them as new. An id the New pictures pill also holds is a real import
+// (a scan's bare change or a smart-score recompute can put it in both), so it
+// keeps its flash.
+function handleSortChangedPillClick() {
+  const imports = new Set(wsStore.pendingExternalImportIds);
+  for (const id of wsStore.sortChangedExternalIds) {
+    if (imports.has(id)) continue;
+    previousImageIds.add(getPictureId(id));
+  }
+  emit("load-sort-changed");
+}
 
 watch(
   () => wsStore.wsTagUpdate,
