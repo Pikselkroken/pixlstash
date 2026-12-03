@@ -12,6 +12,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, Quality
 from pixlstash.utils.quality.quality_utils import QualityUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 
@@ -311,10 +312,17 @@ class QualityTask(BaseTask):
                 self._db.image_root, pic.file_path
             )
             img = ImageUtils.load_image_or_video(file_path)
-            # Not img.shape: the array is turned upright, which swaps the sides
-            # for orientations 5-8, and the columns hold the stored size. The
-            # read finds nothing if the file changed after the decode.
-            size = None if img is None else ImageUtils.load_metadata(file_path)
+            # A picture's size comes from its header: the array is turned
+            # upright, which swaps the sides for orientations 5-8, and the
+            # columns hold the stored size. The header read finds nothing if
+            # the file changed after the decode. A video's first frame already
+            # has the size an import records.
+            if img is None:
+                size = None
+            elif VideoUtils.is_video_file(file_path):
+                size = img.shape
+            else:
+                size = ImageUtils.load_metadata(file_path)
             if size is None:
                 # Raising here aborted the whole batch (good pictures included)
                 # and left every column unset, so the finder re-selected the

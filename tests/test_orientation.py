@@ -612,6 +612,42 @@ def test_a_turned_picture_backfilled_without_a_size_records_its_stored_size(tmp_
     assert (picture.width, picture.height) == (80, 60)
 
 
+def test_a_video_backfilled_without_a_size_is_decoded_once(tmp_path, monkeypatch):
+    """The quality stage takes a video's size from the frame it decoded."""
+    from types import SimpleNamespace
+
+    import cv2
+    import numpy as np
+
+    from pixlstash.tasks.quality_task import QualityTask
+    from pixlstash.vault import Vault
+
+    path = tmp_path / "clip.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (32, 16))
+    if not writer.isOpened():
+        pytest.skip("no OpenCV video encoder available in this environment")
+    for _ in range(3):
+        writer.write(np.zeros((16, 32, 3), dtype=np.uint8))
+    writer.release()
+    picture = SimpleNamespace(
+        id=1, file_path=str(path), format=None, width=None, height=None
+    )
+    real = cv2.VideoCapture
+    opened = []
+
+    def capture(*args):
+        opened.append(os.path.basename(args[0]))
+        return real(*args)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        monkeypatch.setattr(cv2, "VideoCapture", capture)
+        task = QualityTask(database=vault.db, pictures=[picture])
+        task._backfill_missing_picture_metadata([picture])
+
+    assert (picture.width, picture.height) == (32, 16)
+    assert opened == ["clip.mp4"]
+
+
 def test_import_records_a_corrupt_orientation_as_normal(tmp_path):
     """An out-of-range tag must import as 1, not as itself or as NULL."""
     from pixlstash.utils.image_processing.image_utils import ImageUtils
