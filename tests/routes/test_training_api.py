@@ -836,6 +836,40 @@ def test_live_view_draws_a_run_from_its_folder_and_its_logs():
         _teardown(temp_dir, server)
 
 
+def test_live_view_shows_the_cover_of_the_stack_its_run_made():
+    """A final already on the shelf keeps the stack it was in, so once a step
+    is chosen the run's models are the cover of two stacks. The live view
+    shows the step chosen, the cover of the stack the run's import made."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        job_id, _, _, _ = _live_run(server, temp_dir)
+        with server.vault.hub.transaction() as conn:
+            for name, members in (
+                ("elsewhere", [(None, "feed")]),
+                ("my_run", [(750, "f00d"), (1000, "c0de")]),
+            ):
+                stack_id = conn.execute(
+                    "INSERT INTO adapter_stack (name, created_at, updated_at) "
+                    "VALUES (?, '2026-10-26T00:00:00+00:00', "
+                    "'2026-10-26T00:00:00+00:00')",
+                    (name,),
+                ).lastrowid
+                for position, (step, sha) in enumerate(members):
+                    conn.execute(
+                        "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                        "training_run_id, training_step, stack_id, stack_position) "
+                        "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                        (sha, job_id, step, stack_id, position),
+                    )
+
+        body = owner.get(f"/training/jobs/{job_id}/live").json()
+
+        assert body["imported"] is True
+        assert body["cover_step"] == 750
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_live_view_scores_a_character_runs_previews(monkeypatch):
     """#2522: each preview against the character, and each step's mean."""
     import numpy as np
