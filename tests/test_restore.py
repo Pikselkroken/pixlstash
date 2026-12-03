@@ -537,8 +537,13 @@ def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
     set_id = server.vault.db.run_task(_lock)
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
+    preview = server.vault.restore_service.preview_full(cp.id)
     report = server.vault.restore_service.restore_full(cp.id)
 
+    assert [w for w in preview.warnings if "missing on disk" in w] == [
+        "2 picture file(s) missing on disk; 1 of those rows will be removed "
+        "after restore, and the 1 that a locked set holds will be kept."
+    ]
     assert report.missing_files_count == 2
     assert _get_picture(server, held.id) is not None
     assert _get_picture(server, loose.id) is None

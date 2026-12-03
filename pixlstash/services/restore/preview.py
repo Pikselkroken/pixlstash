@@ -656,7 +656,7 @@ class PreviewMixin:
             return scanned_hash
 
         roots = (vault_root, *self._vault.reference_folder_roots())
-        missing_files = 0
+        missing_ids: list[int] = []
         pictures_to_revert = 0
         pictures_unchanged = 0
         pictures_to_recreate = 0
@@ -675,7 +675,7 @@ class PreviewMixin:
                 except Exception:
                     file_ok = False
             if not file_ok:
-                missing_files += 1
+                missing_ids.append(pid)
                 if len(preview.resources) < MAX_RESOURCES:
                     preview.resources.append(
                         ResourcePreview(
@@ -752,6 +752,7 @@ class PreviewMixin:
         # tag diff is visible (e.g. a face-only edit). Bounded to the shown set.
         self._annotate_shown_revert_tags(snap_session, shown_reverts)
 
+        missing_files = len(missing_ids)
         total_changed = (
             pictures_to_revert
             + pictures_to_recreate
@@ -763,20 +764,27 @@ class PreviewMixin:
             preview.warnings.append(
                 f"Showing {shown} of {total_changed} changed resources."
             )
-        if missing_files:
-            preview.warnings.append(
-                f"{missing_files} picture file(s) missing on disk; "
-                "those rows will be removed after restore, except any that a "
-                "locked set holds."
-            )
-
         # Permanent-deletion ledger: surface how many snapshot pictures will be
         # withheld because their content was permanently deleted (these also
         # appear under missing_files when their file is already gone from disk).
         path_shas, pixel_shas = self._load_deleted_file_index()
-        permanently_deleted = len(
-            self._match_deleted_picture_ids(snap_session, path_shas, pixel_shas)
+        deleted_ids = self._match_deleted_picture_ids(
+            snap_session, path_shas, pixel_shas
         )
+        permanently_deleted = len(deleted_ids)
+        if missing_files:
+            kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
+            if kept:
+                preview.warnings.append(
+                    f"{missing_files} picture file(s) missing on disk; "
+                    f"{missing_files - kept} of those rows will be removed after "
+                    f"restore, and the {kept} that a locked set holds will be kept."
+                )
+            else:
+                preview.warnings.append(
+                    f"{missing_files} picture file(s) missing on disk; "
+                    "those rows will be removed after restore."
+                )
         if permanently_deleted:
             preview.warnings.append(
                 f"{permanently_deleted} picture(s) in this snapshot were "
