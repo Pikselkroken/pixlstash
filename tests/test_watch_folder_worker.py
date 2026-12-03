@@ -829,6 +829,28 @@ def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
     assert len(refusals) == 2
 
 
+def test_a_finder_without_a_vault_says_its_scan_skips_the_overlap_check(
+    tmp_path, monkeypatch, caplog
+):
+    """A finder built without a vault cannot list the libraries and reference
+    folders, so it scans with the path rules alone. Wrong if it says nothing,
+    or says it again for each folder or each scan."""
+    rows = []
+    for index, name in enumerate(("one", "two"), 1):
+        (tmp_path / name).mkdir()
+        rows.append(ImportFolder(id=index, folder=str(tmp_path / name), label=name))
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    said = [r for r in caplog.records if "path rules only" in r.getMessage()]
+    assert len(said) == 1
+
+
 def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):
     """The scan walks the folder's resolved path, the one the path rules
     checked, not the saved link. Wrong if the files are found through the
@@ -857,25 +879,34 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     tmp_path, monkeypatch
 ):
     """A watch folder's saved path can be a link re-pointed after the folder
-    was added. Wrong if the scan walks a folder that now leads into the data
-    folder, a reference folder or another watch folder, where a file without a
-    picture row is imported and, with delete after import, deleted; or if a
-    folder that overlaps none of them is not scanned."""
+    was added. Wrong if the scan walks a folder that now leads to, into or
+    above the data folder, a reference folder or another watch folder, where a
+    file without a picture row is imported and, with delete after import,
+    deleted; or if a folder that overlaps none of them is not scanned; or if a
+    pass reads the reference folders again for each watch folder."""
     reference = tmp_path / "reference"
     watched = tmp_path / "watched"
     plain = tmp_path / "plain"
-    for folder in (reference, watched, plain):
+    for folder in (reference, reference / "sub", watched, plain):
         folder.mkdir()
         Image.new("RGB", (8, 8), color=(0, 0, 200)).save(folder / "own.png")
 
-    with Server(str(tmp_path / "server-config.json")) as server:
+    # In its own folder, so a link to the folder above the data folder holds
+    # nothing else the test scans.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
         image_root = server.vault.image_root
         Image.new("RGB", (8, 8), color=(200, 0, 0)).save(
             os.path.join(image_root, "stray.png")
         )
         try:
             (tmp_path / "to-data").symlink_to(image_root, target_is_directory=True)
+            (tmp_path / "above-data").symlink_to(
+                os.path.dirname(image_root), target_is_directory=True
+            )
             (tmp_path / "to-reference").symlink_to(reference, target_is_directory=True)
+            (tmp_path / "in-reference").symlink_to(
+                reference / "sub", target_is_directory=True
+            )
             (tmp_path / "to-watched").symlink_to(watched, target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("symlinks are not available here")
@@ -885,13 +916,30 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
             session.commit()
 
         server.vault.db.run_task(add_reference_folder)
+        reads = []
+        read_roots = server.vault.reference_folder_roots
+
+        def count_reads():
+            reads.append(1)
+            return read_roots()
+
+        monkeypatch.setattr(server.vault, "reference_folder_roots", count_reads)
         finder = server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
         rows = [
             ImportFolder(id=index, folder=str(tmp_path / name), label=name)
             for index, name in enumerate(
-                ("to-data", "to-reference", "to-watched", "watched", "plain"), 1
+                (
+                    "to-data",
+                    "above-data",
+                    "to-reference",
+                    "in-reference",
+                    "to-watched",
+                    "watched",
+                    "plain",
+                ),
+                1,
             )
         ]
         scanned = []
@@ -901,6 +949,7 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
                 scanned += [c["file_path"] for c in task._candidate_files]
 
     assert scanned == [os.path.join(os.path.realpath(plain), "own.png")]
+    assert len(reads) == 2
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
