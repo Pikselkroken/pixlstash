@@ -21,6 +21,7 @@ from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import png_text_after_turn
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.stacking import (
@@ -101,16 +102,17 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
                 except Exception as exc:
                     # The loader's turn failed on this EXIF too, so the pixels
                     # kept their orientation and the text keeps it as well.
-                    logger.debug(
+                    logger.warning(
                         "Kept the PNG text chunks of %s unturned: %s", source_path, exc
                     )
                 else:
                     # A text chunk after an animated PNG's frames is not in
                     # ``info`` once Pillow is back on the first frame, so the
                     # turn did not touch it either.
-                    text = {
-                        key: src.info.get(key, value) for key, value in text.items()
-                    }
+                    text = png_text_after_turn(
+                        text,
+                        {key: src.info.get(key, value) for key, value in text.items()},
+                    )
     except Exception as exc:
         logger.warning(
             "Could not read PNG text chunks from %s; plugin output will carry no "
@@ -123,7 +125,7 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
         return None
     info = PngImagePlugin.PngInfo()
     for key, value in text.items():
-        info.add_text(str(key), str(value))
+        info.add_text(str(key), value)
     return info
 
 

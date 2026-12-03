@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import sys
 import tempfile
@@ -461,9 +462,12 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
             )
             assert out.getexif().get(0x0110) == "PixlCam 9000"
             assert 'xmp:Rating="4"' in out.text["XML:com.adobe.xmp"]
+            assert isinstance(out.text["XML:com.adobe.xmp"], PngImagePlugin.iTXt), (
+                "expected an iTXt chunk"
+            )
 
 
-def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable():
+def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable(caplog):
     """An EXIF chunk Pillow cannot parse must not cost the output the source's
     other text chunks. The output is saved straight from the pixels, because
     only some platforms' OpenCV loads such a file (Windows' does not)."""
@@ -479,12 +483,18 @@ def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable():
         pixels = Image.new("RGB", (24, 32), color=(10, 20, 30))
         pixels.save(source, pnginfo=info)
 
-        output_bytes, _ext = _save_output_images(pixels, "PNG", source)
+        with caplog.at_level(logging.WARNING, logger="pixlstash.image_plugins.service"):
+            output_bytes, _ext = _save_output_images(pixels, "PNG", source)
         with Image.open(BytesIO(output_bytes)) as out:
             assert (
                 out.text.get("workflow")
                 == '{"1": {"class_type": "KSampler", "inputs": {}}}'
             )
+        assert any(
+            record.levelno == logging.WARNING
+            and f"Kept the PNG text chunks of {source} unturned" in record.getMessage()
+            for record in caplog.records
+        ), "expected a warning that the text kept its orientation"
 
 
 def test_plugin_png_output_keeps_a_text_chunk_written_after_an_animated_pngs_frames():
