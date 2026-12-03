@@ -2,7 +2,6 @@ import builtins
 import logging
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -769,17 +768,15 @@ def test_a_junction_in_a_watch_folder_to_a_folder_outside_it_is_not_imported(
     """A junction needs no symlink privilege, so anyone who can write to the
     folder can make one. Wrong if a picture reached through a junction to a
     folder outside is imported, or if the folder's own picture is not."""
+    import _winapi
+
     outside = tmp_path / "outside"
     watch = tmp_path / "watch"
     outside.mkdir()
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
-    subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(watch / "linked"), str(outside)],
-        check=True,
-        capture_output=True,
-    )
+    _winapi.CreateJunction(str(outside), str(watch / "linked"))
     assert os.path.isfile(watch / "linked" / "secret.png")
 
     pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
