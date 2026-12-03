@@ -461,6 +461,7 @@ import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -493,6 +494,7 @@ const emit = defineEmits(["item-sheets", "new-person"]);
 const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
+const workbench = useWorkbenchStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
 const locationDraw = useLocationDrawStore();
@@ -1295,7 +1297,8 @@ const setOptions = computed(() => {
   return [
     { label: "Pick a set", value: "", disabled: true },
     ...allSets.value
-      .filter((s) => !used.has(s.id))
+      // Not the Workbench: listed, it would stop being one.
+      .filter((s) => !used.has(s.id) && s.id !== workbench.setId)
       .map((s) => ({ label: s.name, value: String(s.id) })),
   ];
 });

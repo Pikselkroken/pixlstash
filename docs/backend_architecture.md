@@ -923,6 +923,9 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
 | POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
 | DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                         |
+| GET    | /api/v1/studio/workbench                                                      | studio          | A project's Workbench                                         |
+| POST   | /api/v1/studio/workbench                                                      | studio          | Put pictures on a Workbench                                   |
+| POST   | /api/v1/studio/workbench/remove                                               | studio          | Take pictures off a Workbench                                 |
 | GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                             |
 | POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                         |
 | POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)              |
@@ -14378,6 +14381,16 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+- **The Workbench**: a picture set per project, and one of no project,
+  marked by a `studio_item` row of kind `workbench` (`WORKBENCH_KIND`), so
+  Media shows it as a set and every set action works on it; the overview
+  reads only `ITEM_KINDS` and leaves it out. `GET /studio/workbench` answers
+  the set (null until first used) and its pictures; `POST /studio/workbench`
+  makes the set on first use and adds; `POST /studio/workbench/remove` takes
+  pictures off. All take `project_id` as the overview does, any project
+  being the Workbench of no project. Membership is the plain set's, so a
+  picture on a project's Workbench is not put in the project. A picture in
+  the Scrapheap is neither listed nor added; a locked Workbench refuses both.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the
   design proposes): a shot is one run of one workflow.
 

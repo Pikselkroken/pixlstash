@@ -9189,3 +9189,19 @@ inside its lightboxes, so the rail is empty on `/studio`.
   Short of pictures, a card shows what there is without holes and a person's
   offers *Draw a character sheet…*, a sibling of the card's button laid over
   the empty half. The kind badge shows only on Favourites, which mixes kinds.
+- **The Workbench** (store `useWorkbenchStore`): pictures put aside to
+  change, one per project and one of no project, each a picture set, in the
+  project scope Media and the Studio share. The Studio sidebar's Workbench
+  row (top, every scope) opens that set in Media's grid, making it on first
+  use, so the lightbox and every set action work on it; a picture taken off
+  leaves that grid as an unhearted one leaves Favourites. **W** puts the
+  selection, else the hovered picture, on the Workbench, and takes them off
+  when all are there, as H favourites (`useGridKeyboardNav`); the selection
+  pill carries the same verb, grid tiles on it wear a wrench, and the
+  lightbox's top bar has an *On the Workbench* toggle (W, except on the Edit
+  tab, where W stays the Colour wand). In the lightbox the Workbench is the
+  band's third view (`LightboxWorkbenchShelf`, after the pictures and a
+  clip's frames, owner only): its pictures at the filmstrip's height, the
+  one on screen ringed olive, a press showing one (`showEditResult`), × or
+  Delete taking one off; empty, *Add pictures…* opens `PicturePicker` on
+  the project in scope (its `project` prop).

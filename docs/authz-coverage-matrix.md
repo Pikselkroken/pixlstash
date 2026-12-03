@@ -397,6 +397,9 @@ listing to suppress.
 | PUT | `/api/v1/studio/items/{set_id}` | owner_only |  | Use a set as an outfit, location or prop; PUT blocked for READ tokens; owner only |
 | DELETE | `/api/v1/studio/items/{set_id}` | owner_only |  | Stop using a set in the Studio; DELETE blocked for READ tokens; owner only |
 | PUT | `/api/v1/studio/favourites` | owner_only |  | Star a Studio item; PUT blocked for READ tokens; owner only |
+| GET | `/api/v1/studio/workbench` | owner_only |  | A project's Workbench set and its pictures; owner only. Under READ_BLOCKED_GET_PATHS too |
+| POST | `/api/v1/studio/workbench` | owner_only |  | Put pictures on a Workbench; POST blocked for READ tokens; owner only |
+| POST | `/api/v1/studio/workbench/remove` | owner_only |  | Take pictures off a Workbench; POST blocked for READ tokens; owner only |
 | GET | `/api/v1/characters/{id}` | character_scoped | id=id |  |
 | PATCH | `/api/v1/characters/{id}` | owner_only |  | Update character; PATCH blocked for READ tokens; owner only |
 | DELETE | `/api/v1/characters/{id}` | owner_only |  | Delete character; DELETE blocked for READ tokens; owner only |
