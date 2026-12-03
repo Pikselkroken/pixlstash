@@ -92,7 +92,6 @@ const libraries = useLibrariesStore();
 const operations = useOperationStore();
 
 const loading = ref(false);
-const loaded = ref(false);
 const error = ref("");
 /**
  * The initial read failed. Kept apart from `error` because it decides whether
@@ -162,9 +161,17 @@ async function load() {
   error.value = "";
   loadError.value = "";
   refused.value = false;
+  // The last visit's count is not this visit's plan: "counting…", and Move
+  // inert, until this visit's count lands.
+  countStale.value = true;
+  const seq = editSeq;
   try {
-    applySettings(await getLayoutSettings());
-    loaded.value = true;
+    const body = await getLayoutSettings();
+    // An edit whose save has not finished (debounced or in flight) outranks
+    // this read: applying it would snap the builder back to the stored layout.
+    // That save counts again when it lands.
+    if (seq !== editSeq || settledEditSeq !== editSeq) return;
+    applySettings(body);
     // A library with no layout opens on an empty slot, and the dialog writes
     // NOTHING until the owner picks a level.
     //
@@ -187,21 +194,6 @@ async function load() {
   }
 }
 
-// Vuetify dialogs stay mounted after the first open, so onMounted fires only
-// once - fetch on the open transition instead (the house pattern). `blocked` is
-// watched alongside it because the registry read that answers it is still in
-// flight when the dialog opens. A count that failed is read again on the next
-// open, since nothing else retries it short of an edit.
-watch(
-  [() => props.open, blocked],
-  ([isOpen, cannot]) => {
-    if (!isOpen || cannot) return;
-    // `loaded` first: the immediate run comes before `countUnavailable` exists.
-    if (!loaded.value || countUnavailable.value) load();
-  },
-  { immediate: true },
-);
-
 /**
  * Coalesce a burst of edits into one PATCH.
  *
@@ -215,6 +207,8 @@ const SAVE_DEBOUNCE_MS = 500;
 let saveTimer = null;
 /** Bumped per edit, so a response for a superseded edit is not applied. */
 let editSeq = 0;
+/** The last edit whose save has finished, stored or refused. */
+let settledEditSeq = 0;
 
 function scheduleSave(next) {
   // The one place the layout is frozen for the duration of a run, and it is
@@ -261,19 +255,26 @@ async function save(next, seq = ++editSeq) {
     // A newer edit is already queued: applying this response would snap the
     // builder back to the layout the owner has moved on from.
     if (seq !== editSeq) return;
+    settledEditSeq = seq;
     applySettings(body);
     await refreshPreview();
   } catch (err) {
+    // A newer edit's save reports for itself, and this one's failure is about a
+    // layout the owner has moved on from.
+    if (seq !== editSeq) return;
     error.value =
       errorDetail(err) || err?.message || "Could not save the layout.";
     // The server stored nothing, so what the builder is showing is not what is
     // recorded. Re-read rather than leave it showing a layout that was refused.
     try {
-      applySettings(await getLayoutSettings());
+      const stored = await getLayoutSettings();
+      if (seq === editSeq) applySettings(stored);
     } catch {
       // Already covered by the error above. No count is coming either.
       if (seq === editSeq) countUnavailable.value = true;
       return;
+    } finally {
+      if (seq === editSeq) settledEditSeq = seq;
     }
     // The builder shows the stored layout again, so count that one, unless a
     // newer edit will count its own.
@@ -507,6 +508,24 @@ async function refreshPreview() {
     if (seq === previewSeq) previewing.value = false;
   }
 }
+
+// Vuetify dialogs stay mounted after the first open, so onMounted fires only
+// once - fetch on the open transition instead (the house pattern). `blocked` is
+// watched alongside it because the registry read that answers it is still in
+// flight when the dialog opens.
+//
+// Every open reads again: pictures are imported and moved while the dialog is
+// closed, so the last visit's count is not the plan any more. A move or undo
+// still going owns the bar until it ends. Declared below the state it reads,
+// since `immediate` runs it during setup.
+watch(
+  [() => props.open, blocked],
+  ([isOpen, cannot]) => {
+    if (!isOpen || cannot || migrating.value) return;
+    load();
+  },
+  { immediate: true },
+);
 
 // The sweep changes the count, so toggling it is an edit as far as the bar is
 // concerned: stale until the new count lands.
