@@ -933,8 +933,9 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
         for step in (1500, 750):
             r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": step})
             assert r.status_code == 200, r.text
-            live = owner.get(f"/training/jobs/{job_id}/live").json()
-            assert live["cover_step"] == step
+            live = owner.get(f"/training/jobs/{job_id}/live")
+            assert live.status_code == 200, live.text
+            assert live.json()["cover_step"] == step
     finally:
         _teardown(temp_dir, server)
 
