@@ -23,6 +23,7 @@ touches CLIP) and the real suppression path (``_filter_and_claim`` /
 """
 
 import errno
+import logging
 import os
 import shutil
 import sqlite3
@@ -594,7 +595,7 @@ _HELD_SET_QUERIES = [
 
 @pytest.mark.parametrize("make_work, query", _HELD_SET_QUERIES)
 def test_a_held_set_past_the_variable_limit_is_still_left_out(
-    tmp_path, make_work, query
+    tmp_path, caplog, make_work, query
 ):
     """The registry holds up to 100 000 pictures, more than SQLite allows as
     variables in one statement, so the held set is not bound one id each."""
@@ -610,6 +611,8 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 
             vault.db.run_task(_make_work)
         registry = vault.db.unprocessable_images
+        # Each mark logs a warning: 1,000 lines a case.
+        caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
         for picture_id in (held, *range(free + 1, free + 1000)):
             registry.mark_unreachable(
                 picture_id, str(tmp_path / "unmounted" / f"{picture_id}.jpg")
