@@ -129,6 +129,22 @@
             </div>
           </template>
         </Tooltip>
+        <!-- On the Workbench (W): olive while this picture is on the
+             Workbench of the project on show; a press puts it on or takes it
+             off, and the tray rises over the filmstrip to show it. -->
+        <AppBarButton
+          v-if="image && !isReadOnly"
+          icon="wrench-outline"
+          :active="onWorkbench"
+          :aria-pressed="onWorkbench ? 'true' : 'false'"
+          aria-keyshortcuts="W"
+          :tooltip="onWorkbench ? 'Take off the Workbench (W)' : 'Put on the Workbench (W)'"
+          data-testid="lightbox-workbench"
+          @click.stop="toggleWorkbench"
+        >
+          On the Workbench
+          <kbd class="fm-kbd" aria-hidden="true">W</kbd>
+        </AppBarButton>
         <span class="lightbox-topbar-spacer"></span>
 
         <!-- Set and Project float their menus (`float-menu`): the topbar
@@ -1325,6 +1341,7 @@ import VideoStoryboard from "../widgets/VideoStoryboard.vue";
 import { isDescriptionSentinel } from "../../utils/descriptions";
 import { videoCopyNotice } from "../../utils/videoCopy";
 import { FAVOURITE_KEY } from "../../stores/useFavouritesStore";
+import { WORKBENCH_KEY, useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import Tooltip from "../widgets/Tooltip.vue";
 import ViewBackButton from "../widgets/ViewBackButton.vue";
 import {
@@ -3054,6 +3071,16 @@ function setScore(n) {
 }
 
 // The owner's heart is not label data, so a locked picture can still take one.
+// The Workbench of the project on show (useWorkbenchStore).
+const workbench = useWorkbenchStore();
+if (!isReadOnly.value && !workbench.loaded) workbench.refresh();
+const onWorkbench = computed(() =>
+  image.value ? workbench.has(image.value.id) : false,
+);
+function toggleWorkbench() {
+  if (image.value) workbench.toggle([image.value.id]);
+}
+
 function toggleFavourite() {
   if (!image.value || isReadOnly.value || !props.favouritable) return;
   image.value.favourite = !image.value.favourite;
@@ -3633,6 +3660,16 @@ function handleKeydown(e) {
     !e.altKey
   ) {
     toggleFavourite();
+  } else if (
+    e.key.toLowerCase() === WORKBENCH_KEY &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !isReadOnly.value
+  ) {
+    // On the Edit tab W is the Colour wand (handlePaintKey, above).
+    e.preventDefault();
+    toggleWorkbench();
   }
 }
 

@@ -1327,6 +1327,100 @@ def test_a_read_token_reaches_none_of_the_studio(env):
     )
 
 
+# ── The Workbench ───────────────────────────────────────────────────────────
+
+
+def _pictures(env, count, stem):
+    files = []
+    for n in range(count):
+        path = os.path.join(env.temp_dir, f"{stem}-{n}.png")
+        Image.new("RGB", (64, 48), (20 * n, 90, 200 - 20 * n)).save(path)
+        with open(path, "rb") as f:
+            files.append(("file", (f"{stem}-{n}.png", f.read(), "image/png")))
+    status = upload_pictures_and_wait(env.client, files)
+    return sorted(r["picture_id"] for r in status["results"])
+
+
+def _bench(client, scope=None):
+    params = {} if scope is None else {"project_id": scope}
+    resp = client.get(f"{API_PREFIX}/studio/workbench", params=params)
+    assert resp.status_code == 200, resp.text
+    return [(i["picture_id"], i["project_id"]) for i in resp.json()["items"]]
+
+
+def test_each_project_has_its_own_workbench_and_any_project_lists_them_all(env):
+    client = env.client
+    a, b, c = _pictures(env, 3, "bench")
+    lake, harbour = _project(client), _project(client)
+    url = f"{API_PREFIX}/studio/workbench"
+
+    resp = client.post(url, params={"project_id": lake}, json={"picture_ids": [a, b]})
+    assert resp.json() == {"picture_ids": [a, b]}
+    # A picture already there is not added twice; another project's bench and
+    # no project's are their own.
+    resp = client.post(url, params={"project_id": lake}, json={"picture_ids": [b, c]})
+    assert resp.json() == {"picture_ids": [c]}
+    client.post(url, params={"project_id": harbour}, json={"picture_ids": [a]})
+    client.post(url, json={"picture_ids": [b]})
+
+    assert _bench(client, lake) == [(a, lake), (b, lake), (c, lake)]
+    assert _bench(client, harbour) == [(a, harbour)]
+    assert _bench(client, "none") == [(b, None)]
+    everything = _bench(client)
+    for row in [(a, lake), (b, lake), (c, lake), (a, harbour), (b, None)]:
+        assert row in everything
+
+    # Off one project's bench leaves the others; off with any project takes a
+    # picture off every one, and the picture stays in the library.
+    remove = f"{url}/remove"
+    resp = client.post(remove, params={"project_id": lake}, json={"picture_ids": [a]})
+    assert resp.json() == {"picture_ids": [a]}
+    assert _bench(client, lake) == [(b, lake), (c, lake)]
+    assert _bench(client, harbour) == [(a, harbour)]
+    resp = client.post(remove, json={"picture_ids": [b]})
+    assert resp.json() == {"picture_ids": [b]}
+    assert _bench(client, lake) == [(c, lake)]
+    assert _bench(client, "none") == []
+    assert client.get(f"{API_PREFIX}/pictures/{b}/metadata").status_code == 200
+
+
+def test_the_workbench_refuses_what_is_not_there_and_drops_the_scrapheap(env):
+    client = env.client
+    (a,) = _pictures(env, 1, "bench-gone")
+    project = _project(client)
+    url = f"{API_PREFIX}/studio/workbench"
+    missing_project = client.post(
+        url, params={"project_id": 99999999}, json={"picture_ids": [a]}
+    )
+    assert missing_project.status_code == 404
+    missing_picture = client.post(
+        url, params={"project_id": project}, json={"picture_ids": [a, 99999999]}
+    )
+    assert missing_picture.status_code == 404
+    # Nothing of a refused request lands.
+    assert _bench(client, project) == []
+
+    client.post(url, params={"project_id": project}, json={"picture_ids": [a]})
+    assert _bench(client, project) == [(a, project)]
+    resp = client.request("DELETE", f"{API_PREFIX}/pictures", json={"picture_ids": [a]})
+    assert resp.status_code == 200, resp.text
+    assert _bench(client, project) == []
+
+
+def test_a_read_token_reaches_no_workbench(env):
+    client = env.client
+    (a,) = _pictures(env, 1, "bench-private")
+    url = f"{API_PREFIX}/studio/workbench"
+    # The owner's own calls work, so the refusals below are the token's.
+    assert client.post(url, json={"picture_ids": [a]}).status_code == 200
+    assert client.get(url).status_code == 200
+    reader = bearer_client(env.server, mint_read_token(client, "workbench check"))
+    assert reader.get(url).status_code == 403
+    assert reader.post(url, json={"picture_ids": [a]}).status_code == 403
+    assert reader.post(f"{url}/remove", json={"picture_ids": [a]}).status_code == 403
+    assert (a, None) in _bench(client, "none")
+
+
 # ── More angles of one location ─────────────────────────────────────────────
 
 

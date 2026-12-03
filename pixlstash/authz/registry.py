@@ -1639,6 +1639,18 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Star a Studio item; PUT blocked for READ tokens; owner only",
     ),
+    ("GET", "/api/v1/studio/workbench"): RoutePolicy(
+        _OWNER,
+        justification="The pictures on a Workbench; owner only. Under READ_BLOCKED_GET_PATHS too",
+    ),
+    ("POST", "/api/v1/studio/workbench"): RoutePolicy(
+        _OWNER,
+        justification="Put pictures on a Workbench; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/studio/workbench/remove"): RoutePolicy(
+        _OWNER,
+        justification="Take pictures off a Workbench; POST blocked for READ tokens; owner only",
+    ),
     # ── picture_sets.py ─────────────────────────────────────────────────────
     ("GET", "/api/v1/picture_sets"): _LIST_AWARE,
     ("GET", "/api/v1/picture_sets/locked-members"): _LIST_AWARE,

@@ -923,6 +923,9 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
 | POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
 | DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                         |
+| GET    | /api/v1/studio/workbench                                                      | studio          | The pictures on a Workbench                                   |
+| POST   | /api/v1/studio/workbench                                                      | studio          | Put pictures on a Workbench                                   |
+| POST   | /api/v1/studio/workbench/remove                                               | studio          | Take pictures off a Workbench                                 |
 | GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                             |
 | POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                         |
 | POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)              |
@@ -14364,6 +14367,15 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+- **The Workbench** (`workbench_item`, migration `0158_add_workbench_item`):
+  one row per picture and Workbench, `project_id` null for the Workbench of
+  no project. `GET /studio/workbench`, `POST /studio/workbench` and `POST
+  /studio/workbench/remove` take `project_id` as the overview does (an id,
+  `none`, or absent for any project). Adding with any project or none puts
+  pictures on no project's Workbench; taking off with any project takes them
+  off every one. A picture in the Scrapheap is not listed, and the row goes
+  with its picture or its project. Nothing is drawn or stored on the plate
+  here: an edit run from the Workbench is an ordinary edit run.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the
   design proposes): a shot is one run of one workflow.
 

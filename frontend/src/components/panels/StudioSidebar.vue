@@ -34,6 +34,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import DrawProgress from "../widgets/DrawProgress.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -49,6 +50,8 @@ const emit = defineEmits(["item-sheets", "new-person"]);
 const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
+const workbench = useWorkbenchStore();
+if (!workbench.loaded) workbench.refresh();
 const locationDraw = useLocationDrawStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
@@ -516,6 +519,24 @@ async function stopUsing(kind, item) {
       class="studio-sidebar__list sidebar-nav-list sidebar-scroll"
       aria-label="Studio navigation"
     >
+      <!-- The Workbench of the project on show, above everything: its
+           pictures run along the foot of its screen, so the row lists none. -->
+      <button
+        type="button"
+        class="sidebar-list-item"
+        :class="{ active: !open && section === 'workbench' }"
+        :aria-current="!open && section === 'workbench' ? 'page' : undefined"
+        data-testid="studio-row-workbench"
+        @click="openSection('workbench')"
+      >
+        <span class="sidebar-list-icon" aria-hidden="true"
+          ><v-icon size="16">mdi-wrench-outline</v-icon></span
+        >
+        <span class="sidebar-list-label sidebar-list-label-text">Workbench</span>
+        <span v-if="workbench.loaded" class="sidebar-list-count">{{
+          workbench.pictureIds.length
+        }}</span>
+      </button>
       <template v-if="!inProject">
         <template v-for="row in topRows" :key="row.id">
         <button

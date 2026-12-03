@@ -260,9 +260,11 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # (Open with). LOOPBACK_OWNER_ONLY at the gate; untemplated (the picture
         # is a query parameter) precisely so it can sit on this belt.
         "/api/v1/open-with",
-        # The Studio's scenes, cast and items (#2819); its templated reads sit
-        # under the /api/v1/studio/ prefix below.
+        # The Studio's scenes, cast and items (#2819), and the pictures on a
+        # Workbench; its templated reads sit under the /api/v1/studio/ prefix
+        # below.
         "/api/v1/studio/overview",
+        "/api/v1/studio/workbench",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path

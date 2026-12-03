@@ -103,6 +103,7 @@ TABLE_CLASSES: dict[str, str] = {
     "user": IDENTITY,
     "usertoken": IDENTITY,
     "video_copy": OWNED,
+    "workbench_item": OWNED,
 }
 
 GLOBAL_REASONS: dict[str, str] = {

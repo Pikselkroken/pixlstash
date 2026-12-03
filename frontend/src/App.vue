@@ -76,6 +76,7 @@ import GuideWelcome from "./components/guide/GuideWelcome.vue";
 import GuideWizard from "./components/guide/GuideWizard.vue";
 import InspectorEdgeTab from "./components/widgets/InspectorEdgeTab.vue";
 import NoticeHost from "./components/widgets/NoticeHost.vue";
+import WorkbenchTray from "./components/panels/WorkbenchTray.vue";
 import ShortcutsDialog from "./components/widgets/ShortcutsDialog.vue";
 import ConfirmDialog from "./components/widgets/ConfirmDialog.vue";
 import ModelDropFolderDialog from "./components/dialogs/ModelDropFolderDialog.vue";
@@ -1423,6 +1424,7 @@ defineExpose({
         <!-- Lightbox teleports here: it lies over the centre column and
              the rail, and draws its own inspector where the rail is. -->
         <div :id="LIGHTBOX_HOST_ID" class="lightbox-host"></div>
+        <WorkbenchTray v-if="!isStudioView" />
         </div>
       </div>
       <RunDialog

@@ -1,6 +1,11 @@
 <template>
   <transition name="selbar-pop">
-    <div v-if="visible" ref="barEl" class="grid-action-pill selbar">
+    <div
+      v-if="visible"
+      ref="barEl"
+      class="grid-action-pill selbar"
+      :class="{ 'grid-action-pill--over-tray': overTray }"
+    >
       <!-- Two real groups, not styled runs. A screen reader navigates the GROUP
            boundary; the seam is decoration and is hidden from it. Each group's
            first child carries its own count, so entering either one announces
@@ -54,6 +59,8 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useBottomAnchor } from "../../composables/useBottomAnchor";
 
 const props = defineProps({
+  /** The Workbench tray is up along the grid's foot: the pill rises over it. */
+  overTray: { type: Boolean, default: false },
   /** The search half has something to say (query, reverse-image, face search). */
   searchActive: { type: Boolean, default: false },
   /** Pictures or faces are selected. */
@@ -167,6 +174,12 @@ defineExpose({ visible });
      floor (merged-grid-action-pill.md §5). Asserted by GridActionPill.test.js. */
   flex-wrap: nowrap;
   max-width: calc(100% - var(--space-6));
+}
+
+/* The Workbench tray is up along the foot of the grid: the pill rises over
+   it rather than hiding it. */
+.grid-action-pill--over-tray {
+  bottom: calc(var(--workbench-tray-h) + var(--space-5));
 }
 
 .pill-segment {

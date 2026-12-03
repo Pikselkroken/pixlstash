@@ -2525,6 +2525,23 @@ def _schema_and_rows(conn):
     }
 
 
+def _without_tables(snapshot, tables):
+    """*snapshot* with what a later migration added left out: its *tables*
+    and every index or trigger that names one, which includes a scope trigger
+    an added table hangs on its parent."""
+    return {
+        "dependents": [
+            row
+            for row in snapshot["dependents"]
+            if row[2] not in tables and not any(t in row[1] for t in tables)
+        ],
+        **{
+            key: {t: v for t, v in snapshot[key].items() if t not in tables}
+            for key in ("columns", "foreign_keys", "rows")
+        },
+    }
+
+
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
     """Every rowid table is rebuilt with AUTOINCREMENT, keeping its rows, ids,
     columns, foreign keys, indexes and triggers, and a deleted newest id is no
@@ -2559,7 +2576,10 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
             # ``changelog`` is a table from before the baseline that no code
             # reads; the fixture still carries it and 0156 leaves it alone.
             assert _rowid_tables_without_autoincrement(conn) == ["changelog"]
-            after = _schema_and_rows(conn)
+            after = _without_tables(
+                _schema_and_rows(conn),
+                set(_schema_and_rows(conn)["columns"]) - set(before["columns"]),
+            )
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
             sequence = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))

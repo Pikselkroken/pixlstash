@@ -1,4 +1,4 @@
-"""The Studio's routes (#2819): scenes, takes, items and favourites.
+"""The Studio's routes (#2819): scenes, takes, items, favourites and the Workbench.
 
 Owner only, every one: the Studio is where the owner makes pictures, and like
 the workflow library it is no part of a shared view. See
@@ -34,6 +34,7 @@ from pixlstash.db_models.studio import (
     SceneTake,
     StudioFavourite,
     StudioItem,
+    WorkbenchItem,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import studio, studio_db
@@ -171,6 +172,24 @@ class FavouriteToggle(BaseModel):
     kind: Literal["scene", "cast", "outfit", "location", "prop"]
     item_id: int
     favourite: bool
+
+
+class WorkbenchPictures(BaseModel):
+    picture_ids: list[int] = Field(min_length=1, max_length=10000)
+
+
+class WorkbenchEntry(BaseModel):
+    picture_id: int
+    project_id: Optional[int] = None
+    added_at: datetime
+
+
+class WorkbenchList(BaseModel):
+    items: list[WorkbenchEntry]
+
+
+class WorkbenchChanged(BaseModel):
+    picture_ids: list[int]
 
 
 class SceneDeleted(BaseModel):
@@ -920,6 +939,128 @@ def create_router(server) -> APIRouter:
                 "item_id": payload.item_id,
                 "favourite": payload.favourite,
             }
+
+        return studio_db.run_write(server.vault, update)
+
+    # ── The Workbench ───────────────────────────────────────────────────────
+    # One per project, and one of no project. `project_id` reads as the
+    # overview's does: a project's id, `none`, or absent for any project.
+    # Adding with any project or none puts the pictures on no project's
+    # Workbench; taking off with any project takes them off every one.
+
+    def _workbench_rows(session: Session, scope, picture_ids=None):
+        query = select(WorkbenchItem)
+        if scope == "none":
+            query = query.where(WorkbenchItem.project_id.is_(None))
+        elif scope is not None:
+            query = query.where(WorkbenchItem.project_id == scope)
+        if picture_ids is not None:
+            query = query.where(WorkbenchItem.picture_id.in_(picture_ids))
+        return session.exec(query).all()
+
+    @router.get(
+        "/studio/workbench",
+        summary="The pictures on a Workbench",
+        description=(
+            "Oldest first. `project_id` is a project's id, `none` (the "
+            "Workbench of no project) or absent (every Workbench). A picture "
+            "in the Scrapheap is left out."
+        ),
+        response_model=WorkbenchList,
+    )
+    def list_workbench(project_id: Optional[str] = None):
+        scope = _parse_scope(project_id)
+
+        def fetch(session: Session):
+            query = (
+                select(WorkbenchItem)
+                .join(Picture, Picture.id == WorkbenchItem.picture_id)
+                .where(Picture.deleted.is_(False))
+            )
+            if scope == "none":
+                query = query.where(WorkbenchItem.project_id.is_(None))
+            elif scope is not None:
+                query = query.where(WorkbenchItem.project_id == scope)
+            rows = session.exec(
+                query.order_by(WorkbenchItem.added_at, WorkbenchItem.id)
+            ).all()
+            return {
+                "items": [
+                    {
+                        "picture_id": row.picture_id,
+                        "project_id": row.project_id,
+                        "added_at": row.added_at,
+                    }
+                    for row in rows
+                ]
+            }
+
+        return studio_db.run_read(server.vault, fetch)
+
+    @router.post(
+        "/studio/workbench",
+        summary="Put pictures on a Workbench",
+        description=(
+            "On the project's Workbench, or on no project's with `none` or "
+            "no `project_id`. A picture already there stays as it is; "
+            "`picture_ids` answers the ones added. 404 for a project or a "
+            "picture that is not there."
+        ),
+        response_model=WorkbenchChanged,
+    )
+    def add_to_workbench(payload: WorkbenchPictures, project_id: Optional[str] = None):
+        scope = _parse_scope(project_id)
+        project = scope if isinstance(scope, int) else None
+        wanted = list(dict.fromkeys(payload.picture_ids))
+
+        def update(session: Session):
+            if project is not None and session.get(Project, project) is None:
+                raise HTTPException(status_code=404, detail="No project with that id.")
+            found = set(
+                session.exec(select(Picture.id).where(Picture.id.in_(wanted))).all()
+            )
+            missing = [pid for pid in wanted if pid not in found]
+            if missing:
+                raise HTTPException(
+                    status_code=404, detail=f"No picture {missing[0]} to add."
+                )
+            there = {
+                row.picture_id
+                for row in _workbench_rows(
+                    session, project if project is not None else "none", wanted
+                )
+            }
+            added = [pid for pid in wanted if pid not in there]
+            for pid in added:
+                session.add(WorkbenchItem(picture_id=pid, project_id=project))
+            session.commit()
+            return {"picture_ids": added}
+
+        return studio_db.run_write(server.vault, update)
+
+    @router.post(
+        "/studio/workbench/remove",
+        summary="Take pictures off a Workbench",
+        description=(
+            "Off the project's Workbench, off no project's with `none`, or off "
+            "every one with no `project_id`. The pictures and what was made "
+            "from them stay in the library; `picture_ids` answers the ones "
+            "taken off."
+        ),
+        response_model=WorkbenchChanged,
+    )
+    def remove_from_workbench(
+        payload: WorkbenchPictures, project_id: Optional[str] = None
+    ):
+        scope = _parse_scope(project_id)
+
+        def update(session: Session):
+            rows = _workbench_rows(session, scope, payload.picture_ids)
+            removed = sorted({row.picture_id for row in rows})
+            for row in rows:
+                session.delete(row)
+            session.commit()
+            return {"picture_ids": removed}
 
         return studio_db.run_write(server.vault, update)
 

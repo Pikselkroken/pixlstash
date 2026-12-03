@@ -28,6 +28,7 @@
       @new-scene="newScene"
       @item-sheets="emit('item-sheets', $event)"
     />
+    <StudioWorkbench v-else-if="section === 'workbench'" />
     <template v-else>
       <div class="studio-toolbar">
         <span class="studio-title">{{ sectionTitle }}</span>
@@ -428,6 +429,7 @@ import DrawProgress from "../widgets/DrawProgress.vue";
 import DrawPlaceholder from "../widgets/DrawPlaceholder.vue";
 import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
 import StudioScene from "./StudioScene.vue";
+import StudioWorkbench from "./StudioWorkbench.vue";
 import { characterThumbnailUrl } from "../../api/characters";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { listPictureSets } from "../../api/pictureSets";

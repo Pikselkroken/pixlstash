@@ -28,6 +28,11 @@ this row is what makes that set an item. An outfit's wearer is its set's
 A **studio favourite** is one starred scene, person, outfit, location or prop,
 by kind and id. Plain ids, not foreign keys, since the kinds live in different
 tables: a reader drops a row whose item is gone.
+
+A **workbench item** is a picture put on a project's Workbench to be changed
+on the Studio's stage, or on no project's when it was added with *Any project*
+chosen. One row per picture and Workbench; it goes with either. Taking it off
+leaves the picture and whatever was made from it in the library.
 """
 
 from datetime import datetime, timezone
@@ -132,3 +137,26 @@ class StudioFavourite(LibraryScoped, table=True):
     kind: str = Field(primary_key=True)
     item_id: int = Field(primary_key=True)
     created_at: datetime = Field(default_factory=_now, nullable=False)
+
+
+class WorkbenchItem(LibraryScoped, table=True):
+    """One picture on one project's Workbench (or on no project's)."""
+
+    __tablename__ = "workbench_item"
+
+    id: int = Field(default=None, primary_key=True)
+    picture_id: int = Field(
+        sa_column=Column(
+            Integer,
+            ForeignKey("picture.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    project_id: Optional[int] = Field(
+        default=None,
+        sa_column=Column(
+            Integer, ForeignKey("project.id", ondelete="CASCADE"), index=True
+        ),
+    )
+    added_at: datetime = Field(default_factory=_now, nullable=False)
