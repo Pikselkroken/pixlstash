@@ -1056,6 +1056,26 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
     assert (elsewhere / "picture.png").exists()
 
 
+def test_a_file_in_a_watch_folder_swapped_for_a_link_is_outside_it(tmp_path):
+    """The import's link check takes the watch folder as the scan stored it.
+    Wrong if a file in a folder since replaced by a link counts as inside it,
+    as it does when the check resolves the folder again: the task's earlier
+    folder check refuses the swap, so a task run cannot show this."""
+    watch = tmp_path / "watch"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(elsewhere / "picture.png")
+    try:
+        watch.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    file_path = str(watch / "picture.png")
+
+    outside = WatchFolderImportTask._input_outside_folder(file_path, str(watch))
+
+    assert outside == file_path
+
+
 @pytest.mark.parametrize("swapped", ["watch", "watch/sub"])
 def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from(
     tmp_path, monkeypatch, swapped
