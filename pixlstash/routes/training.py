@@ -1594,11 +1594,14 @@ def create_router(server) -> APIRouter:
 
         On the shelf, the run's own models decide: a stepped model is its step
         and the bare final the run's last step, and the cover is the stack's
-        position 0. Before that, a stepped checkpoint still on disk can be
-        chosen (the trainer prunes old ones), and so can the last step, which
-        is the final file once it is written.
+        position 0. When the run's models are at position 0 in two stacks, the
+        step the owner chose last is the cover, and otherwise the newer. Before
+        that, a stepped checkpoint still on disk can be chosen (the trainer
+        prunes old ones), and so can the last step, which is the final file
+        once it is written.
         """
         total = job["total_steps"]
+        chosen = job.get("cover_step")
         # Newest first: a final already on the shelf keeps the stack it was in,
         # so the run's models can cover two stacks, and its own is the newer.
         models = server.vault.hub.fetchall(
@@ -1611,14 +1614,13 @@ def create_router(server) -> APIRouter:
                 row["training_step"] if row["training_step"] is not None else total
                 for row in models
             ]
-            cover = next(
-                (
-                    step
-                    for row, step in zip(models, steps)
-                    if row["stack_position"] == 0
-                ),
-                None,
-            )
+            covers = [
+                step for row, step in zip(models, steps) if row["stack_position"] == 0
+            ]
+            if chosen is not None and chosen in covers:
+                cover = chosen
+            else:
+                cover = covers[0] if covers else None
             return {
                 "imported": True,
                 "coverable": sorted({step for step in steps if step is not None}),
@@ -1632,7 +1634,6 @@ def create_router(server) -> APIRouter:
         alive = job["status"] in ("queued", "running", "stopping", "completed")
         if total and (has_final or alive):
             stepped.add(total)
-        chosen = job.get("cover_step")
         return {
             "imported": False,
             "coverable": sorted(stepped),
