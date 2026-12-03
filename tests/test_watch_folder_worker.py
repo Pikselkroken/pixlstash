@@ -793,19 +793,23 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
 ):
     """Anyone who can write to the folder can link to any file the server may
     read. Wrong if a picture whose file or sidecar leads outside the folder is
-    imported, or if the folder's own picture and sidecar are not."""
+    imported, whatever the file outside holds, or if the folder's own picture
+    and sidecar are not."""
     outside = tmp_path / "outside"
     watch = tmp_path / "watch"
     outside.mkdir()
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
     (outside / "notes.txt").write_text("Private notes kept outside the folder.")
+    (outside / "settings.json").write_text('{"theme": "dark"}')
     Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "captioned.png")
+    Image.new("RGB", (8, 8), color=(200, 200, 0)).save(watch / "configured.png")
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
     (watch / "own.txt").write_text("A calm lake at dawn.")
     try:
         (watch / "linked.png").symlink_to(outside / "secret.png")
         (watch / "captioned.txt").symlink_to(outside / "notes.txt")
+        (watch / "configured.txt").symlink_to(outside / "settings.json")
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
@@ -821,3 +825,29 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
 
     imported = {(pic.original_file_name, pic.description) for pic in pictures}
     assert imported == {("own.png", "A calm lake at dawn.")}
+
+
+def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
+    """The link check needs the folder a file was found in, and only the
+    finder fills it in. Wrong if a file handed over without one is imported,
+    or stops the rest of its batch from importing."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "unchecked.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "checked.png")
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        WatchFolderImportTask(
+            server.vault.db,
+            [
+                {"file_path": str(watch / "unchecked.png")},
+                {
+                    "file_path": str(watch / "checked.png"),
+                    "resolved_folder": str(watch),
+                },
+            ],
+            total_candidates=2,
+        ).run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert [pic.original_file_name for pic in pictures] == ["checked.png"]
