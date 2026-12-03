@@ -625,6 +625,13 @@
         >
       </div>
     </aside>
+    <StudioFinishDialog
+      :open="!!finishing"
+      :scene-id="sceneId"
+      :picture-ids="finishing ?? []"
+      @close="finishing = null"
+      @finished="onFinished"
+    />
     <Teleport to="body">
       <div
         v-if="takeMenu"
@@ -746,6 +753,7 @@ import FavouriteHeart from "../widgets/FavouriteHeart.vue";
 import Segmented from "../widgets/Segmented.vue";
 import { deletePictures, pictureThumbnailUrl } from "../../api/pictures";
 import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
+import StudioFinishDialog from "../io/StudioFinishDialog.vue";
 import StudioShelf from "../panels/StudioShelf.vue";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -1957,6 +1965,12 @@ const takeVerbs = computed(() => {
     ...(SCENE_CLIPS
       ? [{ key: "clip", icon: "movie-open-play-outline", label: "Make a clip from this still", reason: clipReason }]
       : []),
+    {
+      key: "finish",
+      icon: "auto-fix",
+      label: "Finish: match the people's colour to the room…",
+      reason: picked.some((t) => t.kind !== "still") ? "Finish: select stills only" : "",
+    },
     { key: "drop", icon: "playlist-remove", label: "Take out of the takes: the picture stays in the library" },
     {
       key: "delete",
@@ -1970,8 +1984,20 @@ const takeVerbs = computed(() => {
 function takeVerb(key) {
   if (key === "clip") {
     if (SCENE_CLIPS && !takeVerbs.value[0].reason) shoot("clip", selectedTakes.value[0]);
+  } else if (key === "finish") {
+    if (!takeVerbs.value.find((v) => v.key === "finish").reason) finishing.value = [...selectedTakes.value];
   } else if (key === "drop") dropTakes();
   else if (key === "delete") deleteTakes();
+}
+
+// The takes the Finish dialog is open on, or null.
+const finishing = ref(null);
+
+function onFinished({ scene: body, pictureIds }) {
+  finishing.value = null;
+  scene.value = { ...scene.value, ...body };
+  selectedTakes.value = pictureIds;
+  emit("changed");
 }
 
 /** Take the selected takes out of the scene; the pictures stay in the library. */

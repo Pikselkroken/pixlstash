@@ -1623,6 +1623,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Follow a scene's shoots; POST blocked for READ tokens; owner only",
     ),
+    ("POST", "/api/v1/studio/scenes/{scene_id}/takes"): RoutePolicy(
+        _OWNER,
+        justification="File finished pictures as a scene's takes; POST blocked for READ tokens; owner only",
+    ),
     ("DELETE", "/api/v1/studio/scenes/{scene_id}/takes/{picture_id}"): RoutePolicy(
         _OWNER,
         justification="Take a picture out of a scene's takes; DELETE blocked for READ tokens; owner only",

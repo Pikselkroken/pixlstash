@@ -8999,9 +8999,19 @@ inside its lightboxes, so the rail is empty on `/studio`.
   ask at a time; the selection clears once they are sent), a right-click
   opens the same verbs, and a double click opens the regular Lightbox. The verbs, in the `StudioSelectionBar` floating over the
   foot of the stage and in the menu: *Make a clip from this still* (one still
-  selected, a video workflow that takes a picture), *Take out of the takes*
-  (they stay in the library) and *Delete*. Selecting takes leaves the stage
-  as it is: a take is looked at in the Lightbox, not on the stage.
+  selected, a video workflow that takes a picture), *Finish* (stills only),
+  *Take out of the takes* (they stay in the library) and *Delete*. Selecting
+  takes leaves the stage as it is: a take is looked at in the Lightbox, not on
+  the stage.
+- **Finish runs a picture plugin on the selected stills** (`StudioFinishDialog.vue`):
+  the first of `FINISHING_STEPS`, today `saturation_match`, read from
+  `GET /pictures/plugins` and drawn by `PluginParametersUI`, so the step and
+  its settings are exactly what Filters offers on any picture. It runs through
+  `POST /pictures/plugins/{name}` (outputs stacked on their sources) and files
+  each output beside its take with `POST /studio/scenes/{id}/takes`; an output
+  that is its own source (the plugin changed nothing, so the import handed
+  back the original) is not filed, and when none changed a notice says so.
+  The new takes are selected when the dialog closes.
 - **Scene clips are off for now** (`SCENE_CLIPS = false` in
   `utils/studioWorkflows.js`): no *Clips with*, Lightning or *Make a clip*
   control, no *Make a clip from this still* verb, and no clip pre-flights.

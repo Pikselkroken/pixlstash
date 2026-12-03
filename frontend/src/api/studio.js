@@ -57,6 +57,14 @@ export async function followSceneRuns(sceneId, runs) {
   return unwrap(apiClient.post(`/studio/scenes/${sceneId}/runs`, { runs }));
 }
 
+/**
+ * File pictures a finishing step made from the scene's takes as takes, each
+ * `{picture_id, from_picture_id}` beside the take it came from.
+ */
+export async function fileFinishedTakes(sceneId, takes) {
+  return unwrap(apiClient.post(`/studio/scenes/${sceneId}/takes`, { takes }));
+}
+
 export async function removeTake(sceneId, pictureId) {
   return unwrap(apiClient.delete(`/studio/scenes/${sceneId}/takes/${pictureId}`));
 }

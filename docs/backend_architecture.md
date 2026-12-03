@@ -922,6 +922,7 @@ Public guest scoring and shared-link endpoints.
 | DELETE | /api/v1/studio/scenes/{scene_id}                                              | studio          | Delete a scene                                                |
 | POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
 | POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
+| POST   | /api/v1/studio/scenes/{scene_id}/takes                                        | studio          | File finished pictures as a scene's takes                     |
 | DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                         |
 | GET    | /api/v1/studio/workbench                                                      | studio          | A project's Workbench                                         |
 | POST   | /api/v1/studio/workbench                                                      | studio          | Put pictures on a Workbench                                   |

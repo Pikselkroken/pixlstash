@@ -166,6 +166,16 @@ class RunsStarted(BaseModel):
     runs: list[RunStarted] = Field(min_length=1, max_length=64)
 
 
+class FinishedTake(BaseModel):
+    picture_id: int
+    # The take it was finished from: one of the scene's takes.
+    from_picture_id: int
+
+
+class FinishedTakes(BaseModel):
+    takes: list[FinishedTake] = Field(min_length=1, max_length=256)
+
+
 class ItemKind(BaseModel):
     kind: Literal["outfit", "location", "prop"]
 
@@ -854,6 +864,55 @@ def create_router(server) -> APIRouter:
                 if run.key not in known
             }
             scene.runs = [*(scene.runs or []), *added.values()]
+            scene.updated_at = datetime.now(timezone.utc)
+            session.add(scene)
+            session.commit()
+            session.refresh(scene)
+            return _scene_body(session, scene)
+
+        return studio_db.run_write(server.vault, update)
+
+    @router.post(
+        "/studio/scenes/{scene_id}/takes",
+        summary="File finished pictures as a scene's takes",
+        description=(
+            "Pictures a finishing step made from the scene's takes (a picture "
+            "plugin's outputs), each filed beside the take it came from, as "
+            "the same kind. A picture already a take stays as it is. 404 for "
+            "a picture that is not there, or a `from_picture_id` that is not "
+            "one of this scene's takes."
+        ),
+        response_model=SceneResponse,
+    )
+    def add_finished_takes(scene_id: int, payload: FinishedTakes):
+        def update(session: Session):
+            scene = _scene(session, scene_id)
+            takes = {
+                take.picture_id: take
+                for take in session.exec(
+                    select(SceneTake).where(SceneTake.scene_id == scene_id)
+                ).all()
+            }
+            for finished in payload.takes:
+                source = takes.get(finished.from_picture_id)
+                if source is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="That picture is not one of this scene's takes.",
+                    )
+                if session.get(Picture, finished.picture_id) is None:
+                    raise HTTPException(
+                        status_code=404, detail="No picture with that id."
+                    )
+                if finished.picture_id in takes:
+                    continue
+                takes[finished.picture_id] = SceneTake(
+                    scene_id=scene_id,
+                    picture_id=finished.picture_id,
+                    kind=source.kind,
+                    from_picture_id=finished.from_picture_id,
+                )
+                session.add(takes[finished.picture_id])
             scene.updated_at = datetime.now(timezone.utc)
             session.add(scene)
             session.commit()

@@ -1284,6 +1284,41 @@ def test_a_finished_run_becomes_takes_and_a_lost_one_is_said(env):
     assert still_there is not None
 
 
+def test_a_finished_picture_is_filed_beside_the_take_it_came_from(env):
+    client = env.client
+    source, finished, stranger = _pictures(env, 3, "finished-take")
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Finish"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    run = f"run-{uuid.uuid4().hex}"
+    client.post(f"{url}/runs", json={"runs": [{"key": run}]})
+    comfyui_service.record_run_outcome(run, "completed", picture_ids=[source])
+    assert [t["picture_id"] for t in client.get(url).json()["takes"]] == [source]
+
+    body = {"takes": [{"picture_id": finished, "from_picture_id": source}]}
+    filed = client.post(f"{url}/takes", json=body)
+    assert filed.status_code == 200, filed.text
+    takes = {t["picture_id"]: t for t in filed.json()["takes"]}
+    assert set(takes) == {source, finished}
+    assert takes[finished]["from_picture_id"] == source
+    assert takes[finished]["kind"] == "still"
+    # Filed again, it stays one take.
+    client.post(f"{url}/takes", json=body)
+    assert len(client.get(url).json()["takes"]) == 2
+
+    # Only from one of this scene's takes, and only a picture that is there.
+    not_a_take = {"takes": [{"picture_id": stranger, "from_picture_id": stranger}]}
+    assert client.post(f"{url}/takes", json=not_a_take).status_code == 404
+    missing = {"takes": [{"picture_id": 9_999_999, "from_picture_id": source}]}
+    assert client.post(f"{url}/takes", json=missing).status_code == 404
+    assert {t["picture_id"] for t in client.get(url).json()["takes"]} == {
+        source,
+        finished,
+    }
+
+    reader = bearer_client(env.server, mint_read_token(client, "finish check"))
+    assert reader.post(f"{url}/takes", json=body).status_code == 403
+
+
 def test_a_shoot_puts_its_scene_first_in_the_overview(env):
     client = env.client
     older = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Older"}).json()
