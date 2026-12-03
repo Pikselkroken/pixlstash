@@ -762,7 +762,7 @@ describe("LibraryLayoutDialog", () => {
     );
   });
 
-  it("counts again when the dialog is reopened after a count read failed", async () => {
+  it("says counting, then counts again, when reopened after a count read failed", async () => {
     getLayoutMigrationPreview.mockRejectedValueOnce(new Error("test-network"));
     const wrapper = mountDialog();
     await flushPromises();
@@ -771,9 +771,16 @@ describe("LibraryLayoutDialog", () => {
     );
 
     await wrapper.setProps({ open: false });
+    let answerReopen;
+    getLayoutSettings.mockReturnValueOnce(
+      new Promise((resolve) => (answerReopen = resolve)),
+    );
     await wrapper.setProps({ open: true });
     await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
 
+    answerReopen(WITH_LAYOUT);
+    await flushPromises();
     expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
   });
 
@@ -968,6 +975,31 @@ describe("LibraryLayoutDialog", () => {
     expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
       "",
     );
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
+  it("keeps Move inert when a count from before it closed lands after it reopens", async () => {
+    let finishOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((resolve) => (finishOlder = resolve)),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    await wrapper.setProps({ open: false });
+    let answerReopen;
+    getLayoutSettings.mockReturnValueOnce(
+      new Promise((resolve) => (answerReopen = resolve)),
+    );
+    await wrapper.setProps({ open: true });
+    finishOlder({ ...WOULD_MOVE, picture_count: 17 });
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+    answerReopen(WITH_LAYOUT);
     await flushPromises();
     expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
   });
