@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -28,6 +29,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, delete, select
 from sqlalchemy import event
 
+from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     DeletedFileLog,
     Picture,
@@ -1359,13 +1361,108 @@ def test_a_confirmation_expires(server, tmp_path, monkeypatch):
 def test_a_confirmation_is_bound_to_library_generation():
     """The same numeric picture id in another vault is never authorised."""
     confirmations = scrapheap_service.ScrapheapDeleteConfirmations()
-    token = confirmations.issue([1], 1, library_uuid="library-a", generation=7)
+    token = confirmations.issue(
+        [1], 1, picture_ids=[1], library_uuid="library-a", generation=7
+    )
 
     accepted, _reason = confirmations.redeem(
         token, [1], library_uuid="library-b", generation=8
     )
 
-    assert accepted is False
+    assert accepted is None
+
+
+def test_delete_forever_spares_a_picture_binned_after_the_preview(server, tmp_path):
+    """The dialog's count is what Delete forever may destroy."""
+    client = _client(server)
+    made = _scrapheap_two(server, tmp_path, client)
+    token = _confirm_token(client)
+    late_id, late_path = _make_reference_picture(
+        server, str(tmp_path / "late"), "late.png", allow_delete=True
+    )
+    assert client.delete(f"/pictures/{late_id}").status_code == 200
+
+    outcome = _delete_forever(client, False, confirm_token=token)
+
+    assert outcome["deleted_count"] == 2, outcome
+    for pic_id, _path in made:
+        assert _get_picture(server, pic_id) is None
+    assert _get_picture(server, late_id).deleted is True
+    assert os.path.isfile(late_path)
+
+
+def test_delete_forever_spares_a_picture_binned_while_the_preview_read(
+    server, tmp_path
+):
+    """A bin stamps its pictures before it commits them, so a preview that
+    reads in between neither counts them nor lets its delete take them."""
+    client = _client(server)
+    (kept_id, _kept_path), (late_id, late_path) = _scrapheap_two(
+        server, tmp_path, client
+    )
+    restored = client.post(
+        "/pictures/scrapheap/restore", json={"picture_ids": [late_id]}
+    )
+    assert restored.status_code == 200, restored.text
+    stamped, release = threading.Event(), threading.Event()
+
+    def bin_and_wait(session):
+        picture = session.get(Picture, late_id)
+        picture.deleted = True
+        picture.deleted_at = datetime.now(timezone.utc)
+        session.add(picture)
+        session.flush()
+        stamped.set()
+        release.wait(30)
+        session.commit()
+
+    holder = threading.Thread(
+        target=server.vault.db.run_task,
+        args=(bin_and_wait,),
+        kwargs={"priority": DBPriority.IMMEDIATE},
+        daemon=True,
+    )
+    holder.start()
+    assert stamped.wait(5), "the bin never got the writer"
+    try:
+        token = _confirm_token(client)
+    finally:
+        release.set()
+        holder.join(10)
+    assert _get_picture(server, late_id).deleted is True
+
+    outcome = _delete_forever(client, False, confirm_token=token)
+
+    assert outcome["deleted_count"] == 1, outcome
+    assert _get_picture(server, kept_id) is None
+    assert _get_picture(server, late_id).deleted is True
+    assert os.path.isfile(late_path)
+
+
+def test_an_undo_that_bins_a_picture_after_the_preview_leaves_it_alone(
+    server, tmp_path
+):
+    """Undoing a restore bins the picture with its old stamp, but the earlier
+    preview never read it, so the delete leaves it."""
+    client = _client(server)
+    (kept_id, _kept_path), (rescued_id, rescued_path) = _scrapheap_two(
+        server, tmp_path, client
+    )
+    rescued = client.post(
+        "/pictures/scrapheap/restore", json={"picture_ids": [rescued_id]}
+    )
+    assert rescued.status_code == 200, rescued.text
+    token = _confirm_token(client)
+    undo = client.post("/api/v1/operations/undo")
+    assert undo.status_code == 200, undo.text
+    assert _get_picture(server, rescued_id).deleted is True
+
+    outcome = _delete_forever(client, False, confirm_token=token)
+
+    assert outcome["deleted_count"] == 1, outcome
+    assert _get_picture(server, kept_id) is None
+    assert _get_picture(server, rescued_id).deleted is True
+    assert os.path.isfile(rescued_path)
 
 
 def test_the_auto_purge_needs_no_confirmation(server, tmp_path):

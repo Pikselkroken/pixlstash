@@ -1323,11 +1323,14 @@ class DeleteConfirmation:
         fingerprint: The selection the preview was computed over.
         total_count: What the preview reported, for the audit log.
         expires_at: ``time.monotonic()`` deadline.
+        picture_ids: The pictures the preview read; the delete it confirms
+            destroys none outside them.
     """
 
     fingerprint: str
     total_count: int
     expires_at: float
+    picture_ids: tuple[int, ...]
     library_uuid: Optional[str] = None
     generation: Optional[int] = None
 
@@ -1364,6 +1367,7 @@ class ScrapheapDeleteConfirmations:
         ids: Optional[list[int]],
         total_count: int,
         *,
+        picture_ids: list[int],
         library_uuid: Optional[str] = None,
         generation: Optional[int] = None,
     ) -> str:
@@ -1373,6 +1377,7 @@ class ScrapheapDeleteConfirmations:
             fingerprint=selection_fingerprint(ids),
             total_count=int(total_count),
             expires_at=time.monotonic() + self._ttl_seconds,
+            picture_ids=tuple(picture_ids),
             library_uuid=library_uuid,
             generation=generation,
         )
@@ -1400,12 +1405,12 @@ class ScrapheapDeleteConfirmations:
         *,
         library_uuid: Optional[str] = None,
         generation: Optional[int] = None,
-    ) -> tuple[bool, str]:
+    ) -> tuple[Optional[DeleteConfirmation], str]:
         """Spend ``token`` for the selection ``ids``.
 
         Returns:
-            ``(True, "")`` when the confirmation was valid and is now spent, or
-            ``(False, reason)`` - one of :data:`CONFIRM_MISSING`,
+            ``(record, "")`` when the confirmation was valid and is now spent,
+            or ``(None, reason)`` - one of :data:`CONFIRM_MISSING`,
             :data:`CONFIRM_UNKNOWN` (absent, already spent, or expired) or
             :data:`CONFIRM_MISMATCH` (minted for a different selection). The
             token is consumed on a fingerprint mismatch too: a confirmation the
@@ -1417,7 +1422,7 @@ class ScrapheapDeleteConfirmations:
                 "permanently destroys pictures and their files, so it requires "
                 "a confirmation minted by POST /pictures/scrapheap/delete-preview."
             )
-            return False, CONFIRM_MISSING
+            return None, CONFIRM_MISSING
         wanted = selection_fingerprint(ids)
         with self._lock:
             self._prune_locked()
@@ -1429,7 +1434,7 @@ class ScrapheapDeleteConfirmations:
                 "delete preview.",
                 self._ttl_seconds,
             )
-            return False, CONFIRM_UNKNOWN
+            return None, CONFIRM_UNKNOWN
         if (
             record.fingerprint != wanted
             or record.library_uuid != library_uuid
@@ -1442,13 +1447,13 @@ class ScrapheapDeleteConfirmations:
                 "confirmation has been discarded.",
                 record.total_count,
             )
-            return False, CONFIRM_MISMATCH
+            return None, CONFIRM_MISMATCH
         logger.info(
             "Delete-forever: confirmation accepted for a selection previewed as "
             "%d picture(s)",
             record.total_count,
         )
-        return True, ""
+        return record, ""
 
     def _prune_locked(self) -> None:
         """Drop expired confirmations. Caller must hold ``self._lock``."""
