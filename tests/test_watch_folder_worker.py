@@ -1060,7 +1060,7 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
         try:
             _link_folder(watch, elsewhere, link)
         except (OSError, NotImplementedError):
-            pytest.skip("symlinks are not available here")
+            pytest.skip(f"{link}s are not available here")
         task.run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
         assert pictures == []
@@ -1119,7 +1119,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
     try:
         _link_folder(tmp_path / "probe", elsewhere, link)
     except (OSError, NotImplementedError):
-        pytest.skip("symlinks are not available here")
+        pytest.skip(f"{link}s are not available here")
     create_picture = ImageUtils.create_picture_from_file
 
     def create_then_swap(**kwargs):
