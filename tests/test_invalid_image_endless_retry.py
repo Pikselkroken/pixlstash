@@ -505,9 +505,14 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(tmp_path):
         def _lower_limit(dbapi_conn, _record):
             dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
 
-        event.listen(vault.db._engine, "connect", _lower_limit)
-        vault.db._engine.dispose()
         suppressed = {held, *range(free + 1, free + 1000)}
+        event.listen(vault.db._engine, "connect", _lower_limit)
+        try:
+            vault.db._engine.dispose()
+            work_ids = _fetch_work_ids(vault, suppressed)
+            remaining = _count_remaining(vault, suppressed)
+        finally:
+            event.remove(vault.db._engine, "connect", _lower_limit)
 
-        assert _fetch_work_ids(vault, suppressed) == {free}
-        assert _count_remaining(vault, suppressed) == 1
+        assert work_ids == {free}
+        assert remaining == 1
