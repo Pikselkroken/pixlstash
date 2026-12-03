@@ -18,6 +18,7 @@ this rule.
 
 import asyncio
 import json
+from datetime import datetime, timezone
 
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.websockets import WebSocketState
@@ -37,6 +38,11 @@ _WS_SNAPSHOT_EVENT_TYPES = {
     EventType.RESTORE_COMPLETED: "restore_completed",
     EventType.RESTORE_FAILED: "restore_failed",
 }
+
+# Library-switch closes still waiting on their peer after the switch stopped
+# waiting. The event loop holds tasks only weakly, so this holds them until
+# they finish.
+_closes_awaiting_peer: set[asyncio.Task] = set()
 
 
 # Why a card changed, as the wire carries it (v1.12 B4). Closed on purpose and
@@ -93,20 +99,34 @@ class WsBroadcasterMixin:
     async def _close_websocket_clients(self, clients) -> None:
         """Close a group of clients on the event loop that owns their sockets.
 
-        The closes run together, each abandoned after the restore drain's
+        The closes run together, each waited for at most the restore drain's
         per-socket bound, so a peer that stopped reading cannot hold the rest.
+        The close itself is shielded from that bound: it waits behind the
+        peer's full buffer and goes out when the peer reads again, so the tab
+        still gets the reason that makes it reload.
         """
 
         async def close(client) -> None:
+            # Logs its own failure: once the wait below has given up, nothing
+            # else retrieves the shielded close's exception.
             try:
-                await asyncio.wait_for(
-                    client["ws"].close(code=1012, reason="Library switched"),
-                    timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
-                )
+                await client["ws"].close(code=1012, reason="Library switched")
             except Exception as exc:
                 logger.debug("WebSocket close during library switch failed: %s", exc)
 
-        await asyncio.gather(*(close(client) for client in clients))
+        async def close_within_bound(client) -> None:
+            closing = asyncio.create_task(close(client))
+            _closes_awaiting_peer.add(closing)
+            closing.add_done_callback(_closes_awaiting_peer.discard)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(closing),
+                    timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
+                )
+            except TimeoutError:
+                logger.debug("WebSocket close with 1012 still waits on its peer.")
+
+        await asyncio.gather(*(close_within_bound(client) for client in clients))
 
     def claim_websockets_for_switch(self) -> list:
         """Atomically remove and return the complete pre-publication socket set.
@@ -440,6 +460,23 @@ class WsBroadcasterMixin:
             if not ws:
                 stale.append(client)
                 continue
+            # The expiry timer can run late, as after the machine slept, so a
+            # socket whose token has expired by the wall clock is closed
+            # instead of sent to. Its handler can take a while to end, and other
+            # broadcasts can start meanwhile, so it leaves the list here and only
+            # the broadcast that removed it closes it.
+            expires_at = client.get("expires_at")
+            if (
+                expires_at is not None
+                and (now := datetime.now(timezone.utc)) >= expires_at
+            ):
+                with self._ws_clients_lock:
+                    registered = client in self._ws_clients
+                    if registered:
+                        self._ws_clients.remove(client)
+                if registered:
+                    self.auth.check_websocket_expiry(client["admission_lease"], now=now)
+                continue
             # The global vault-activity stream is owner-level. A resource-scoped
             # / READ token authenticates the connection but is not entitled to
             # it, so it receives no events (we never deliver vault-wide activity
@@ -522,6 +559,8 @@ class WsBroadcasterMixin:
                     "loop": asyncio.get_running_loop(),
                     "filters": {},
                     "owner": ws_auth.is_owner,
+                    "expires_at": ws_auth.expires_at,
+                    "admission_lease": admission_lease,
                     "broadcast": True,
                     "client_id": None,
                 }

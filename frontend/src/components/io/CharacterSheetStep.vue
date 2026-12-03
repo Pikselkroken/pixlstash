@@ -166,7 +166,7 @@
              the Natural/Off switch below. On, the run adds its lines and the
              sheet prompt none of its own; off, neither adds a look. -->
         <PromptAssistGroup
-          v-if="!item && layout === 'prose' && sheetAssist"
+          v-if="!item && isPhoto && layout === 'prose' && sheetAssist"
           :assist="sheetAssist"
           :model="sheetLook"
           @change="askSheetAssist"
@@ -174,7 +174,7 @@
         <!-- Until the chosen workflow answers its check the group's place is held,
              so the step does not open on the switch below and then swap it. -->
         <div
-          v-else-if="!item && sheetLookPending"
+          v-else-if="!item && isPhoto && sheetLookPending"
           class="cs-look-pending"
           aria-hidden="true"
           data-testid="cs-look-pending"
@@ -184,6 +184,15 @@
              them. -->
         <div class="cs-fld">
           <div class="cs-opts">
+            <div class="cs-opt">
+              <FieldLabel>Style</FieldLabel>
+              <Segmented
+                v-model="form.style"
+                aria-label="Style"
+                :options="STYLES"
+                data-testid="cs-style"
+              />
+            </div>
             <div v-if="!item" class="cs-opt">
               <FieldLabel>Body photos</FieldLabel>
               <Segmented
@@ -225,7 +234,7 @@
               />
             </div>
             <div
-              v-if="!item && layout === 'prose' && !sheetAssist && !sheetLookPending"
+              v-if="!item && isPhoto && layout === 'prose' && !sheetAssist && !sheetLookPending"
               class="cs-opt"
             >
               <FieldLabel>Photo look</FieldLabel>
@@ -246,6 +255,15 @@
               />
             </div>
           </div>
+          <!-- Custom's few words, offering the ones drawn with before. -->
+          <RecentInput
+            v-if="form.style === 'custom'"
+            v-model="form.custom_style"
+            label="Custom style"
+            :placeholder="CUSTOM_STYLE_EXAMPLE"
+            :options="customStyles"
+            data-testid="cs-custom-style"
+          />
           <span v-if="!item" class="cs-hint" data-testid="cs-framing-hint">{{
             framingHint
           }}</span>
@@ -253,7 +271,7 @@
             >About a minute a sheet. {{ sizeHint }}</span
           >
           <span
-            v-if="!item && layout === 'prose' && !sheetAssist && !sheetLookPending"
+            v-if="!item && isPhoto && layout === 'prose' && !sheetAssist && !sheetLookPending"
             class="cs-hint"
             >Photo look asks for plain, unretouched photos rather than a
             polished render.</span
@@ -842,9 +860,19 @@ import Segmented from "../widgets/Segmented.vue";
 import ZoomPopout from "../widgets/ZoomPopout.vue";
 import { useZoomPopout } from "../../composables/useZoomPopout.js";
 import { usePromptAssist } from "../../composables/usePromptAssist";
-import { readChoices, withRecent, writeChoices } from "../../utils/recentValues";
+import {
+  readChoices,
+  readCustomStyles,
+  rememberCustomStyle,
+  withRecent,
+  writeChoices,
+} from "../../utils/recentValues";
 import { HANDLES, moveBox, nudgeBox, resizeBox } from "../../utils/sheetCuts";
-import { ITEM_KINDS } from "../../utils/sheetKinds";
+import {
+  CUSTOM_STYLE_EXAMPLE,
+  ITEM_KINDS,
+  SHEET_STYLES,
+} from "../../utils/sheetKinds";
 import { nameFromDescription } from "../../utils/itemNames";
 import PromptAssistGroup from "./PromptAssistGroup.vue";
 
@@ -896,6 +924,9 @@ const PROPORTIONS = [
   { id: "little_person", label: "Little person" },
   { id: "cartoon", label: "Cartoon" },
 ];
+// How every kind of sheet is drawn. Only a photo sheet says "photo" or takes
+// a photo look; any other is told its style instead.
+const STYLES = SHEET_STYLES.map((s) => ({ ...s, testid: `cs-style-${s.id}` }));
 // A prose prompt asks for unedited camera photos unless this is off.
 const PHOTO_LOOKS = [
   { id: true, label: "Natural" },
@@ -1018,6 +1049,10 @@ const form = reactive({
   proportions: "typical",
   // An older saved form has none, and reads as on.
   photo_look: true,
+  // An older saved form has none, and reads as a photo.
+  style: "photo",
+  // Custom's words, the last used offered first.
+  custom_style: "",
   // An item's name: the set its panels go in.
   name: "",
 });
@@ -1032,6 +1067,10 @@ else if (COUNTS.some((c) => c.id === remembered?.count)) {
 if (typeof remembered?.photo_look === "boolean") {
   form.photo_look = remembered.photo_look;
 }
+if (STYLES.some((s) => s.id === remembered?.style)) form.style = remembered.style;
+const customStyles = ref(readCustomStyles());
+if (!props.saved) form.custom_style = customStyles.value[0] || "";
+const isPhoto = computed(() => form.style === "photo");
 // Per field, the values sheets were drawn with, newest first; "" where the
 // last draw left the field empty, so an empty field stays empty.
 const recent = ref(readRecent(remembered || readChoices()));
@@ -2271,8 +2310,15 @@ async function draw() {
   const sheetLayout = layout.value;
   // Where the group shows it is the photo look's On/Off: off adds no look.
   // An item's sheet takes no look from the run, and the graph's own sampler.
+  // Any style but photo takes no photo look at all.
+  const style = form.style;
+  const customStyle = form.custom_style.trim();
+  if (style === "custom") customStyles.value = rememberCustomStyle(customStyle);
   const grouped =
-    !item.value && Boolean(sheetAssist.value) && sheetLayout === "prose";
+    !item.value &&
+    style === "photo" &&
+    Boolean(sheetAssist.value) &&
+    sheetLayout === "prose";
   const assist = grouped ? sheetLook.request() : null;
   const photoLook = grouped ? false : form.photo_look;
   // LCM is the graph as saved, so only Euler is sent.
@@ -2294,8 +2340,10 @@ async function draw() {
       framing: form.framing,
       size: form.size,
       proportions: form.proportions,
-      // The route ignores it for any layout but prose.
+      // The route ignores it for any layout but prose, and any style but photo.
       photo_look: photoLook,
+      style,
+      ...(style === "custom" ? { custom_style: customStyle } : {}),
       // The run adds Photo look's lines, so the sheet prompt adds none.
       ...(assist ? { look_added_by_run: true } : {}),
       trigger: trigger.value,
@@ -2580,6 +2628,8 @@ const canDraw = computed(
     workflowProblem.value === "" &&
     // The picture says who; in words alone the description has to.
     (fromReference.value ? !!referenceId.value : !!form.description.trim()) &&
+    // Custom is drawn from its words, so it needs some.
+    (form.style !== "custom" || !!form.custom_style.trim()) &&
     phase.value !== "filing",
 );
 
@@ -3011,6 +3061,13 @@ watch(
   (look) =>
     remember((all) => {
       all.photo_look = look;
+    }),
+);
+watch(
+  () => form.style,
+  (style) =>
+    remember((all) => {
+      all.style = style;
     }),
 );
 // Per person. A LoRA left at the default is forgotten, so a newer LoRA of the

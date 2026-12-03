@@ -5,6 +5,7 @@ from sqlmodel import Session, select
 from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 from .base_task_finder import BaseTaskFinder
 from .device_release_task import DeviceReleaseTask
@@ -142,7 +143,9 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
             # pictures long enough to fill the window would otherwise hand back
             # a candidate list that claims nothing, forever, and the work behind
             # them would never be reached at all.
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         return session.exec(
             stmt.options(selectinload(Picture.faces)).order_by(Picture.id).limit(limit)
         ).all()

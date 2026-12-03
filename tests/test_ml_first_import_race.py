@@ -209,7 +209,9 @@ _DRIVER = """
 
     def _second_waits_on_the_lock():
         frame = sys._current_frames().get(ctl.second)
-        if frame is None:
+        # f_lineno is None on an instruction with no line (3.12), and
+        # linecache.getline raises on None; ask again on the next poll.
+        if frame is None or frame.f_lineno is None:
             return False
         line = linecache.getline(frame.f_code.co_filename, frame.f_lineno)
         return "with MODEL_CONSTRUCTION_LOCK" in line

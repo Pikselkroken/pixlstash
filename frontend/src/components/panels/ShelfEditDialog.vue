@@ -16,7 +16,7 @@
         class="sed-input"
         type="text"
         placeholder="Leave empty to use the filename"
-        @keydown.enter.prevent="submit"
+        @keydown.enter.prevent="!isImeKey($event) && submit()"
       />
     </label>
 
@@ -83,7 +83,7 @@
           class="sed-input"
           type="text"
           placeholder="lora, lokr, loha, dora, oft…"
-          @keydown.enter.prevent="submit"
+          @keydown.enter.prevent="!isImeKey($event) && submit()"
         />
       </label>
 
@@ -169,6 +169,7 @@ import {
   capabilityLabel,
   recordedTriggerWords,
 } from "../../utils/modelShelf";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   /**
@@ -441,7 +442,7 @@ function changes() {
  * the textarea, which makes a line break the parser reads as a comma.
  */
 function onTriggerEnter(event) {
-  if (event.isComposing) return;
+  if (isImeKey(event)) return;
   event.preventDefault();
   submit();
 }

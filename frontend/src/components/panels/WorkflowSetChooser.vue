@@ -18,7 +18,7 @@
       role="dialog"
       :aria-label="label"
       data-testid="workflow-set-chooser"
-      @keydown.esc.stop.prevent="emit('close')"
+      @keydown.esc.stop.prevent="!isImeKey($event) && emit('close')"
     >
       <!-- No title on a slot's picker: it hangs off the ＋ tile inside the tray
            that already names the set, so the set and the slot live in the
@@ -227,6 +227,7 @@ import FavouriteHeart from "../widgets/FavouriteHeart.vue";
 import KeyCap from "../widgets/KeyCap.vue";
 import ModelMark from "../widgets/ModelMark.vue";
 import Segmented from "../widgets/Segmented.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 /** How many rows a section draws before "Show more" is asked for. */
 const SECTION_DEPTH = 8;
@@ -537,7 +538,7 @@ function onKeydown(event) {
     // space in the filter, since names have them.
     event.preventDefault();
     toggle(activeKey.value);
-  } else if (event.key === "Enter") {
+  } else if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     submit();
   }

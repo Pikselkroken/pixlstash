@@ -10,18 +10,23 @@ import sys
 import tempfile
 import unicodedata
 import zipfile
+from io import BytesIO
 
 from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
+from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import CaptionUtils
-from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.service.filter_helpers import (
+    fetch_scope_allowed_picture_ids,
+    text_search_arguments,
+)
 from sqlmodel import select
 
 
@@ -248,6 +253,56 @@ class _StripGenerationDataSink:
             if stripped is not None:
                 data = stripped
         self._sink.writestr(arcname, data)
+
+
+class _WatermarkSink:
+    """Wrap an export sink so every picture member carries the token's watermark.
+
+    A token the owner marked "watermark" is served watermarked originals by
+    ``GET /pictures/{id}.{ext}`` and the share link; this holds its exports to
+    the same. Text members (captions, sidecars) pass through. A picture that
+    cannot be watermarked (a video, an animated image, an unreadable file) is
+    left out rather than sent as it is.
+    """
+
+    def __init__(self, sink, watermark_bytes: bytes):
+        self._sink = sink
+        self._watermark_bytes = watermark_bytes
+
+    def _write_watermarked(self, source, arcname: str) -> None:
+        # share_copies imports this module at its top.
+        from pixlstash.utils.service.share_copies import _REENCODE_EXT, _reencode
+
+        try:
+            # Generation data is kept here and left to _StripGenerationDataSink.
+            reencoded = _reencode(
+                source, None, self._watermark_bytes, True, keep_alpha=False
+            )
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            logger.warning(
+                "Left %s out of the export: could not watermark it: %s", arcname, exc
+            )
+            return
+        if reencoded is None:
+            logger.warning(
+                "Left %s out of the export: an animated picture is not watermarked",
+                arcname,
+            )
+            return
+        data, fmt, _resized = reencoded
+        stem, ext = os.path.splitext(arcname)
+        if Image.registered_extensions().get(ext.lower()) != fmt:
+            arcname = f"{stem}{_REENCODE_EXT[fmt]}"
+        self._sink.writestr(arcname, data)
+
+    def write(self, full_path: str, arcname: str) -> None:
+        self._write_watermarked(full_path, arcname)
+
+    def writestr(self, arcname: str, data) -> None:
+        if isinstance(data, str):
+            self._sink.writestr(arcname, data)
+            return
+        self._write_watermarked(BytesIO(data), arcname)
 
 
 class ExportUtils:
@@ -557,7 +612,10 @@ class ExportUtils:
         if export_type_d != Picture.ExportType.FULL:
             bbox_mode_d = "none"
 
-        only_deleted = request.query_params.get("character_id") == "SCRAPHEAP"
+        only_deleted = (
+            request.query_params.get("only_deleted") == "true"
+            or request.query_params.get("character_id") == "SCRAPHEAP"
+        )
         picture_ids = request.query_params.getlist("id")
 
         select_fields = Picture.metadata_fields()
@@ -621,13 +679,13 @@ class ExportUtils:
         return result
 
     @staticmethod
-    def _with_stack_members(server, pics, select_fields, only_deleted):
+    def _with_stack_members(server, pics, select_fields):
         """Replace each stack among *pics* with all of its members.
 
         The members take the place of the stack's first picture in *pics*,
-        in stack order (cover first). Live members only, or deleted ones only
-        when exporting the Scrapheap, so a stack never brings in a picture
-        from the other side of the bin.
+        in stack order (cover first). Each picture brings in the members on
+        its own side of the bin, so a binned picture brings its binned
+        members and never the live ones, and the reverse.
         """
         if not any(getattr(p, "stack_id", None) is not None for p in pics):
             return pics
@@ -636,20 +694,28 @@ class ExportUtils:
         from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 
         def fetch(session):
-            ids = expand_picture_ids_to_stacks(
-                session, [p.id for p in pics], include_deleted=only_deleted
-            )
-            return Picture.find(
-                session,
-                id=ids,
-                select_fields=select_fields,
-                only_deleted=only_deleted,
-            )
+            found = []
+            for deleted in (False, True):
+                seeds = [p.id for p in pics if bool(p.deleted) is deleted]
+                if not seeds:
+                    continue
+                ids = expand_picture_ids_to_stacks(
+                    session, seeds, include_deleted=deleted
+                )
+                found.extend(
+                    Picture.find(
+                        session,
+                        id=ids,
+                        select_fields=select_fields,
+                        only_deleted=deleted,
+                    )
+                )
+            return found
 
         members: dict = {}
         for pic in server.vault.db.run_task(fetch):
             if pic.stack_id is not None:
-                members.setdefault(pic.stack_id, []).append(pic)
+                members.setdefault((pic.stack_id, bool(pic.deleted)), []).append(pic)
         for stack in members.values():
             stack.sort(
                 key=lambda p: (p.stack_position is None, p.stack_position or 0, p.id)
@@ -661,9 +727,11 @@ class ExportUtils:
             stack_id = getattr(pic, "stack_id", None)
             if stack_id is None:
                 result.append(pic)
-            elif stack_id not in seen_stacks:
-                seen_stacks.add(stack_id)
-                result.extend(members.get(stack_id) or [pic])
+                continue
+            key = (stack_id, bool(pic.deleted))
+            if key not in seen_stacks:
+                seen_stacks.add(key)
+                result.extend(members.get(key) or [pic])
         return result
 
     @staticmethod
@@ -721,11 +789,13 @@ class ExportUtils:
         threshold = background_data.get("threshold", 0.0)
 
         if picture_ids:
+            # Named pictures, in or out of the Scrapheap: a selection's ``id=``
+            # parameters come without the Scrapheap view's ``character_id``.
             pics = server.vault.db.run_task(
                 Picture.find,
                 id=picture_ids,
                 select_fields=select_fields,
-                include_deleted=only_deleted,
+                include_deleted=True,
             )
         # A set export from the grid goes through the listing below, so the
         # view's filters (min score, media type, ...) apply as the grid shows
@@ -765,20 +835,16 @@ class ExportUtils:
             logger.debug("Exporting pictures using search query: {}".format(query))
 
             words = re.findall(r"\b\w+\b", query.lower())
-            query_full = "A photo of " + query
-            # Encoded on this thread, never inside the database task - see
-            # ``Picture.semantic_search`` for why an encode must not hold the
-            # DB writer.
-            query_embedding = server.vault.generate_text_embedding(query_full)
+            search_arguments = text_search_arguments(server.vault, query)
 
             def find_by_text(session):
                 return [
                     r[0]
                     for r in Picture.semantic_search(
                         session,
-                        query_full,
+                        query,
                         words,
-                        query_embedding=query_embedding,
+                        **search_arguments,
                         offset=0,
                         limit=sys.maxsize,
                         threshold=threshold,
@@ -827,9 +893,7 @@ class ExportUtils:
 
         # Before the scope filter, so a member the token cannot see is dropped.
         if params.get("include_stack_members"):
-            pics = ExportUtils._with_stack_members(
-                server, pics, select_fields, only_deleted
-            )
+            pics = ExportUtils._with_stack_members(server, pics, select_fields)
 
         # Enforce token scope: remove any pictures the token is not
         # authorised to access before packaging the export.
@@ -845,8 +909,12 @@ class ExportUtils:
             "deduplication."
         )
 
+        # The Scrapheap lists every binned picture on its own, so only live
+        # stacks collapse to their cover.
         if not params.get("include_stack_members"):
-            pics = ExportUtils._deduplicate_stacks(pics)
+            binned = [p for p in pics if p.deleted]
+            live = [p for p in pics if not p.deleted]
+            pics = ExportUtils._deduplicate_stacks(live) + binned
         logger.debug(
             f"Export task {task_id}: {len(pics)} pictures after stack deduplication."
         )
@@ -947,10 +1015,13 @@ class ExportUtils:
 
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
-        they are.
+        they are. ``params["watermark_bytes"]`` (a watermark token's export)
+        watermarks every picture member.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
+        if "watermark_bytes" in params:
+            sink = _WatermarkSink(sink, params["watermark_bytes"])
         export_type_d = params["export_type_d"]
         caption_mode_d = params["caption_mode_d"]
         include_character_name_enabled = params["include_character_name_enabled"]
@@ -1499,6 +1570,20 @@ class ExportUtils:
         temp_export_dir = None
         try:
             params = ExportUtils._parse_export_params(request, background_data)
+            token_scope = getattr(request.state, "token_scope", None)
+            if token_scope is not None and token_scope.watermark:
+                watermark_bytes = get_user_watermark_bytes(
+                    server.hub_engine, request.state.auth_user_id
+                )
+                if not watermark_bytes:
+                    logger.warning(
+                        "Export task %s refused: the token requires a watermark "
+                        "and none is available",
+                        task_id,
+                    )
+                    export_tasks[task_id]["status"] = "failed"
+                    return
+                params["watermark_bytes"] = watermark_bytes
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params

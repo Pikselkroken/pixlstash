@@ -1471,18 +1471,49 @@ class ScrapheapDeleteConfirmations:
             )
 
 
-def file_location_is_unreachable(file_path: str) -> bool:
+def file_location_is_unreachable(file_path: str, roots: tuple[str, ...]) -> bool:
     """Whether a path's absence is unexplained rather than genuine.
 
     ``os.path.isfile`` is False both when a file was really deleted and when the
     volume holding it is not currently mounted (an unplugged reference folder, a
     dropped network share). Treating the second case as "genuinely gone" is what
     lets the ledger assert ``file_removed=True`` for a file that still exists.
-    The parent directory tells them apart: if the directory is missing too, the
+    The library folder holding the file tells them apart: if it is missing, or
+    lists nothing, as the mount point an unplugged drive leaves behind does, the
     location is unreachable and we must not claim anything about the file.
+    Below a library folder that is there, a missing file or folder was deleted.
+    A path outside every library folder is judged by its own folder. A link is
+    judged by where it points, so a link into a drive that is not mounted is
+    unreachable and a link to a deleted file is not.
+
+    Args:
+        file_path: Absolute path the file should be at.
+        roots: The library folders: the image root and
+            :meth:`Vault.reference_folder_roots`.
     """
-    parent = os.path.dirname(file_path) or os.curdir
-    return not os.path.isdir(parent)
+    target = os.path.realpath(file_path)
+    location = next(
+        (root for root in roots if path_is_within(target, root)),
+        os.path.dirname(target),
+    )
+    try:
+        with os.scandir(location) as entries:
+            return next(entries, None) is None
+    except FileNotFoundError:
+        # A missing folder is the usual unplugged drive, not an error.
+        return True
+    except OSError as exc:
+        logger.warning("%s; its files count as unreachable, not deleted", exc)
+        return True
+
+
+def picture_file_is_gone(file_path: str, roots: tuple[str, ...]) -> bool:
+    """Whether a picture's file was really deleted: it is not there, and its
+    location is reachable (see :func:`file_location_is_unreachable`).
+    """
+    return not os.path.isfile(file_path) and not file_location_is_unreachable(
+        file_path, roots
+    )
 
 
 def remove_picture_files(
@@ -1568,12 +1599,13 @@ def remove_picture_files(
                     exc_info=True,
                 )
                 _unconfirmed(rel_path)
-        elif file_path and file_location_is_unreachable(file_path):
+        elif file_path and file_location_is_unreachable(file_path, allowed_roots):
             # Absent because the location is gone, not because the file is.
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
-                "path=%s (parent directory missing - unmounted reference "
-                "folder or network vault?) reference_protected=%s; the file may "
+                "path=%s (its library folder, or a link target's folder, is "
+                "missing or empty - unplugged drive or network share?) "
+                "reference_protected=%s; the file may "
                 "still exist, so the ledger will be corrected to "
                 "file_removed=False rather than claiming it is gone",
                 pic_id,

@@ -416,7 +416,7 @@ number as its stack badge.
 - **`stack_count` is the field name because it is the derived, listing-only
   value the client re-reads.** The server computes it per stack over the LIVE
   members the caller can see, in the `fields=grid` projection
-  (`_enrich_stack_counts`), and
+  (`_enrich_stack_counts`; a share link that sees fewer than two gets 0), and
   `GET /pictures/{id}/metadata` does not carry it at all, so the per-card
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.
@@ -2239,7 +2239,7 @@ object:
 |---|---|
 | `GET /pictures/video-copies/{id}/status` | The status. Never starts anything. |
 | `POST /pictures/video-copies/{id}` `{"confirm": bool}` | `confirm: false` starts a copy estimated at 10 s or less (`preparing`) and only offers a longer one (`offered`, nothing started); `confirm: true` starts it regardless. A copy already made or being made is answered, not restarted. |
-| `GET /pictures/video-copies/{id}.mp4` | The copy (`FileResponse`, so Range and seeking work); 404 when there is none. |
+| `GET /pictures/video-copies/{id}.mp4` | The copy (`FileResponse`, so Range and seeking work); 404 when there is none; 403 for a token that must show the watermark. |
 | `GET /library/video-copies` | Owner only: `{"count", "bytes"}` of the open library's copies. |
 | `DELETE /library/video-copies` | Owner only: removes every finished copy, `{"deleted", "bytes"}`. |
 
@@ -2248,14 +2248,18 @@ object:
 minus the time ffmpeg has run). `failed` is answered once and then forgotten,
 so the next POST retries; `detail` says why in user words. `unavailable` means
 no ffmpeg on this install, an ffmpeg with no H.264 encoder, a picture that is
-not a video, or an original that is missing (`detail` says which, except for a
-picture that is not a video). `format` names the original's codec when it
-is one browsers rarely play (ProRes, HEVC, MPEG-4, ...), else its container
+not a video, an original that is missing, or a token that must show the
+watermark (`detail` says which, except for a picture that is not a video).
+`format` names the original's codec when it is one browsers rarely play
+(ProRes, HEVC, MPEG-4, ...), else its container
 (MOV, MKV, AVI), else null. The picture routes are picture-scoped; **a READ
 share token is refused the POST** by the read-only middleware (POST is not in
 `READ_SAFE_POST_PATHS`), so a share viewer can watch an existing copy through
 the status and `.mp4` routes but cannot start one: the frontend treats a 403
-from the POST like `unavailable`, or reads the status instead.
+from the POST like `unavailable`, or reads the status instead. **A token whose
+grant carries `watermark` is refused both video routes**: no watermark is drawn
+on video, so `GET /pictures/{id}.{ext}` of a video and the copy's `.mp4` both
+answer 403, and the status answers `unavailable` with the reason.
 
 `GET /pictures/waveforms/{id}.json` answers `{"duration", "peaks"}`: 512 peaks
 in [0, 1] of the first audio track, `duration` being the audio's length in
@@ -2458,7 +2462,7 @@ The backend's `OriginClientMiddleware` captures the header into `request.state.o
 The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/composables/useGridRealtimeSync.js) (App.vue keeps only socket lifecycle). For each picture event, in order:
 
 1. **Own-origin echo** (`origin_client_id === myClientId`) → **suppress** (the optimistic local op already applied it). **Exception:** an `updated` event whose `fields` include a *server-computed* sort field (`smart_score`, `character_likeness`) that is also the **active sort** → single-card `refreshSmartScoreForImage`/`refreshGridImage` reconcile, never a reload (the optimistic guess can diverge from server truth).
-2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight (a refetch of the view instead when more than 1,000 of the pictures are not on screen, since every id rides in one URL); `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
+2. **Foreign owner UI** (`source: "ui"`, different origin) → targeted op: `added` → insert at sorted position + highlight (a refetch of the view instead when more than 1,000 of the pictures are not on screen, since every id rides in one URL; the "New pictures" pill instead while search results show, since an insert cannot place a picture in a search's ranking); `updated` → `refreshGridImage`/reposition, gated by `pictureChangeAffectsView(fields)` (ignored when the changed fields don't affect the current view); `removed` → `removeImagesById`.
 3. **External** (`source: "external"`) →
    - `added` → the primary-coloured **"New pictures"** pill (never auto-inserts under the user);
    - `removed` → removed **silently** in place (never leave a 404-clickable card);
@@ -2620,6 +2624,12 @@ Note the contrast with `/pictures/thumbnails/{id}.webp`, which is *content-addre
 ### Watermarking
 
 The decision to watermark is made server-side per request based on `User.embed_watermark` and the token's scope. The frontend does **not** need to know whether a given URL will be watermarked, but it must regenerate URLs (cache-bust) when watermark settings change.
+
+A video cannot carry the mark, so both video routes (`/pictures/{id}.{ext}` of
+a video, and `/pictures/video-copies/{id}.mp4`) answer 403 to a token whose
+grant carries `watermark`; `utils/watermark.request_requires_watermark` decides
+it for both. Previews (thumbnails, storyboards, face crops, set collages) are
+unmarked by design.
 
 ---
 
@@ -3916,7 +3926,8 @@ The result, once `status` is `completed`:
   "projects_created": 12, "projects_matched": 1,
   "people_created": 114, "people_matched": 4,
   "sets_created": 31, "sets_matched": 0,
-  "tags_created": 4
+  "tags_created": 4,
+  "skipped_locked_set_ids": []  // matched sets that are locked: nothing filed into them
 }
 ```
 
@@ -4180,7 +4191,8 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    implies the row is still in the queue.** Every `review_id` the caller sent
    is cleared once acted on, whether or not anything changed. A `review_id`
    lands in `skipped_review_ids` when it had a genuine removal or addition to
-   make but the entity name it needed could not be resolved uniquely (backend §24.5) —
+   make but the entity name it needed could not be resolved uniquely, or the
+   set it changes is locked (backend §24.5) —
    the client must not read an empty `applied_picture_ids` as "nothing was
    asked for" without also checking whether anything was skipped.
 
@@ -4361,7 +4373,7 @@ Text read out of a picture is its own data: never `description`, never tags.
 - `matched` is computed server-side with the rule search uses (`database.ocr_word_matches`: no edits under five letters, one under nine, two beyond, never on the first letter), so the Text tab and the result pill never disagree about "C0FFEE" matching "coffee". Words are marked only when the whole query matched the picture (every word), the same test that sets `text_match`. Omit `query` when no search is active.
 - `pending` means the picture is not in the scrapheap, its `text_score` qualifies and it has not been read yet; `none` covers both "not worth reading" and "read, nothing found".
 - A finished read emits `pictures_changed` with `fields: ["ocr_text"]`. The field affects no sort or filter, so the grid ignores it; the open lightbox refetches.
-- Ranking: a text match adds `OCR_TEXT_MATCH_WEIGHT` (0.35) to the combined score and nothing otherwise, so a page of words gains nothing on a search its words do not answer. The SPA searches with `threshold=0.1`; at the route's own default of 0.5 a picture matched by its text alone (0.35) is filtered out, so an API caller wanting text-only matches must pass a lower threshold. `text_match` is computed only for the rows a search returns. `tests/test_ocr_text.py` holds the queries that must not match known text-heavy pictures.
+- Ranking: a text match adds `OCR_TEXT_MATCH_WEIGHT` (0.35) to the combined score and nothing otherwise, so a page of words gains nothing on a search its words do not answer. Matching: a row is returned only when it answers the query, that is when its CLIP cosine, SBERT cosine or tag match reaches that signal's floor in `database.SEARCH_MATCH_FLOORS`, or its text matches; a text match alone keeps a picture. No floor on the combined score can do this, because a tagged and captioned picture scores more for nonsense than an untagged picture does for a true visual match. The route's `threshold` (default 0) is a further floor on the combined score; the SPA sends none. `text_match` is computed only for the rows a search returns. `tests/test_ocr_text.py` holds the queries that must not match known text-heavy pictures.
 - The result pill's *All · In text* switch filters on `text_match` client-side; nothing is refetched and nothing is remembered.
 
 ---
@@ -4384,6 +4396,6 @@ never composes a prompt: it asks the scene for one.
 | Read | `GET /studio/scenes/{id}` | files ended runs as `takes`; `ended` says `completed`, `failed` or `lost` |
 | Items | `PUT`/`DELETE /studio/items/{set_id}` | a set as an outfit, location or prop; the sheet dialog calls `PUT` for each set it makes |
 | Favourites | `PUT /studio/favourites` | `{kind, item_id, favourite}` |
-| New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt, which the owner sees and may change before a draw or a redraw of the four |
+| New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt from the place, which the owner sees read-only and changes through the place before a draw or a redraw of the four |
 | Embellish | `GET /workflows/{id}/export` of *Krea 2 Scene*, else *Qwen-Image 2.1 Sheet*, for its text encoder loader, then `POST /item-sheets/prompt/embellish` `{loader, prompt}` → `{prompt}` | offered only when the loader's `type` names a chat-LLM encoder; the server runs it through ComfyUI's Generate Text (`services/prompt_llm.py`), 409 when it cannot |
 | More angles | `POST /item-sheets/shots/prompt` (1-4 shots; `last_picture` for two pictures, run on *…First and Last* with `ends_on_picture` on the frames call), run *MiniMax H3 Location Shots* with its duration (the `value` of the node titled *duration*, from `GET /workflows/{id}/form-inputs`) set to the prompt's `seconds`, `POST /item-sheets/shots`, run *MiniMax H3 Restore a Frame* per frame (`hold`), `POST /item-sheets/shots/check` | the client orders the runs; the server writes the prompt, finds the frames and checks the views |

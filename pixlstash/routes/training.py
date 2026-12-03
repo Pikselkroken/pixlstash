@@ -142,6 +142,26 @@ def _parse_json_field(raw: str | None, field_name: str, job_uuid: str | None = N
         return None
 
 
+def _stored_loss_curve(raw: str | None, job_uuid: str) -> list | None:
+    """A run's stored loss curve, a point whose loss is not finite flagged.
+
+    A stored curve can hold a diverged step's ``Infinity``, which the response
+    would carry as a bare null and a chart draw as 0. Such a point is answered
+    as the loss reader writes one: no loss, and ``non_finite`` set.
+    """
+    curve = _parse_json_field(raw, "loss_curve", job_uuid)
+    if not isinstance(curve, list):
+        return None
+    return [
+        {**point, "loss": None, "non_finite": True}
+        if isinstance(point, dict)
+        and isinstance(point.get("loss"), float)
+        and not math.isfinite(point["loss"])
+        else point
+        for point in curve
+    ]
+
+
 # An absolute host path, as it appears inside a string: a ``file://`` URI, or a
 # POSIX or Windows path. A path runs to the end of the line, a quote, a ``<>|``
 # or a closing bracket, so a name with spaces (``/Users/Alice Smith/...``) is
@@ -200,10 +220,17 @@ def _redact_job(payload: dict) -> dict:
 
 
 def _latest_loss(loss_curve) -> float | None:
-    """Return the loss value of the last point in a loss curve, if any."""
-    if not isinstance(loss_curve, list) or not loss_curve:
+    """Return the loss of the last point in a loss curve that is not flagged non-finite."""
+    if not isinstance(loss_curve, list):
         return None
-    last = loss_curve[-1]
+    last = next(
+        (
+            p
+            for p in reversed(loss_curve)
+            if not (isinstance(p, dict) and p.get("non_finite"))
+        ),
+        None,
+    )
     if isinstance(last, dict) and "loss" in last:
         try:
             return float(last["loss"])
@@ -705,7 +732,10 @@ def create_router(server) -> APIRouter:
         )
         loss_curve: Optional[list] = Field(
             default=None,
-            description="Parsed list of {step, loss} points, if recorded.",
+            description=(
+                "Parsed list of {step, loss} points, if recorded. A step whose "
+                "loss is not finite has loss null and non_finite true."
+            ),
         )
         rendered_config: Optional[dict] = Field(
             default=None,
@@ -797,7 +827,11 @@ def create_router(server) -> APIRouter:
         )
         latest_loss: Optional[float] = Field(
             default=None,
-            description="Loss value of the most recent loss-curve point, if any.",
+            description="Loss value of the most recent loss-curve point whose loss is finite, if any.",
+        )
+        latest_step_non_finite: bool = Field(
+            False,
+            description="Whether the most recent loss-curve point's loss was not finite.",
         )
         progress: float = Field(
             0.0,
@@ -1565,8 +1599,11 @@ def create_router(server) -> APIRouter:
         is the final file once it is written.
         """
         total = job["total_steps"]
+        # Newest first: a final already on the shelf keeps the stack it was in,
+        # so the run's models can cover two stacks, and its own is the newer.
         models = server.vault.hub.fetchall(
-            "SELECT training_step, stack_position FROM model WHERE training_run_id = ?",
+            "SELECT training_step, stack_position FROM model WHERE training_run_id = ? "
+            "ORDER BY id DESC",
             (job["id"],),
         )
         if models:
@@ -1827,10 +1864,7 @@ def create_router(server) -> APIRouter:
                 else None
             ),
             **_cover_state(job, on_disk),
-            "loss_curve": _parse_json_field(
-                job["loss_curve"], "loss_curve", job["uuid"]
-            )
-            or [],
+            "loss_curve": _stored_loss_curve(job["loss_curve"], job["uuid"]) or [],
             "dataset_picture_ids": _parse_json_field(
                 job["dataset_picture_ids"], "dataset_picture_ids", job["uuid"]
             )
@@ -2148,9 +2182,7 @@ def create_router(server) -> APIRouter:
                 "trigger_word": job["trigger_word"],
                 "step": job["step"],
                 "total_steps": job["total_steps"],
-                "loss_curve": _parse_json_field(
-                    job["loss_curve"], "loss_curve", job["uuid"]
-                ),
+                "loss_curve": _stored_loss_curve(job["loss_curve"], job["uuid"]),
                 "rendered_config": _parse_json_field(
                     job["rendered_config"], "rendered_config", job["uuid"]
                 ),
@@ -2194,7 +2226,8 @@ def create_router(server) -> APIRouter:
         job = training_runs.get_run(hub, library_uuid, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Training job not found")
-        loss_curve = _parse_json_field(job["loss_curve"], "loss_curve", job["uuid"])
+        loss_curve = _stored_loss_curve(job["loss_curve"], job["uuid"])
+        last_point = loss_curve[-1] if loss_curve else None
         total = job["total_steps"] or 0
         # A trainer can report a step past its planned total; the fraction stops at 1.
         progress = min(job["step"] / total, 1.0) if total > 0 else 0.0
@@ -2206,6 +2239,8 @@ def create_router(server) -> APIRouter:
                 "step": job["step"],
                 "total_steps": job["total_steps"],
                 "latest_loss": _latest_loss(loss_curve),
+                "latest_step_non_finite": isinstance(last_point, dict)
+                and bool(last_point.get("non_finite")),
                 "progress": progress,
                 "info": job["report"] or job["error"],
             }
@@ -3065,6 +3100,7 @@ def create_router(server) -> APIRouter:
                 Picture.width,
                 Picture.height,
                 Picture.orientation,
+                Picture.format,
                 Picture.file_path,
                 Picture.stack_id,
                 Picture.description,
@@ -3116,6 +3152,7 @@ def create_router(server) -> APIRouter:
             w,
             h,
             orientation,
+            image_format,
             path,
             stack,
             description,
@@ -3125,7 +3162,7 @@ def create_router(server) -> APIRouter:
                 {
                     "score": score,
                     "smart": smart,
-                    "size": (w, h, orientation),
+                    "size": (w, h, orientation, image_format),
                     "path": path,
                     "stack": stack,
                     "description": description_caption_content(description),

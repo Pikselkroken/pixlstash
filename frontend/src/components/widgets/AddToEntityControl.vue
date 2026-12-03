@@ -64,7 +64,7 @@
             type="text"
             :aria-label="config.searchLabel"
             :placeholder="config.searchPlaceholder"
-            @keydown.enter.prevent="onSearchEnter"
+            @keydown.enter.prevent="!isImeKey($event) && onSearchEnter()"
           />
         </div>
 
@@ -291,6 +291,7 @@ import { ancestorsOf } from "../../utils/setTree.js";
 import { errorDetail } from "../../utils/apiError";
 import { API_BASE_URL } from "../../utils/apiClient";
 import Tooltip from "./Tooltip.vue";
+import { isImeKey } from "../../utils/keyboard";
 const props = defineProps({
   // 'set' | 'project' | 'character' | 'face'.
   //
@@ -995,6 +996,7 @@ function onMenuKeydown(event) {
     // the menu behind us survives and takes the second press.
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     closeMenu();
     return;
   }

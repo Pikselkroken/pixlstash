@@ -30,6 +30,7 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
+from pixlstash.ws import broadcaster as broadcaster_module
 from tests.utils import ensure_share_target
 
 API = "/api/v1"
@@ -331,6 +332,32 @@ def test_switch_cleanup_closes_and_forgets_every_live_websocket(server):
     finally:
         with server._ws_clients_lock:
             server._ws_clients = saved
+
+
+def test_a_close_past_the_bound_goes_out_when_the_peer_reads_again(server, monkeypatch):
+    """The wait for a close to a peer that stopped reading gives up at the
+    per-socket bound, but the close itself goes out once the peer reads again,
+    so that tab still gets the reason that makes it reload."""
+
+    class _PausedWS:
+        def __init__(self):
+            self.reading = asyncio.Event()
+            self.closed = None
+
+        async def close(self, code, reason):
+            await self.reading.wait()
+            self.closed = (code, reason)
+
+    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", 0.25)
+
+    async def close_then_read_again():
+        paused = _PausedWS()
+        await server._close_websocket_clients([{"ws": paused}])
+        paused.reading.set()
+        await asyncio.sleep(0.05)
+        return paused.closed
+
+    assert asyncio.run(close_then_read_again()) == (1012, "Library switched")
 
 
 def test_switch_cleanup_closes_the_rest_when_some_closes_never_return(
@@ -1368,6 +1395,130 @@ def test_a_session_signed_in_with_an_expiring_token_ends_with_the_token(
     assert owner_client.get(f"{API}/projects").status_code == 200
 
 
+def test_a_broadcast_closes_a_socket_past_its_tokens_expiry(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """#2931: the expiry timer runs on the loop's clock, which stops while the
+    machine sleeps, so it can fire late. A broadcast once the wall clock is past
+    the token's expiry sends that socket nothing and closes it (1008), and
+    closes a READ token's socket too, which is sent no events. The password
+    session's socket is still sent the event. The sockets close even if the
+    clock steps back before the expiry after the broadcast has read it."""
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    minted = _mint(owner_client, scope="ALL", expires_at=later.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+    sent = {}
+
+    def _record_sends(websocket, tab):
+        sent[tab] = []
+        send_json = websocket.send_json
+
+        async def _send_json(data, mode="text"):
+            sent[tab].append(data["type"])
+            await send_json(data, mode=mode)
+
+        monkeypatch.setattr(websocket, "send_json", _send_json)
+
+    class _TwoHoursOn(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    read_token = _mint(owner_client, scope="READ", expires_at=later.isoformat())
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(token_session) as session_ws,
+        _updates_socket(
+            TestClient(server.api),
+            headers={"Authorization": f"Bearer {read_token['token']}"},
+        ) as read_ws,
+    ):
+        _record_sends(_tracked_socket(server, owner_ws, "password"), "password")
+        by_session = _tracked_socket(server, session_ws, "expired")
+        _record_sends(by_session, "expired")
+        session_codes = _record_closes(monkeypatch, by_session)
+        by_read = _tracked_socket(server, read_ws, "expired-read")
+        read_codes = _record_closes(monkeypatch, by_read)
+        # The wall clock moves on, as over a sleep; the expiry timer does not.
+        # Only the broadcast's clock moves: a later read in auth would find the
+        # token unexpired, as after a step back.
+        monkeypatch.setattr(broadcaster_module, "datetime", _TwoHoursOn)
+        asyncio.run_coroutine_threadsafe(
+            server._broadcast_ws_event(
+                EventType.CHANGED_PICTURES, {"picture_ids": [1]}
+            ),
+            server._ws_loop,
+        ).result(timeout=5)
+
+        assert sent == {"password": ["pictures_changed"], "expired": []}
+        assert _closed_once(server, by_session, session_codes, "Token expired")
+        assert _closed_once(server, by_read, read_codes, "Token expired")
+
+
+def test_overlapping_broadcasts_close_an_expired_tokens_socket_once(
+    server, owner_client, monkeypatch
+):
+    """A socket closed for its expired token stays registered until its handler
+    ends, which can take ``_RESTORE_SOCKET_EXIT_SECONDS``, and a broadcast can
+    start while an earlier one still waits on a send. Only one of them
+    schedules the close."""
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    minted = _mint(owner_client, scope="ALL", expires_at=later.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+    scheduled = []
+    schedule = server.auth._schedule_websocket_termination
+
+    def _record_schedule(websocket, *args, **kwargs):
+        scheduled.append((websocket, kwargs["reason"]))
+        schedule(websocket, *args, **kwargs)
+
+    monkeypatch.setattr(
+        server.auth, "_schedule_websocket_termination", _record_schedule
+    )
+    held, release = threading.Event(), threading.Event()
+
+    def _hold_first_send(websocket):
+        send_json = websocket.send_json
+
+        async def _send_json(data, mode="text"):
+            if not held.is_set():
+                held.set()
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            await send_json(data, mode=mode)
+
+        monkeypatch.setattr(websocket, "send_json", _send_json)
+
+    class _TwoHoursOn(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    def _broadcast():
+        return asyncio.run_coroutine_threadsafe(
+            server._broadcast_ws_event(
+                EventType.CHANGED_PICTURES, {"picture_ids": [1]}
+            ),
+            server._ws_loop,
+        )
+
+    with _updates_socket(token_session) as session_ws:
+        by_session = _tracked_socket(server, session_ws, "expired-overlap")
+        with _updates_socket(owner_client) as owner_ws:
+            _hold_first_send(_tracked_socket(server, owner_ws, "password-held"))
+            monkeypatch.setattr(broadcaster_module, "datetime", _TwoHoursOn)
+            monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursOn)
+            first = _broadcast()
+            try:
+                assert held.wait(5), "the first broadcast never reached its send"
+                _broadcast().result(timeout=5)
+            finally:
+                release.set()
+            first.result(timeout=5)
+
+    assert [reason for ws, reason in scheduled if ws is by_session] == ["Token expired"]
+
+
 class _ClosingSocket:
     """A server-side socket that, as uvicorn does, wakes its handler on close."""
 
@@ -1507,6 +1658,82 @@ def test_a_scheduled_close_that_raises_is_logged(credential, named):
     assert "Credential ended" in args
     assert named in args
     assert kwargs["exc_info"] is failure
+
+
+def test_a_token_socket_closes_on_waking_from_a_sleep_its_token_expired_in(
+    monkeypatch,
+):
+    """The loop's clock stops while the machine sleeps. A socket whose token
+    expired during the sleep closes at the first check after waking, not the
+    length of the sleep late."""
+    auth = _auth_service(exit_seconds=1.0)
+    auth._WEBSOCKET_EXPIRY_CHECK_SECONDS = 0.05
+    closes = []
+
+    class _RecordingSocket(_ClosingSocket):
+        async def close(self, code, reason):
+            closes.append((code, reason))
+            await super().close(code, reason)
+
+    class _TwoHoursLater(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    socket = _RecordingSocket()
+    expiring = WebSocketAuth(
+        user_id=1,
+        is_owner=True,
+        token_public_id="tok-public",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    async def handler():
+        lease = auth.register_authenticated_websocket(
+            socket, expiring, auth.admission_generation()
+        )
+        await socket.closed.wait()
+        auth.unregister_authenticated_websocket(lease)
+
+    async def run():
+        task = asyncio.create_task(handler())
+        await asyncio.sleep(0.2)
+        assert closes == [], "the socket closed before its token expired"
+        monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursLater)
+        await asyncio.wait({task}, timeout=2)
+        task.cancel()
+
+    asyncio.run(run())
+    assert closes == [(1008, "Token expired")]
+
+
+def test_a_broadcasts_check_leaves_the_sockets_timer_pending():
+    """A check without ``rearm`` can run on another loop than the socket's, as
+    a broadcast's does, where arming or cancelling the socket's timer is
+    unsafe. A token still an hour from expiry, checked from another thread,
+    leaves the socket's timer pending, to check again when it fires."""
+    auth = _auth_service(exit_seconds=1.0)
+    expiring = WebSocketAuth(
+        user_id=1,
+        is_owner=True,
+        token_public_id="tok-public",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    async def run():
+        lease = auth.register_authenticated_websocket(
+            _ClosingSocket(), expiring, auth.admission_generation()
+        )
+        pending = auth._active_restore_websockets[lease][4]
+        await asyncio.to_thread(auth.check_websocket_expiry, lease)
+        kept = auth._active_restore_websockets[lease][4]
+        cancelled = pending.cancelled()
+        auth.unregister_authenticated_websocket(lease)
+        return pending, kept, cancelled
+
+    pending, kept, cancelled = asyncio.run(run())
+    assert kept is pending, "the check armed a timer from another thread"
+    assert not cancelled, "the check cancelled the socket's timer"
 
 
 def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():

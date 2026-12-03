@@ -620,6 +620,9 @@ const sheetsKind = ref("character");
 
 const sheetsOpen = ref(false);
 const sheetsReturnFocus = ref(null);
+// The Studio's "Generate new person": the dialog makes the person first.
+const sheetsNewPerson = ref(false);
+const sheetsProjectId = ref(null);
 
 // The one location draw (LocationAnglesDialog): New location, from a video of
 // one wide picture, and More angles of a location. Mounted here, not where it
@@ -679,6 +682,8 @@ function openSheets({
   character = null,
   returnFocusTo = null,
   sheet = false,
+  newPerson = false,
+  projectId = null,
 }) {
   if (kind === "location" && !sheet) {
     newLocationTrigger = returnFocusTo ?? character?.returnFocusTo ?? document.activeElement;
@@ -687,8 +692,16 @@ function openSheets({
   }
   sheetsKind.value = kind;
   sheetsCharacter.value = character;
+  sheetsNewPerson.value = newPerson;
+  sheetsProjectId.value = projectId;
   sheetsReturnFocus.value = returnFocusTo ?? character?.returnFocusTo ?? null;
   sheetsOpen.value = true;
+}
+
+/** The wizard made or deleted a person: Media's sidebar and the Studio. */
+function onSheetsPeopleChanged() {
+  sidebarRef.value?.refreshSidebar();
+  if (isStudioView.value) studioStore.refresh();
 }
 
 function closeSheets() {
@@ -1489,9 +1502,12 @@ defineExpose({
       :open="sheetsOpen"
       :kind="sheetsKind"
       :character="sheetsCharacter"
+      :new-person="sheetsNewPerson"
+      :project-id="sheetsProjectId"
       :return-focus-to="sheetsReturnFocus"
       @close="closeSheets"
       @done="onSheetsCut"
+      @people-changed="onSheetsPeopleChanged"
     />
     <FaceClustersDialog
       :open="!!faceClustersCharacter"

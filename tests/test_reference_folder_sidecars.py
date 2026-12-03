@@ -9,6 +9,8 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 - tag write-back updates only the tags sidecar, leaving the description alone.
 """
 
+import logging
+import math
 import os
 import shutil
 import tempfile
@@ -21,7 +23,13 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select
 
-from pixlstash.db_models import Picture, ReferenceFolder, Tag
+from pixlstash.db_models import (
+    Picture,
+    PictureSet,
+    PictureSetMember,
+    ReferenceFolder,
+    Tag,
+)
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
@@ -409,6 +417,18 @@ def _read(path):
         return fh.read()
 
 
+def _lock_picture(server, pic_id):
+    def _lock(session: Session):
+        picture_set = PictureSet(name="frozen", locked=True)
+        session.add(picture_set)
+        session.commit()
+        session.refresh(picture_set)
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=pic_id))
+        session.commit()
+
+    server.vault.db.run_task(_lock)
+
+
 def _login_client(server):
     client = TestClient(server.api)
     resp = client.post(
@@ -577,6 +597,425 @@ def test_write_back_updates_tags_sidecar_only(server, tmp_path):
     assert _read(tags_path) == "bird"
     assert _read(desc_path) == "A blue bird."  # untouched
     assert os.stat(desc_path).st_mtime == desc_mtime
+
+
+def _changed_outside(server, folder_id, folder_dir, tags, description):
+    """A picture whose sidecars were read in and then edited outside PixlStash.
+
+    *tags* and *description* are ``(read in, edited to)`` pairs, ``None`` for
+    no file of that kind.
+    """
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server,
+        folder_id,
+        img,
+        tags=_split(tags[0]) if tags else [],
+        description=description[0] if description else None,
+    )
+    paths = {}
+    # Distinct mtimes: two writes inside one clock tick can share one.
+    now = time.time()
+    for kind, pair in (("tags", tags), ("description", description)):
+        if pair is None:
+            continue
+        paths[kind] = os.path.splitext(img)[0] + f"_{kind}.txt"
+        _write(paths[kind], pair[0])
+        os.utime(paths[kind], (now - 100, now - 100))
+    _set_picture_sidecars(
+        server,
+        pic_id,
+        tags_file=paths.get("tags"),
+        description_file=paths.get("description"),
+    )
+    for kind, pair in (("tags", tags), ("description", description)):
+        if pair is None:
+            continue
+        _write(paths[kind], pair[1])
+        os.utime(paths[kind], (now - 50, now - 50))
+    return pic_id, paths
+
+
+def _split(text):
+    return sorted(text.split(", ")) if text else []
+
+
+def test_a_tag_edit_keeps_a_tags_file_changed_outside_pixlstash(server, tmp_path):
+    """A tag edit over a tags file edited outside since it was read in keeps both.
+
+    The file is read in and the added tag applied over it; the description
+    file, which the edit did not touch, is left for the scan.
+    """
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), ("A cat.", "A black cat.")
+    )
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == ["black", "cat", "tabby"]
+
+    assert _split(_read(paths["tags"])) == ["black", "cat", "tabby"]
+    assert _read(paths["description"]) == "A black cat."
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "cat", "tabby"]
+    assert _picture(server, pic_id).description == "A black cat."
+
+
+def test_an_edit_that_leaves_the_tags_leaves_a_changed_tags_file_for_the_scan(
+    server, tmp_path
+):
+    """Only a tag edit reads a changed tags file in; a tag removed outside stays removed."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat, black", "cat"), None
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A cat."})
+    assert resp.status_code == 200, resp.text
+
+    assert _read(paths["tags"]) == "cat"
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["cat"]
+
+
+def test_a_tag_removed_in_pixlstash_stays_removed_over_a_changed_tags_file(
+    server, tmp_path
+):
+    """Removing a tag the changed file still lists removes it from both."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+    tag_id = next(
+        t["id"]
+        for t in client.get(f"/pictures/{pic_id}/tags").json()["tags"]
+        if t["tag"] == "cat"
+    )
+
+    resp = client.delete(f"/pictures/{pic_id}/tags/{tag_id}")
+    assert resp.status_code == 200, resp.text
+    assert [t["tag"] for t in resp.json()["tags"]] == ["black"]
+
+    assert _read(paths["tags"]) == "black"
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black"]
+
+
+def test_a_tag_removed_outside_stays_removed_over_a_tag_edit(server, tmp_path, caplog):
+    """A tag the changed file dropped is not written back by a tag added in PixlStash."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat, black", "cat"), None
+    )
+
+    with caplog.at_level(logging.INFO, logger="pixlstash.utils.service.caption_utils"):
+        resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    assert (
+        f"Picture {pic_id}: read in tags file {paths['tags']} changed outside "
+        "PixlStash: added [], removed ['black']"
+    ) in caplog.messages
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == ["cat", "tabby"]
+
+    assert _split(_read(paths["tags"])) == ["cat", "tabby"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["cat", "tabby"]
+
+
+def test_a_tag_list_saved_over_a_changed_tags_file_applies_only_its_change(
+    server, tmp_path
+):
+    """PATCH replaces the picture's old tags with its new ones in the file read in."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"tags": ["tabby"]})
+    assert resp.status_code == 200, resp.text
+
+    assert _split(_read(paths["tags"])) == ["black", "tabby"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "tabby"]
+
+
+def test_a_tags_file_changed_a_second_after_a_write_back_is_read_in(server, tmp_path):
+    """An outside edit within a second of PixlStash's own write is kept."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"])
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "black"})
+    assert resp.status_code == 200, resp.text
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    assert _read(tags_path) == "cat, black"
+    written = _picture(server, pic_id).tags_file_mtime
+    _write(tags_path, "cat, black, dog")
+    os.utime(tags_path, (written + 1, written + 1))
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == [
+        "black",
+        "cat",
+        "dog",
+        "tabby",
+    ]
+
+    assert _split(_read(tags_path)) == ["black", "cat", "dog", "tabby"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "cat", "dog", "tabby"]
+
+
+def test_a_tag_with_capitals_removed_in_pixlstash_stays_removed_over_a_changed_tags_file(
+    server, tmp_path
+):
+    """Tags compare as the file's are read, so ``Tabby`` is the file's ``tabby``.
+
+    A tag nobody edited keeps the spelling it was added with.
+    """
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["long_hair"])
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "Tabby"})
+    assert resp.status_code == 200, resp.text
+    tag_id = next(t["id"] for t in resp.json()["tags"] if t["tag"] == "Tabby")
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    assert _read(tags_path) == "long_hair, Tabby"
+    written = _picture(server, pic_id).tags_file_mtime
+    _write(tags_path, "long_hair, Tabby, dog")
+    os.utime(tags_path, (written + 50, written + 50))
+
+    resp = client.delete(f"/pictures/{pic_id}/tags/{tag_id}")
+    assert resp.status_code == 200, resp.text
+    assert sorted(t["tag"] for t in resp.json()["tags"]) == ["dog", "long_hair"]
+
+    assert _split(_read(tags_path)) == ["dog", "long_hair"]
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["dog", "long_hair"]
+
+
+def test_a_locked_picture_keeps_its_tags_when_its_tags_file_changed_outside(
+    server, tmp_path
+):
+    """A locked picture's tags are frozen: an edit that reaches the write-back adds none."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+    _lock_picture(server, pic_id)
+
+    # The tag is already there, so the route changes nothing and does not refuse.
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "cat"})
+    assert resp.status_code == 200, resp.text
+
+    assert _picture_tags(server, pic_id) == ["cat"]
+    assert _read(paths["tags"]) == "cat, black"
+
+
+def test_a_description_edit_reads_in_a_description_file_changed_outside(
+    server, tmp_path, caplog
+):
+    """A description edit over a file edited outside is refused once, with the file read in.
+
+    Saving again replaces the file, and the next scan keeps that text.
+    """
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+
+    with caplog.at_level(logging.INFO, logger="pixlstash.utils.service.caption_utils"):
+        resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 409, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+    assert (
+        f"Picture {pic_id}: read in description file {paths['description']} "
+        "changed outside PixlStash: 'A black cat.'"
+    ) in caplog.messages
+    assert _read(paths["description"]) == "A black cat."
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 200, resp.text
+    assert _read(paths["description"]) == "A tabby."
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
+    server, tmp_path
+):
+    """A locked picture's changed description file is not read in; the edit is refused as locked."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+    _lock_picture(server, pic_id)
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 423, resp.text
+    assert _picture(server, pic_id).description == "A cat."
+    assert _read(paths["description"]) == "A black cat."
+
+
+def test_edits_after_a_copy_that_dropped_the_mtimes_are_written(
+    server, tmp_path, monkeypatch
+):
+    """A copy that gives every sidecar a new mtime, with the same text, is not an outside edit.
+
+    A tag edit and a description edit are both written to the copied files, and
+    the next scan keeps them.
+    """
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"], description="A cat.")
+    recorded = time.time() - 100
+    paths = {}
+    for kind, content in (("tags", "cat"), ("description", "A cat.")):
+        paths[kind] = os.path.join(folder_dir, f"cat_{kind}.txt")
+        _write(paths[kind], content)
+        os.utime(paths[kind], (recorded, recorded))
+    _set_picture_sidecars(
+        server, pic_id, tags_file=paths["tags"], description_file=paths["description"]
+    )
+    new_dir = str(tmp_path / "copied")
+    shutil.copytree(folder_dir, new_dir, copy_function=shutil.copyfile)
+    shutil.rmtree(folder_dir)
+    resp = client.patch(f"/reference-folders/{folder_id}", json={"folder": new_dir})
+    assert resp.status_code == 200, resp.text
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 200, resp.text
+    assert _split(_read(os.path.join(new_dir, "cat_tags.txt"))) == ["cat", "tabby"]
+    assert _read(os.path.join(new_dir, "cat_description.txt")) == "A tabby."
+    _run_scan(server, folder_id, new_dir)
+    assert _picture_tags(server, pic_id) == ["cat", "tabby"]
+    assert _picture(server, pic_id).description == "A tabby."
+
+
+@pytest.mark.parametrize("how", ["patch", "relocate", "move-pictures"])
+def test_moving_sidecars_leaves_one_changed_outside_for_the_scan(
+    server, tmp_path, monkeypatch, how
+):
+    """Repointing or moving a reference folder's files keeps the recorded mtimes.
+
+    A move keeps a file's mtime, so the recorded one still tells an edit made
+    outside before the move from what PixlStash read in; an unchanged sidecar is
+    still written back after the move.
+    """
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    now = time.time()
+    pic_ids = {}
+    for name in ("cat", "dog"):
+        img = _make_image(folder_dir, f"{name}.png")
+        pic_ids[name] = _index_picture(server, folder_id, img, tags=[name])
+        tags_path = os.path.splitext(img)[0] + "_tags.txt"
+        _write(tags_path, name)
+        os.utime(tags_path, (now - 100, now - 100))
+        _set_picture_sidecars(server, pic_ids[name], tags_file=tags_path)
+    _write(os.path.join(folder_dir, "cat_tags.txt"), "cat, black")
+    os.utime(os.path.join(folder_dir, "cat_tags.txt"), (now - 50, now - 50))
+
+    new_dir = str(tmp_path / "moved")
+    if how == "patch":
+        shutil.move(folder_dir, new_dir)
+        resp = client.patch(f"/reference-folders/{folder_id}", json={"folder": new_dir})
+    elif how == "relocate":
+        resp = client.post(
+            f"/reference-folders/{folder_id}/relocate",
+            json={"destination_folder": new_dir},
+        )
+    else:
+        folder_id = _make_folder(server, new_dir, sync_tags=True)
+        resp = client.post(
+            f"/reference-folders/{folder_id}/move-pictures",
+            json={"picture_ids": list(pic_ids.values())},
+        )
+    assert resp.status_code == 200, resp.text
+
+    _run_scan(server, folder_id, new_dir)
+    assert _picture_tags(server, pic_ids["cat"]) == ["black", "cat"]
+    for name, tag in (("cat", "tabby"), ("dog", "brown")):
+        resp = client.post(f"/pictures/{pic_ids[name]}/tags", json={"tag": tag})
+        assert resp.status_code == 200, resp.text
+    on_disk = {
+        name: sorted(_read(os.path.join(new_dir, f"{name}_tags.txt")).split(", "))
+        for name in pic_ids
+    }
+    assert on_disk == {"cat": ["black", "cat", "tabby"], "dog": ["brown", "dog"]}
+
+
+def test_an_edit_after_a_move_that_rounded_the_mtimes_is_written(
+    server, tmp_path, monkeypatch
+):
+    """An edit after a move onto FAT, which keeps mtimes to 2 s, is written.
+
+    The moved sidecars' mtimes no longer match the recorded ones, so the edit
+    reads them in first; their text is unchanged, the edit is written back,
+    and the next scan keeps it.
+    """
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(
+        server, folder_id, img, tags=["cat", "black"], description="A black cat."
+    )
+    recorded = int(time.time()) - 99.5
+    tags_path = os.path.join(folder_dir, "cat_tags.txt")
+    desc_path = os.path.join(folder_dir, "cat_description.txt")
+    for path, content in ((tags_path, "cat, black"), (desc_path, "A black cat.")):
+        _write(path, content)
+        os.utime(path, (recorded, recorded))
+    _set_picture_sidecars(
+        server, pic_id, tags_file=tags_path, description_file=desc_path
+    )
+    new_dir = str(tmp_path / "moved")
+    shutil.move(folder_dir, new_dir)
+    rounded = 2 * math.ceil(recorded / 2)
+    for name in ("cat_tags.txt", "cat_description.txt"):
+        os.utime(os.path.join(new_dir, name), (rounded, rounded))
+    resp = client.patch(f"/reference-folders/{folder_id}", json={"folder": new_dir})
+    assert resp.status_code == 200, resp.text
+
+    resp = client.patch(
+        f"/pictures/{pic_id}", json={"tags": ["black"], "description": "A dog."}
+    )
+    assert resp.status_code == 200, resp.text
+    assert _read(os.path.join(new_dir, "cat_tags.txt")) == "black"
+    assert _read(os.path.join(new_dir, "cat_description.txt")) == "A dog."
+    _run_scan(server, folder_id, new_dir)
+    assert _picture_tags(server, pic_id) == ["black"]
+    assert _picture(server, pic_id).description == "A dog."
 
 
 def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_path):

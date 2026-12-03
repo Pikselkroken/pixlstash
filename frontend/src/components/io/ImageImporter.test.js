@@ -141,6 +141,55 @@ describe("ImageImporter staging", () => {
     expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
   });
 
+  it("does not count a batch waiting for a connection as stalled", async () => {
+    // Queued 20 s for one of the browser's connections to the host, sending
+    // nothing, then sent whole.
+    api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {
+      setTimeout(() => onUploadProgress({ loaded: 100, total: 100 }), 20_000);
+      return hanging(signal);
+    });
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+    expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(false);
+  });
+
+  it("does not cut off a batch still moving at 0.5 MB/s", async () => {
+    const total = 1000 * 1024 * 1024;
+    // Half a MB a second, so the last byte is out after 2,000 s.
+    api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {
+      let loaded = 0;
+      const timer = setInterval(() => {
+        loaded = Math.min(total, loaded + 0.5 * 1024 * 1024);
+        onUploadProgress({ loaded, total });
+        if (loaded >= total) clearInterval(timer);
+      }, 1000);
+      signal.addEventListener("abort", () => clearInterval(timer));
+      return hanging(signal);
+    });
+    wrapper = mount(ImageImporter);
+    const file = new File([new Uint8Array(1)], "big.zip");
+    Object.defineProperty(file, "size", { value: total });
+    wrapper.vm.startImport([file]);
+
+    await vi.advanceTimersByTimeAsync(2_010_000);
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+    expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(false);
+  });
+
+  it("gives up on an attempt that has sent nothing after a minute", async () => {
+    api.stageFiles.mockImplementation(({ signal }) => hanging(signal));
+    wrapper = mount(ImageImporter);
+    const file = new File([new Uint8Array(1)], "big.zip");
+    // 3 GB, for which the batch's size-scaled deadline is five minutes.
+    Object.defineProperty(file, "size", { value: 3000 * 1024 * 1024 });
+    wrapper.vm.startImport([file]);
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(true);
+  });
+
   it("still retries an upload that stalls before its last byte", async () => {
     hangAfter(50);
     await startImport();

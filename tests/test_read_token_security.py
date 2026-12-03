@@ -57,8 +57,10 @@ never import a picture, so they only pay the (cheap) boot.
 """
 
 import asyncio
+import contextlib
 import io
 import json
+import logging
 import os
 import tempfile
 import time
@@ -75,11 +77,14 @@ from sqlmodel import Session, delete, select, update
 
 import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
+import pixlstash.routes.picture_sets as picture_sets_module
 import pixlstash.routes.pictures._listing as listing_module
 import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
+    DedupGroup,
+    DedupGroupMember,
     Face,
     Picture,
     PictureLikeness,
@@ -97,8 +102,11 @@ from pixlstash.hub.workflows import record_api_graph
 from pixlstash.server import Server
 from pixlstash.services.workflow_hash import asset_reference, normalized_filename
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
+from pixlstash.utils.service.picture_stats import clear_stats_cache
+from tests.authz_guard import assert_real_route
 from tests.test_workflow_identity import _graph as _workflow_graph
 from tests.utils import (
+    bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
     upload_pictures_and_wait,
@@ -456,6 +464,33 @@ def _prove_token_reads(server, token: str, path: str = "/pictures", **params) ->
     if isinstance(body, dict):
         body = body["pictures"]
     return {row["id"] for row in body}
+
+
+def _no_vector(_query):
+    """Stand in for a text encoder: the stubbed search never compares vectors,
+    so the query needs no model (and no model download)."""
+    return None
+
+
+def _echo_semantic_search(
+    session, *_args, candidate_ids=None, select_fields=None, **_kw
+):
+    """Stand in for ``Picture.semantic_search``: every candidate the route
+    resolved matches, so a search answers exactly with its candidate ids."""
+    pics = Picture.find(session, id=candidate_ids, select_fields=select_fields)
+    return [(pic, 1.0) for pic in pics]
+
+
+@contextlib.contextmanager
+def _stubbed_search(server):
+    """Run ``/pictures/search`` without a model: the query encoders return
+    nothing and every candidate the route resolved matches."""
+    with (
+        patch.object(Picture, "semantic_search", _echo_semantic_search),
+        patch.object(server.vault, "generate_text_embedding", _no_vector),
+        patch.object(server.vault, "generate_clip_text_embedding", _no_vector),
+    ):
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -1312,7 +1347,7 @@ class TestResourceScopedReadTokenIsolation:
             headers={"Authorization": f"Bearer {env.token_a}"},
         )
         assert r.status_code == 200, r.text
-        all_ids = {pid for group in r.json() for pid in group}
+        all_ids = {p["id"] for p in r.json()}
         assert env.pic_b not in all_ids, (
             "Token for set A returned picture from set B in /pictures/likeness-groups"
         )
@@ -1390,6 +1425,14 @@ class TestResourceScopedReadTokenIsolation:
         assert _prove_token_reads(env.server, env.token_a, set_id=env.set_a) == {
             env.pic_a
         }, "a set token can no longer filter by its own set"
+        # The stats positives beside the stats negatives: the picture token's
+        # unfiltered stats, and a set token's stats filtered by its own set.
+        assert self._read_views(
+            env, pic_token, (("stats", "/pictures/stats", {}),)
+        ) == {"stats": 1}, "a picture token's stats no longer count its picture"
+        assert self._read_views(
+            env, env.token_a, (("stats", "/pictures/stats", {"set_ids": env.set_a}),)
+        ) == {"stats": 1}, "a set token can no longer filter its stats by its set"
 
     def test_project_token_filters_only_by_its_project_sets(self, env):
         """A project token may filter by a set filed under its project only.
@@ -1438,6 +1481,11 @@ class TestResourceScopedReadTokenIsolation:
         env.server.vault.db.run_task(_file_set_a)
         assert _prove_token_reads(env.server, token, set_id=env.set_a) == {env.pic_a}, (
             "a project token can no longer filter by a set in its project"
+        )
+        assert self._read_views(
+            env, token, (("stats", "/pictures/stats", {"set_id": env.set_a}),)
+        ) == {"stats": 1}, (
+            "a project token can no longer filter its stats by a set in its project"
         )
 
     def test_project_token_reads_no_set_member_outside_its_project(self, env):
@@ -1844,6 +1892,10 @@ class TestResourceScopedReadTokenIsolation:
             assert r.status_code == 403, (
                 f"{path} with {params} was not refused: {r.status_code} {r.text}"
             )
+        # The positive control: the set token's stats by its own set answer.
+        assert self._read_views(
+            env, env.token_a, (("stats", "/pictures/stats", {"set_id": env.set_a}),)
+        ) == {"stats": 1}, "a set token can no longer filter its stats by its set"
 
     def test_project_token_set_filter_is_checked_off_the_event_loop(
         self, env, monkeypatch
@@ -2090,6 +2142,99 @@ class TestResourceScopedReadTokenIsolation:
             "out-of-scope pictures from set B may have been included"
         )
 
+    def test_an_export_answers_only_the_credential_that_started_it(self, env):
+        """Export status and download answer only whoever started the export.
+
+        Each credential sees only its own exports: a share token not the
+        owner's, the owner not a share link's. Every refusal is the answer an
+        unknown task id gets, so a refusal does not confirm the id exists.
+        The positive controls run last, after every refusal: they prove the
+        refused export was neither consumed nor discarded by being asked for.
+        """
+        api = env.server.api
+        status_path = f"{API}/pictures/export/status"
+        download = f"{API}/pictures/export/download/{{task_id}}"
+        assert_real_route(api, "GET", status_path)
+        assert_real_route(
+            api,
+            "GET",
+            download.format(task_id="x"),
+            template=f"{API}/pictures/export/download/{{task_id}}",
+        )
+        owner = env.owner_client
+        token_a = bearer_client(env.server, env.token_a)
+        # A second link onto the very same set: same scope, another principal.
+        other_a = bearer_client(
+            env.server,
+            mint_read_token(
+                owner,
+                "second set A token",
+                resource_type="picture_set",
+                resource_id=env.set_a,
+            ),
+        )
+
+        def completed_export(client) -> str:
+            r = client.get(f"{API}/pictures/export")
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(status_path, params={"task_id": task_id})
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            return task_id
+
+        def answers(client, task_id):
+            # Raw bytes, not .json(): a leaked download is a ZIP.
+            return tuple(
+                (r.status_code, r.headers.get("content-type"), r.content[:200])
+                for r in (
+                    client.get(status_path, params={"task_id": task_id}),
+                    client.get(download.format(task_id=task_id)),
+                )
+            )
+
+        owners = completed_export(owner)
+        tokens = completed_export(token_a)
+        unknown = answers(owner, "00000000-0000-4000-8000-000000000000")
+        assert unknown[0][0] == 404 and unknown[1][0] == 404, unknown
+
+        for client, task_id, who in (
+            (token_a, owners, "a share token on the owner's export"),
+            (other_a, owners, "a second share token on the owner's export"),
+            (other_a, tokens, "a share token on another token's export"),
+            (owner, tokens, "the owner on a share token's export"),
+        ):
+            assert answers(client, task_id) == unknown, who
+
+        for client, task_id in ((owner, owners), (token_a, tokens)):
+            r = client.get(download.format(task_id=task_id))
+            assert r.status_code == 200, r.text
+            with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+                assert zf.namelist(), "the creator's export came back empty"
+
+    def test_an_export_with_no_starter_is_refused_not_recorded(self, env, monkeypatch):
+        """A request that names no starter cannot start an export.
+
+        Nobody could poll or download an export recorded without one, so its
+        archive would be orphaned on disk. A scoped request always carries its
+        token's public id today; this forces the missing case through the real
+        route by making the owner's cookie request read as scoped.
+        """
+        path = f"{API}/pictures/export"
+        assert_real_route(env.server.api, "GET", path)
+        monkeypatch.setattr(
+            env.server.auth, "is_unscoped_owner_request", lambda request: False
+        )
+        before = set(env.server.export_tasks)
+        r = env.owner_client.get(path)
+        assert r.status_code == 403, r.text
+        assert set(env.server.export_tasks) == before
+
     # -- Batch POST endpoints (READ_SAFE_POST_PATHS) must scope-filter -------
     #
     # These endpoints take a client-supplied picture-id list and are exempt
@@ -2328,6 +2473,12 @@ class TestResourceScopedReadTokenIsolation:
             reads = {}
             with (
                 patch.object(Picture, "semantic_search", echo_search),
+                # The query is never compared with anything (``semantic_search``
+                # echoes), so the encoders need no model download either.
+                patch.object(env.server.vault, "generate_text_embedding", _no_vector),
+                patch.object(
+                    env.server.vault, "generate_clip_text_embedding", _no_vector
+                ),
                 patch.object(
                     listing_module,
                     "find_pictures_by_character_likeness_sql",
@@ -2427,8 +2578,9 @@ class TestResourceScopedReadTokenIsolation:
             )
             assert r.status_code == 200, r.text
             grouped = {p["id"] for p in r.json()}
-            # A subset: the group also lists pic_a's stack mates.
-            assert {env.pic_a, pic_c} <= grouped, (
+            # Exactly: the group expands pic_a's stack only as far as the
+            # token's scope, so out-of-scope pic_b is not listed.
+            assert grouped == {env.pic_a, pic_c}, (
                 f"set A token: a named face on out-of-scope pic_b kept pic_a out "
                 f"of its likeness group: {sorted(grouped)}"
             )
@@ -2448,6 +2600,414 @@ class TestResourceScopedReadTokenIsolation:
                 session.commit()
 
             env.server.vault.db.run_task(_remove_pic_c)
+
+    @staticmethod
+    def _read_views(env, token, views) -> dict:
+        """GET each ``(label, path, params)`` as *token* (``None``: the owner).
+
+        Returns ``{label: answer}``: the picture ids of a list, ``count`` of
+        /pictures/count and ``total`` of /pictures/stats. Search is stubbed to
+        echo the candidate ids the route resolved, so no model runs, and the
+        stats cache is cleared first: it keys on the query and the token's
+        scope, so an earlier test's answer for the same scope would be served.
+        """
+        if token is None:
+            http, hdr = env.owner_client, {}
+        else:
+            http = TestClient(env.server.api)
+            hdr = {"Authorization": f"Bearer {token}"}
+        clear_stats_cache()
+        answers = {}
+        with _stubbed_search(env.server):
+            for label, path, params in views:
+                r = http.get(f"{API}{path}", params=params, headers=hdr)
+                assert r.status_code == 200, f"{label}: {r.status_code} {r.text}"
+                body = r.json()
+                if path == "/pictures/count":
+                    answers[label] = body["count"]
+                elif path == "/pictures/stats":
+                    answers[label] = body["total"]
+                elif path == "/pictures/stream":
+                    answers[label] = {p["id"] for p in body["pictures"]}
+                else:
+                    answers[label] = {p["id"] for p in body}
+        return answers
+
+    def test_no_set_does_not_tell_a_picture_token_its_picture_is_in_a_set(self, env):
+        """A picture token sees no set, so for it ``pic_a`` is in no set
+        whether or not the owner has filed it. No set, the Inbox, their stream
+        and counts, stats and search used to answer ``[]`` while ``pic_a`` was
+        in set A and ``[pic_a]`` once it left: a one-bit "is my picture in some
+        set" oracle. The owner, and a set token whose own set holds ``pic_a``,
+        still have it filed."""
+        pic_token = mint_read_token(
+            env.owner_client,
+            "single picture token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        no_set = {"character_id": "UNASSIGNED", "unassigned_by": "set"}
+        inbox = {"inbox": "all"}
+        views = (
+            ("No set", "/pictures", no_set),
+            ("No set stream", "/pictures/stream", no_set),
+            ("No set count", "/pictures/count", no_set),
+            ("Inbox", "/pictures", inbox),
+            ("Inbox count", "/pictures/count", inbox),
+            ("stats", "/pictures/stats", {"character_id": "UNASSIGNED"}),
+            ("Inbox stats", "/pictures/stats", inbox),
+            ("search", "/pictures/search", {**no_set, "query": "x"}),
+        )
+
+        def listing(ids):
+            return {
+                label: (
+                    ids
+                    if path in ("/pictures", "/pictures/stream", "/pictures/search")
+                    else len(ids)
+                )
+                for label, path, _ in views
+            }
+
+        # pic_a in set A, pic_b in set B.
+        assert self._read_views(env, None, views) == listing(set()), (
+            "the owner's No set no longer sees set membership"
+        )
+        assert self._read_views(env, env.token_a, views) == listing(set()), (
+            "set A token: its own set no longer files pic_a"
+        )
+        assert self._read_views(env, pic_token, views) == listing({env.pic_a}), (
+            "picture token: a set it cannot see took pic_a out of No set"
+        )
+
+        def _remove_pic_a_from_set_a(session):
+            session.exec(
+                delete(PictureSetMember).where(PictureSetMember.picture_id == env.pic_a)
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_remove_pic_a_from_set_a)
+        assert self._read_views(env, None, views) == listing({env.pic_a}), (
+            "the owner's No set does not list pic_a once it is in no set"
+        )
+        assert self._read_views(env, pic_token, views) == listing({env.pic_a}), (
+            "picture token: No set answers differently once pic_a left its set"
+        )
+
+    @staticmethod
+    def _add_look_alike_of_pic_a(env) -> int:
+        """Add ``pic_c``, in no set, with a likeness edge to ``pic_a``."""
+
+        def _add(session):
+            pic = Picture(file_path="/scope/pic_c.png")
+            session.add(pic)
+            session.flush()
+            low, high = PictureLikeness.canon_pair(env.pic_a, pic.id)
+            session.add(
+                PictureLikeness(
+                    picture_id_a=low, picture_id_b=high, likeness=0.9, metric="test"
+                )
+            )
+            session.commit()
+            return pic.id
+
+        return env.server.vault.db.run_task(_add)
+
+    @staticmethod
+    def _remove_test_rows(env, picture_ids) -> None:
+        """Drop what the reset does not: likeness edges, project and
+        set-project links, and the hand-made pictures in *picture_ids*."""
+
+        def _remove(session):
+            session.exec(delete(PictureLikeness))
+            session.exec(delete(PictureProjectMember))
+            session.exec(delete(PictureSetProjectMember))
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id.in_(picture_ids)
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id.in_(picture_ids)))
+            session.commit()
+
+        env.server.vault.db.run_task(_remove)
+
+    def test_a_project_token_counts_only_its_projects_sets_and_people(self, env):
+        """A project token sees its project's sets and people only. ``pic_a``
+        and ``pic_c`` are in the project; ``pic_a`` is in set A and has a face
+        named Ref, neither of them in the project. Search, likeness groups and
+        stats take no forced project, and used to count set A and Ref anyway,
+        so they disagreed with the listing (which does force it) and told the
+        token ``pic_a`` is filed somewhere it cannot see. Once set A and Ref
+        join the project they count everywhere."""
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        ref_char_id = r.json()["character"]["id"]
+        pic_c = self._add_look_alike_of_pic_a(env)
+
+        def _file(session):
+            session.add(Face(picture_id=env.pic_a, character_id=ref_char_id))
+            for pid in (env.pic_a, pic_c):
+                session.add(
+                    PictureProjectMember(picture_id=pid, project_id=env.project)
+                )
+            session.commit()
+
+        env.server.vault.db.run_task(_file)
+        try:
+            project_token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            no_set = {"character_id": "UNASSIGNED", "unassigned_by": "set"}
+            no_char = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+            groups = {"threshold": 0.5}
+            views = (
+                ("No set", "/pictures", no_set),
+                ("No character", "/pictures", no_char),
+                ("search No set", "/pictures/search", {**no_set, "query": "x"}),
+                ("search No character", "/pictures/search", {**no_char, "query": "x"}),
+                ("groups No set", "/pictures/likeness-groups", {**no_set, **groups}),
+                (
+                    "groups No character",
+                    "/pictures/likeness-groups",
+                    {**no_char, **groups},
+                ),
+                ("stats", "/pictures/stats", {"character_id": "UNASSIGNED"}),
+            )
+            both = {env.pic_a, pic_c}
+            assert self._read_views(env, project_token, views) == {
+                "No set": both,
+                "No character": both,
+                "search No set": both,
+                "search No character": both,
+                "groups No set": both,
+                "groups No character": both,
+                "stats": 2,
+            }, "project token: a set or person outside the project filed pic_a"
+            # The owner sees set A and Ref: pic_a is filed, so it has no group.
+            assert self._read_views(env, None, views[4:]) == {
+                "groups No set": set(),
+                "groups No character": set(),
+                "stats": 1,
+            }, "the owner's views no longer count pic_a's set and person"
+
+            def _link_to_project(session):
+                session.add(
+                    PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+                )
+                session.add(
+                    CharacterProjectMember(
+                        character_id=ref_char_id, project_id=env.project
+                    )
+                )
+                session.commit()
+
+            env.server.vault.db.run_task(_link_to_project)
+            assert self._read_views(env, project_token, views) == {
+                "No set": {pic_c},
+                "No character": {pic_c},
+                "search No set": {pic_c},
+                "search No character": {pic_c},
+                "groups No set": set(),
+                "groups No character": set(),
+                "stats": 1,
+            }, "project token: the project's own set and person no longer file pic_a"
+        finally:
+            self._remove_test_rows(env, [pic_c])
+
+    def test_no_set_does_not_tell_a_character_token_its_pictures_are_in_sets(self, env):
+        """A person token sees no set. Its pictures, ``pic_a`` (set A) and
+        ``pic_b`` (set B), are in no set for it on search and likeness groups,
+        which, unlike the listing, do not force the person filter. Its own
+        person still files them for No character."""
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        ref_char_id = r.json()["character"]["id"]
+
+        def _name_both_and_link(session):
+            for pid in (env.pic_a, env.pic_b):
+                session.add(Face(picture_id=pid, character_id=ref_char_id))
+            low, high = PictureLikeness.canon_pair(env.pic_a, env.pic_b)
+            session.add(
+                PictureLikeness(
+                    picture_id_a=low, picture_id_b=high, likeness=0.9, metric="test"
+                )
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_name_both_and_link)
+        try:
+            char_token = mint_read_token(
+                env.owner_client,
+                "person token",
+                resource_type="character",
+                resource_id=ref_char_id,
+            )
+            no_set = {"character_id": "UNASSIGNED", "unassigned_by": "set"}
+            no_char = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+            groups = {"threshold": 0.5}
+            views = (
+                ("search No set", "/pictures/search", {**no_set, "query": "x"}),
+                ("groups No set", "/pictures/likeness-groups", {**no_set, **groups}),
+                ("search No character", "/pictures/search", {**no_char, "query": "x"}),
+                (
+                    "groups No character",
+                    "/pictures/likeness-groups",
+                    {**no_char, **groups},
+                ),
+                ("stats", "/pictures/stats", {"character_id": "UNASSIGNED"}),
+            )
+            both = {env.pic_a, env.pic_b}
+            assert self._read_views(env, char_token, views) == {
+                "search No set": both,
+                "groups No set": both,
+                "search No character": set(),
+                "groups No character": set(),
+                "stats": 0,
+            }, "person token: a set it cannot see filed its pictures"
+            assert self._read_views(env, None, views[:2]) == {
+                "search No set": set(),
+                "groups No set": set(),
+            }, "the owner's No set no longer sees set membership"
+        finally:
+            self._remove_test_rows(env, [])
+
+    def test_a_scoped_token_cannot_move_the_assignment_project(self, env):
+        """``project_id`` also picks which project's sets and people count as
+        assigned in the unassigned views. The gate's project-filter check
+        (``enforce_project_filter_scope``) refuses it for a token that sees no
+        project, and lets a project token name only its own: so no token can
+        move the assignment scope to a project it cannot see."""
+        owner = env.owner_client
+        tokens = {
+            "picture": mint_read_token(
+                owner, "picture token", resource_type="picture", resource_id=env.pic_a
+            ),
+            "set": env.token_a,
+            "person": None,
+            "project": mint_read_token(
+                owner, "project token", resource_type="project", resource_id=env.project
+            ),
+        }
+        r = owner.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        tokens["person"] = mint_read_token(
+            owner,
+            "person token",
+            resource_type="character",
+            resource_id=r.json()["character"]["id"],
+        )
+        unassigned = {"character_id": "UNASSIGNED"}
+        paths = (
+            "/pictures",
+            "/pictures/stream",
+            "/pictures/count",
+            "/pictures/search",
+            "/pictures/stats",
+            "/pictures/likeness-groups",
+        )
+        client = TestClient(env.server.api)
+
+        def status(token, project_id, path):
+            params = {**unassigned, "project_id": project_id}
+            if path == "/pictures/search":
+                params["query"] = "x"
+            return client.get(
+                f"{API}{path}",
+                params=params,
+                headers={"Authorization": f"Bearer {token}"},
+            ).status_code
+
+        # Stubbed so that a request the gate let through is answered rather
+        # than failing on the model download: a 200 must read as a 200.
+        with _stubbed_search(env.server):
+            refused = {
+                (name, project_id, path): status(token, project_id, path)
+                for name, token in tokens.items()
+                for project_id in (
+                    ("UNASSIGNED", "999999")
+                    if name == "project"
+                    else (str(env.project), "UNASSIGNED")
+                )
+                for path in paths
+            }
+        assert set(refused.values()) == {403}, {
+            k: v for k, v in refused.items() if v != 403
+        }
+        # The positive control: the project token's own project is answered.
+        own = tuple(
+            (path, path, {**unassigned, "project_id": env.project})
+            for path in paths
+            if path != "/pictures/search"
+        ) + (
+            (
+                "/pictures/search",
+                "/pictures/search",
+                {**unassigned, "project_id": env.project, "query": "x"},
+            ),
+        )
+        assert set(self._read_views(env, tokens["project"], own)) == set(paths)
+
+    def test_a_refusal_logs_how_many_ids_the_token_sees_not_which(self, env, caplog):
+        """A refused set or project filter, and a refused project path, log the
+        refused value and how many sets or projects the token may see - never
+        the visible ids themselves, which a token could otherwise write into
+        the log on every request. A filter by the token's own set is answered
+        and logs no refusal."""
+
+        def _link_sets_to_project(session):
+            for set_id in (env.set_a, env.set_b):
+                session.add(
+                    PictureSetProjectMember(set_id=set_id, project_id=env.project)
+                )
+            session.commit()
+
+        env.server.vault.db.run_task(_link_sets_to_project)
+        try:
+            project_token = mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            )
+            client = TestClient(env.server.api)
+            hdr = {"Authorization": f"Bearer {project_token}"}
+            with caplog.at_level(logging.WARNING, logger="pixlstash.authz.membership"):
+                r = client.get(
+                    f"{API}/pictures", params={"set_id": env.set_a}, headers=hdr
+                )
+                assert r.status_code == 200, r.text
+                assert {p["id"] for p in r.json()} == set()
+                assert not [
+                    rec for rec in caplog.records if "refusing" in rec.getMessage()
+                ], "a filter by the token's own set was logged as a refusal"
+                for path, params in (
+                    ("/pictures", {"set_id": "424242"}),
+                    ("/pictures", {"project_id": "424242"}),
+                    ("/projects/424242", {}),
+                ):
+                    r = client.get(f"{API}{path}", params=params, headers=hdr)
+                    assert r.status_code == 403, (path, params, r.text)
+            refusals = [
+                rec
+                for rec in caplog.records
+                if rec.name == "pixlstash.authz.membership"
+                and "refusing" in rec.getMessage()
+            ]
+            assert len(refusals) == 3, [rec.getMessage() for rec in refusals]
+            for rec, seen in zip(
+                refusals, ("2 set(s)", "1 project(s)", "1 project(s)")
+            ):
+                message = rec.getMessage()
+                assert "424242" in message and seen in message, message
+                assert not any(
+                    isinstance(arg, (list, tuple, set, frozenset)) for arg in rec.args
+                ), f"a refusal logged a collection of ids: {message}"
+        finally:
+            self._remove_test_rows(env, [])
 
     def test_scrapheap_listing_cannot_leak_out_of_scope_pictures(self, env):
         """The Scrapheap view must honour token scope. Regression: the
@@ -2793,50 +3353,71 @@ class TestResourceScopedReadTokenIsolation:
     def test_a_link_reading_a_stack_stores_no_order(self, env):
         """A link that reads a stack with no stored order leaves it unordered.
 
-        The link sees only ``pic_a`` of the stack, so an order stored from its
-        read would make ``pic_a`` the owner's cover. The owner's read still
-        stores the order.
+        The link sees ``pic_a`` and ``pic_c`` of the stack but not ``pic_b``, so
+        an order stored from its read would rank the stack without ``pic_b``.
+        The owner's read still stores the order.
         """
 
-        def _stack_without_order(session: Session) -> int:
+        def _stack_without_order(session: Session) -> tuple[int, int]:
+            pic_c = Picture(file_path="/home/me/pictures/third.png")
             stack = PictureStack()
-            session.add(stack)
+            session.add_all([pic_c, stack])
             session.commit()
-            session.refresh(stack)
-            for picture_id in (env.pic_a, env.pic_b):
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=pic_c.id))
+            for picture_id in (env.pic_a, env.pic_b, pic_c.id):
                 pic = session.get(Picture, picture_id)
                 pic.stack_id = stack.id
                 pic.stack_position = None
                 session.add(pic)
             session.commit()
-            return stack.id
+            return stack.id, pic_c.id
+
+        def _remove_third(session: Session, picture_id: int):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id == picture_id
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id == picture_id))
+            session.commit()
+
+        stack_id, pic_c = env.server.vault.db.run_task(_stack_without_order)
+        members = [env.pic_a, env.pic_b, pic_c]
 
         def _positions(session: Session) -> dict:
             return {
                 pic.id: pic.stack_position
                 for pic in session.exec(
-                    select(Picture).where(Picture.id.in_([env.pic_a, env.pic_b]))
+                    select(Picture).where(Picture.id.in_(members))
                 ).all()
             }
 
-        stack_id = env.server.vault.db.run_task(_stack_without_order)
         client = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {env.token_a}"}
-        for path in (
-            f"/stacks/{stack_id}",
-            f"/stacks/{stack_id}/pictures",
-            f"/pictures/{env.pic_a}/stack",
-        ):
-            r = client.get(f"{API}{path}", headers=hdr)
-            assert r.status_code == 200, f"{path}: {r.text}"
-            assert env.server.vault.db.run_task(_positions) == {
-                env.pic_a: None,
-                env.pic_b: None,
-            }, f"a set link's read of {path} stored a stack order"
+        try:
+            for path in (
+                f"/stacks/{stack_id}",
+                f"/stacks/{stack_id}/pictures",
+                f"/pictures/{env.pic_a}/stack",
+            ):
+                r = client.get(f"{API}{path}", headers=hdr)
+                assert r.status_code == 200, f"{path}: {r.text}"
+                body = r.json()
+                ids = (
+                    body["picture_ids"]
+                    if isinstance(body, dict)
+                    else [row["id"] for row in body]
+                )
+                assert sorted(ids) == sorted([env.pic_a, pic_c]), f"{path}: {r.text}"
+                assert env.server.vault.db.run_task(_positions) == dict.fromkeys(
+                    members
+                ), f"a set link's read of {path} stored a stack order"
 
-        r = env.owner_client.get(f"{API}/stacks/{stack_id}")
-        assert r.status_code == 200, r.text
-        assert set(env.server.vault.db.run_task(_positions).values()) == {0, 1}
+            r = env.owner_client.get(f"{API}/stacks/{stack_id}")
+            assert r.status_code == 200, r.text
+            assert set(env.server.vault.db.run_task(_positions).values()) == {0, 1, 2}
+        finally:
+            env.server.vault.db.run_task(_remove_third, pic_c)
 
     def test_membership_names_only_the_sets_a_token_can_see(self, env):
         """A picture in a private set too does not name that set to a token."""
@@ -2956,7 +3537,15 @@ class TestResourceScopedReadTokenIsolation:
             session.exec(delete(Picture).where(Picture.id == picture_id))
             session.commit()
 
+        def _add_outside(session: Session) -> int:
+            pic = Picture(file_path="/home/me/pictures/outside.png")
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            return pic.id
+
         pic_c = env.server.vault.db.run_task(_add_look_alike)
+        pic_d = env.server.vault.db.run_task(_add_outside)
         try:
             self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
             path = f"{API}/pictures/likeness-groups"
@@ -2972,8 +3561,23 @@ class TestResourceScopedReadTokenIsolation:
             assert {p["id"] for p in r.json()} == {env.pic_a, pic_c}, (
                 "likeness groups leaked the out-of-set stack sibling"
             )
+            stack_ids = {p["id"]: p["stack_id"] for p in r.json()}
+            assert stack_ids[env.pic_a] is None, "the stack of one showed"
+
+            # With pic C stacked too, every member is stacked to the owner, so
+            # no group shows; to the token neither is, so its group still does.
+            self._stack_after_membership(env.server, [pic_c, pic_d])
+            r = env.owner_client.get(path)
+            assert r.status_code == 200, r.text
+            assert r.json() == []
+            r = TestClient(env.server.api).get(
+                path, headers={"Authorization": f"Bearer {env.token_a}"}
+            )
+            assert r.status_code == 200, r.text
+            assert {p["id"] for p in r.json()} == {env.pic_a, pic_c}
         finally:
-            env.server.vault.db.run_task(_remove_look_alike, pic_c)
+            for pic in (pic_c, pic_d):
+                env.server.vault.db.run_task(_remove_look_alike, pic)
 
     def test_a_share_link_counts_only_the_stack_members_it_can_see(self, env):
         """``stack_count`` under a share link counts only the members in scope."""
@@ -3001,9 +3605,9 @@ class TestResourceScopedReadTokenIsolation:
         grid = {"fields": "grid", "stack_leaders_only": "true"}
         assert _counts(None, set_path) == {env.pic_a: 2}
         assert _counts(None, "/pictures", **grid) == {env.pic_a: 2}
-        assert _counts(env.token_a, set_path) == {env.pic_a: 1}
-        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 1}
-        assert _counts(pic_token, "/pictures", **grid) == {env.pic_a: 1}
+        assert _counts(env.token_a, set_path) == {env.pic_a: 0}
+        assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 0}
+        assert _counts(pic_token, "/pictures", **grid) == {env.pic_a: 0}
 
         # Positive control: once the sibling joins set A, the link counts it.
         r = env.owner_client.post(f"{API}/picture_sets/{env.set_a}/members/{env.pic_b}")
@@ -3011,11 +3615,13 @@ class TestResourceScopedReadTokenIsolation:
         assert _counts(env.token_a, set_path) == {env.pic_a: 2}
         assert _counts(env.token_a, "/pictures", **grid) == {env.pic_a: 2}
 
-    def test_character_and_project_links_count_only_the_stack_members_they_see(
-        self, env
-    ):
-        """A character or project link's ``stack_count`` stays inside its grant."""
+    def test_character_and_project_links_stack_only_the_members_they_see(self, env):
+        """A character or project link counts, filters and opens a stack by the
+        members in its grant, as a set link does."""
         self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        stack_id = env.server.vault.db.run_task(
+            lambda session: session.get(Picture, env.pic_a).stack_id
+        )
 
         def _add_character(session: Session) -> int:
             character = Character(name="Stack count")
@@ -3044,38 +3650,506 @@ class TestResourceScopedReadTokenIsolation:
             )
             session.commit()
 
-        def _counts(token):
-            client = TestClient(env.server.api)
-            client.headers["Authorization"] = f"Bearer {token}"
+        def _seen(client):
             r = client.get(
                 f"{API}/pictures",
                 params={"fields": "grid", "stack_leaders_only": "true"},
             )
             assert r.status_code == 200, r.text
-            return {row["id"]: row.get("stack_count") for row in r.json()}
+            counts = {row["id"]: row.get("stack_count") for row in r.json()}
+            filtered = []
+            for state in ("stacked", "unstacked"):
+                r = client.get(f"{API}/pictures", params={"stack_state": state})
+                assert r.status_code == 200, r.text
+                filtered.append(len(r.json()))
+            routes = [
+                client.get(f"{API}{path}").status_code
+                for path in (f"/stacks/{stack_id}", f"/stacks/{stack_id}/pictures")
+            ]
+            return counts, filtered, routes
 
-        tokens = {
-            kind: mint_read_token(
+        clients = {"owner": env.owner_client}
+        for kind, resource_id in (
+            ("character", character_id),
+            ("project", env.project),
+        ):
+            token = mint_read_token(
                 env.owner_client,
                 f"{kind} token",
                 resource_type=kind,
                 resource_id=resource_id,
             )
-            for kind, resource_id in (
-                ("character", character_id),
-                ("project", env.project),
-            )
-        }
+            clients[kind] = TestClient(env.server.api)
+            clients[kind].headers["Authorization"] = f"Bearer {token}"
+        stacked = ({env.pic_a: 2}, [2, 0], [200, 200])
         try:
             env.server.vault.db.run_task(_cover, env.pic_a)
-            for kind, token in tokens.items():
-                assert _counts(token) == {env.pic_a: 1}, kind
-            # Positive control: once the sibling is covered too, both links count it.
+            assert {kind: _seen(client) for kind, client in clients.items()} == {
+                "owner": stacked,
+                "character": ({env.pic_a: 0}, [0, 1], [404, 404]),
+                "project": ({env.pic_a: 0}, [0, 1], [404, 404]),
+            }
+            # Positive control: once the sibling is covered too, both links see
+            # the stack as the owner does.
             env.server.vault.db.run_task(_cover, env.pic_b)
-            for kind, token in tokens.items():
-                assert _counts(token) == {env.pic_a: 2}, kind
+            assert {kind: _seen(client) for kind, client in clients.items()} == (
+                dict.fromkeys(clients, stacked)
+            )
         finally:
             env.server.vault.db.run_task(_uncover)
+
+    def test_a_share_link_sees_no_stack_it_holds_one_member_of(self, env):
+        """A stack with one member in scope reads as no stack to a share link.
+
+        Its ``stack_id`` would tell the link that its picture is stacked with
+        one it cannot see. Each read that emits the stack fields is checked;
+        search and the sort branches are stubbed to echo their candidates.
+        """
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+        stack_id = env.server.vault.db.run_task(
+            lambda session: session.get(Picture, env.pic_a).stack_id
+        )
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        ref = r.json()["character"]["id"]
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+
+        def echo_search(session, *_args, candidate_ids=None, select_fields=None, **_kw):
+            ids = candidate_ids or [env.pic_a, env.pic_b]
+            pics = Picture.find(session, id=ids, select_fields=select_fields)
+            return [(pic, 1.0) for pic in pics]
+
+        def echo_rows(*_args, candidate_ids=None, **_kw):
+            def _rows(session):
+                query = select(Picture)
+                if candidate_ids is not None:
+                    query = query.where(Picture.id.in_(candidate_ids))
+                return [
+                    {
+                        "id": p.id,
+                        "stack_id": p.stack_id,
+                        "stack_position": p.stack_position,
+                    }
+                    for p in session.exec(query)
+                ]
+
+            return env.server.vault.db.run_task(_rows)
+
+        likeness = {"sort": "CHARACTER_LIKENESS", "reference_character_id": ref}
+        reads = [
+            ("/pictures", {}),
+            ("/pictures", {"fields": "grid"}),
+            ("/pictures", likeness),
+            ("/pictures/stream", {"fields": "grid"}),
+            ("/pictures/search", {"query": "x"}),
+            (f"/pictures/{env.pic_a}/metadata", {}),
+        ]
+        set_path = f"/picture_sets/{env.set_a}"
+        set_reads = [
+            (set_path, {}),
+            (set_path, {"sort": "SMART_SCORE"}),
+            (set_path, likeness),
+        ]
+        hidden = (None, None)
+        cases = [("owner", env.owner_client, reads + set_reads, (stack_id, 0))]
+        for name, token, paths in (
+            ("set token", env.token_a, reads + set_reads),
+            ("picture token", pic_token, reads),
+        ):
+            client = TestClient(env.server.api)
+            client.headers["Authorization"] = f"Bearer {token}"
+            cases.append((name, client, paths, hidden))
+
+        def pic_a_fields(client, path, params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path} {params}: {r.text}"
+            body = r.json()
+            rows = body.get("pictures", [body]) if isinstance(body, dict) else body
+            (row,) = [row for row in rows if row["id"] == env.pic_a]
+            return row["stack_id"], row["stack_position"]
+
+        with (
+            patch.object(Picture, "semantic_search", echo_search),
+            patch.object(
+                listing_module, "find_pictures_by_character_likeness_sql", echo_rows
+            ),
+            patch.object(
+                picture_sets_module, "find_pictures_by_smart_score", echo_rows
+            ),
+            patch.object(
+                picture_sets_module, "find_pictures_by_character_likeness", echo_rows
+            ),
+        ):
+            for name, client, paths, expected in cases:
+                seen = {
+                    f"{path} {params}": pic_a_fields(client, path, params)
+                    for path, params in paths
+                }
+                seen["field route"] = tuple(
+                    client.get(f"{API}/pictures/{env.pic_a}/{field}").json()[field]
+                    for field in ("stack_id", "stack_position")
+                )
+                assert seen == dict.fromkeys(seen, expected), name
+
+        # Nor can a link filter the grid on the stored fields.
+        filters = [
+            ("stack_id", stack_id),
+            ("stack_id", stack_id + 1),
+            ("stack_position", 0),
+            ("stack_position", 1),
+        ]
+        for name, client, _paths, expected in cases:
+            seen = [
+                {row["id"] for row in client.get(f"{API}/pictures", params=[f]).json()}
+                for f in filters
+            ]
+            owner_sees = [{env.pic_a, env.pic_b}, set(), {env.pic_a}, {env.pic_b}]
+            assert seen == (owner_sees if expected[0] else [{env.pic_a}] * 4), name
+
+        # Nor do the stack routes show it: to a link the stack id answers as a
+        # missing one does, and pic A's stack lookup answers as if unstacked.
+        for name, client, _paths, expected in cases:
+            missing = client.get(f"{API}/stacks/{stack_id + 1000}")
+            assert missing.status_code == 404, f"{name}: {missing.text}"
+            for path in (f"/stacks/{stack_id}", f"/stacks/{stack_id}/pictures"):
+                r = client.get(f"{API}{path}")
+                if expected[0]:
+                    assert r.status_code == 200, f"{name} {path}: {r.text}"
+                else:
+                    assert (r.status_code, r.json()) == (404, missing.json()), (
+                        f"{name} {path}: {r.text}"
+                    )
+            r = client.get(f"{API}/pictures/{env.pic_a}/stack")
+            assert r.status_code == 200, f"{name}: {r.text}"
+            shown = {key: value for key, value in r.json().items() if value is not None}
+            if expected[0]:
+                assert (shown["id"], shown["picture_ids"]) == (
+                    stack_id,
+                    [env.pic_a, env.pic_b],
+                ), name
+            else:
+                assert shown == {"picture_ids": []}, name
+
+    def test_a_share_link_numbers_a_stack_by_the_members_it_sees(self, env):
+        """Positions count only the stack members in scope, in the same order."""
+
+        def _add_third(session: Session) -> int:
+            pic = Picture(file_path="/home/me/pictures/third.png")
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=pic.id))
+            session.commit()
+            return pic.id
+
+        def _remove_third(session: Session, picture_id: int):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id == picture_id
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id == picture_id))
+            session.commit()
+
+        pic_c = env.server.vault.db.run_task(_add_third)
+        try:
+            self._stack_after_membership(env.server, [env.pic_b, env.pic_a, pic_c])
+            stack_id = env.server.vault.db.run_task(
+                lambda session: session.get(Picture, pic_c).stack_id
+            )
+            client = TestClient(env.server.api)
+            client.headers["Authorization"] = f"Bearer {env.token_a}"
+            for http, expected in (
+                (env.owner_client, {env.pic_b: 0, env.pic_a: 1, pic_c: 2}),
+                (client, {env.pic_a: 0, pic_c: 1}),
+            ):
+                for path in ("/pictures", f"/stacks/{stack_id}/pictures"):
+                    r = http.get(f"{API}{path}")
+                    assert r.status_code == 200, r.text
+                    rows = r.json()
+                    assert {row["stack_id"] for row in rows} == {stack_id}, path
+                    positions = {row["id"]: row["stack_position"] for row in rows}
+                    assert positions == expected, path
+
+            # A scrapheaped member no longer counts, so one live one is no stack.
+            env.server.vault.db.run_task(
+                lambda session: (
+                    session.exec(
+                        update(Picture).where(Picture.id == pic_c).values(deleted=True)
+                    ),
+                    session.commit(),
+                )
+            )
+            rows = client.get(f"{API}/pictures").json()
+            assert [(row["id"], row["stack_id"]) for row in rows] == [(env.pic_a, None)]
+        finally:
+            env.server.vault.db.run_task(_remove_third, pic_c)
+
+    def test_a_share_link_sorts_stacks_by_the_members_it_sees(self, env):
+        """The recently-changed-stacks sort ranks a picture with the stacks only
+        when the link sees its stack.
+
+        Pic A, stacked with hidden pic B alone, ranks with loose set-A pic C
+        under a set-A link; once set-A pic D joins the stack it ranks before
+        pic C again, as it does for the owner throughout.
+        """
+
+        def _add_two(session: Session) -> list[int]:
+            pics = [Picture(file_path=f"/home/me/pictures/{n}.png") for n in "cd"]
+            session.add_all(pics)
+            session.flush()
+            for pic in pics:
+                session.add(PictureSetMember(set_id=env.set_a, picture_id=pic.id))
+            session.commit()
+            return [pic.id for pic in pics]
+
+        def _remove(session: Session, picture_ids: list[int]):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id.in_(picture_ids)
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id.in_(picture_ids)))
+            session.commit()
+
+        pic_c, pic_d = env.server.vault.db.run_task(_add_two)
+        client = TestClient(env.server.api)
+        client.headers["Authorization"] = f"Bearer {env.token_a}"
+        sort = {"sort": "STACK_UPDATED_AT", "descending": "true"}
+        unassigned = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+
+        def a_and_c_in_order(http):
+            seen = []
+            for path, params in (
+                ("/pictures", sort),
+                ("/pictures", {**sort, **unassigned}),
+                (f"/picture_sets/{env.set_a}", sort),
+            ):
+                r = http.get(f"{API}{path}", params=params)
+                assert r.status_code == 200, r.text
+                body = r.json()
+                rows = body["pictures"] if isinstance(body, dict) else body
+                seen.append(
+                    [row["id"] for row in rows if row["id"] in (env.pic_a, pic_c)]
+                )
+            return seen
+
+        try:
+            for stack, link_sees in (
+                ([env.pic_a, env.pic_b], [pic_c, env.pic_a]),
+                ([env.pic_a, env.pic_b, pic_d], [env.pic_a, pic_c]),
+            ):
+                self._stack_after_membership(env.server, stack)
+                assert a_and_c_in_order(env.owner_client) == [[env.pic_a, pic_c]] * 3
+                assert a_and_c_in_order(client) == [link_sees] * 3, stack
+        finally:
+            env.server.vault.db.run_task(_remove, [pic_c, pic_d])
+
+    def test_a_share_link_filters_stacks_by_the_members_it_sees(self, env):
+        """``stack_state`` under a share link counts only the stack members in scope.
+
+        Pic A is stacked with pic B, which a set-A or pic-A link cannot see, so
+        to the link pic A is unstacked; so is a scrapheaped set-A member of the
+        same stack. The likeness sort is stubbed to echo its candidates.
+        """
+
+        def _add_scrapheaped(session: Session) -> int:
+            pic = Picture(file_path="/home/me/pictures/gone.png", deleted=True)
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=pic.id))
+            session.commit()
+            return pic.id
+
+        def _remove(session: Session, picture_id: int):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id == picture_id
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id == picture_id))
+            session.commit()
+
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": r.json()["character"]["id"],
+        }
+        unassigned = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+        # Tagged so that a text search finds both by tag, whatever the
+        # embeddings left by earlier tests.
+        for pic in (env.pic_a, env.pic_b):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic}/tags", json={"tag": "picture"}
+            )
+            assert r.status_code == 200, r.text
+        search = {"query": "picture", "threshold": 0}
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        clients = {"owner": env.owner_client}
+        for name, token in (("set token", env.token_a), ("picture token", pic_token)):
+            clients[name] = TestClient(env.server.api)
+            clients[name].headers["Authorization"] = f"Bearer {token}"
+
+        def size(client, path, params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, f"{path} {params}: {r.text}"
+            body = r.json()
+            if path == "/pictures/stats":
+                return body["total"]
+            return body["count"] if path == "/pictures/count" else len(body)
+
+        def assert_filters(reads, expected):
+            for name, client in clients.items():
+                seen = {
+                    f"{path} {params}": tuple(
+                        size(client, path, {**params, "stack_state": state})
+                        for state in ("stacked", "unstacked")
+                    )
+                    for path, params in reads
+                }
+                assert seen == dict.fromkeys(seen, expected[name]), name
+
+        echo = lambda *_a, candidate_ids=None, **_kw: [  # noqa: E731
+            {"id": i} for i in candidate_ids
+        ]
+        gone = env.server.vault.db.run_task(_add_scrapheaped)
+        try:
+            self._stack_after_membership(env.server, [env.pic_a, env.pic_b, gone])
+            with patch.object(
+                listing_module, "find_pictures_by_character_likeness_sql", echo
+            ):
+                assert_filters(
+                    [
+                        (path, params)
+                        for path in ("/pictures", "/pictures/count")
+                        # A client cannot pass the scope itself.
+                        for params in ({}, unassigned, {"stack_scope": "1"})
+                    ]
+                    + [
+                        ("/pictures", likeness),
+                        ("/pictures/stats", {}),
+                        ("/pictures/search", search),
+                        ("/pictures/search", {**search, "sort": "DATE"}),
+                    ],
+                    {"owner": (2, 0), "set token": (0, 1), "picture token": (0, 1)},
+                )
+            assert_filters(
+                [
+                    (path, {"only_deleted": "true"})
+                    for path in ("/pictures", "/pictures/count")
+                ],
+                {"owner": (1, 0), "set token": (0, 1), "picture token": (0, 0)},
+            )
+        finally:
+            env.server.vault.db.run_task(_remove, gone)
+
+    def test_a_share_link_sees_no_picture_as_an_undecided_duplicate(self, env):
+        """``stack_state=unresolved`` reads the owner's duplicate queue, whose
+        groups span the library, so under a share link it matches nothing.
+
+        Pic A (set A) and pic B (set B) form an undecided group. A set-A or
+        pic-A link listing pic A as unresolved would learn it has a
+        near-duplicate outside its grant.
+        """
+
+        def _group(session: Session) -> int:
+            group = DedupGroup(
+                signature="sig-share-link",
+                tier="exact",
+                confidence=1.0,
+                member_count=2,
+                resolved=False,
+            )
+            session.add(group)
+            session.flush()
+            for position, picture_id in enumerate((env.pic_a, env.pic_b)):
+                session.add(
+                    DedupGroupMember(
+                        group_id=group.id, picture_id=picture_id, position=position
+                    )
+                )
+            session.commit()
+            return group.id
+
+        def _ungroup(session: Session, group_id: int):
+            session.exec(
+                delete(DedupGroupMember).where(DedupGroupMember.group_id == group_id)
+            )
+            session.exec(delete(DedupGroup).where(DedupGroup.id == group_id))
+            session.commit()
+
+        r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
+        assert r.status_code == 200, r.text
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": r.json()["character"]["id"],
+        }
+        for pic in (env.pic_a, env.pic_b):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic}/tags", json={"tag": "picture"}
+            )
+            assert r.status_code == 200, r.text
+        pic_token = mint_read_token(
+            env.owner_client,
+            "pic A token",
+            resource_type="picture",
+            resource_id=env.pic_a,
+        )
+        clients = {"owner": env.owner_client}
+        for name, token in (("set token", env.token_a), ("picture token", pic_token)):
+            clients[name] = TestClient(env.server.api)
+            clients[name].headers["Authorization"] = f"Bearer {token}"
+        echo = lambda *_a, candidate_ids=None, **_kw: [  # noqa: E731
+            {"id": i} for i in candidate_ids
+        ]
+        reads = [
+            ("/pictures", {}),
+            ("/pictures", likeness),
+            ("/pictures/count", {}),
+            ("/pictures/stats", {}),
+            ("/pictures/search", {"query": "picture", "threshold": 0}),
+        ]
+
+        def unresolved(client):
+            sizes = {}
+            for path, params in reads:
+                r = client.get(
+                    f"{API}{path}", params={**params, "stack_state": "unresolved"}
+                )
+                assert r.status_code == 200, f"{path} {params}: {r.text}"
+                body = r.json()
+                if path == "/pictures/stats":
+                    size = body["total"]
+                elif path == "/pictures/count":
+                    size = body["count"]
+                else:
+                    size = len(body)
+                sizes[f"{path} {params}"] = size
+            return sizes
+
+        group_id = env.server.vault.db.run_task(_group)
+        try:
+            with patch.object(
+                listing_module, "find_pictures_by_character_likeness_sql", echo
+            ):
+                for name, client in clients.items():
+                    expected = 2 if name == "owner" else 0
+                    sizes = unresolved(client)
+                    assert sizes == dict.fromkeys(sizes, expected), name
+        finally:
+            env.server.vault.db.run_task(_ungroup, group_id)
 
     def _seed_comfyui_vocab(self, server, pic_a, pic_b):
         """Write distinct ComfyUI model/LoRA JSON onto each picture.

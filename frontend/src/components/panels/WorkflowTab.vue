@@ -1141,8 +1141,8 @@
             placeholder="Name of the new workflow"
             aria-label="Name of the new workflow"
             data-testid="wftab-new-name"
-            @keydown.enter.prevent="saveAsNew"
-            @keydown.esc.stop.prevent="stopNaming"
+            @keydown.enter.prevent="!isImeKey($event) && saveAsNew()"
+            @keydown.esc.stop.prevent="!isImeKey($event) && stopNaming()"
           />
           <div class="wftab-draft__verbs">
             <AppButton
@@ -1552,6 +1552,7 @@ import WorkflowLorasDialog from "./WorkflowLorasDialog.vue";
 import WorkflowParamsDialog from "./WorkflowParamsDialog.vue";
 import WorkflowUseSetMenu from "./WorkflowUseSetMenu.vue";
 import WorkflowVersionMenu from "./WorkflowVersionMenu.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const store = useWorkflowsStore();
 const { showPictures, showLoraPictures, showValuePictures } =

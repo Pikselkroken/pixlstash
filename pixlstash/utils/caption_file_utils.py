@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Collection
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import require_regular_file
@@ -116,6 +117,14 @@ def get_sidecar_mtime(path: str) -> float | None:
         return None
 
 
+def changed_since_recorded(path: str, stored_mtime: float | None) -> bool:
+    """Whether *path* was edited since PixlStash recorded *stored_mtime* for it."""
+    if stored_mtime is None:
+        return False
+    mtime = get_sidecar_mtime(path)
+    return mtime is None or mtime != stored_mtime
+
+
 def sidecar_path(image_path: str, suffix: str) -> str:
     """Return the sidecar path for *image_path* using *suffix*.
 
@@ -194,6 +203,15 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
     return kind, excerpt
 
 
+def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
+    """The paths the known conventions give a *sidecar_type* sidecar of
+    *image_path*, in the order `resolve_typed_sidecar` probes them."""
+    return [
+        sidecar_path(image_path, suffix)
+        for suffix in _KNOWN_SUFFIXES.get(sidecar_type, ())  # type: ignore[arg-type]
+    ]
+
+
 def resolve_typed_sidecar(
     image_path: str, sidecar_type: str, configured_suffix: str | None
 ) -> str | None:
@@ -218,8 +236,7 @@ def resolve_typed_sidecar(
             return None
         return candidate if os.path.isfile(candidate) else None
 
-    for suffix in _KNOWN_SUFFIXES.get(sidecar_type, ()):  # type: ignore[arg-type]
-        candidate = sidecar_path(image_path, suffix)
+    for candidate in known_sidecar_paths(image_path, sidecar_type):
         if not os.path.isfile(candidate):
             continue
         # Unambiguous suffixes classify by name; the trailing ".txt" needs the
@@ -257,18 +274,30 @@ def writeback_target(
     sidecar_type: str,
     configured_suffix: str | None,
     stored_path: str | None,
+    stored_mtime: float | None,
     has_content: bool,
 ) -> str | None:
     """The file an edit may write *sidecar_type* back to, or ``None`` to skip.
 
-    The picture's recorded file is the one an edit replaces. A file that exists
-    beside the picture but is *not* recorded is one nothing has read in yet
-    (sync was just turned on and the scan that reads files in has not run), and
-    replacing it would destroy a caption; it is skipped and logged. A new file
-    is created from *configured_suffix* or the default only when *has_content*.
+    The picture's recorded file is the one an edit replaces, unless it was
+    edited outside PixlStash since it was last read or written
+    (`changed_since_recorded`), and the folder scan imports that edit. A file
+    that exists beside the picture but is *not* recorded is one nothing has
+    read in yet (sync was just turned on and the scan that reads files in has
+    not run), and replacing it would destroy a caption; it is skipped and
+    logged. A new file is created from *configured_suffix* or the default only
+    when *has_content*.
     """
     recorded = recorded_sidecar(image_path, stored_path)
     if recorded:
+        if changed_since_recorded(recorded, stored_mtime):
+            logger.info(
+                "Skipping the %s write-back to %s: it changed on disk since it "
+                "was read in; the folder scan imports it.",
+                sidecar_type,
+                recorded,
+            )
+            return None
         return recorded
     if not has_content:
         return None
@@ -356,7 +385,7 @@ def parse_caption_tags(raw_text: str) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
     for raw_tag in parts:
-        normalised = " ".join(raw_tag.replace("_", " ").lower().split())
+        normalised = normalise_tag(raw_tag)
         if normalised and normalised not in seen:
             seen.add(normalised)
             result.append(normalised)

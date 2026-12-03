@@ -362,14 +362,15 @@ async function load() {
   if (store.error) error.value = store.error;
 }
 
-/** A row cleared from the queue whose change could not actually be made -
- * most commonly a set or person name that stopped being unique between the
- * GET and the click. The row is gone either way (it was acted on by id); this
- * is what stops that from looking identical to a change that worked. */
+/** A row cleared from the queue whose change could not actually be made: a
+ * set it changes is locked, or a set or person name stopped being unique
+ * between the GET and the click. The row is gone either way (it was acted on
+ * by id); this is what stops that from looking identical to a change that
+ * worked. */
 function warnIfSkipped(result) {
   const skipped = result?.skipped_review_ids?.length || 0;
   if (skipped) {
-    error.value = `${skipped} move${skipped === 1 ? "" : "s"} could not be applied - the name it would have used is no longer unique.`;
+    error.value = `${skipped} move${skipped === 1 ? "" : "s"} could not be applied - a set it changes is locked, or the name it would have used is no longer unique.`;
   }
 }
 

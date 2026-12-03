@@ -8,7 +8,7 @@
 // argument for the layout rather than a count.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mount, flushPromises } from "@vue/test-utils";
+import { enableAutoUnmount, mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
@@ -65,6 +65,8 @@ vi.mock("../../stores/useOperationStore", () => ({
 }));
 
 import LibraryLayoutDialog from "./LibraryLayoutDialog.vue";
+
+enableAutoUnmount(afterEach);
 
 const WITH_LAYOUT = {
   layout: "project/person,set",
@@ -330,7 +332,6 @@ describe("LibraryLayoutDialog", () => {
     // project / person,set, so two levels plus the empty one.
     expect(wrapper.findAll(".layout-levels select")).toHaveLength(3);
 
-    wrapper.unmount();
     getLayoutSettings.mockResolvedValue(FOUR_LEVELS);
     const full = mountDialog();
     await flushPromises();
@@ -660,6 +661,167 @@ describe("LibraryLayoutDialog", () => {
     expect(runLayoutMigrationPass).not.toHaveBeenCalled();
   });
 
+  it("says the count is unavailable when the count read fails, and an edit counts again", async () => {
+    vi.useFakeTimers();
+    getLayoutMigrationPreview.mockRejectedValue(new Error("test-network"));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe(
+      "count unavailable",
+    );
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+
+    getLayoutMigrationPreview.mockResolvedValue(WOULD_MOVE);
+    editLevel(wrapper, 0, ["tag"]);
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
+  it("counts the stored layout again when a save is refused", async () => {
+    vi.useFakeTimers();
+    setLayoutSettings.mockRejectedValue(new Error("test-refused"));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    editLevel(wrapper, 0, ["tag"]);
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+    expect(
+      buttonWith(wrapper, "Move them now").attributes("disabled"),
+    ).toBeUndefined();
+  });
+
+  it("says the count is unavailable when a refused save cannot re-read the layout", async () => {
+    vi.useFakeTimers();
+    setLayoutSettings.mockRejectedValue(new Error("test-refused"));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    getLayoutSettings.mockRejectedValue(new Error("test-network"));
+    editLevel(wrapper, 0, ["tag"]);
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe(
+      "count unavailable",
+    );
+  });
+
+  it("reads and counts again on reopen after a refused save could not re-read", async () => {
+    // The refused save is settled even though its re-read failed. Otherwise
+    // every later open would wait on a save that has already finished.
+    vi.useFakeTimers();
+    setLayoutSettings.mockRejectedValue(new Error("test-refused"));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    getLayoutSettings.mockRejectedValueOnce(new Error("test-network"));
+    editLevel(wrapper, 0, ["tag"]);
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe(
+      "count unavailable",
+    );
+
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
+  it("keeps saying counting when a read from before an edit lands after it", async () => {
+    vi.useFakeTimers();
+    let finishOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOlder = resolve;
+      }),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    // Inside the save's debounce, so no newer read has started yet.
+    editLevel(wrapper, 0, ["tag"]);
+    await flushPromises();
+    finishOlder(WOULD_MOVE);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+  });
+
+  it("says counting, then counts again, when reopened after a count read failed", async () => {
+    getLayoutMigrationPreview.mockRejectedValueOnce(new Error("test-network"));
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe(
+      "count unavailable",
+    );
+
+    await wrapper.setProps({ open: false });
+    let answerReopen;
+    getLayoutSettings.mockReturnValueOnce(
+      new Promise((resolve) => (answerReopen = resolve)),
+    );
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+
+    answerReopen(WITH_LAYOUT);
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
+  it("keeps a newer count when an older count read fails after it", async () => {
+    const wrapper = mountDialog();
+    await flushPromises();
+    let failOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failOlder = reject;
+      }),
+    );
+    const sweep = wrapper.find(".layout-unfiled input[type=checkbox]");
+    await sweep.setValue(true);
+    await sweep.setValue(false);
+    await flushPromises();
+    failOlder(new Error("test-network"));
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
+  it("keeps a newer count when an older count read lands after it", async () => {
+    const wrapper = mountDialog();
+    await flushPromises();
+    let finishOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOlder = resolve;
+      }),
+    );
+    const sweep = wrapper.find(".layout-unfiled input[type=checkbox]");
+    await sweep.setValue(true);
+    await sweep.setValue(false);
+    await flushPromises();
+    finishOlder({ ...WOULD_MOVE, picture_count: 17 });
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
   // ---- the consequence bar --------------------------------------------------
 
   it("puts both exits side by side, and only the move changes colour", async () => {
@@ -776,5 +938,156 @@ describe("LibraryLayoutDialog", () => {
     expect(wrapper.text()).toContain("backend asleep");
     expect(buttonWith(wrapper, "Try again")).toBeTruthy();
     expect(wrapper.find(".layout-levels").exists()).toBe(false);
+  });
+
+  // ---- reopening ------------------------------------------------------------
+
+  it("counts again every time it is reopened", async () => {
+    // Pictures are imported and moved while the dialog is closed. A count kept
+    // from the last visit would sit beside the Move button as the plan.
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+
+    getLayoutMigrationPreview.mockResolvedValue({
+      ...WOULD_MOVE,
+      picture_count: 5120,
+    });
+    await wrapper.setProps({ open: false });
+    await flushPromises();
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(getLayoutSettings).toHaveBeenCalledTimes(2);
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("5,120");
+  });
+
+  it("says counting, with Move inert, from the moment it is reopened", async () => {
+    // Until this visit's count lands, the last visit's number is not the plan.
+    const wrapper = mountDialog();
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
+  it("keeps Move inert when a count from before it closed lands after it reopens", async () => {
+    let finishOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((resolve) => (finishOlder = resolve)),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    await wrapper.setProps({ open: false });
+    let answerReopen;
+    getLayoutSettings.mockReturnValueOnce(
+      new Promise((resolve) => (answerReopen = resolve)),
+    );
+    await wrapper.setProps({ open: true });
+    finishOlder({ ...WOULD_MOVE, picture_count: 17 });
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+    answerReopen(WITH_LAYOUT);
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
+  it("does not re-read under a move that is still running", async () => {
+    let finishPass;
+    runLayoutMigrationPass.mockReturnValue(
+      new Promise((resolve) => (finishPass = resolve)),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    await buttonWith(wrapper, "Move them now").trigger("click");
+    await flushPromises();
+    const counts = getLayoutMigrationPreview.mock.calls.length;
+
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(getLayoutSettings).toHaveBeenCalledTimes(1);
+    expect(getLayoutMigrationPreview.mock.calls.length).toBe(counts);
+    finishPass(PASS_DONE);
+    await flushPromises();
+  });
+
+  it("keeps an edit closed inside its debounce across the reopen's read", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountDialog();
+    await flushPromises();
+    editLevel(wrapper, 0, ["tag"]);
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    // The reopen read the stored layout, which still says `project`; the edit
+    // the server has not been sent yet is what stays on screen.
+    expect(getLayoutSettings).toHaveBeenCalledTimes(2);
+    const first = wrapper.findAllComponents({ name: "v-select" })[0];
+    expect(first.props("modelValue")).toEqual(["tag"]);
+
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+    expect(setLayoutSettings).toHaveBeenCalledTimes(1);
+  });
+
+  // ---- a save a newer edit replaced ----------------------------------------
+
+  it("drops the failure of a save a newer edit has replaced", async () => {
+    vi.useFakeTimers();
+    let failFirst;
+    setLayoutSettings
+      .mockReturnValueOnce(new Promise((_, reject) => (failFirst = reject)))
+      .mockImplementationOnce((patch) =>
+        Promise.resolve({ ...WITH_LAYOUT, layout: patch.layout }),
+      );
+    const wrapper = mountDialog();
+    await flushPromises();
+    editLevel(wrapper, 0, ["tag"]);
+    await vi.advanceTimersByTimeAsync(600);
+    editLevel(wrapper, 0, ["set"]);
+    await vi.advanceTimersByTimeAsync(600);
+    await flushPromises();
+
+    // The first save fails after the second one stored its layout.
+    failFirst(new Error("disk full"));
+    await flushPromises();
+
+    expect(wrapper.find(".layout-dlg__error").exists()).toBe(false);
+    const first = wrapper.findAllComponents({ name: "v-select" })[0];
+    expect(first.props("modelValue")).toEqual(["set"]);
+  });
+
+  it("keeps an edit made while a refused save re-reads the stored layout", async () => {
+    vi.useFakeTimers();
+    setLayoutSettings.mockRejectedValueOnce(new Error("refused"));
+    const wrapper = mountDialog();
+    await flushPromises();
+    let answerReread;
+    getLayoutSettings.mockReturnValueOnce(
+      new Promise((resolve) => (answerReread = resolve)),
+    );
+    editLevel(wrapper, 0, ["tag"]);
+    await vi.advanceTimersByTimeAsync(600);
+    editLevel(wrapper, 0, ["set"]);
+    answerReread(WITH_LAYOUT);
+    await flushPromises();
+
+    const first = wrapper.findAllComponents({ name: "v-select" })[0];
+    expect(first.props("modelValue")).toEqual(["set"]);
   });
 });

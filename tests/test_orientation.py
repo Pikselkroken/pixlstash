@@ -26,6 +26,7 @@ import piexif
 import pytest
 from PIL import Image, ImageOps, PngImagePlugin
 
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_NORMAL,
     ROTATE_180,
@@ -589,6 +590,64 @@ def test_import_records_the_orientation_up_front(tmp_path, stored, expected):
     assert picture.orientation == expected
 
 
+def test_a_turned_picture_backfilled_without_a_size_records_its_stored_size(tmp_path):
+    """The quality stage fills in a size an import left out, as an import reads it."""
+    from types import SimpleNamespace
+
+    from pixlstash.tasks.quality_task import QualityTask
+    from pixlstash.vault import Vault
+
+    path = tmp_path / "picture.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 60)).save(path, "JPEG", exif=exif.tobytes())
+    picture = SimpleNamespace(
+        id=1, file_path=str(path), format=None, width=None, height=None
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        task = QualityTask(database=vault.db, pictures=[picture])
+        task._backfill_missing_picture_metadata([picture])
+
+    assert (picture.width, picture.height) == (80, 60)
+
+
+def test_a_video_backfilled_without_a_size_is_decoded_once(tmp_path, monkeypatch):
+    """The quality stage takes a video's size from the frame it decoded."""
+    from types import SimpleNamespace
+
+    import cv2
+    import numpy as np
+
+    from pixlstash.tasks.quality_task import QualityTask
+    from pixlstash.vault import Vault
+
+    path = tmp_path / "clip.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (32, 16))
+    if not writer.isOpened():
+        pytest.skip("no OpenCV video encoder available in this environment")
+    for _ in range(3):
+        writer.write(np.zeros((16, 32, 3), dtype=np.uint8))
+    writer.release()
+    picture = SimpleNamespace(
+        id=1, file_path=str(path), format=None, width=None, height=None
+    )
+    real = cv2.VideoCapture
+    opened = []
+
+    def capture(*args):
+        opened.append(os.path.basename(args[0]))
+        return real(*args)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        monkeypatch.setattr(cv2, "VideoCapture", capture)
+        task = QualityTask(database=vault.db, pictures=[picture])
+        task._backfill_missing_picture_metadata([picture])
+
+    assert (picture.width, picture.height) == (32, 16)
+    assert opened == ["clip.mp4"]
+
+
 def test_import_records_a_corrupt_orientation_as_normal(tmp_path):
     """An out-of-range tag must import as 1, not as itself or as NULL."""
     from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -606,3 +665,17 @@ def test_import_records_a_corrupt_orientation_as_normal(tmp_path):
     )
 
     assert picture.orientation == ORIENTATION_NORMAL
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "TIFF"])
+def test_face_boxes_on_a_turned_picture_scale_back_to_its_full_size(tmp_path, fmt):
+    """Pillow opens a TIFF with orientation 5-8 already turned; a JPEG it does not."""
+    path = tmp_path / f"picture.{fmt.lower()}"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 60)).save(path, fmt, exif=exif.tobytes())
+
+    bgr, inv_scale = ImageUtils.load_image_bgr_reduced(str(path), 40)
+
+    assert bgr.shape[:2] == (40, 30)
+    assert inv_scale == 2.0

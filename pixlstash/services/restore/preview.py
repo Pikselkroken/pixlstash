@@ -31,6 +31,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -654,6 +655,7 @@ class PreviewMixin:
                 return sidecar.get(str(pid))
             return scanned_hash
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
         missing_files = 0
         pictures_to_revert = 0
         pictures_unchanged = 0
@@ -663,12 +665,13 @@ class PreviewMixin:
 
         for pid, file_path, scanned_hash in snap_rows:
             # File presence - a picture whose file vanished is dropped on
-            # restore, so it counts as a change regardless of its hash.
+            # restore unless a locked set holds it, so it counts as a change
+            # regardless of its hash.
             file_ok = True
             if file_path:
                 try:
                     resolved = ImageUtils.resolve_picture_path(vault_root, file_path)
-                    file_ok = os.path.isfile(resolved)
+                    file_ok = not picture_file_is_gone(resolved, roots)
                 except Exception:
                     file_ok = False
             if not file_ok:
@@ -763,7 +766,8 @@ class PreviewMixin:
         if missing_files:
             preview.warnings.append(
                 f"{missing_files} picture file(s) missing on disk; "
-                "those rows will be removed after restore."
+                "those rows will be removed after restore, except any that a "
+                "locked set holds."
             )
 
         # Permanent-deletion ledger: surface how many snapshot pictures will be
@@ -863,11 +867,12 @@ class PreviewMixin:
 
             if snap_pic:
                 if snap_pic.file_path:
+                    roots = (vault_root, *self._vault.reference_folder_roots())
                     try:
                         resolved = ImageUtils.resolve_picture_path(
                             vault_root, snap_pic.file_path
                         )
-                        file_ok = os.path.isfile(resolved)
+                        file_ok = not picture_file_is_gone(resolved, roots)
                     except Exception:
                         file_ok = False
                 if not file_ok:

@@ -1641,7 +1641,10 @@ def workflow_defaults(
     counts, and with its tie-break.
     """
     library_uuid = getattr(vault, "library_uuid", None)
-    counts = read_variant_picture_counts(vault) if library_uuid else None
+    manual = workflow_id.startswith(MANUAL_PREFIX)
+    # The counts choose an automatic workflow's base topology; a manual one
+    # has none, so the vault-wide count would be read for nothing.
+    counts = read_variant_picture_counts(vault) if library_uuid and not manual else None
     workflow = find_workflow(hub, workflow_id, counts)
     if workflow is None:
         return None
@@ -1651,7 +1654,6 @@ def workflow_defaults(
     manual_names: Optional[dict[str, str]] = None
     # The stages of a workflow read off its own graph; None for a vote.
     graph_stages: Optional[tuple[str, ...]] = None
-    manual = workflow_id.startswith(MANUAL_PREFIX)
     saved = None if manual else _saved_graph(hub, workflow_id, version)
     base_variant = None
     if manual:

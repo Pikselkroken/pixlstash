@@ -6,6 +6,7 @@ from sqlmodel import select
 from pixlstash.db_models.picture import Picture
 from pixlstash.tasks.base_task_finder import SimpleMissingFinder
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 
 class MissingColourSharesFinder(SimpleMissingFinder):
@@ -39,7 +40,7 @@ class MissingColourSharesFinder(SimpleMissingFinder):
         # they cannot crowd the candidate window (as MissingThumbnailFinder).
         suppressed = self._db.unprocessable_images.active_suppressed_ids()
         if suppressed:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
 
     def _create_task(self, pictures: list):

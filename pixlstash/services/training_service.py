@@ -45,12 +45,14 @@ from pixlstash.resources.arbiter import Lease
 from pixlstash.resources.ledger import ledger
 from pixlstash.resources.ledger import ram as read_ram
 from pixlstash.services.downloads_intake import safetensors_complete
+from pixlstash.services.model_mover import file_digest
 from pixlstash.services.model_folder_scanner import SOURCE_FOLDER_KIND
 from pixlstash.training import live_view, measurements, presets, registry
 from pixlstash.training.backend import TrainerBackend, TrainingProgress, TrainingSpec
 from pixlstash.training.config_render import deep_merge
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.training_run_folder import read_run
 
 logger = get_logger(__name__)
 
@@ -184,6 +186,7 @@ class TrainingService:
         *,
         request_gpu: Callable[[str, str, int, int], Lease],
         import_run: Callable[[str, dict], dict],
+        settle_cover: Callable[[dict, int], str | None],
         notify: Callable[[EventType, dict], None],
         config_provider: Callable[[str], dict],
         dataset_builder: Callable[..., dict],
@@ -214,6 +217,11 @@ class TrainingService:
                 ``import_run(run_dir, job_info)`` where ``run_dir`` is the
                 ai-toolkit run folder holding the checkpoints. Returns a dict
                 describing what landed. Raising marks the job ``error``.
+            settle_cover: Does what ``import_run`` does once the files are on
+                the shelf (the step chosen as the cover, the cover attached to
+                the job's character or set), called as
+                ``settle_cover(job_info, stack_id)`` for a run whose import
+                landed before ``completed`` was written. Safe to call again.
             notify: Emits an event (``event_type, data``) to the UI/listeners.
             config_provider: Returns the owner's settings for a training
                 plugin, called as ``config_provider(trainer_name)``.
@@ -246,6 +254,7 @@ class TrainingService:
         self._image_root = image_root
         self._request_gpu = request_gpu
         self._import_run = import_run
+        self._settle_cover = settle_cover
         self._notify = notify
         self._config_provider = config_provider
         self._dataset_builder = dataset_builder
@@ -2003,34 +2012,41 @@ class TrainingService:
             )
             return
 
-        if status == "completed" and progress.final_checkpoint:
+        if status == "completed":
+            final = progress.final_checkpoint
             try:
                 # The final checkpoint sits in the run folder, which is the
                 # ai-toolkit run the importer reads (``save_root``).
-                landed = self._import_run(
-                    os.path.dirname(progress.final_checkpoint), info
-                )
-                report = (
-                    f"Trained {info['name']} to step {progress.step}; "
-                    f"{landed['imported']} file(s) on the shelf "
-                    f"(stack {landed['stack_id']})."
-                )
-                self._update_job(
-                    job_uuid,
-                    status="completed",
-                    step=progress.step,
-                    report=report,
-                    completed_at=now_iso(),
-                )
-                self._emit_progress(
-                    job_uuid,
-                    status="completed",
-                    current=progress.step,
-                    total=progress.total_steps,
-                    message="Completed",
-                )
-                logger.info("Job %s completed: %s", job_uuid, report)
-                return
+                run_dir = os.path.dirname(final) if final else handle.save_root
+                landed = self._landed_on_shelf(run_dir, info, final is not None)
+                if landed is None and final:
+                    landed = self._import_run(run_dir, info)
+                elif landed is not None and info.get("continued_from_step") is None:
+                    # A run trained longer keeps its cover and attachment, as
+                    # its import does.
+                    self._settle_cover(info, landed["stack_id"])
+                if landed is not None:
+                    report = (
+                        f"Trained {info['name']} to step {progress.step}; "
+                        f"{landed['imported']} file(s) on the shelf "
+                        f"(stack {landed['stack_id']})."
+                    )
+                    self._update_job(
+                        job_uuid,
+                        status="completed",
+                        step=progress.step,
+                        report=report,
+                        completed_at=now_iso(),
+                    )
+                    self._emit_progress(
+                        job_uuid,
+                        status="completed",
+                        current=progress.step,
+                        total=progress.total_steps,
+                        message="Completed",
+                    )
+                    logger.info("Job %s completed: %s", job_uuid, report)
+                    return
             except Exception:
                 logger.exception(
                     "Job %s reached 'completed' but importing the run to the shelf failed",
@@ -2047,7 +2063,7 @@ class TrainingService:
                 )
                 return
 
-        if status == "completed" and not progress.final_checkpoint:
+        if status == "completed":
             msg = "Run reported completed but no final checkpoint was found."
             logger.warning("Job %s: %s", job_uuid, msg)
             self._update_job(
@@ -2083,6 +2099,71 @@ class TrainingService:
             message=error_msg or progress.info or final_status,
         )
         logger.info("Job %s finalized as %s.", job_uuid, final_status)
+
+    def _landed_on_shelf(
+        self, run_dir: str, info: dict, final_in_folder: bool
+    ) -> dict | None:
+        """What an earlier finalize of the run imported, or None if not all of it.
+
+        An import that landed before ``completed`` could be written is not done
+        again, since the shelf refuses files it already holds. The importer
+        registers one file at a time, so the run has landed only when every
+        checkpoint in its folder has a model stamped with the run. With the
+        source folder's ``delete_after_import`` it also takes each file off the
+        folder once registered, so a final the folder no longer holds has
+        landed only when the run's model with no step, its final, is shelved.
+
+        Args:
+            run_dir: The run folder.
+            info: The run's fields (``id``, ``continued_at``).
+            final_in_folder: Whether the trainer's end found the final in
+                ``run_dir``.
+
+        Returns:
+            ``{"stack_id", "imported"}`` like the importer's answer, or None.
+        """
+        # Newest first: a file already on the shelf keeps its row and its stack,
+        # so the newest model is in the stack the run's last import wrote to.
+        rows = self._hub.fetchall(
+            "SELECT sha256, stack_id, training_step, created_at FROM model "
+            "WHERE training_run_id = ? ORDER BY id DESC",
+            (info["id"],),
+        )
+        # A run trained longer has models from its earlier stretch, which do
+        # not show this one landed: like its import, it counts this stretch's.
+        since = info.get("continued_at")
+        imported = sum(1 for row in rows if since is None or row["created_at"] >= since)
+        if not imported:
+            return None
+        shelved = {row["sha256"] for row in rows}
+        if not final_in_folder and all(
+            row["training_step"] is not None for row in rows
+        ):
+            # Train longer gives the earlier final its step, so these are the
+            # earlier stretch's models.
+            return None
+        checkpoints = read_run(run_dir).checkpoints
+        if final_in_folder and not checkpoints:
+            # A folder that lists no checkpoint could not be read (the final was
+            # there when the trainer's end was read), so nothing shows it landed.
+            return None
+        if not checkpoints:
+            # read_run reads a folder it cannot list as empty, which is not the
+            # folder the import emptied: listing it again raises for it.
+            try:
+                os.scandir(run_dir).close()
+            except OSError as exc:
+                logger.warning(
+                    "Job %s: run folder %s could not be listed (%s), so nothing "
+                    "shows its import landed.",
+                    info.get("uuid"),
+                    run_dir,
+                    exc,
+                )
+                return None
+        if any(file_digest(c.path) not in shelved for c in checkpoints):
+            return None
+        return {"stack_id": rows[0]["stack_id"], "imported": imported}
 
     # ------------------------------------------------------------------
     # Persistence helpers

@@ -11,6 +11,7 @@ purge that ever runs is the one a test drives explicitly.
 """
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -2101,6 +2102,34 @@ def test_unreachable_location_corrects_the_ledger_to_file_kept(server, tmp_path)
     assert os.path.isfile(str(tmp_path / "unmounted" / "on_a_usb_stick.png"))
 
 
+def test_a_file_behind_a_link_or_on_an_empty_mount_point_keeps_the_ledger(
+    server, tmp_path
+):
+    """The same for a file reached through a link into an unmounted drive, and
+    for one directly in a reference folder that is an empty mount point."""
+    client = _client(server)
+    linked_id, linked = _make_reference_picture(
+        server, str(tmp_path / "present"), "linked.png", allow_delete=True
+    )
+    away_id, away = _make_reference_picture(
+        server, str(tmp_path / "mount"), "away.png", allow_delete=True
+    )
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    shutil.move(linked, str(drive / "linked.png"))
+    os.symlink(str(drive / "linked.png"), linked)
+    for pic_id in (linked_id, away_id):
+        assert client.delete(f"/pictures/{pic_id}").status_code == 200
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+    shutil.move(away, str(tmp_path / "unmounted" / "away.png"))
+
+    assert _delete_forever(client, False)["deleted_count"] == 2
+    assert (_ledger_flags_for(server, linked), _ledger_flags_for(server, away)) == (
+        [False],
+        [False],
+    )
+
+
 def test_missing_file_purge_task_skips_unreachable_locations(server, tmp_path):
     """The same trap in the orphan-row reaper: an unmounted folder is not a
     deleted file, so its rows must not be purged at all."""
@@ -2125,6 +2154,31 @@ def test_missing_file_purge_task_skips_unreachable_locations(server, tmp_path):
     assert _ledger_flags_for(server, path) == []
 
 
+def test_missing_file_purge_task_keeps_a_link_to_an_unmounted_drive(server, tmp_path):
+    """A picture whose file is a link into a drive that is not mounted: the
+    link's folder is present, the file behind it is not, and the row stays."""
+    from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+
+    pic_id, path = _make_reference_picture(
+        server, str(tmp_path / "present"), "linked.png", allow_delete=True
+    )
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    shutil.move(path, str(drive / "linked.png"))
+    os.symlink(str(drive / "linked.png"), path)
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    pictures = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, pic_id)]
+    )
+    result = MissingFilePurgeTask(
+        database=server.vault.db, pictures=pictures
+    )._run_task()
+    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert _get_picture(server, pic_id) is not None
+    assert _ledger_flags_for(server, path) == []
+
+
 def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tmp_path):
     """Over-blocking guard: a truly deleted file is still reaped and logged."""
     from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
@@ -2133,6 +2187,8 @@ def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tm
     pic_id, path = _make_reference_picture(
         server, str(folder), "really_gone.png", allow_delete=True
     )
+    # The folder still lists something, so it is not an empty mount point.
+    (folder / "notes.txt").write_text("kept")
     os.remove(path)  # file gone, directory still there
 
     pictures = server.vault.db.run_immediate_read_task(
@@ -2147,6 +2203,212 @@ def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tm
     assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
     assert _get_picture(server, pic_id) is None
     assert _ledger_flags_for(server, path) == [True]
+
+
+def test_missing_file_purge_task_reaps_a_link_whose_file_was_deleted(server, tmp_path):
+    """A link into a folder that is there, to a file that is not, is a deleted
+    file: the link is judged by what it points at."""
+    from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+
+    pic_id, path = _make_reference_picture(
+        server, str(tmp_path / "present"), "linked.png", allow_delete=True
+    )
+    os.remove(path)
+    os.symlink(str(tmp_path / "linked.png"), path)
+
+    pictures = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, pic_id)]
+    )
+    result = MissingFilePurgeTask(
+        database=server.vault.db, pictures=pictures
+    )._run_task()
+    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
+
+
+def test_startup_cleanup_keeps_a_link_to_an_unmounted_drive(server, tmp_path):
+    """``--cleanup-missing-pictures`` judges a file present as the purge does:
+    the picture behind a link to an unmounted drive stays, a deleted one goes,
+    and so does one whose link points at a deleted file."""
+    linked_id, linked = _make_reference_picture(
+        server, str(tmp_path / "present"), "linked.png", allow_delete=True
+    )
+    gone_id, gone = _make_reference_picture(
+        server, str(tmp_path / "present"), "gone.png", allow_delete=True
+    )
+    dead_id, dead = _make_reference_picture(
+        server, str(tmp_path / "present"), "dead.png", allow_delete=True
+    )
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    shutil.move(linked, str(drive / "linked.png"))
+    os.symlink(str(drive / "linked.png"), linked)
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+    os.remove(gone)
+    os.remove(dead)
+    os.symlink(str(tmp_path / "dead.png"), dead)
+
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, linked_id) is not None
+    assert _get_picture(server, gone_id) is None
+    assert _get_picture(server, dead_id) is None
+
+
+def test_startup_cleanup_keeps_a_picture_on_an_unmounted_drive(server, tmp_path):
+    """A folder that is not there at all is an unplugged drive, not a deletion:
+    ``--cleanup-missing-pictures`` keeps its pictures' rows."""
+    folder = tmp_path / "drive"
+    pic_id, _ = _make_reference_picture(
+        server, str(folder), "away.png", allow_delete=True
+    )
+    shutil.move(str(folder), str(tmp_path / "unmounted"))
+
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, pic_id) is not None
+
+
+def test_startup_cleanup_keeps_a_picture_on_an_empty_mount_point(server, tmp_path):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures' rows."""
+    pic_id, path = _make_reference_picture(
+        server, str(tmp_path / "mount"), "away.png", allow_delete=True
+    )
+    os.remove(path)
+
+    server._cleanup_missing_pictures()
+
+    assert _get_picture(server, pic_id) is not None
+
+
+def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, caplog):
+    """A library folder that cannot be listed for another reason than being
+    gone still counts as unreachable, and the log names the error, so a
+    permissions problem does not read as an unplugged drive."""
+    folder = str(tmp_path / "locked")
+    os.makedirs(folder)
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if path == folder:
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    unreachable = scrapheap_service.file_location_is_unreachable(
+        os.path.join(folder, "a.png"), (folder,)
+    )
+
+    assert unreachable and "[Errno 13] Permission denied" in caplog.text
+
+
+def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
+    """A locked set's membership cannot change, so a vanished file leaves its
+    picture's row and records no deletion; an unlocked one is still reaped."""
+    from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+
+    folder = str(tmp_path / "present")
+    frozen_id, frozen = _make_reference_picture(
+        server, folder, "frozen.png", allow_delete=True
+    )
+    gone_id, gone = _make_reference_picture(
+        server, folder, "gone.png", allow_delete=True
+    )
+    set_id = _lock_picture_in_set(server, frozen_id)
+    # The folder still lists something, so it is not an empty mount point.
+    (tmp_path / "present" / "notes.txt").write_text("kept")
+    os.remove(frozen)
+    os.remove(gone)
+
+    pictures = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, frozen_id), s.get(Picture, gone_id)]
+    )
+    result = MissingFilePurgeTask(
+        database=server.vault.db, pictures=pictures
+    )._run_task()
+
+    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
+    assert _get_picture(server, frozen_id) is not None
+    assert server.vault.db.run_task(
+        lambda s: s.get(PictureSetMember, (set_id, frozen_id))
+    )
+    assert _ledger_flags_for(server, frozen) == []
+    assert _get_picture(server, gone_id) is None
+    assert _ledger_flags_for(server, gone) == [True]
+
+
+def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path, caplog):
+    """``--cleanup-missing-pictures`` keeps a locked set's picture with its
+    thumbnail and share link, and still removes an unlocked one with its
+    thumbnail. Its warning counts only the record it removes."""
+    folder = str(tmp_path / "present")
+    frozen_id, frozen = _make_reference_picture(
+        server, folder, "frozen.png", allow_delete=True
+    )
+    gone_id, gone = _make_reference_picture(
+        server, folder, "gone.png", allow_delete=True
+    )
+    set_id = _lock_picture_in_set(server, frozen_id)
+    shared = _client(server).post(
+        "/api/v1/users/me/token",
+        json={
+            "description": "frozen link",
+            "scope": "READ",
+            "resource_type": "picture",
+            "resource_id": frozen_id,
+        },
+    )
+    assert shared.status_code == 200, shared.text
+    image_root = server.vault.image_root
+    frozen_thumb = ImageUtils.write_thumbnail_bytes(image_root, frozen, b"thumb")
+    gone_thumb = ImageUtils.write_thumbnail_bytes(image_root, gone, b"thumb")
+    # The folder still lists something, so it is not an empty mount point.
+    (tmp_path / "present" / "notes.txt").write_text("kept")
+    os.remove(frozen)
+    os.remove(gone)
+
+    server._cleanup_missing_pictures()
+
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "pixlstash.maintenance" and r.levelname == "WARNING"
+    ] == ["Startup missing-file cleanup removing 1 stale picture records."]
+    assert _get_picture(server, frozen_id) is not None
+    assert server.vault.db.run_task(
+        lambda s: s.get(PictureSetMember, (set_id, frozen_id))
+    )
+    assert os.path.isfile(frozen_thumb)
+    link = TestClient(server.api).get(
+        f"/api/v1/pictures/{frozen_id}/metadata",
+        headers={"Authorization": f"Bearer {shared.json()['token']}"},
+    )
+    assert link.status_code == 200, link.text
+    assert _get_picture(server, gone_id) is None
+    assert not os.path.isfile(gone_thumb)
+
+
+def test_startup_cleanup_warns_of_nothing_when_every_missing_row_is_locked(
+    server, tmp_path, caplog
+):
+    """When the lock filter keeps every missing record, the cleanup removes
+    nothing and logs no removal warning."""
+    frozen_id, frozen = _make_reference_picture(
+        server, str(tmp_path / "present"), "frozen.png", allow_delete=True
+    )
+    _lock_picture_in_set(server, frozen_id)
+    # The folder still lists something, so it is not an empty mount point.
+    (tmp_path / "present" / "notes.txt").write_text("kept")
+    os.remove(frozen)
+
+    server._cleanup_missing_pictures()
+
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "pixlstash.maintenance" and r.levelname == "WARNING"
+    ] == []
+    assert _get_picture(server, frozen_id) is not None
 
 
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────

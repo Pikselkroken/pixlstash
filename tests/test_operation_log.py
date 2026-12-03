@@ -1353,6 +1353,39 @@ def test_undo_refuses_to_write_a_picture_frozen_by_a_locked_set(client, server):
     assert _operations(server)[0]["status"] == "applied"
 
 
+def test_undo_refuses_to_change_the_members_of_a_set_locked_since(client, server):
+    """A picture taken out of a set before the set was locked is in no locked
+    set, so only the set's own lock can refuse putting it back."""
+    keep, removed = _upload(client), _upload(client)
+    created = client.post(f"{API}/picture_sets", json={"name": "locked-later"})
+    set_id = created.json()["picture_set"]["id"]
+    for picture_id in (keep, removed):
+        client.post(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    client.delete(f"{API}/picture_sets/{set_id}/members/{removed}")
+
+    def members(session):
+        return sorted(
+            int(row.picture_id)
+            for row in session.exec(
+                select(PictureSetMember).where(PictureSetMember.set_id == set_id)
+            ).all()
+        )
+
+    def lock(locked):
+        resp = client.patch(f"{API}/picture_sets/{set_id}", json={"locked": locked})
+        assert resp.status_code == 200, resp.text
+
+    lock(True)
+    resp = client.post(f"{API}/operations/undo")
+    assert resp.status_code == 423, resp.text
+    assert server.vault.db.run_task(members) == [keep]
+    assert _operations(server)[0]["status"] == "applied"
+
+    lock(False)
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert server.vault.db.run_task(members) == sorted([keep, removed])
+
+
 # ---------------------------------------------------------------------------
 # Scrapheap lifecycle (soft delete / restore)
 # ---------------------------------------------------------------------------
