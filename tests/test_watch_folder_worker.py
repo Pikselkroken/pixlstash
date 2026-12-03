@@ -20,6 +20,7 @@ from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.tasks import TaskType, missing_watch_folder_import_finder
 from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
 from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.utils import named_pipe
 
 API_PREFIX = "/api/v1"
@@ -1007,6 +1008,93 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     imported = {(pic.original_file_name, pic.description) for pic in pictures}
     assert imported == {("own.png", "A calm lake at dawn.")}
     assert opened_outside == []
+
+
+def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
+    tmp_path, monkeypatch
+):
+    """Anyone who can write to a watch folder's parent can replace the folder
+    with a link between the scan and the import. Wrong if a file where the
+    link leads is imported or, with delete after import, deleted, or if the
+    folder's own file is not imported once the folder is put back."""
+    watch = tmp_path / "watch"
+    elsewhere = tmp_path / "elsewhere"
+    for folder, colour in ((watch, (0, 0, 200)), (elsewhere, (200, 0, 0))):
+        folder.mkdir()
+        Image.new("RGB", (8, 8), color=colour).save(folder / "picture.png")
+    rows = [
+        ImportFolder(id=1, folder=str(watch), label="watch", delete_after_import=True)
+    ]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        watch.rename(tmp_path / "scanned")
+        try:
+            watch.symlink_to(elsewhere, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        task.run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+        assert pictures == []
+        assert (elsewhere / "picture.png").exists()
+
+        watch.unlink()
+        (tmp_path / "scanned").rename(watch)
+        finder._find_task_from_db(rows)
+        retry = finder._find_task_from_db(rows)
+        assert retry is not None
+        retry.run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert len(pictures) == 1
+    assert not (watch / "picture.png").exists()
+    assert (elsewhere / "picture.png").exists()
+
+
+@pytest.mark.parametrize("swapped", ["watch", "watch/sub"])
+def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from(
+    tmp_path, monkeypatch, swapped
+):
+    """Delete after import removes a batch's files once the whole batch is in.
+    Wrong if the watch folder, or a folder in it, replaced by a link after its
+    file was read has the file where the link leads deleted."""
+    watch = tmp_path / "watch"
+    swapped = tmp_path / swapped
+    elsewhere = tmp_path / "elsewhere"
+    for folder, colour in ((swapped, (0, 0, 200)), (elsewhere, (200, 0, 0))):
+        folder.mkdir(parents=True)
+        Image.new("RGB", (8, 8), color=colour).save(folder / "picture.png")
+    rows = [
+        ImportFolder(id=1, folder=str(watch), label="watch", delete_after_import=True)
+    ]
+    try:
+        (tmp_path / "probe").symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    create_picture = ImageUtils.create_picture_from_file
+
+    def create_then_swap(**kwargs):
+        picture = create_picture(**kwargs)
+        swapped.rename(tmp_path / "scanned")
+        swapped.symlink_to(elsewhere, target_is_directory=True)
+        return picture
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        monkeypatch.setattr(ImageUtils, "create_picture_from_file", create_then_swap)
+        task.run()
+
+    assert (elsewhere / "picture.png").exists()
 
 
 def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
