@@ -1416,10 +1416,12 @@ def test_each_project_s_workbench_is_its_own_set_and_media_lists_it(env):
     assert resp.json() == {"set_id": lake_set, "picture_ids": [a]}
     assert _bench(client, lake)["picture_ids"] == [b, c]
     assert _bench(client, harbour)["picture_ids"] == [a]
-    assert client.get(f"{API_PREFIX}/pictures/{a}/metadata").status_code == 200
+    kept = client.get(f"{API_PREFIX}/pictures/{a}/metadata")
+    assert kept.status_code == 200, kept.text
 
     # Deleting the set in Media empties the bench; the next W makes another.
-    assert client.delete(f"{API_PREFIX}/picture_sets/{harbour_set}").status_code == 200
+    deleted = client.delete(f"{API_PREFIX}/picture_sets/{harbour_set}")
+    assert deleted.status_code == 200, deleted.text
     assert _bench(client, harbour) == {"set_id": None, "picture_ids": []}
     again = client.post(url, params={"project_id": harbour}, json={"picture_ids": []})
     assert again.json()["set_id"] not in (None, harbour_set)
@@ -1457,12 +1459,17 @@ def test_a_read_token_reaches_no_workbench(env):
     (a,) = _pictures(env, 1, "bench-private")
     url = f"{API_PREFIX}/studio/workbench"
     # The owner's own calls work, so the refusals below are the token's.
-    assert client.post(url, json={"picture_ids": [a]}).status_code == 200
-    assert client.get(url).status_code == 200
+    owner_add = client.post(url, json={"picture_ids": [a]})
+    assert owner_add.status_code == 200, owner_add.text
+    owner_read = client.get(url)
+    assert owner_read.status_code == 200, owner_read.text
     reader = bearer_client(env.server, mint_read_token(client, "workbench check"))
-    assert reader.get(url).status_code == 403
-    assert reader.post(url, json={"picture_ids": [a]}).status_code == 403
-    assert reader.post(f"{url}/remove", json={"picture_ids": [a]}).status_code == 403
+    refused = [
+        reader.get(url),
+        reader.post(url, json={"picture_ids": [a]}),
+        reader.post(f"{url}/remove", json={"picture_ids": [a]}),
+    ]
+    assert [r.status_code for r in refused] == [403, 403, 403]
     assert a in _bench(client, "none")["picture_ids"]
 
 
