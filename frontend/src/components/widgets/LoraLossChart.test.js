@@ -69,4 +69,20 @@ describe("the loss chart", () => {
       "Not enough loss data to chart. Loss not finite at step 2.",
     );
   });
+
+  it("leaves out a missing loss rather than charting it as 0", () => {
+    const wrapper = mount(LoraLossChart, {
+      props: {
+        curve: [
+          { step: 1, loss: 0.9 },
+          { step: 2, loss: null },
+          { step: 3, loss: 0.6 },
+        ],
+      },
+      global: { stubs },
+    });
+    expect(wrapper.find("figcaption").text()).toBe(
+      "Training loss from 0.900 at step 1 to 0.600 at step 3 over 2 recorded points.",
+    );
+  });
 });

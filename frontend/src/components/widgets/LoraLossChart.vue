@@ -53,8 +53,9 @@ const entries = computed(() =>
     const step = Number(p.step);
     if (!Number.isFinite(step)) return [];
     if (p.non_finite) return [{ step, loss: null }];
+    // Number(null) is 0, so a missing loss is checked before it converts.
     const loss = Number(p.loss);
-    return Number.isFinite(loss) ? [{ step, loss }] : [];
+    return p.loss != null && Number.isFinite(loss) ? [{ step, loss }] : [];
   }),
 );
 
