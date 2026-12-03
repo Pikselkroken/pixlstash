@@ -1402,7 +1402,8 @@ def test_a_broadcast_closes_a_socket_past_its_tokens_expiry(
     machine sleeps, so it can fire late. A broadcast once the wall clock is past
     the token's expiry sends that socket nothing and closes it (1008), and
     closes a READ token's socket too, which is sent no events. The password
-    session's socket is still sent the event."""
+    session's socket is still sent the event. The sockets close even if the
+    clock steps back before the expiry after the broadcast has read it."""
     later = datetime.now(timezone.utc) + timedelta(hours=1)
     minted = _mint(owner_client, scope="ALL", expires_at=later.isoformat())
     token_session = _signed_in(server, token=minted["token"])
@@ -1439,8 +1440,9 @@ def test_a_broadcast_closes_a_socket_past_its_tokens_expiry(
         by_read = _tracked_socket(server, read_ws, "expired-read")
         read_codes = _record_closes(monkeypatch, by_read)
         # The wall clock moves on, as over a sleep; the expiry timer does not.
+        # Only the broadcast's clock moves: a later read in auth would find the
+        # token unexpired, as after a step back.
         monkeypatch.setattr(broadcaster_module, "datetime", _TwoHoursOn)
-        monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursOn)
         asyncio.run_coroutine_threadsafe(
             server._broadcast_ws_event(
                 EventType.CHANGED_PICTURES, {"picture_ids": [1]}
@@ -1706,12 +1708,10 @@ def test_a_token_socket_closes_on_waking_from_a_sleep_its_token_expired_in(
 
 
 def test_a_broadcasts_check_leaves_the_sockets_timer_pending():
-    """A broadcast checks a socket's expiry when the wall clock says the token
-    has expired, and can run on another loop than the socket's. If the clock
-    steps back before the check reads it, the check finds the token unexpired.
-    The test sets up that state directly, a token still an hour from expiry
-    checked from another thread, and the check leaves the socket's timer
-    pending, to check again when it fires."""
+    """A check without ``rearm`` can run on another loop than the socket's, as
+    a broadcast's does, where arming or cancelling the socket's timer is
+    unsafe. A token still an hour from expiry, checked from another thread,
+    leaves the socket's timer pending, to check again when it fires."""
     auth = _auth_service(exit_seconds=1.0)
     expiring = WebSocketAuth(
         user_id=1,
