@@ -553,6 +553,11 @@ class _EngineRWLock:
                 self._cond.notify_all()
 
 
+# A writer task that waited or ran this long is logged with its source, so a
+# request that times out behind the queue can be traced to what held it.
+SLOW_DB_TASK_S = 2.0
+
+
 # Priority enum for DB operations
 class DBPriority(IntEnum):
     LOW = 30
@@ -578,6 +583,8 @@ class DatabaseTask:
         # DB-file swap, which must serialise with normal writes but cannot
         # tolerate a session bound to the soon-to-be-disposed engine.
         self.is_control = is_control
+        # When it joined the queue, for the slow-task log.
+        self.submitted_at = time.monotonic()
         # Capture the current execution context so any context vars set by
         # the caller are visible inside the worker thread when the task runs.
         self._context = contextvars.copy_context()
@@ -1443,6 +1450,7 @@ class VaultDatabase:
                     task.future.set_exception(RuntimeError("VaultDatabase is closed."))
                 continue
 
+            started = time.monotonic()
             if task.is_control:
                 # Control op: runs without a session so it can dispose and
                 # re-create the engine without leaving an open Session bound
@@ -1454,6 +1462,7 @@ class VaultDatabase:
                     task.future.set_result(result)
                 except Exception as e:
                     task.future.set_exception(e)
+                self._log_if_slow(task, started)
                 continue
 
             if self._engine is None:
@@ -1471,3 +1480,40 @@ class VaultDatabase:
                 except Exception as e:
                     session.rollback()
                     task.future.set_exception(e)
+            self._log_if_slow(task, started)
+
+    def _log_if_slow(self, task, started):
+        """Name a task that waited or ran past ``SLOW_DB_TASK_S``.
+
+        Every write is serialised on this one thread, so a slow task holds up
+        everything queued behind it, a request's create or delete included.
+        The task that *ran* long is the cause; the ones that *waited* long are
+        its victims, and the queue depth says how many more there are.
+        """
+        ran = time.monotonic() - started
+        waited = started - task.submitted_at
+        if ran < SLOW_DB_TASK_S and waited < SLOW_DB_TASK_S:
+            return
+        logger.warning(
+            "Slow DB task %s (priority %s): waited %.1fs, ran %.1fs, %d queued behind it",
+            _task_source(task.func),
+            getattr(task.priority, "name", task.priority),
+            waited,
+            ran,
+            self._task_queue.qsize(),
+        )
+
+
+def _task_source(func):
+    """Where a queued task's function is defined: module, name and line.
+
+    Module-relative rather than a file path, and a lambda or nested function
+    keeps its line so it can still be found.
+    """
+    while isinstance(func, functools.partial):
+        func = func.func
+    name = getattr(func, "__qualname__", None) or repr(func)
+    code = getattr(func, "__code__", None)
+    module = getattr(func, "__module__", None) or "?"
+    line = f":{code.co_firstlineno}" if code is not None else ""
+    return f"{module}.{name}{line}"

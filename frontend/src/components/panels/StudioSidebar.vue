@@ -268,6 +268,19 @@ function sectionEntries(id) {
       },
     ];
   }
+  if (id === "cast") {
+    return [
+      show,
+      SEP,
+      {
+        key: "generate-person",
+        label: "Generate new person…",
+        icon: "mdi-account-plus-outline",
+        run: () =>
+          emit("item-sheets", { kind: "character", newPerson: true, projectId: projectId.value }),
+      },
+    ];
+  }
   return [show];
 }
 
@@ -303,6 +316,16 @@ function itemEntries(kind, id) {
     return entries;
   }
   if (kind === "cast") {
+    entries.push({
+      key: "character-sheet",
+      label: "New character sheet…",
+      icon: "mdi-draw",
+      run: () =>
+        emit("item-sheets", {
+          kind: "character",
+          character: { id: item.id, name: item.name, image_count: item.picture_count ?? 0 },
+        }),
+    });
     entries.push({
       key: "new-outfit",
       label: "New outfit…",

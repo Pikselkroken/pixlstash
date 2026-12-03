@@ -266,3 +266,47 @@ def test_snapshot_upgrade_url_survives_uri_characters(tmp_path):
     assert os.listdir(tmp_path) == [URI_HOSTILE_FOLDER]
     with closing(sqlite3.connect(snapshot)) as probe:
         assert probe.execute("SELECT version_num FROM alembic_version").fetchone()
+
+
+def test_slow_writer_tasks_are_named_with_what_held_them(vault_db, monkeypatch):
+    """A task that holds the writer, and one stuck behind it, are both logged.
+
+    The holder is named as having *run* long and the one behind it as having
+    *waited* long, each by its defining module, name and line, so a create
+    that times out behind the queue can be traced to what held it.
+    """
+    warnings = []
+    monkeypatch.setattr("pixlstash.database.SLOW_DB_TASK_S", 0.2)
+    monkeypatch.setattr(
+        "pixlstash.database.logger.warning",
+        lambda msg, *args: warnings.append(msg % args),
+    )
+
+    def hold_the_writer(session):
+        time.sleep(0.4)
+
+    def quick_write(session):
+        return "done"
+
+    holder = vault_db.submit_task(hold_the_writer)
+    behind = vault_db.submit_task(quick_write)
+    holder.result(timeout=5)
+    assert behind.result(timeout=5) == "done"
+    # The worker logs after setting the result: give it the moment it needs.
+    deadline = time.monotonic() + 2
+    while len(warnings) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    held = [w for w in warnings if "hold_the_writer" in w]
+    waited = [w for w in warnings if "quick_write" in w]
+    assert len(held) == 1 and len(waited) == 1, warnings
+    assert "test_database_engine_config" in held[0]
+    assert float(held[0].split("ran ")[1].split("s")[0]) >= 0.2
+    assert float(waited[0].split("waited ")[1].split("s")[0]) >= 0.2
+    assert float(waited[0].split("ran ")[1].split("s")[0]) < 0.2
+
+    # A quick task with nothing ahead of it is not logged.
+    warnings.clear()
+    vault_db.submit_task(quick_write).result(timeout=5)
+    time.sleep(0.05)
+    assert warnings == []
