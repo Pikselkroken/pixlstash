@@ -771,15 +771,24 @@ class TestAuthServiceGuestTracking:
     def test_expired_session_not_counted(self):
         auth = self._make_auth()
         # Manually inject a stale timestamp
-        stale_ts = time.monotonic() - auth._GUEST_SESSION_ACTIVE_TTL - 1
+        stale_ts = time.time() - auth._GUEST_SESSION_ACTIVE_TTL - 1
         with auth._guest_sessions_lock:
             auth._guest_sessions["stale-sid"] = stale_ts
         assert auth.count_active_guest_sessions() == 0
 
     def test_mix_of_active_and_expired(self):
         auth = self._make_auth()
-        stale_ts = time.monotonic() - auth._GUEST_SESSION_ACTIVE_TTL - 1
+        stale_ts = time.time() - auth._GUEST_SESSION_ACTIVE_TTL - 1
         with auth._guest_sessions_lock:
             auth._guest_sessions["stale"] = stale_ts
         auth.record_guest_activity("fresh")
         assert auth.count_active_guest_sessions() == 1
+
+    def test_a_suspend_counts_as_time_away(self, monkeypatch):
+        """A machine suspended for two hours: the monotonic clock stood still
+        but the guest has been away for two hours, so it is no longer active."""
+        auth = self._make_auth()
+        auth.record_guest_activity("sid-1")
+        resumed_at = time.time() + 2 * 3600
+        monkeypatch.setattr(time, "time", lambda: resumed_at)
+        assert auth.count_active_guest_sessions() == 0
