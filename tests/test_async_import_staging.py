@@ -823,6 +823,65 @@ def test_a_finished_one_shot_import_is_dropped_after_its_last_poll(owner_server)
     }
 
 
+def test_an_import_ending_after_a_long_stage_survives_the_next_import(
+    owner_server, monkeypatch
+):
+    """A task whose last stage outlasted the grace is not dropped by an import
+    that starts the moment it ends."""
+    srv, client = owner_server
+    grace_s = import_routes._STAGING_TERMINAL_GRACE_S
+
+    class _LaterClock:
+        """``time`` as the import route sees it, moved forward on demand."""
+
+        offset_s = 0
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def time(self):
+            return time.time() + self.offset_s
+
+    clock = _LaterClock()
+    next_import = {}
+
+    class _Task(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            if (
+                key == "last_update_epoch_ms"
+                and self.get("stage") == "finalizing_import_context"
+                and not clock.offset_s
+            ):
+                # The stage runs past the grace with no progress to report.
+                clock.offset_s = grace_s + 60
+            elif key == "status" and value != "in_progress" and not next_import:
+                # Set before posting: the next import's own end starts nothing.
+                next_import["started"] = True
+                next_import["response"] = client.post(
+                    f"{API}/pictures/import",
+                    files=[("file", ("b.png", _png_bytes((1, 2, 3)), "image/png"))],
+                )
+
+    class _Tasks(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, _Task(value))
+
+    monkeypatch.setattr(import_routes, "time", clock)
+    monkeypatch.setattr(srv, "import_tasks", _Tasks(srv.import_tasks))
+
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+    response = next_import["response"]
+    assert response.status_code == 200, response.text
+    next_task_id = response.json()["task_id"]
+    assert wait_for_import_task(client, next_task_id)["status"] == "completed"
+
+
 def _record_planner_holds(srv, monkeypatch) -> tuple:
     """Record every hold and release on the server's work planner.
 

@@ -932,11 +932,13 @@ def register_routes(router, server):
                         all_imported_ids,
                         project_id,
                     )
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
+                    # The timestamp goes first: the next import drops a task
+                    # that is no longer in progress once it is past the grace.
                     server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                         time.time() * 1000
                     )
+                    server.import_tasks[task_id]["status"] = "completed"
+                    server.import_tasks[task_id]["stage"] = "completed"
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -965,11 +967,11 @@ def register_routes(router, server):
                             },
                         )
                 else:
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
                     server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                         time.time() * 1000
                     )
+                    server.import_tasks[task_id]["status"] = "completed"
+                    server.import_tasks[task_id]["stage"] = "completed"
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -980,12 +982,12 @@ def register_routes(router, server):
                     )
                 logger.info("Import task completed: task_id=%s", task_id)
             except Exception as exc:
-                server.import_tasks[task_id]["status"] = "failed"
-                server.import_tasks[task_id]["stage"] = "failed"
-                server.import_tasks[task_id]["error"] = str(exc)
                 server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                     time.time() * 1000
                 )
+                server.import_tasks[task_id]["status"] = "failed"
+                server.import_tasks[task_id]["stage"] = "failed"
+                server.import_tasks[task_id]["error"] = str(exc)
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
                 if planner is not None:
