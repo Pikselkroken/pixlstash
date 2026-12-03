@@ -142,12 +142,13 @@ def test_main_face_is_the_largest_box_shrunk_back(server):
     assert faces[pic_id] == pytest.approx(500 * 400 / 1.25**2 / 1e6)
 
 
-def test_a_box_clamped_at_an_edge_is_taken_as_stored(server):
+@pytest.mark.parametrize("orientation", [5, 6, 7, 8])
+def test_a_box_clamped_at_an_edge_is_taken_as_stored(server, orientation):
     """Extraction clamps a box at the edge instead of growing it there."""
     left = _make_picture(server, "edge-left.png")
     _add_face(server, left, [0, 100, 300, 400])
-    # 1280 wide as shown once a quarter turn (EXIF 6) swaps the 1920x1280 file.
-    turned = _make_picture(server, "edge-turned.png", orientation=6)
+    # 1280 wide as shown once a quarter turn (EXIF 5-8) swaps the 1920x1280 file.
+    turned = _make_picture(server, "edge-turned.png", orientation=orientation)
     _add_face(server, turned, [980, 100, 1280, 400])
     upright = _make_picture(server, "inside.png")
     _add_face(server, upright, [980, 100, 1280, 400])

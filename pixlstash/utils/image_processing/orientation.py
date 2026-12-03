@@ -226,7 +226,7 @@ def opens_upright(image_format: str | None) -> bool:
     ``TIF`` is a TIFF too: the quality stage takes a missing format from the
     file's extension.
     """
-    return image_format in ("TIFF", "TIF")
+    return (image_format or "").upper() in ("TIFF", "TIF")
 
 
 def write_orientation(file_path: str, orientation: int) -> None:

@@ -571,7 +571,8 @@ def test_an_aspect_crop_is_the_largest_centred_crop_and_only_trims(size, aspect,
 
 @pytest.mark.parametrize(
     "stored, orientation, shown",
-    [((4000, 3000), 1, (4000, 3000)), ((4000, 3000), 6, (3000, 4000))],
+    [((4000, 3000), 1, (4000, 3000))]
+    + [((4000, 3000), turned, (3000, 4000)) for turned in (5, 6, 7, 8)],
 )
 def test_a_stored_size_is_turned_by_its_exif_orientation(stored, orientation, shown):
     assert shown_size(*stored, orientation, "JPEG") == shown

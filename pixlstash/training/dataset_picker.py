@@ -130,8 +130,8 @@ def face_room(
     box: tuple[float, float, float, float],
     width: int | None,
     height: int | None,
-    orientation: int | None = None,
-    image_format: str | None = None,
+    orientation: int | None,
+    image_format: str | None,
 ) -> float | None:
     """Face heights from the top of *box* to the bottom of the picture.
 

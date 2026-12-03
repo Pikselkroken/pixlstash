@@ -32,6 +32,7 @@ from pixlstash.utils.image_processing.orientation import (
     ROTATE_180,
     ROTATE_CCW,
     ROTATE_CW,
+    opens_upright,
     read_orientation,
     rotate_orientation,
     supports_in_place_rotation,
@@ -547,6 +548,11 @@ def test_reading_orientation_never_raises(tmp_path):
     corrupt = tmp_path / "corrupt.jpg"
     corrupt.write_bytes(b"not an image at all")
     assert read_orientation(corrupt) == ORIENTATION_NORMAL
+
+
+@pytest.mark.parametrize("image_format", ["tiff", "Tif"])
+def test_a_tiff_opens_upright_whatever_the_case_of_its_format(image_format):
+    assert opens_upright(image_format)
 
 
 # ---------------------------------------------------------------------------
