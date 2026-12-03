@@ -236,6 +236,34 @@ describe("the Edit tab", () => {
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
   });
 
+  it("offers a find field only once the list is long enough to scroll", async () => {
+    expect((await mountPanel()).find("input[aria-label='Find a workflow']").exists())
+      .toBe(false);
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      id: `e${i}`,
+      name: i === 7 ? "Stormy sky" : `Edit ${i}`,
+      type: "img2img",
+      type_label: "Image to Image",
+    }));
+    listWorkflowCards.mockResolvedValue({ cards: many });
+    const wrapper = await mountPanel();
+    const find = wrapper.find("input[aria-label='Find a workflow']");
+    // Enter with nothing typed keeps the card in use, not the first row.
+    await wrapper.findAll("[role=menuitemradio]")[5].trigger("click");
+    await find.trigger("keydown", { key: "Enter" });
+    expect(checkedRow(wrapper)).toBe("Edit 5, Image to Image");
+    await find.setValue("STORMY");
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Stormy sky, Image to Image"]);
+    // Enter takes the one it found.
+    await find.trigger("keydown", { key: "Enter" });
+    expect(checkedRow(wrapper)).toBe("Stormy sky, Image to Image");
+    await find.setValue("nothing like it");
+    expect(wrapper.findAll("[role=menuitemradio]")).toHaveLength(0);
+    expect(wrapper.find("[role=menu]").text()).not.toContain("No workflow matches.");
+    expect(wrapper.find("[role=status]").text()).toBe("No workflow matches.");
+  });
+
   it("says why when there is nothing to run the picture through", async () => {
     listWorkflowCards.mockResolvedValue({ cards: CARDS.slice(0, 2) });
     const wrapper = await mountPanel();

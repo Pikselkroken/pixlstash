@@ -163,6 +163,11 @@ def card_index(hub: HubDatabase) -> list[Card]:
     Then one more small query for the manual workflows, each its own card
     with no variant (:func:`_manual_cards`).
     """
+    return _auto_cards(hub) + _manual_cards(hub)
+
+
+def _auto_cards(hub: HubDatabase, workflow_key: Optional[str] = None) -> list[Card]:
+    """:func:`card_index`'s automatic cards; only *workflow_key*'s when given."""
     rows = hub.fetchall(
         "SELECT v.workflow_key AS workflow_key, v.topology_hash AS topology_hash, "
         "v.structural_hash AS structural_hash, c.core_hash AS core_hash, "
@@ -180,8 +185,11 @@ def card_index(hub: HubDatabase) -> list[Card]:
         "LEFT JOIN (SELECT workflow_key, MIN(workflow_name) AS workflow_name "
         "FROM workflow_file GROUP BY workflow_key) f "
         "ON f.workflow_key = v.workflow_key "
-        "WHERE v.key_version = ? ORDER BY v.workflow_key, v.structural_hash",
-        (CORE_RULE_VERSION, WORKFLOW_KEY_VERSION),
+        "WHERE v.key_version = ? "
+        + ("AND v.workflow_key = ? " if workflow_key is not None else "")
+        + "ORDER BY v.workflow_key, v.structural_hash",
+        (CORE_RULE_VERSION, WORKFLOW_KEY_VERSION)
+        + ((workflow_key,) if workflow_key is not None else ()),
     )
     cards: dict[str, Card] = {}
     for row in rows:
@@ -203,7 +211,7 @@ def card_index(hub: HubDatabase) -> list[Card]:
             )
         card.variants.append(row["structural_hash"])
         card.families[row["structural_hash"]] = row["families"]
-    return list(cards.values()) + _manual_cards(hub)
+    return list(cards.values())
 
 
 # Whether the manual workflow ``d`` is a draft (``Card.draft``): a template made
@@ -230,8 +238,9 @@ def is_draft(hub: HubDatabase, workflow_id: str) -> bool:
     return bool(row and row["draft"])
 
 
-def _manual_cards(hub: HubDatabase) -> list[Card]:
-    """One card per manual workflow: its own ``workflow_document`` row.
+def _manual_cards(hub: HubDatabase, workflow_id: Optional[str] = None) -> list[Card]:
+    """One card per manual workflow: its own ``workflow_document`` row; only
+    *workflow_id*'s when given, which reads that one document and no other.
 
     **Never on a topology.** ``topology_hash`` is the workflow's own id, so
     nothing keyed per topology (a model fix, a slot mark, a core hash) can
@@ -251,11 +260,16 @@ def _manual_cards(hub: HubDatabase) -> list[Card]:
         f"{_DRAFT_SQL} AS draft, "
         "EXISTS (SELECT 1 FROM workflow_origin o WHERE o.workflow_name = "
         f"d.workflow_id AND o.origin = '{BUILTIN_ORIGIN}') AS built_in "
-        "FROM workflow_document d ORDER BY d.workflow_id"
+        "FROM workflow_document d "
+        + ("WHERE d.workflow_id = ? " if workflow_id is not None else "")
+        + "ORDER BY d.workflow_id",
+        (workflow_id,) if workflow_id is not None else (),
     )
-    # A deleted workflow's description goes with it.
-    for gone in set(_MANUAL_FACTS) - {row["workflow_id"] for row in rows}:
-        _MANUAL_FACTS.pop(gone, None)
+    # A deleted workflow's description goes with it: only a read of them all
+    # can tell which are gone.
+    if workflow_id is None:
+        for gone in set(_MANUAL_FACTS) - {row["workflow_id"] for row in rows}:
+            _MANUAL_FACTS.pop(gone, None)
     return [
         Card(
             workflow_key=row["workflow_id"],
@@ -715,10 +729,16 @@ def asset_names(
 
 
 def find_card(hub: HubDatabase, workflow_key: str) -> Optional[Card]:
-    """One card by its key, or ``None`` when this hub has no such card."""
-    return next(
-        (card for card in card_index(hub) if card.workflow_key == workflow_key), None
-    )
+    """One card by its key, or ``None`` when this hub has no such card.
+
+    Reads that card's rows alone: :func:`card_index` reads every workflow the
+    hub holds, documents included, which made each lookup cost the library.
+    """
+    if workflow_key.startswith(MANUAL_PREFIX):
+        cards = _manual_cards(hub, workflow_key)
+    else:
+        cards = _auto_cards(hub, workflow_key)
+    return cards[0] if cards else None
 
 
 def stack_rows(hub: HubDatabase) -> StackRows:
@@ -1255,7 +1275,20 @@ def find_workflow(
     picture_counts: Optional[dict[str, int]] = None,
     cards: Optional[list[Card]] = None,
 ) -> Optional[Workflow]:
-    """One workflow by its id, or ``None`` when this hub has no such workflow."""
+    """One workflow by its id, or ``None`` when this hub has no such workflow.
+
+    Without *cards*, reads only the cards that can make it: a manual
+    workflow's own card (:func:`workflow_index` puts it in place of anything
+    else under its id), or the automatic cards for an automatic one, which no
+    manual card is ever in.
+    """
+    if cards is None:
+        if workflow_id.startswith(MANUAL_PREFIX):
+            cards = _manual_cards(hub, workflow_id)
+            if not cards:
+                return None
+        else:
+            cards = _auto_cards(hub)
     return next(
         (
             w

@@ -45,9 +45,12 @@ from pixlstash.hub import workflow_card_reads, workflow_cards, workflow_versions
 from pixlstash.hub import workflows as hub_workflows
 from pixlstash.services import workflow_hash, workflow_identity
 from pixlstash.hub.workflow_card_reads import (
+    card_index,
+    find_card,
     find_workflow,
     picture_keys,
     run_filed_workflow_ids,
+    workflow_index,
     workflow_of_variant,
 )
 from pixlstash.hub.workflow_group_writes import (
@@ -2093,6 +2096,31 @@ def test_the_finder_announces_the_workflows_a_batch_filed_pictures_on(store):
 
 
 # ── #1849: an automatic workflow the owner saved over files its own runs ────
+
+
+def test_one_workflow_or_card_reads_as_the_whole_index_has_it(store, manual_flow):
+    """``find_card`` and ``find_workflow`` read only the rows they need (a
+    preflight per edit card made each read the whole library), and answer
+    exactly what the full index does, for an automatic and a manual one alike."""
+    record_api_graph(store.hub, api_graph(TXT2IMG), LIBRARY)
+    record_api_graph(store.hub, api_graph(UPSCALE), LIBRARY)
+    other = create_manual_workflow(store.hub, "other", ui_workflow(UPSCALE), "import")
+    try:
+        cards = card_index(store.hub)
+        workflows = workflow_index(store.hub)
+        assert sum(card.manual for card in cards) == 2
+        assert sum(not card.manual for card in cards) >= 2
+        assert {manual_flow, other} <= {w.workflow_id for w in workflows}
+        for card in cards:
+            assert find_card(store.hub, card.workflow_key) == card
+        for workflow in workflows:
+            assert find_workflow(store.hub, workflow.workflow_id) == workflow
+    finally:
+        delete_manual_workflow(store.hub, other)
+    assert find_card(store.hub, "manual:" + "0" * 32) is None
+    assert find_card(store.hub, "0" * 64) is None
+    assert find_workflow(store.hub, "manual:" + "0" * 32) is None
+    assert find_workflow(store.hub, "auto:" + "0" * 64) is None
 
 
 @pytest.fixture
