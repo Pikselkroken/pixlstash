@@ -80,7 +80,7 @@ from pixlstash.utils.training_run_folder import read_output_root, read_run
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.known_base_models import training_base_tile
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
-from pixlstash.utils.service.export_utils import ExportUtils
+from pixlstash.utils.service.export_utils import ExportUtils, _safe_archive_stem
 from pixlstash.utils.service.user_settings_utils import (
     apply_user_config_patch,
     validate_ai_toolkit_settings,
@@ -2489,16 +2489,19 @@ def create_router(server) -> APIRouter:
             with zipfile.ZipFile(zip_path, "w") as archive:
                 for item in snapshot["items"]:
                     name = item["file_name"]
+                    # The hub row may come from a restored backup, so the name
+                    # is reduced to one component before it names a member.
+                    member = _safe_archive_stem(name, "item")
                     source = os.path.join(dataset_dir, name)
                     included = (
                         bool(dataset_dir)
-                        and os.path.basename(name) == name
+                        and member == name
                         and _sha256_of(source) == item["sha256"]
                     )
                     if included:
-                        archive.write(source, arcname=name)
+                        archive.write(source, arcname=member)
                     if item["caption"] is not None:
-                        stem = os.path.splitext(name)[0]
+                        stem = os.path.splitext(member)[0]
                         archive.writestr(f"{stem}.txt", f"{item['caption']}\n")
                     listed.append({**item, "image_included": included})
                 archive.writestr(

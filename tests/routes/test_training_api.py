@@ -1283,6 +1283,51 @@ def test_a_runs_snapshot_reads_back_and_exports_what_it_trained_on():
         _teardown(temp_dir, server)
 
 
+def test_a_snapshot_export_names_no_member_outside_the_zip():
+    """A snapshot row restored from someone else's backup can carry any file
+    name; the caption beside it is still written, under that name's last
+    component, so no member climbs out of the folder it is unzipped into."""
+    temp_dir, owner, server, _read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner)
+        job_id, job_uuid = _seed_job(server, set_id=set_id, name="Crafted")
+        dataset_snapshots.record_snapshot(
+            server.vault.hub,
+            library_uuid=server.vault.library_uuid,
+            run_uuid=job_uuid,
+            set_id=set_id,
+            character_id=None,
+            trigger_word="ohwx",
+            caption_mode="tags",
+            items=[
+                {
+                    "picture_id": 7,
+                    "file_name": "../../escaped.png",
+                    "sha256": "0" * 64,
+                    "caption": "ohwx, red hat",
+                },
+                {
+                    "picture_id": 8,
+                    "file_name": "..\\..\\escaped_too.png",
+                    "sha256": "0" * 64,
+                    "caption": "ohwx, blue coat",
+                },
+            ],
+        )
+
+        r = owner.get(f"/training/jobs/{job_id}/snapshot/export")
+        assert r.status_code == 200, r.text
+        with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
+            assert sorted(archive.namelist()) == [
+                "escaped.txt",
+                "escaped_too.txt",
+                "snapshot.json",
+            ]
+            assert archive.read("escaped.txt") == b"ohwx, red hat\n"
+    finally:
+        _teardown(temp_dir, server)
+
+
 # ---------------------------------------------------------------------------
 # POST /training/jobs/{id}/cancel
 # ---------------------------------------------------------------------------
