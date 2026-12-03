@@ -34,6 +34,7 @@ vi.mock("../../api/pictures", () => ({
 
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import StudioSidebar from "./StudioSidebar.vue";
 
@@ -385,5 +386,28 @@ describe("the open scene's takes in the Studio sidebar", () => {
     useStudioStore().sceneTakes = { sceneId: 1, runs: [], takes: [] };
     const wrapper = await mountAt("/studio?project=7&section=scenes&open=scene:1");
     expect(wrapper.find("[data-testid=studio-takes]").text()).toContain("No takes yet");
+  });
+});
+
+describe("the Studio sidebar's Workbench row", () => {
+  it("opens and closes the dock in place, never leaving the Studio", async () => {
+    window.localStorage.clear();
+    const wrapper = await mountAt("/studio?project=7&section=scenes");
+    const row = wrapper.find("[data-testid=studio-row-workbench]");
+    const mark = () => wrapper.find("[data-testid=studio-row-workbench-dock]");
+    expect(row.attributes("aria-pressed")).toBe("false");
+    expect(mark().classes()).not.toContain("studio-sidebar__dock-mark--on");
+
+    await row.trigger("click");
+    await flushPromises();
+    expect(useWorkbenchStore().docked).toBe(true);
+    expect(row.attributes("aria-pressed")).toBe("true");
+    expect(mark().classes()).toContain("studio-sidebar__dock-mark--on");
+    // A toggle, not a place: no olive wash, and the route is where it was.
+    expect(row.classes()).not.toContain("active");
+    expect(router.currentRoute.value.fullPath).toBe("/studio?project=7&section=scenes");
+
+    await row.trigger("click");
+    expect(useWorkbenchStore().docked).toBe(false);
   });
 });

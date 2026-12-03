@@ -88,4 +88,47 @@ describe("useWorkbenchStore", () => {
     expect(await store.ensureSet()).toBe(40);
     expect(addToWorkbench).toHaveBeenCalledTimes(1);
   });
+
+  it("marks what arrives on its own as new, not what W put there", async () => {
+    const store = useWorkbenchStore();
+    await store.refresh();
+    await store.add([1]);
+    expect(store.fresh.size).toBe(0);
+    expect(store.news).toBe("");
+
+    bench.push(8, 9); // a scene's takes, filed by the server
+    await store.refresh({ from: "Night ferry" });
+    expect([...store.fresh]).toEqual([8, 9]);
+    expect(store.news).toBe("Night ferry's new takes landed here");
+
+    store.seen(8);
+    expect([...store.fresh]).toEqual([9]);
+    await store.remove([9]);
+    expect(store.fresh.size).toBe(0);
+  });
+
+  it("a first read, or another project's bench, brings nothing new", async () => {
+    bench = [1, 2];
+    const store = useWorkbenchStore();
+    await store.refresh();
+    expect(store.fresh.size).toBe(0);
+    useProjectStore().selectedProjectId = 8;
+    bench = [3];
+    await store.refresh();
+    expect(store.fresh.size).toBe(0);
+    expect(store.news).toBe("");
+  });
+
+  it("keeps the dock's place on this machine, clamped", async () => {
+    window.localStorage.clear();
+    const store = useWorkbenchStore();
+    expect(store.docked).toBe(false);
+    store.docked = true;
+    store.dockHeight = 9999;
+    await Promise.resolve();
+    setActivePinia(createPinia());
+    const again = useWorkbenchStore();
+    expect(again.docked).toBe(true);
+    expect(again.dockHeight).toBe(560);
+  });
 });

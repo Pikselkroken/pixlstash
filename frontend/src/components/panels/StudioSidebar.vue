@@ -34,7 +34,6 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import DrawProgress from "../widgets/DrawProgress.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { NOT_IN_PROJECT_QUERY } from "../../stores/useViewStore";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
@@ -91,34 +90,6 @@ function chooseScope(next) {
 
 function openSection(name) {
   go({ section: name, open: null, via: null });
-}
-
-/**
- * The Workbench row: the bench's set in Media's grid, made on first use, so
- * the lightbox and every set action work on it.
- */
-async function openWorkbench() {
-  try {
-    const setId = await workbench.ensureSet();
-    if (setId == null) return;
-    const id = String(setId);
-    const scope = workbench.scope;
-    router.push(
-      typeof scope === "number"
-        ? { name: "project-set", params: { projectId: String(scope), id } }
-        : {
-            name: "set",
-            params: { id },
-            query: scope === "none" ? { project: NOT_IN_PROJECT_QUERY } : {},
-          },
-    );
-  } catch (e) {
-    console.error("Couldn't open the Workbench", workbench.scope, e);
-    noticeStore.error(
-      `Couldn't open the Workbench. ${errorMessage(e, "Please try again.")}`,
-      { key: "workbench-open" },
-    );
-  }
 }
 
 function openItem(kind, id) {
@@ -571,13 +542,16 @@ async function stopUsing(kind, item) {
       class="studio-sidebar__list sidebar-nav-list sidebar-scroll"
       aria-label="Studio navigation"
     >
-      <!-- The Workbench of the project on show, above everything: a set,
-           so it opens in Media's grid and lightbox. -->
+      <!-- The Workbench of the project on show, above everything. Not a
+           place: it opens and closes the dock under the open section
+           (StudioWorkbenchDock), so it never takes the olive wash; its dock
+           mark is olive while the dock is open. -->
       <button
         type="button"
         class="sidebar-list-item"
+        :aria-pressed="workbench.docked ? 'true' : 'false'"
         data-testid="studio-row-workbench"
-        @click="openWorkbench"
+        @click="workbench.docked = !workbench.docked"
       >
         <span class="sidebar-list-icon" aria-hidden="true"
           ><v-icon size="16">mdi-wrench-outline</v-icon></span
@@ -586,6 +560,17 @@ async function stopUsing(kind, item) {
         <span v-if="workbench.loaded" class="sidebar-list-count">{{
           workbench.pictureIds.length
         }}</span>
+        <span
+          class="studio-sidebar__dock-mark"
+          :class="{ 'studio-sidebar__dock-mark--on': workbench.docked }"
+          aria-hidden="true"
+          data-testid="studio-row-workbench-dock"
+          ><v-icon size="16">mdi-dock-bottom</v-icon></span
+        >
+        <Tooltip
+          :text="workbench.docked ? 'Close the Workbench' : 'Show the Workbench under the Studio'"
+          activator="parent"
+        />
       </button>
       <template v-if="!inProject">
         <template v-for="row in topRows" :key="row.id">
@@ -870,6 +855,18 @@ async function stopUsing(kind, item) {
 
 .studio-child {
   --depth: 1;
+}
+
+/* The Workbench row's dock mark: muted while the dock is closed, olive
+   (a mark, not a word) while it is open. */
+.studio-sidebar__dock-mark {
+  display: inline-flex;
+  flex: none;
+  color: rgba(var(--v-theme-sidebar-text), 0.7);
+}
+
+.studio-sidebar__dock-mark--on {
+  color: var(--selected-ink);
 }
 
 /* A category is its icon in the kind's colour, no tile behind it; a project
