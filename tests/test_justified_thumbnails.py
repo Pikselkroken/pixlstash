@@ -149,9 +149,10 @@ def test_render_shrinks_before_orienting_and_matches_upright_frame(orientation):
     assert np.abs(got - want).mean() < 3
 
 
-def test_render_does_not_turn_a_tiff_twice():
-    # Pillow's TIFF reader applies orientations 5-8 itself, so the tag that
-    # still reads 6 before the load must not turn the thumbnail again.
+@pytest.mark.parametrize("orientation", range(2, 9))
+def test_render_does_not_turn_a_tiff_twice(orientation):
+    # Pillow's TIFF reader applies orientations 2-8 itself, so the tag that
+    # still reads 2-8 before the load must not turn or flip the thumbnail again.
     arr = np.zeros((600, 800, 3), dtype=np.uint8)
     arr[:300, :400] = (230, 30, 30)
     arr[:300, 400:] = (30, 230, 30)
@@ -159,10 +160,12 @@ def test_render_does_not_turn_a_tiff_twice():
     arr[300:, 400:] = (230, 230, 30)
     stored = Image.fromarray(arr, "RGB")
     exif = Image.Exif()
-    exif[0x0112] = 6
+    exif[0x0112] = orientation
     buf = BytesIO()
     stored.save(buf, "TIFF", exif=exif.tobytes())
-    upright = stored.transpose(Image.Transpose.ROTATE_270)
+    tagged = stored.copy()
+    tagged.getexif()[0x0112] = orientation
+    upright = ImageOps.exif_transpose(tagged)
     want_size = ImageUtils.thumbnail_bitmap_size(*upright.size)
     want = np.asarray(upright.resize(want_size, Image.LANCZOS)).astype(int)
 

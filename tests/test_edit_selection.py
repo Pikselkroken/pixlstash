@@ -117,12 +117,13 @@ def test_a_coordinate_far_off_the_picture_is_refused():
     Selection(steps=[{"tool": "lasso", "points": [[-0.1, 0], [1.1, 0], [1, 1]]}])
 
 
+@pytest.mark.parametrize("orientation", [5, 6, 7, 8])
 @pytest.mark.parametrize("fmt", ["JPEG", "TIFF"])
-def test_upright_size_is_the_size_shown(tmp_path, fmt):
+def test_upright_size_is_the_size_shown(tmp_path, fmt, orientation):
     """Pillow reports a TIFF with orientation 5-8 already turned; a JPEG it does not."""
     path = tmp_path / f"picture.{fmt.lower()}"
     exif = Image.Exif()
-    exif[0x0112] = 6
+    exif[0x0112] = orientation
     Image.new("RGB", (80, 60)).save(path, fmt, exif=exif.tobytes())
 
     assert upright_size(str(path)) == (60, 80)
