@@ -28,13 +28,19 @@ import shutil
 import sqlite3
 from datetime import datetime, timezone
 
+import pytest
 from sqlalchemy import event
 from sqlmodel import Session
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Face, Picture, Tag
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
+from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
+from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
 from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
+from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.quality_task import QualityTask
@@ -495,24 +501,133 @@ def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
         assert built_while_reading == [False]
 
 
-def test_a_held_set_past_the_variable_limit_is_still_left_out(tmp_path):
+def _give_a_thumbnail(session, picture_id):
+    session.get(Picture, picture_id).thumbnail_width = 64
+
+
+def _give_a_face(session, picture_id):
+    # The row face extraction writes when it finds no face: still a face row.
+    session.add(Face(picture_id=picture_id, face_index=-1))
+
+
+def _await_tagging(session, picture_id):
+    _give_a_face(session, picture_id)
+    session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=picture_id))
+
+
+# Each query that leaves out the held set, with what a picture needs to be its
+# work. A finder's query returns the pictures it picks, a counter's a number.
+_HELD_SET_QUERIES = [
+    pytest.param(
+        None,
+        lambda vault, session, held: ImageEmbeddingTask.fetch_work(
+            session, aesthetic_disabled=True, suppressed_ids=held
+        ),
+        id="embedding-work",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, held: ImageEmbeddingTask.count_remaining(
+            session, aesthetic_disabled=True, suppressed_ids=held
+        ),
+        id="embedding-count",
+    ),
+    pytest.param(
+        _give_a_thumbnail,
+        lambda vault, session, _: MissingColourSharesFinder(vault.db)._fetch_candidates(
+            session, 10
+        ),
+        id="colour-shares",
+    ),
+    pytest.param(
+        _give_a_thumbnail,
+        lambda vault, session, _: vault._count_missing_colour_shares(session),
+        id="colour-shares-count",
+    ),
+    pytest.param(
+        _give_a_face,
+        lambda vault, session, _: MissingDrawnFaceFinder(
+            vault.db, lambda: None
+        )._fetch_candidates(session, 10),
+        id="drawn-faces",
+    ),
+    pytest.param(
+        _give_a_face,
+        lambda vault, session, _: vault._count_missing_drawn_faces(session),
+        id="drawn-faces-count",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, held: (
+            MissingFaceExtractionFinder._fetch_missing_features(session, 10, held)
+        ),
+        id="face-extraction",
+    ),
+    pytest.param(
+        _await_tagging,
+        lambda vault, session, held: MissingTagFinder._fetch_missing_tags(
+            session, 10, held
+        ),
+        id="tags",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, held: MissingThumbnailFinder._fetch_missing(
+            session, 10, held
+        ),
+        id="thumbnails",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_thumbnails(session),
+        id="thumbnails-count",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, held: PixelShaTask.find_pictures_missing_pixel_sha(
+            session, 10, held
+        ),
+        id="pixel-sha",
+    ),
+]
+
+
+@pytest.mark.parametrize("make_work, query", _HELD_SET_QUERIES)
+def test_a_held_set_past_the_variable_limit_is_still_left_out(
+    tmp_path, make_work, query
+):
     """The registry holds up to 100 000 pictures, more than SQLite allows as
     variables in one statement, so the held set is not bound one id each."""
     with Vault(image_root=str(tmp_path)) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
+        if make_work is not None:
+
+            def _make_work(session):
+                make_work(session, held)
+                make_work(session, free)
+                session.commit()
+
+            vault.db.run_task(_make_work)
+        registry = vault.db.unprocessable_images
+        for picture_id in (held, *range(free + 1, free + 1000)):
+            registry.mark_unreachable(
+                picture_id, str(tmp_path / "unmounted" / f"{picture_id}.jpg")
+            )
+        suppressed = registry.active_suppressed_ids()
 
         def _lower_limit(dbapi_conn, _record):
             dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
 
-        suppressed = {held, *range(free + 1, free + 1000)}
+        def _run(session):
+            found = query(vault, session, suppressed)
+            return found if isinstance(found, int) else {row.id for row in found}
+
         event.listen(vault.db._engine, "connect", _lower_limit)
         try:
             vault.db._engine.dispose()
-            work_ids = _fetch_work_ids(vault, suppressed)
-            remaining = _count_remaining(vault, suppressed)
+            found = vault.db.run_task(_run)
         finally:
             event.remove(vault.db._engine, "connect", _lower_limit)
 
-        assert work_ids == {free}
-        assert remaining == 1
+        assert found == (1 if isinstance(found, int) else {free})
