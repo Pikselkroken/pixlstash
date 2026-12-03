@@ -1,0 +1,12 @@
+{
+  "idea": "2-add-the-picture-s-grain-back-to-the-redr",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "Grain closed only 3-4% of the sharpness step; the redraw lacks fine structure such as lash, wrinkle and hair edges, not grain, and 3x grain only reached 40% while speckling the skin.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

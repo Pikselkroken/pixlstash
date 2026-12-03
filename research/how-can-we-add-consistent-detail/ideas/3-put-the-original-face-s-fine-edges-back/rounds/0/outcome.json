@@ -1,0 +1,12 @@
+{
+  "idea": "3-put-the-original-face-s-fine-edges-back",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "It closed most of the sharpness step, but the fine layer carries who the face is: the likeness gain on Krea 2 fell from +0.095 to +0.001 and the old teeth showed through 6 of 12 mouths.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

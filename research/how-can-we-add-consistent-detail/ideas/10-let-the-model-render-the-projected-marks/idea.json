@@ -1,0 +1,10 @@
+{
+  "id": "10-let-the-model-render-the-projected-marks",
+  "number": 10,
+  "title": "Let the model render the projected marks into the photo with a light redraw",
+  "body": "A detail layer added straight onto the pixels may look printed on: wrong light, wrong blur for the picture's focus. Use the projected layer instead as a guide for a light redraw of the face, at low strength, with a ControlNet map that holds only the marks and lines and nothing of the face's outline (tracing the whole face froze identity in face-detailer idea 12). The model can then shade the marks to fit the picture's light. The detailer's bilinear shrink erases fine detail (face-detailer idea 8), so this needs the lanczos shrink or must run after the stitch. Measure against the plain overlay: marks still in place, blind judges' calls of pasted or retouched, likeness and colour unchanged.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.291Z",
+  "reopenings": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "1-find-out-why-every-redrawn-face-comes-ba",
+  "number": 1,
+  "title": "Find out why every redrawn face comes back softer than the original",
+  "body": "Face-detailer idea 8. Each stage of the detailer (enlarge, encode, redraw, shrink back) was run on its own on 6 small faces per model, Krea 2 and Z-Image, and the face's sharpness against the original was measured, with lanczos instead of bilinear shrinking, matched grain, and three times the sampling steps as alternatives.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.290Z",
+  "reopenings": []
+}

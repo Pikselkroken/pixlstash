@@ -1,0 +1,10 @@
+{
+  "id": "8-invent-the-detail-once-on-a-master-face",
+  "number": 8,
+  "title": "Invent the detail once on a master face, store it on the standard face map, and project it onto other pictures",
+  "body": "Make one detailed 'master' version of the person: a strong detail redraw of a front-facing picture, the best of a few chosen by the owner. The detail it added is the difference between it and the smooth original, taken as its fine layer only (the small, sharp features, not the colour or face shape). Unwrap that layer onto the standard face map using the face mesh and save it with the character. For any other picture, fit the mesh, wrap the saved layer back onto the face at that angle, and add it. Because the LoRA face is smooth, this layer is new detail, not an old identity being pasted back as in face-detailer idea 17. Measure: a mole placed on the master lands within about 3% of face width of the same spot in pictures up to a three-quarter view; blind judges cannot tell treated from untreated faces as pasted; likeness to the reference changes little.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.291Z",
+  "reopenings": []
+}

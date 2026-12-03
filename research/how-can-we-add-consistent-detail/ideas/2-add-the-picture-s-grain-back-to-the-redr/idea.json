@@ -1,0 +1,10 @@
+{
+  "id": "2-add-the-picture-s-grain-back-to-the-redr",
+  "number": 2,
+  "title": "Add the picture's grain back to the redrawn face",
+  "body": "Face-detailer idea 13. Noise at the picture's own grain level was added to 12 redrawn faces per model to close the sharpness step at the paste edge.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.290Z",
+  "reopenings": []
+}

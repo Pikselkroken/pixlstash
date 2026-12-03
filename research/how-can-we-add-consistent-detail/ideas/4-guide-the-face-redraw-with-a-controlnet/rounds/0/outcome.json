@@ -1,0 +1,12 @@
+{
+  "idea": "4-guide-the-face-redraw-with-a-controlnet",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "The edge map kept 10 of 11 expressions but cut the likeness gain from +0.080 to +0.009, because the map pins the face's shape too; the landmark map held neither.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

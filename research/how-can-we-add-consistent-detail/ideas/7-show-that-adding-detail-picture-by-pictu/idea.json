@@ -1,0 +1,10 @@
+{
+  "id": "7-show-that-adding-detail-picture-by-pictu",
+  "number": 7,
+  "title": "Show that adding detail picture by picture gives a different face every time",
+  "body": "The obvious way to add detail is a detail pass on each picture: redraw the face asking for skin texture, freckles and fine lines, or with a skin-detail LoRA. The belief is that this invents new marks at random each time, so the same person gets freckles in different places in every picture, which is exactly what the question rules out. Run such a pass on 6 pictures of one smooth character at different head angles, fit MediaPipe's face mesh (a 478-point model of the face whose points sit at fixed places on a standard, flat face map) to each, and record where each new mole or freckle cluster lands on that map. It settles the baseline: how much detail appears, whether it looks natural, and how far apart the same mark lands between pictures, as a share of face width. If the marks happen to agree already, the rest of this notebook is unnecessary.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.291Z",
+  "reopenings": []
+}

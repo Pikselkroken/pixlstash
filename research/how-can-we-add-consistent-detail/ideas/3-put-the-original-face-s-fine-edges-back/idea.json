@@ -1,0 +1,10 @@
+{
+  "id": "3-put-the-original-face-s-fine-edges-back",
+  "number": 3,
+  "title": "Put the original face's fine edges back into the redrawn face",
+  "body": "Face-detailer idea 17. The redrawn face's fine-detail layer was replaced by the original face's, with and without warping it onto the redraw first.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.291Z",
+  "reopenings": []
+}

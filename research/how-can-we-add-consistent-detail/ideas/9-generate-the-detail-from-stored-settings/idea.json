@@ -1,0 +1,10 @@
+{
+  "id": "9-generate-the-detail-from-stored-settings",
+  "number": 9,
+  "title": "Generate the detail from stored settings instead of a master picture",
+  "body": "Instead of capturing detail from one redraw, draw it directly on the standard face map from a few stored numbers: a random seed and a density for freckles, a list of moles with positions and sizes, and the depth of lines at the places where lines form on every face (the folds from nose to mouth corner, crow's-feet at the eye corners, forehead lines). The same seed always gives the same pattern, so storing a few numbers is enough to reproduce the person. It may look less natural than a model-made master, so it is a cheaper alternative to compare with: the same placement measure and blind judging as the master-face idea, and an owner check that the drawn freckles and lines read as skin rather than a printed pattern.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.291Z",
+  "reopenings": []
+}

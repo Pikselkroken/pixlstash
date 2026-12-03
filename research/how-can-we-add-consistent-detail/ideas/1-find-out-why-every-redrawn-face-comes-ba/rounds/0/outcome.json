@@ -1,0 +1,12 @@
+{
+  "idea": "1-find-out-why-every-redrawn-face-comes-ba",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "Most of the softness is the stitch's bilinear shrink (0.37 of the original's sharpness with no redraw at all); lanczos raised redrawn faces from 0.27 to 0.52 (Krea 2) and 0.23 to 0.45 (Z-Image) with likeness unchanged, while grain reached full sharpness only by looking speckled; the round awaits review in that notebook.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

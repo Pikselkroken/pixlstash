@@ -1,0 +1,10 @@
+{
+  "id": "4-guide-the-face-redraw-with-a-controlnet",
+  "number": 4,
+  "title": "Guide the face redraw with a ControlNet made from the original face crop",
+  "body": "Face-detailer idea 12. An edge map or a MediaPipe landmark map of the original face guided the Z-Image redraw at strength 0.70.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.291Z",
+  "reopenings": []
+}

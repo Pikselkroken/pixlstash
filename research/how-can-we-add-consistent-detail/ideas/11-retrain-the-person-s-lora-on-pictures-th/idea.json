@@ -1,0 +1,10 @@
+{
+  "id": "11-retrain-the-person-s-lora-on-pictures-th",
+  "number": 11,
+  "title": "Retrain the person's LoRA on pictures that carry the stored detail",
+  "body": "Once a few dozen pictures carry the same stored detail in the right places, train a new LoRA on them. The belief is that the model then learns the freckles and moles as part of the person and draws them itself in new pictures, with no projection step and at any angle, even where the face mesh is unreliable such as profiles. Measure on fresh renders from the new LoRA: share of stored marks that appear and in the right place, against the old smooth LoRA, and whether likeness to the person holds. It fails if the LoRA reproduces texture but scatters the marks, which would mean the projection step stays necessary.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T17:59:45.291Z",
+  "reopenings": []
+}
