@@ -47,13 +47,19 @@
           <span class="ifs-folder">
             <span class="ifs-name">{{ folder.label || folder.folder }}</span>
             <FolderPath :path="folder.folder" />
+            <span v-if="folder.refused" class="ifs-refused">{{
+              folder.refused
+            }}</span>
           </span>
           <span class="ifs-meta">{{
             folder.delete_after_import ? "Delete original" : "Keep original"
           }}</span>
           <span
-            :class="['ifs-meta', { 'ifs-missing': folder.missing }]"
-            :role="folder.missing ? 'status' : undefined"
+            :class="[
+              'ifs-meta',
+              { 'ifs-missing': folder.missing || folder.refused },
+            ]"
+            :role="folder.missing || folder.refused ? 'status' : undefined"
             >{{ latestLabel(folder) }}</span
           >
           <span class="ifs-meta ifs-num">{{
@@ -252,6 +258,7 @@ watch(
 
 function latestLabel(folder) {
   if (folder.missing) return "Folder not found";
+  if (folder.refused) return "Not scanned";
   if (!folder.last_imported_at) return "Nothing yet";
   return relativeDate(folder.last_imported_at);
 }
@@ -474,6 +481,11 @@ async function removeFolder(folder) {
 /* Status words on a surface take the surface status token, with the words
    themselves carrying the meaning. */
 .ifs-missing {
+  color: rgb(var(--v-theme-surface-error));
+}
+
+.ifs-refused {
+  font-size: var(--text-xs);
   color: rgb(var(--v-theme-surface-error));
 }
 </style>

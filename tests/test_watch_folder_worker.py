@@ -951,6 +951,53 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     assert len(reads) == 2
 
 
+def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
+    tmp_path, monkeypatch
+):
+    """A saved watch folder the scan refuses imports nothing (#3040). Wrong if
+    the list gives no reason for a folder on a blocked path or one inside the
+    data folder, or gives one for a folder the scan walks."""
+    blocked = tmp_path / "blocked"
+    plain = tmp_path / "plain"
+    for folder in (blocked, plain):
+        folder.mkdir()
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(blocked)}),
+    )
+    # macOS keeps tmp_path under /private/var, which the aliases let through.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+
+    # In its own folder, so the data folder does not contain the others.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        in_data = os.path.join(server.vault.image_root, "inbox")
+        os.mkdir(in_data)
+        rows = {"blocked": str(blocked), "in-data": in_data, "plain": str(plain)}
+
+        def add_rows(session):
+            for label, folder in rows.items():
+                session.add(ImportFolder(folder=folder, label=label))
+            session.commit()
+
+        server.vault.db.run_task(add_rows)
+        with TestClient(server.api) as client:
+            response = client.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": "testpassword"},
+            )
+            assert response.status_code == 200, response.text
+            response = client.get(f"{API_PREFIX}/import-folders")
+            assert response.status_code == 200, response.text
+
+    refused = {row["label"]: row.get("refused") for row in response.json()["folders"]}
+    assert refused["blocked"] == (
+        f"Path is in a restricted system directory: {os.path.realpath(blocked)}"
+    )
+    assert "overlaps a library's folder" in refused["in-data"]
+    assert refused["plain"] is None
+
+
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     tmp_path, monkeypatch
 ):

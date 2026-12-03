@@ -517,7 +517,8 @@ Import folders feed it only because what they bring in is a recent,
 unassigned picture.
 
 `GET /import-folders` adds, per folder, `picture_count`, `last_imported_at`
-(its newest picture's arrival) and `missing` (the folder is not on disk).
+(its newest picture's arrival), `missing` (the folder is not on disk) and
+`refused` (why the watch-folder scan skips a folder that is on disk, or null).
 
 ### `comfyui.py`
 List and import workflow files; read the workflow a picture carries. Running one is `routes/workflows.py` since #1410.
