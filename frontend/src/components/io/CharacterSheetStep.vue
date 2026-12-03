@@ -166,7 +166,7 @@
              the Natural/Off switch below. On, the run adds its lines and the
              sheet prompt none of its own; off, neither adds a look. -->
         <PromptAssistGroup
-          v-if="!item && layout === 'prose' && sheetAssist"
+          v-if="!item && isPhoto && layout === 'prose' && sheetAssist"
           :assist="sheetAssist"
           :model="sheetLook"
           @change="askSheetAssist"
@@ -174,7 +174,7 @@
         <!-- Until the chosen workflow answers its check the group's place is held,
              so the step does not open on the switch below and then swap it. -->
         <div
-          v-else-if="!item && sheetLookPending"
+          v-else-if="!item && isPhoto && sheetLookPending"
           class="cs-look-pending"
           aria-hidden="true"
           data-testid="cs-look-pending"
@@ -184,6 +184,15 @@
              them. -->
         <div class="cs-fld">
           <div class="cs-opts">
+            <div class="cs-opt">
+              <FieldLabel>Style</FieldLabel>
+              <Segmented
+                v-model="form.style"
+                aria-label="Style"
+                :options="STYLES"
+                data-testid="cs-style"
+              />
+            </div>
             <div v-if="!item" class="cs-opt">
               <FieldLabel>Body photos</FieldLabel>
               <Segmented
@@ -225,7 +234,7 @@
               />
             </div>
             <div
-              v-if="!item && layout === 'prose' && !sheetAssist && !sheetLookPending"
+              v-if="!item && isPhoto && layout === 'prose' && !sheetAssist && !sheetLookPending"
               class="cs-opt"
             >
               <FieldLabel>Photo look</FieldLabel>
@@ -253,7 +262,7 @@
             >About a minute a sheet. {{ sizeHint }}</span
           >
           <span
-            v-if="!item && layout === 'prose' && !sheetAssist && !sheetLookPending"
+            v-if="!item && isPhoto && layout === 'prose' && !sheetAssist && !sheetLookPending"
             class="cs-hint"
             >Photo look asks for plain, unretouched photos rather than a
             polished render.</span
@@ -896,6 +905,15 @@ const PROPORTIONS = [
   { id: "little_person", label: "Little person" },
   { id: "cartoon", label: "Cartoon" },
 ];
+// How every kind of sheet is drawn. Only a photo sheet says "photo" or takes
+// a photo look; any other is told its style instead.
+const STYLES = [
+  { id: "photo", label: "Photo" },
+  { id: "render_3d", label: "3D render" },
+  { id: "anime", label: "Anime" },
+  { id: "cartoon", label: "Cartoon" },
+  { id: "claymation", label: "Claymation" },
+].map((s) => ({ ...s, testid: `cs-style-${s.id}` }));
 // A prose prompt asks for unedited camera photos unless this is off.
 const PHOTO_LOOKS = [
   { id: true, label: "Natural" },
@@ -1018,6 +1036,8 @@ const form = reactive({
   proportions: "typical",
   // An older saved form has none, and reads as on.
   photo_look: true,
+  // An older saved form has none, and reads as a photo.
+  style: "photo",
   // An item's name: the set its panels go in.
   name: "",
 });
@@ -1032,6 +1052,8 @@ else if (COUNTS.some((c) => c.id === remembered?.count)) {
 if (typeof remembered?.photo_look === "boolean") {
   form.photo_look = remembered.photo_look;
 }
+if (STYLES.some((s) => s.id === remembered?.style)) form.style = remembered.style;
+const isPhoto = computed(() => form.style === "photo");
 // Per field, the values sheets were drawn with, newest first; "" where the
 // last draw left the field empty, so an empty field stays empty.
 const recent = ref(readRecent(remembered || readChoices()));
@@ -2271,8 +2293,13 @@ async function draw() {
   const sheetLayout = layout.value;
   // Where the group shows it is the photo look's On/Off: off adds no look.
   // An item's sheet takes no look from the run, and the graph's own sampler.
+  // Any style but photo takes no photo look at all.
+  const style = form.style;
   const grouped =
-    !item.value && Boolean(sheetAssist.value) && sheetLayout === "prose";
+    !item.value &&
+    style === "photo" &&
+    Boolean(sheetAssist.value) &&
+    sheetLayout === "prose";
   const assist = grouped ? sheetLook.request() : null;
   const photoLook = grouped ? false : form.photo_look;
   // LCM is the graph as saved, so only Euler is sent.
@@ -2294,8 +2321,9 @@ async function draw() {
       framing: form.framing,
       size: form.size,
       proportions: form.proportions,
-      // The route ignores it for any layout but prose.
+      // The route ignores it for any layout but prose, and any style but photo.
       photo_look: photoLook,
+      style,
       // The run adds Photo look's lines, so the sheet prompt adds none.
       ...(assist ? { look_added_by_run: true } : {}),
       trigger: trigger.value,
@@ -3011,6 +3039,13 @@ watch(
   (look) =>
     remember((all) => {
       all.photo_look = look;
+    }),
+);
+watch(
+  () => form.style,
+  (style) =>
+    remember((all) => {
+      all.style = style;
     }),
 );
 // Per person. A LoRA left at the default is forgotten, so a newer LoRA of the

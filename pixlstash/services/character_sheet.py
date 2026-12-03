@@ -91,6 +91,9 @@ Size = Literal["small", "medium", "large"]
 # the layout JSON for ComfyUI-PixlStash's Layout Text Encode (the canvas size
 # added, every caption standing alone).
 Layout = Literal["moss", "prose", "regions"]
+# How a sheet is drawn. Every prompt is written for photos; any other style
+# says "picture" for "photo" (`_in_style`) and closes with its sentence.
+Style = Literal["photo", "render_3d", "anime", "cartoon", "claymation"]
 # The sheet's canvas at each size, all 5:3 so the layout only scales, and every
 # side a multiple of 16 as MOSS needs: ~1, ~2 and ~4 megapixels, MOSS's own
 # range (it is trained at 1-2 MP and stretches to about 4), and ~17 for
@@ -386,6 +389,44 @@ PHOTO_LOOK = (
 )
 
 
+# The closing sentence of each style but photo, which closes with its look.
+# Written to say no "photo": a non-photo sheet must not pull a photograph.
+# ponytail: not probed on any model; adjust the wording from probes.
+STYLES: dict[str, str] = {
+    "render_3d": "Every picture is a 3D render: a CGI model with physically "
+    "based materials and soft global illumination, like a still from a modern "
+    "3D animated film.",
+    "anime": "Every picture is drawn in anime style: clean line art, cel "
+    "shading and flat colours, like a still from a Japanese animated series.",
+    "cartoon": "Every picture is a cartoon drawing: bold clean outlines, "
+    "simplified shapes and bright flat colours, like a still from a western "
+    "animated series.",
+    "claymation": "Every picture is a claymation still: handmade plasticine "
+    "models with fingerprints and tool marks in the clay, on a miniature set, "
+    "like a frame from a stop-motion film.",
+}
+# Photo vocabulary and what a non-photo style says instead, in order.
+_PHOTO_WORDS = (
+    (re.compile(r"\bphotorealistic "), ""),
+    (re.compile(r"\bPassport-style h"), "H"),
+    (re.compile(r"\bpassport-style "), ""),
+    (re.compile(r"\bphotography\b"), "presentation"),
+    (re.compile(r"\bphoto(?:graph)?s\b"), "pictures"),
+    (re.compile(r"\bphoto(?:graph)?\b"), "picture"),
+)
+
+
+def _in_style(text: str, style: Style, *, closing: bool = True) -> str:
+    """*text*, written for photos, in *style*: unchanged for a photo; else
+    every photo word swapped for "picture" and, with *closing*, the style's
+    sentence after it."""
+    if style == "photo":
+        return text
+    for pattern, word in _PHOTO_WORDS:
+        text = pattern.sub(word, text)
+    return f"{text} {STYLES[style]}" if closing else text
+
+
 def _phrase(text: str) -> str:
     """*text* as a clause inside a sentence: trimmed, no closing full stop."""
     text = " ".join((text or "").split()).rstrip(".")
@@ -469,6 +510,7 @@ def sheet_prompt(
     layout: Layout = "moss",
     photo_look: bool = True,
     look_added_by_run: bool = False,
+    style: Style = "photo",
 ) -> str:
     """The prompt for one grid sheet of the character described.
 
@@ -500,6 +542,9 @@ def sheet_prompt(
     the probed ones and stay as they are. *look_added_by_run* says the run's
     prompt assist adds the look (backend §25): a prose prompt drops
     "photorealistic" and appends nothing, whatever *photo_look* says.
+    *style* other than ``photo`` says "picture" wherever a photo is named,
+    in every layout, and closes the summary with its sentence instead of any
+    look (:func:`_in_style`).
     """
     scale = SIZES[size][0] / SHEET_WIDTH
     p, cap_p = _PRONOUN[subject]
@@ -580,7 +625,7 @@ def sheet_prompt(
         else "on a plain light-grey studio background, soft even studio lighting"
     )
     prose = layout == "prose"
-    look = prose and photo_look and not look_added_by_run
+    look = prose and photo_look and not look_added_by_run and style == "photo"
     unrendered = prose and (photo_look or look_added_by_run)
     summary = (
         f"Character reference sheet of one and the same {subject} {setting}, "
@@ -593,9 +638,11 @@ def sheet_prompt(
         "clothing in every photo."
     )
     if prose:
-        return f"{summary} {PHOTO_LOOK}" if look else summary
+        return _in_style(f"{summary} {PHOTO_LOOK}" if look else summary, style)
+    for item in items:
+        item["caption"] = _in_style(item["caption"], style, closing=False)
     document = {
-        "summary": {"caption": summary},
+        "summary": {"caption": _in_style(summary, style)},
         "items": items,
         "bbox_coord_space": "abs_centralized",
         "bbox_format": "yxyx",
@@ -665,7 +712,9 @@ def item_canvas(kind: Kind, size: str) -> tuple[int, int]:
     return 128 * n, 160 * n
 
 
-def item_sheet_prompt(*, kind: ItemKind, description: str) -> str:
+def item_sheet_prompt(
+    *, kind: ItemKind, description: str, style: Style = "photo"
+) -> str:
     """The prose prompt for one sheet of an outfit, a location or a prop.
 
     Prose only: the layouts MOSS-Image reads are probed for a character's six
@@ -675,7 +724,8 @@ def item_sheet_prompt(*, kind: ItemKind, description: str) -> str:
     garments it names: a jumper gets no trousers and trousers get no top (a
     collar, once asked for, drew a shirt over trousers). A location is always
     empty, in plain daylight (each scene sets its own time and weather); a
-    prop stands alone. :data:`ITEM_PHOTO_LOOK` is always the look.
+    prop stands alone. :data:`ITEM_PHOTO_LOOK` is the look of a photo
+    sheet; any other *style* closes with its own sentence instead.
     """
     noun = _ITEM_NOUN[kind]
     described = _phrase(description) or f"an everyday {noun}"
@@ -713,7 +763,8 @@ def item_sheet_prompt(*, kind: ItemKind, description: str) -> str:
             "else is in the photos: no people and no hands. Identical shape, "
             "colours, material and details in every photo."
         )
-    return f"{' '.join(text.split())} {ITEM_PHOTO_LOOK}"
+    text = " ".join(text.split())
+    return f"{text} {ITEM_PHOTO_LOOK}" if style == "photo" else _in_style(text, style)
 
 
 # A location's single wide picture: 16:9, the size *MiniMax H3 Restore a
@@ -721,20 +772,25 @@ def item_sheet_prompt(*, kind: ItemKind, description: str) -> str:
 LOCATION_VIEW_SIZE = (2560, 1440)
 
 
-def location_view_prompt(description: str) -> str:
+def location_view_prompt(description: str, style: Style = "photo") -> str:
     """One wide establishing photograph of a place, empty and in plain
     daylight as on its sheet: the picture More angles films the place's other
-    views from, so it shows as much of the place as one view can."""
+    views from, so it shows as much of the place as one view can. In any
+    *style* but ``photo``, a picture in that style, with no photo look."""
     described = _phrase(description) or "an everyday place"
     text = (
         f"A wide establishing photograph of one place, {described}, taken "
         "from eye level at one end, so as much of the place as possible is "
         "in view. Plain daylight at midday, clear weather. The place is "
-        "empty: no people and no animals. The photo looks like a plain "
-        "unedited camera photo: natural colour, true-to-life materials, "
-        "nothing retouched or sharpened."
+        "empty: no people and no animals."
     )
-    return " ".join(text.split())
+    if style != "photo":
+        return _in_style(" ".join(text.split()), style)
+    look = (
+        "The photo looks like a plain unedited camera photo: natural colour, "
+        "true-to-life materials, nothing retouched or sharpened."
+    )
+    return f"{' '.join(text.split())} {look}"
 
 
 class SheetConversionRefused(ValueError):

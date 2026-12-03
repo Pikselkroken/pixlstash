@@ -1089,7 +1089,28 @@ describe("TrainingSetBuild: generating the pictures", () => {
     const recent = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
     expect(recent["photoLook:krea2:sheet:look"]).toEqual(["Polaroid"]);
     expect(recent).toHaveProperty("top");
+    expect(gen.buildSheetPrompt.mock.lastCall[0].style).toBe("photo");
     wrapper.unmount();
+    // Any other style takes no photo look: no group, no switch, none sent.
+    const anime = mountDialog();
+    await flushPromises();
+    anime
+      .findAllComponents({ name: "AppSelect" })
+      .find((c) => c.props("label") === "Sheet workflow")
+      .vm.$emit("update:modelValue", "manual:krea");
+    await flushPromises();
+    expect(anime.find('[data-testid="pa"]').exists()).toBe(true);
+    await anime.find('[data-testid="cs-style-anime"]').trigger("click");
+    await flushPromises();
+    expect(anime.find('[data-testid="pa"]').exists()).toBe(false);
+    expect(anime.find('[data-testid="cs-photo-look"]').exists()).toBe(false);
+    await anime.find('[data-testid="cts-generate-primary"]').trigger("click");
+    await flushPromises();
+    const asked = gen.buildSheetPrompt.mock.lastCall[0];
+    expect(asked.style).toBe("anime");
+    expect(asked).not.toHaveProperty("look_added_by_run");
+    expect(gen.runWorkflowCard.mock.lastCall[0]).not.toHaveProperty("prompt_assist");
+    anime.unmount();
   });
 
   it("a second open shows the workflows and the Photo look before any answer comes back", async () => {

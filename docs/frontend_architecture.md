@@ -1790,7 +1790,11 @@ Escape and Enter do nothing here: cancelling deletes a set.
   look: on, the draw sends `look_added_by_run: true` to
   `POST /character-sheets/prompt` (the sheet prompt adds no look of its own)
   and `prompt_assist` on the run; off, `photo_look: false` and neither.
-  A remembered #2776 Off seeds the group's Off once. The step reads the
+  A remembered #2776 Off seeds the group's Off once. *Style* (*Photo*, *3D
+  render*, *Anime*, *Cartoon*, *Claymation*, a `Segmented` shown for every
+  kind, remembered like the size) is sent as `style`; any but Photo hides
+  both the group and *Photo look* and sends neither `look_added_by_run` nor
+  `prompt_assist`. The step reads the
   character, its LoRAs (`GET /adapters?character_id=`; a LoRA for another base
   model is listed disabled, the newest MOSS-Image one preselected, and its name
   rides in the step row as a neutral pill) and the MOSS-Image, Krea 2,
