@@ -1,0 +1,10 @@
+{
+  "id": "5-blend-the-redrawn-face-back-with-a-soft",
+  "number": 5,
+  "title": "Blend the redrawn face back with a soft mask edge and a colour match so the paste does not show",
+  "body": "When a face is redrawn on its own, its skin tone, brightness and grain can drift a little from the rest of the picture. A hard paste then shows as a halo or a lighter patch around the face. That is the same pasted-in look the compose research worked on with its colour-cut ideas. The idea is to compare three ways of pasting the face back. The first is the plain stitch. The second feathers the mask edge, so the mask fades out over 16-32 px instead of stopping at a sharp line. The third adds, on top of the feathering, a colour match of the redrawn crop's average colour and brightness to the original crop, measured on the area just inside the mask edge. We believe most visible seams come from small colour and brightness differences at the border rather than from the shape of the mask. Measure the colour difference across the mask border (the average difference in colour, using Lab colour values, between a thin ring just inside the border and one just outside it). Also have the owner pick blind which of the three looks least pasted. It counts as positive if one blend clearly lowers the border difference and the owner prefers it in most pictures.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T14:08:14.622Z",
+  "reopenings": []
+}

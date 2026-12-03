@@ -1,0 +1,10 @@
+{
+  "id": "2-find-the-redraw-strength-where-the-lora",
+  "number": 2,
+  "title": "Find the redraw strength where the LoRA makes the face more like the person without changing the expression or the pose",
+  "body": "Run the baseline detailer at several redraw strengths, for example denoise 0.25, 0.35, 0.45, 0.55 and 0.7, on the same pictures with the same seeds. The strength sets how much of the original face the model may change. Too low and the LoRA has no room to pull the face towards the person. Too high and the model invents a new face, with a different expression, a different gaze, or a head turned away from the body. We expect likeness to rise with strength up to a point while faithfulness to the original falls. Faithfulness here means how closely the redrawn face keeps the original expression and head angle. Measure likeness to the references, and measure faithfulness as the similarity of the detailed crop to the original crop on a downscaled copy, which ignores fine detail and keeps pose and expression. The owner also looks at a contact sheet of each picture's strengths side by side. It counts as positive if one strength or a narrow band clearly gives most of the likeness gain while the owner still calls the expression and pose the same.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T14:08:14.622Z",
+  "reopenings": []
+}

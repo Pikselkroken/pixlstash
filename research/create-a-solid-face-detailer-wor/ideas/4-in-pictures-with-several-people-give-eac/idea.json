@@ -1,0 +1,10 @@
+{
+  "id": "4-in-pictures-with-several-people-give-eac",
+  "number": 4,
+  "title": "In pictures with several people, give each face its own person's LoRA, matched by likeness",
+  "body": "A detailer that applies one LoRA to every face turns everybody in a group picture into the same person. This idea first detects all faces. It then decides who each face is by scoring it against every cast member's reference faces with the existing likeness scorer. Finally it redraws each face separately with only that person's LoRA loaded, and leaves alone any face that matches nobody well, such as a stranger in the background. The sibling compose research found that confining each person's LoRA to their own part of the picture helped in one test and failed in another (its ideas 280 and 291). Redrawing one face crop at a time is a stricter way to confine a LoRA, because only one LoRA is loaded per redraw. To tell whether it worked, use 10 or more pictures with two or three known characters. Measure each face's likeness to its own person before and after, and its likeness to the other people in the picture. It counts as positive if every person's own likeness rises, the likeness to the others does not rise, and no background stranger is turned into a cast member.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T14:08:14.622Z",
+  "reopenings": []
+}

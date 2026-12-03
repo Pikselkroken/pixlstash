@@ -1,0 +1,10 @@
+{
+  "id": "1-build-a-baseline-face-detailer-from-the",
+  "number": 1,
+  "title": "Build a baseline face detailer from the existing crop-and-stitch inpaint and the character's LoRA, and score it",
+  "body": "Build the simplest detailer from parts the project already ships. Find the face with PixlStash's face detector. Cut a square around it with InpaintCropImproved, the node the built-in inpaint workflows already use to cut out the masked area, enlarge it and paste it back. Redraw that crop at about 1024 px with the same model and the character's LoRA at a moderate redraw strength (denoise around 0.4). Then paste it back with InpaintStitchImproved. A LoRA is a small add-on file trained on one person, so it pulls the redrawn face towards that person. We believe faces come out soft and generic because a face that fills only 5-10% of a picture gets very few of the model's pixels. Redrawing it at full size with the LoRA should restore both detail and likeness. To tell whether it worked, take about 20 single-person pictures of characters that have a LoRA and reference faces, made with the same model the detailer uses. Score each face before and after with the existing character-likeness endpoint (POST /pictures/score_character_likeness). Show the owner the before and after pairs blind, in random order. It counts as positive if the average likeness rises by at least 0.03 on the 0-1 scale, as many or more faces rise than fall, and the owner prefers the detailed version in most pairs without pointing out seams.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T14:08:14.622Z",
+  "reopenings": []
+}

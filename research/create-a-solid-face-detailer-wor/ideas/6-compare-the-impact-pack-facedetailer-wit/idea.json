@@ -1,0 +1,10 @@
+{
+  "id": "6-compare-the-impact-pack-facedetailer-wit",
+  "number": 6,
+  "title": "Compare the Impact Pack FaceDetailer with the crop-and-stitch detailer on the same pictures",
+  "body": "Many of the owner's own imported workflows use the Impact Pack's FaceDetailer node, a widely used ComfyUI add-on that finds faces with a YOLO detector and redraws each one. PixlStash already recognises that node as an optional stage of a workflow. Before PixlStash ships its own detailer, it is worth knowing whether that node, with a LoRA on its model input, is already good enough. The other question is whether it only works with the older SD-style models it was written for and fails on the current ones (Qwen-Image 2.1, FLUX.2 Klein, MiniMax H3). Run both detailers on the same 20 pictures with the same LoRA and the same redraw strength, on each model where the Impact Pack node runs at all. Record which models it fails on. Compare likeness gain, border colour difference and owner preference. It counts as positive for the Impact Pack if it matches the crop-and-stitch detailer on those measures on the shipped models. In that case the project could ship a workflow built on it rather than build its own. It counts as negative if it fails or falls behind on the current models.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T14:08:14.622Z",
+  "reopenings": []
+}

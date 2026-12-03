@@ -1,0 +1,10 @@
+{
+  "id": "3-redraw-small-faces-at-a-larger-size-and",
+  "number": 3,
+  "title": "Redraw small faces at a larger size and check that the gain grows as the face gets smaller",
+  "body": "In a wide or full-body shot a face can be 100-200 pixels tall. A detailer that redraws it at 512 px still has little to work with, and in group pictures the small faces are the ones that look worst. The idea is to always enlarge the face crop to the model's preferred working size before redrawing. That size is about 1024 px for Qwen and Klein, and larger for MiniMax H3, which our notes say draws waxy faces on small canvases. Then compare this with redrawing at 512 px. We believe the loss of detail and likeness comes mostly from how few pixels the face had, so the gain should be largest on the smallest faces. Sort the test faces into three groups by height in the original picture (under 150 px, 150-400 px, over 400 px). Score likeness before and after in each group at both working sizes, and count how many crops show a visible change of sharpness at the seam. It counts as positive if the larger working size gives a clearly bigger likeness gain on the smallest group without new seams. If large faces gain little either way, that would also tell the workflow it can skip them.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-03T14:08:14.622Z",
+  "reopenings": []
+}
