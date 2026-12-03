@@ -131,4 +131,22 @@ describe("useWorkbenchStore", () => {
     expect(again.docked).toBe(true);
     expect(again.dockHeight).toBe(560);
   });
+
+  it("a project switch during the first read reads the new project's bench", async () => {
+    let answer;
+    getWorkbench.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const store = useWorkbenchStore();
+    const first = store.refresh();
+    bench = [5]; // project 8's
+    useProjectStore().selectedProjectId = 8;
+    await Promise.resolve();
+    answer({ set_id: 40, picture_ids: [1, 2] }); // project 7's, too late
+    await first;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getWorkbench).toHaveBeenLastCalledWith(8);
+    expect(store.pictureIds).toEqual([5]);
+  });
 });
+

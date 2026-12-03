@@ -45,6 +45,8 @@ export const useWorkbenchStore = defineStore("workbench", () => {
   const pictureIds = ref([]);
   const loaded = ref(false);
   let epoch = 0;
+  // Whether a read has been asked for since the store began (or was reset).
+  let asked = false;
   // Pictures that arrived on their own (a scene's take), not by a W here,
   // until they are looked at: the dock gives them the amber "new" dot. With
   // them, the line saying what changed last.
@@ -86,11 +88,12 @@ export const useWorkbenchStore = defineStore("workbench", () => {
    * whose takes it is, for the news line.
    */
   async function refresh({ quiet = false, from = "" } = {}) {
-    const asked = (epoch += 1);
+    asked = true;
+    const ticket = (epoch += 1);
     const of = scope.value;
     try {
       const read = await getWorkbench(of);
-      if (asked !== epoch) return;
+      if (ticket !== epoch) return;
       const next = read?.picture_ids ?? [];
       const sameBench = loaded.value && readScope === of;
       const arrived = sameBench ? next.filter((id) => !ids.value.has(id)) : [];
@@ -112,13 +115,15 @@ export const useWorkbenchStore = defineStore("workbench", () => {
       pictureIds.value = next;
       loaded.value = true;
     } catch (e) {
-      if (asked !== epoch) return;
+      if (ticket !== epoch) return;
       console.warn("Couldn't read the Workbench", of, e);
     }
   }
 
+  // A read already asked for (even one still on its way) follows the scope,
+  // so a first read answered after a switch is not taken for the new bench.
   watch(scope, () => {
-    if (loaded.value) refresh();
+    if (loaded.value || asked) refresh();
   });
 
   async function add(list) {
@@ -197,6 +202,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     setId.value = null;
     pictureIds.value = [];
     loaded.value = false;
+    asked = false;
     fresh.value = new Set();
     news.value = "";
     readScope = null;

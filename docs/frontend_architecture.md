@@ -9191,13 +9191,13 @@ inside its lightboxes, so the rail is empty on `/studio`.
   the empty half. The kind badge shows only on Favourites, which mixes kinds.
 - **The Workbench** (store `useWorkbenchStore`): pictures put aside to
   change, one per project and one of no project, each a picture set, in the
-  project scope Media and the Studio share. In the Studio it is never a
-  destination: the sidebar's Workbench row (top, every scope) opens and
+  project scope Media and the Studio share. In the Studio it is not a place
+  to go: the sidebar's Workbench row (top, every scope, owner only) opens and
   closes `StudioWorkbenchDock`, a band of 88px square tiles docked under
   whichever section, scene or item is open (open state and height in
   `localStorage`, the top edge drags the height). Click selects, double-click
-  opens the Lightbox over the bench's set (`?overlay=` + `?from=` back to the
-  Studio), × or W/Delete takes off; no captions, stars, sort or filters. A
+  opens the Lightbox on Media's route for the bench's set (`?overlay=`, with
+  `?from=` so Esc returns to the Studio), × or W/Delete takes off; no captions, stars, sort or filters. A
   picture that arrived on its own (a scene's take, filed server-side) wears
   the amber dot until clicked (the store's `fresh`, set by a non-`quiet`
   `refresh`), and the dock's bar says what landed last (`news`). The set is

@@ -32,6 +32,13 @@ const router = useRouter();
 const workbench = useWorkbenchStore();
 const noticeStore = useNoticeStore();
 if (!workbench.loaded) workbench.refresh();
+// A session reset empties the store under an open dock: read it again.
+watch(
+  () => workbench.loaded,
+  (loaded) => {
+    if (!loaded) workbench.refresh();
+  },
+);
 
 const pickerOpen = ref(false);
 const selected = ref([]);
@@ -280,6 +287,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* However tall it was dragged, the section above keeps some room. */
+  max-height: 70%;
   background: rgb(var(--v-theme-toolbar));
   border-top: 1px solid rgb(var(--v-theme-divider));
 }
@@ -319,7 +328,7 @@ onBeforeUnmount(() => {
 .wb-dock__count,
 .wb-dock__news {
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -429,13 +438,13 @@ onBeforeUnmount(() => {
   justify-content: center;
   background: transparent;
   border: 1px dashed rgb(var(--v-theme-divider));
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
 .wb-dock__empty {
   align-self: center;
   margin: 0;
   font-size: var(--text-sm);
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 </style>

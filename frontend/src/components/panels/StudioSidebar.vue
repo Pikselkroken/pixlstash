@@ -35,6 +35,7 @@ import DrawProgress from "../widgets/DrawProgress.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
+import { isReadOnly } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -51,7 +52,8 @@ const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
 const workbench = useWorkbenchStore();
-if (!workbench.loaded) workbench.refresh();
+// The owner's alone: a share link has no Workbench.
+if (!isReadOnly.value && !workbench.loaded) workbench.refresh();
 const locationDraw = useLocationDrawStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
@@ -547,6 +549,7 @@ async function stopUsing(kind, item) {
            (StudioWorkbenchDock), so it never takes the olive wash; its dock
            mark is olive while the dock is open. -->
       <button
+        v-if="!isReadOnly"
         type="button"
         class="sidebar-list-item"
         :aria-pressed="workbench.docked ? 'true' : 'false'"
@@ -862,7 +865,7 @@ async function stopUsing(kind, item) {
 .studio-sidebar__dock-mark {
   display: inline-flex;
   flex: none;
-  color: rgba(var(--v-theme-sidebar-text), 0.7);
+  color: rgba(var(--v-theme-sidebar-text), var(--opacity-text-secondary));
 }
 
 .studio-sidebar__dock-mark--on {

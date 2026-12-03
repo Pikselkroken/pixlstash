@@ -1,7 +1,7 @@
 <template>
   <div
     class="studio-pane studio-view"
-    :style="workbench.docked ? { '--wb-dock-h': `${workbench.dockHeight}px` } : undefined"
+    :style="dockShown ? { '--wb-dock-h': `${workbench.dockHeight}px` } : undefined"
     data-testid="studio-view"
   >
     <StudioScene
@@ -304,7 +304,7 @@
     </div>
 
     <!-- The Workbench, docked under whichever section is open. -->
-    <StudioWorkbenchDock v-if="workbench.docked" />
+    <StudioWorkbenchDock v-if="dockShown" />
 
     <Teleport to="body">
       <div
@@ -470,6 +470,7 @@ import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
+import { isReadOnly } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -566,10 +567,14 @@ function go(patch, { replace = false } = {}) {
   return replace ? router.replace(to) : router.push(to);
 }
 
+// The owner's alone: a share link has no Workbench.
+const dockShown = computed(() => workbench.docked && !isReadOnly.value);
+
 // A scene changed, its shoots ending among it: their takes land on the
 // Workbench server-side, so the dock reads it again and names the scene.
 function onSceneChanged() {
   store.refresh();
+  if (isReadOnly.value) return;
   const scene = (store.overview.scenes || []).find((s) => s.id === openId.value);
   workbench.refresh({ from: scene?.name || "" });
 }

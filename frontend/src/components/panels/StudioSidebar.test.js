@@ -35,6 +35,7 @@ vi.mock("../../api/pictures", () => ({
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
+import { sessionContext } from "../../utils/apiClient";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import StudioSidebar from "./StudioSidebar.vue";
 
@@ -409,5 +410,15 @@ describe("the Studio sidebar's Workbench row", () => {
 
     await row.trigger("click");
     expect(useWorkbenchStore().docked).toBe(false);
+  });
+
+  it("is not there for a share link, which has no Workbench", async () => {
+    sessionContext.value = { scope: "READ" };
+    try {
+      const wrapper = await mountAt("/studio?project=7&section=scenes");
+      expect(wrapper.find("[data-testid=studio-row-workbench]").exists()).toBe(false);
+    } finally {
+      sessionContext.value = null;
+    }
   });
 });
