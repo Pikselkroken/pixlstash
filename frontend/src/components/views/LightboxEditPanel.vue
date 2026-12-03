@@ -289,6 +289,9 @@
                 />
               </div>
             </div>
+            <p v-if="!foundCards.length" class="edit-menu-note" role="status">
+              No workflow matches.
+            </p>
             <div
               ref="menuRef"
               class="ctx-menu ctx-menu--on-dark"
@@ -298,9 +301,6 @@
               tabindex="-1"
               @keydown="onMenuKeydown"
             >
-              <p v-if="!foundCards.length" class="edit-menu-note" role="status">
-                No workflow matches.
-              </p>
               <div class="edit-menu-rows">
                 <button
                   v-for="card in foundCards"
@@ -940,9 +940,11 @@ function focusRow(index) {
   menuRef.value?.querySelectorAll(".ctx-item")[index]?.focus();
 }
 
-/** Enter in the find field takes the first workflow it found. */
+/** Enter in the find field takes the first workflow it found, once typed. */
 function chooseFirstFound() {
-  if (foundCards.value.length) choose(foundCards.value[0].id);
+  if (pickerQuery.value.trim() && foundCards.value.length) {
+    choose(foundCards.value[0].id);
+  }
 }
 
 // The chosen row in view, however far down a long list it is, and the find

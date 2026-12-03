@@ -248,6 +248,10 @@ describe("the Edit tab", () => {
     listWorkflowCards.mockResolvedValue({ cards: many });
     const wrapper = await mountPanel();
     const find = wrapper.find("input[aria-label='Find a workflow']");
+    // Enter with nothing typed keeps the card in use, not the first row.
+    await wrapper.findAll("[role=menuitemradio]")[5].trigger("click");
+    await find.trigger("keydown", { key: "Enter" });
+    expect(checkedRow(wrapper)).toBe("Edit 5, Image to Image");
     await find.setValue("STORMY");
     const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(rows).toEqual(["Stormy sky, Image to Image"]);
@@ -256,7 +260,8 @@ describe("the Edit tab", () => {
     expect(checkedRow(wrapper)).toBe("Stormy sky, Image to Image");
     await find.setValue("nothing like it");
     expect(wrapper.findAll("[role=menuitemradio]")).toHaveLength(0);
-    expect(wrapper.text()).toContain("No workflow matches.");
+    expect(wrapper.find("[role=menu]").text()).not.toContain("No workflow matches.");
+    expect(wrapper.find("[role=status]").text()).toBe("No workflow matches.");
   });
 
   it("says why when there is nothing to run the picture through", async () => {
