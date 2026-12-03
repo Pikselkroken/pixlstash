@@ -3137,6 +3137,37 @@ def test_a_run_trained_longer_completed_from_the_shelf_keeps_its_cover(
     assert settled == []
 
 
+def test_a_run_trained_longer_is_imported_without_hashing_its_files_first(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """Nothing of the new stretch is on the shelf before its import, so its
+    end goes straight to the import, which reads the files itself."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (stepped, 2))
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET created_at = '2026-01-01T00:00:00+00:00'")
+    training_runs.update_run(
+        hub,
+        job["uuid"],
+        continued_from_step=2,
+        continued_at="2026-01-02T00:00:00+00:00",
+    )
+    hashed = []
+    monkeypatch.setattr(
+        training_service_module,
+        "file_digest",
+        lambda path: hashed.append(os.path.basename(path)),
+    )
+
+    service.reconcile_on_startup()
+
+    assert hashed == []
+    assert len(importer.calls) == 1
+
+
 def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
     hub, repo_dir, tmp_path
 ):

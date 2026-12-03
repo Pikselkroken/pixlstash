@@ -2127,7 +2127,11 @@ class TrainingService:
             "WHERE training_run_id = ?",
             (info["id"],),
         )
-        if not rows:
+        # A run trained longer has models from its earlier stretch, which do
+        # not show this one landed: like its import, it counts this stretch's.
+        since = info.get("continued_at")
+        imported = sum(1 for row in rows if since is None or row["created_at"] >= since)
+        if not imported:
             return None
         shelved = {row["sha256"] for row in rows}
         if not final_in_folder and all(
@@ -2155,13 +2159,8 @@ class TrainingService:
                     exc,
                 )
                 return None
-        # The final first: a run trained longer has models from its earlier
-        # stretch, and its new final has none until its import lands.
-        if any(file_digest(c.path) not in shelved for c in reversed(checkpoints)):
+        if any(file_digest(c.path) not in shelved for c in checkpoints):
             return None
-        # Like its import, a run trained longer counts this stretch's models.
-        since = info.get("continued_at")
-        imported = sum(1 for row in rows if since is None or row["created_at"] >= since)
         return {"stack_id": rows[0]["stack_id"], "imported": imported}
 
     # ------------------------------------------------------------------
