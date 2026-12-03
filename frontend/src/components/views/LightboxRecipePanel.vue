@@ -1114,10 +1114,14 @@ watch(
 
 async function onWorkflowToggle(event) {
   if (!event.target.open || graphState.value !== "idle") return;
-  if (!props.pictureId) return;
+  // The panel outlives a filmstrip step, so an answer for a picture the
+  // panel has since left is dropped rather than shown under the next one.
+  const pictureId = props.pictureId;
+  if (!pictureId) return;
   graphState.value = "loading";
   try {
-    const data = await getPictureWorkflow(props.pictureId);
+    const data = await getPictureWorkflow(pictureId);
+    if (pictureId !== props.pictureId) return;
     graph.value = {
       workflow: data?.workflow,
       isApiFormat: data?.is_api_format,
@@ -1128,6 +1132,7 @@ async function onWorkflowToggle(event) {
     if (e?.response?.status !== 404) {
       console.error("Failed to read the workflow graph:", e);
     }
+    if (pictureId !== props.pictureId) return;
     graphState.value = "none";
   }
 }
