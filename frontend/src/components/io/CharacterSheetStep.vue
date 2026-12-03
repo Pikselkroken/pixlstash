@@ -255,6 +255,15 @@
               />
             </div>
           </div>
+          <!-- Custom's few words, offering the ones drawn with before. -->
+          <RecentInput
+            v-if="form.style === 'custom'"
+            v-model="form.custom_style"
+            label="Custom style"
+            :placeholder="CUSTOM_STYLE_EXAMPLE"
+            :options="customStyles"
+            data-testid="cs-custom-style"
+          />
           <span v-if="!item" class="cs-hint" data-testid="cs-framing-hint">{{
             framingHint
           }}</span>
@@ -851,9 +860,19 @@ import Segmented from "../widgets/Segmented.vue";
 import ZoomPopout from "../widgets/ZoomPopout.vue";
 import { useZoomPopout } from "../../composables/useZoomPopout.js";
 import { usePromptAssist } from "../../composables/usePromptAssist";
-import { readChoices, withRecent, writeChoices } from "../../utils/recentValues";
+import {
+  readChoices,
+  readCustomStyles,
+  rememberCustomStyle,
+  withRecent,
+  writeChoices,
+} from "../../utils/recentValues";
 import { HANDLES, moveBox, nudgeBox, resizeBox } from "../../utils/sheetCuts";
-import { ITEM_KINDS } from "../../utils/sheetKinds";
+import {
+  CUSTOM_STYLE_EXAMPLE,
+  ITEM_KINDS,
+  SHEET_STYLES,
+} from "../../utils/sheetKinds";
 import { nameFromDescription } from "../../utils/itemNames";
 import PromptAssistGroup from "./PromptAssistGroup.vue";
 
@@ -907,13 +926,7 @@ const PROPORTIONS = [
 ];
 // How every kind of sheet is drawn. Only a photo sheet says "photo" or takes
 // a photo look; any other is told its style instead.
-const STYLES = [
-  { id: "photo", label: "Photo" },
-  { id: "render_3d", label: "3D render" },
-  { id: "anime", label: "Anime" },
-  { id: "cartoon", label: "Cartoon" },
-  { id: "claymation", label: "Claymation" },
-].map((s) => ({ ...s, testid: `cs-style-${s.id}` }));
+const STYLES = SHEET_STYLES.map((s) => ({ ...s, testid: `cs-style-${s.id}` }));
 // A prose prompt asks for unedited camera photos unless this is off.
 const PHOTO_LOOKS = [
   { id: true, label: "Natural" },
@@ -1038,6 +1051,8 @@ const form = reactive({
   photo_look: true,
   // An older saved form has none, and reads as a photo.
   style: "photo",
+  // Custom's words, the last used offered first.
+  custom_style: "",
   // An item's name: the set its panels go in.
   name: "",
 });
@@ -1053,6 +1068,8 @@ if (typeof remembered?.photo_look === "boolean") {
   form.photo_look = remembered.photo_look;
 }
 if (STYLES.some((s) => s.id === remembered?.style)) form.style = remembered.style;
+const customStyles = ref(readCustomStyles());
+if (!props.saved) form.custom_style = customStyles.value[0] || "";
 const isPhoto = computed(() => form.style === "photo");
 // Per field, the values sheets were drawn with, newest first; "" where the
 // last draw left the field empty, so an empty field stays empty.
@@ -2295,6 +2312,8 @@ async function draw() {
   // An item's sheet takes no look from the run, and the graph's own sampler.
   // Any style but photo takes no photo look at all.
   const style = form.style;
+  const customStyle = form.custom_style.trim();
+  if (style === "custom") customStyles.value = rememberCustomStyle(customStyle);
   const grouped =
     !item.value &&
     style === "photo" &&
@@ -2324,6 +2343,7 @@ async function draw() {
       // The route ignores it for any layout but prose, and any style but photo.
       photo_look: photoLook,
       style,
+      ...(style === "custom" ? { custom_style: customStyle } : {}),
       // The run adds Photo look's lines, so the sheet prompt adds none.
       ...(assist ? { look_added_by_run: true } : {}),
       trigger: trigger.value,
@@ -2608,6 +2628,8 @@ const canDraw = computed(
     workflowProblem.value === "" &&
     // The picture says who; in words alone the description has to.
     (fromReference.value ? !!referenceId.value : !!form.description.trim()) &&
+    // Custom is drawn from its words, so it needs some.
+    (form.style !== "custom" || !!form.custom_style.trim()) &&
     phase.value !== "filing",
 );
 

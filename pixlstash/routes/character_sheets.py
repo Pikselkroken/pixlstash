@@ -95,7 +95,15 @@ class SheetPromptRequest(BaseModel):
         description="How the sheet is drawn: `photo`, `render_3d`, `anime`, "
         "`cartoon` or `claymation`. Any but `photo` names no photo anywhere "
         "in the prompt, adds no photo look (`photo_look` is ignored) and "
-        "closes with the style's own sentence, in every layout and kind.",
+        "closes with the style's own sentence, in every layout and kind; "
+        "`custom` closes with `custom_style`.",
+    )
+    custom_style: str = Field(
+        "",
+        max_length=300,
+        description="With `style: custom`, the owner's few words for the "
+        "style (heraldic art: flat tinctures, bold black outlines). Required "
+        "then, ignored otherwise.",
     )
     single: bool = Field(
         False,
@@ -352,6 +360,11 @@ def create_router(server) -> APIRouter:
         response_model=SheetPrompt,
     )
     def sheet_prompt(payload: SheetPromptRequest):
+        if payload.style == "custom" and not payload.custom_style.strip():
+            raise HTTPException(
+                status_code=422,
+                detail="A custom style needs words saying what it is.",
+            )
         if payload.single:
             if payload.kind != "location":
                 raise HTTPException(
@@ -361,7 +374,7 @@ def create_router(server) -> APIRouter:
             width, height = character_sheet.LOCATION_VIEW_SIZE
             return SheetPrompt(
                 prompt=character_sheet.location_view_prompt(
-                    payload.description, payload.style
+                    payload.description, payload.style, payload.custom_style
                 ),
                 negative=character_sheet.NEGATIVE_PROMPT,
                 width=width,
@@ -375,7 +388,10 @@ def create_router(server) -> APIRouter:
             prompt = character_sheet.sheet_prompt(**fields)
         else:
             prompt = character_sheet.item_sheet_prompt(
-                kind=kind, description=payload.description, style=payload.style
+                kind=kind,
+                description=payload.description,
+                style=payload.style,
+                custom_style=payload.custom_style,
             )
         return SheetPrompt(
             prompt=prompt,

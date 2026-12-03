@@ -13721,14 +13721,15 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   finish) then sends the model `PHOTO_LOOK` byte for byte. `photo_look` stays for the prose engines
   with no presets file. The MOSS and regions layouts ignore all three.
   **`style`** (`photo` by default, or `render_3d`, `anime`, `cartoon`,
-  `claymation`) is how every sheet is drawn, characters' and items' alike,
+  `claymation`, `custom`) is how every sheet is drawn, characters' and items' alike,
   and a location's single view: any but `photo` swaps every photo word for
   "picture" in every layout (`_in_style`: "photorealistic" and
   "passport-style" go, "photography" becomes "presentation"), adds no photo
   look whatever `photo_look` says, and closes the prose, or the MOSS summary,
-  with the style's sentence (`STYLES`, unprobed). The client sends no
-  `prompt_assist` then, since the sheet context's finish is a photo look.
-  The More angles dialog sends no `style` yet, so its wide view is a photo. Every panel's caption carries the whole character,
+  with the style's sentence (`STYLES`, unprobed; `custom`'s is "Every
+  picture is drawn in this style:" and the owner's `custom_style`, a 422
+  without one). The client sends no `prompt_assist` then, since the sheet
+  context's finish is a photo look. Every panel's caption carries the whole character,
   build included (a different build draws a different face), and the summary
   asks for the `background` given, a plain light-grey studio by default (only
   the summary says it; no probe has measured how well each model keeps it, or

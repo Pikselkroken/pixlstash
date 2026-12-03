@@ -1113,6 +1113,42 @@ describe("TrainingSetBuild: generating the pictures", () => {
     anime.unmount();
   });
 
+  it("a Custom style draws from words, offering the ones drawn with before", async () => {
+    api.fetchCharacterSetSuggestion.mockResolvedValue(
+      suggestion({ stillsGroup: emptyGroup() }),
+    );
+    sheetsWorld({ description: "Adult woman, copper bob" });
+    gen.listWorkflowCards.mockResolvedValue({ cards: [MOSS_CARD, KREA_CARD] });
+    localStorage.setItem(
+      "pixlstash:characterSheetChoices",
+      JSON.stringify({ recent: { custom_style: ["stained glass"] } }),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    const field = () => wrapper.find('[data-testid="cs-custom-style"]');
+    expect(field().exists()).toBe(false);
+    await wrapper.find('[data-testid="cs-style-custom"]').trigger("click");
+    await flushPromises();
+    expect(field().find("input").element.value).toBe("stained glass");
+    expect(field().findComponent({ name: "BaseModelInput" }).props("options")).toEqual([
+      "stained glass",
+    ]);
+    await field().find("input").setValue(" ");
+    await flushPromises();
+    const draw = () => wrapper.find('[data-testid="cts-generate-primary"]');
+    expect(draw().attributes("disabled")).toBeDefined();
+    await field().find("input").setValue("heraldic art");
+    await flushPromises();
+    await draw().trigger("click");
+    await flushPromises();
+    expect(gen.buildSheetPrompt.mock.lastCall[0]).toEqual(
+      expect.objectContaining({ style: "custom", custom_style: "heraldic art" }),
+    );
+    const recent = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
+    expect(recent.custom_style).toEqual(["heraldic art", "stained glass"]);
+    wrapper.unmount();
+  });
+
   it("a second open shows the workflows and the Photo look before any answer comes back", async () => {
     api.fetchCharacterSetSuggestion.mockResolvedValue(
       suggestion({ stillsGroup: emptyGroup() }),

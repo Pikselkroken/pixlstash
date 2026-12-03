@@ -92,8 +92,9 @@ Size = Literal["small", "medium", "large"]
 # added, every caption standing alone).
 Layout = Literal["moss", "prose", "regions"]
 # How a sheet is drawn. Every prompt is written for photos; any other style
-# says "picture" for "photo" (`_in_style`) and closes with its sentence.
-Style = Literal["photo", "render_3d", "anime", "cartoon", "claymation"]
+# says "picture" for "photo" (`_in_style`) and closes with its sentence;
+# `custom`'s sentence is the owner's words.
+Style = Literal["photo", "render_3d", "anime", "cartoon", "claymation", "custom"]
 # The sheet's canvas at each size, all 5:3 so the layout only scales, and every
 # side a multiple of 16 as MOSS needs: ~1, ~2 and ~4 megapixels, MOSS's own
 # range (it is trained at 1-2 MP and stretches to about 4), and ~17 for
@@ -416,7 +417,20 @@ _PHOTO_WORDS = (
 )
 
 
-def _in_style(text: str, style: Style, *, closing: bool = True) -> str:
+def style_sentence(style: Style, custom_style: str = "") -> str:
+    """The sentence a sheet in *style* closes with; a ``custom`` one says
+    *custom_style*, the owner's words for it, which it must have."""
+    if style != "custom":
+        return STYLES[style]
+    words = _phrase(custom_style)
+    if not words:
+        raise ValueError("A custom style needs words saying what it is.")
+    return f"Every picture is drawn in this style: {words}."
+
+
+def _in_style(
+    text: str, style: Style, custom_style: str = "", *, closing: bool = True
+) -> str:
     """*text*, written for photos, in *style*: unchanged for a photo; else
     every photo word swapped for "picture" and, with *closing*, the style's
     sentence after it."""
@@ -424,7 +438,7 @@ def _in_style(text: str, style: Style, *, closing: bool = True) -> str:
         return text
     for pattern, word in _PHOTO_WORDS:
         text = pattern.sub(word, text)
-    return f"{text} {STYLES[style]}" if closing else text
+    return f"{text} {style_sentence(style, custom_style)}" if closing else text
 
 
 def _phrase(text: str) -> str:
@@ -511,6 +525,7 @@ def sheet_prompt(
     photo_look: bool = True,
     look_added_by_run: bool = False,
     style: Style = "photo",
+    custom_style: str = "",
 ) -> str:
     """The prompt for one grid sheet of the character described.
 
@@ -544,7 +559,7 @@ def sheet_prompt(
     "photorealistic" and appends nothing, whatever *photo_look* says.
     *style* other than ``photo`` says "picture" wherever a photo is named,
     in every layout, and closes the summary with its sentence instead of any
-    look (:func:`_in_style`).
+    look (:func:`_in_style`); ``custom`` closes with *custom_style*.
     """
     scale = SIZES[size][0] / SHEET_WIDTH
     p, cap_p = _PRONOUN[subject]
@@ -638,11 +653,12 @@ def sheet_prompt(
         "clothing in every photo."
     )
     if prose:
-        return _in_style(f"{summary} {PHOTO_LOOK}" if look else summary, style)
+        text = f"{summary} {PHOTO_LOOK}" if look else summary
+        return _in_style(text, style, custom_style)
     for item in items:
         item["caption"] = _in_style(item["caption"], style, closing=False)
     document = {
-        "summary": {"caption": _in_style(summary, style)},
+        "summary": {"caption": _in_style(summary, style, custom_style)},
         "items": items,
         "bbox_coord_space": "abs_centralized",
         "bbox_format": "yxyx",
@@ -713,7 +729,11 @@ def item_canvas(kind: Kind, size: str) -> tuple[int, int]:
 
 
 def item_sheet_prompt(
-    *, kind: ItemKind, description: str, style: Style = "photo"
+    *,
+    kind: ItemKind,
+    description: str,
+    style: Style = "photo",
+    custom_style: str = "",
 ) -> str:
     """The prose prompt for one sheet of an outfit, a location or a prop.
 
@@ -725,7 +745,8 @@ def item_sheet_prompt(
     collar, once asked for, drew a shirt over trousers). A location is always
     empty, in plain daylight (each scene sets its own time and weather); a
     prop stands alone. :data:`ITEM_PHOTO_LOOK` is the look of a photo
-    sheet; any other *style* closes with its own sentence instead.
+    sheet; any other *style* closes with its own sentence instead
+    (*custom_style* for ``custom``).
     """
     noun = _ITEM_NOUN[kind]
     described = _phrase(description) or f"an everyday {noun}"
@@ -764,7 +785,9 @@ def item_sheet_prompt(
             "colours, material and details in every photo."
         )
     text = " ".join(text.split())
-    return f"{text} {ITEM_PHOTO_LOOK}" if style == "photo" else _in_style(text, style)
+    if style == "photo":
+        return f"{text} {ITEM_PHOTO_LOOK}"
+    return _in_style(text, style, custom_style)
 
 
 # A location's single wide picture: 16:9, the size *MiniMax H3 Restore a
@@ -772,7 +795,9 @@ def item_sheet_prompt(
 LOCATION_VIEW_SIZE = (2560, 1440)
 
 
-def location_view_prompt(description: str, style: Style = "photo") -> str:
+def location_view_prompt(
+    description: str, style: Style = "photo", custom_style: str = ""
+) -> str:
     """One wide establishing photograph of a place, empty and in plain
     daylight as on its sheet: the picture More angles films the place's other
     views from, so it shows as much of the place as one view can. In any
@@ -785,7 +810,7 @@ def location_view_prompt(description: str, style: Style = "photo") -> str:
         "empty: no people and no animals."
     )
     if style != "photo":
-        return _in_style(" ".join(text.split()), style)
+        return _in_style(" ".join(text.split()), style, custom_style)
     look = (
         "The photo looks like a plain unedited camera photo: natural colour, "
         "true-to-life materials, nothing retouched or sharpened."
