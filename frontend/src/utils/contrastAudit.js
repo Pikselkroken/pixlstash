@@ -276,6 +276,19 @@ export function auditContrast(
       }
     }
 
+    // The loss chart's not-finite marker, a bar of `surface-error`, on the
+    // grounds the chart is drawn on: the run page and the shelf (`background`)
+    // and the rail (`sidebar`).
+    for (const where of ['background', 'sidebar']) {
+      add(
+        `${theme} · not-finite loss marker`,
+        `surface-error on ${where}`,
+        need('surface-error'),
+        need(where),
+        FLOOR_SURFACE_TEXT,
+      )
+    }
+
     // Olive as a foreground (a selected option). Resting grounds only: a
     // selected row carries the selection wash, not the hover ink.
     for (const [where, ground] of grounds.slice(0, 2)) {

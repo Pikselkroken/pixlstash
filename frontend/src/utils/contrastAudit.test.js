@@ -141,9 +141,10 @@ describe('main.js status tokens', () => {
     // 2 themes x (4 levels x (fill label + notice rail + 3 status-text grounds
     // + dark-chrome text + dark-chrome rail) + 2 selected-ink grounds
     // + 4 teal pairs: the Save label, the ink on the rail and on the unsaved
-    // wash, the dot on dark chrome + 3 drive-meter grounds x (track + 3 fills))
-    // = 92. Guards against a loop silently skipping a family.
-    expect(auditContrast(themes)).toHaveLength(92)
+    // wash, the dot on dark chrome + 3 drive-meter grounds x (track + 3 fills)
+    // + 2 not-finite loss marker grounds) = 96. Guards against a loop silently
+    // skipping a family.
+    expect(auditContrast(themes)).toHaveLength(96)
   })
 
   it('draws every drive meter on the audited track', () => {
@@ -160,5 +161,20 @@ describe('main.js status tokens', () => {
         'background: var(--drive-meter-track);',
       )
     }
+  })
+
+  it('draws the not-finite loss marker in the audited hue', () => {
+    // The audit measures `surface-error` on the chart's grounds; a marker
+    // drawn in another colour would leave it green.
+    const source = readFileSync(
+      resolve(HERE, '../components/widgets/LoraLossChart.vue'),
+      'utf8',
+    )
+    const body = source
+      .slice(source.indexOf('.lora-loss-nonfinite {'))
+      .split('}')[0]
+    expect(body, '.lora-loss-nonfinite in LoraLossChart.vue').toContain(
+      'background: rgb(var(--v-theme-surface-error));',
+    )
   })
 })

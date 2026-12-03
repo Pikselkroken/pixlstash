@@ -71,7 +71,7 @@ const stubs = {
   // last loss (0.100 in these fixtures).
   LoraLossChart: {
     setup(_props, { expose }) {
-      expose({ latestSmoothed: 0.244 });
+      expose({ latestSmoothed: 0.244, nonFiniteSince: null });
     },
     template: "<div />",
   },
@@ -155,11 +155,14 @@ const failedLive = {
   loss_curve: [{ step: 10, loss: 0.2 }, { step: 20, loss: 0.1 }],
 };
 
-async function openRail(props, body = failedLive) {
+async function openRail(props, body = failedLive, overrides = {}) {
   setActivePinia(createPinia());
   useTrainingRunsStore().jobsLoaded = true;
   getTrainingJobLive.mockResolvedValue(body);
-  const wrapper = mount(ModelsRailRun, { props, global: { stubs } });
+  const wrapper = mount(ModelsRailRun, {
+    props,
+    global: { stubs: { ...stubs, ...overrides } },
+  });
   mounted.push(wrapper);
   await flushPromises();
   return wrapper;
@@ -325,9 +328,25 @@ describe("the rail's training card", () => {
           { step: 30, loss: null, non_finite: true },
         ],
       },
+      // The real chart: the rail says what the chart works out.
+      { LoraLossChart: false, Tooltip: true },
     );
     expect(wrapper.find("[data-section='progress']").text()).toMatch(
       /Loss\s*Not finite since step 20/,
+    );
+  });
+
+  it("says the loss was not finite when its only step's was not", async () => {
+    // One point draws no chart, so there is no chart to ask.
+    const wrapper = await openRail(
+      { card: failedCard },
+      {
+        ...failedLive,
+        loss_curve: [{ step: 10, loss: null, non_finite: true }],
+      },
+    );
+    expect(wrapper.find("[data-section='progress']").text()).toMatch(
+      /Loss\s*Not finite since step 10/,
     );
   });
 
