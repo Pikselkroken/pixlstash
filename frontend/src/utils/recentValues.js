@@ -35,3 +35,25 @@ export function withRecent(list, value) {
   const same = (v) => v.toLowerCase() === value.toLowerCase();
   return [value, ...list.filter((v) => !same(v))].slice(0, RECENT_KEPT);
 }
+
+// The custom sheet styles drawn with, newest first: a little set, shared by
+// the sheet step and the new location's wide pictures.
+const CUSTOM_STYLES = "custom_style";
+const CUSTOM_STYLES_KEPT = 8;
+
+export function readCustomStyles() {
+  const list = readChoices().recent?.[CUSTOM_STYLES];
+  return Array.isArray(list) ? list.filter((v) => typeof v === "string" && v) : [];
+}
+
+/** Put *words* first among the custom styles; returns the list as stored. */
+export function rememberCustomStyle(words) {
+  const value = String(words || "").trim();
+  let kept = readCustomStyles();
+  if (!value) return kept;
+  writeChoices((all) => {
+    kept = withRecent(kept, value).slice(0, CUSTOM_STYLES_KEPT);
+    all.recent = { ...all.recent, [CUSTOM_STYLES]: kept };
+  });
+  return kept;
+}

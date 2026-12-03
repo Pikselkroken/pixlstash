@@ -51,3 +51,19 @@ export const ITEM_KINDS = {
     views: "angles",
   },
 };
+
+/**
+ * How a sheet (or a new location's wide picture) is drawn. Only Photo says
+ * "photo" or takes a photo look; Custom is the owner's own few words
+ * (`custom_style`), offered again from those used before.
+ */
+export const SHEET_STYLES = [
+  { id: "photo", label: "Photo" },
+  { id: "render_3d", label: "3D render" },
+  { id: "anime", label: "Anime" },
+  { id: "cartoon", label: "Cartoon" },
+  { id: "claymation", label: "Claymation" },
+  { id: "custom", label: "Custom" },
+];
+export const CUSTOM_STYLE_EXAMPLE =
+  "heraldic art: flat bright tinctures, bold black outlines, no shading, like a coat of arms";

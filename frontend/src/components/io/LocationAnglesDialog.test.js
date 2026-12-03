@@ -222,6 +222,7 @@ describe("More angles", () => {
       kind: "location",
       description: "a walled garden",
       single: true,
+      style: "photo",
     });
     const wide = api.runWorkflowCard.mock.calls[0][0];
     expect(wide).toMatchObject({ workflow_id: "manual:wide", prompt: "WIDE", count: 4, hold: true });
@@ -1266,5 +1267,37 @@ describe("More angles", () => {
     await flushPromises();
     expect(wrapper.find('[data-testid="la-draw"]').exists()).toBe(true);
     expect(draws.job).toMatchObject({ ready: true, making: null, count: null });
+  });
+
+  it("draws the wide pictures in the style picked, a custom one from words offered again", async () => {
+    localStorage.setItem(
+      "pixlstash:characterSheetChoices",
+      JSON.stringify({ recent: { custom_style: ["stained glass"] } }),
+    );
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [{ id: "manual:wide", name: "MiniMax H3 Image T2I (PixlStash)" }],
+    });
+    api.getWorkflowCard.mockResolvedValue({ card: { defaults: [{ slot_label: "core:w", input_name: "width" }] } });
+    api.buildSheetPrompt.mockResolvedValue({ prompt: "WIDE", width: 2560, height: 1440 });
+    api.runWorkflowCard.mockResolvedValue({ prompts: [{ run_id: "run-w1" }] });
+    Object.assign(OUTPUTS, { "run-w1": [41] });
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a yard");
+    expect(wrapper.find('[data-testid="la-custom-style"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="la-style-custom"]').trigger("click");
+    const custom = wrapper.find('[data-testid="la-custom-style"] input');
+    // The last custom style drawn with is filled in.
+    expect(custom.element.value).toBe("stained glass");
+    await custom.setValue(" ");
+    expect(wrapper.find('[data-testid="la-wide"]').attributes("disabled")).toBeDefined();
+    await custom.setValue("heraldic art");
+    await wrapper.find('[data-testid="la-wide"]').trigger("click");
+    await flushPromises();
+    expect(api.buildSheetPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ single: true, style: "custom", custom_style: "heraldic art" }),
+    );
+    const kept = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
+    expect(kept.custom_style).toEqual(["heraldic art", "stained glass"]);
+    localStorage.clear();
   });
 });

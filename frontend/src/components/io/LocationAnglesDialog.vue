@@ -14,6 +14,18 @@
     <div class="la" data-testid="location-angles">
       <template v-if="phase === 'place'">
         <AppInput v-model="name" label="Name" placeholder="New location" data-testid="la-name" />
+        <section class="la-section">
+          <FieldLabel>Style</FieldLabel>
+          <Segmented v-model="style" aria-label="Style" :options="STYLES" data-testid="la-style" />
+        </section>
+        <RecentInput
+          v-if="style === 'custom'"
+          v-model="customStyle"
+          label="Custom style"
+          :placeholder="CUSTOM_STYLE_EXAMPLE"
+          :options="customStyles"
+          data-testid="la-custom-style"
+        />
         <AppTextarea
           v-model="description"
           label="The place"
@@ -384,7 +396,7 @@
       <AppButton
         v-if="phase === 'place'"
         variant="primary"
-        :disabled="!description.trim()"
+        :disabled="!description.trim() || !styleReady"
         data-testid="la-wide"
         @click="drawWide"
         >Draw {{ WIDE_COUNT }} wide pictures</AppButton
@@ -430,12 +442,13 @@ import AppSelect from "../widgets/AppSelect.vue";
 import AppTextarea from "../widgets/AppTextarea.vue";
 import BaseModelInput from "../widgets/BaseModelInput.vue";
 import FieldLabel from "../widgets/FieldLabel.vue";
+import RecentInput from "../widgets/RecentInput.vue";
 import Segmented from "../widgets/Segmented.vue";
 import ZoomPopout from "../widgets/ZoomPopout.vue";
 import { useZoomPopout } from "../../composables/useZoomPopout.js";
 import {
   buildLocationShotsPrompt,
-  buildSheetPrompt,
+  buildSheetPrompt as buildAnySheetPrompt,
   checkLocationShots,
   embellishPrompt,
   locationPictureThings,
@@ -465,6 +478,8 @@ import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { runKey } from "../../utils/gpuMemory";
+import { readCustomStyles, rememberCustomStyle } from "../../utils/recentValues";
+import { CUSTOM_STYLE_EXAMPLE, SHEET_STYLES } from "../../utils/sheetKinds";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -474,6 +489,21 @@ const props = defineProps({
   location: { type: Object, default: null },
 });
 const emit = defineEmits(["close", "done", "sheet"]);
+
+// How the wide pictures are drawn, as a sheet's style (utils/sheetKinds.js).
+const STYLES = SHEET_STYLES.map((s) => ({ ...s, testid: `la-style-${s.id}` }));
+const style = ref("photo");
+const customStyles = ref(readCustomStyles());
+const customStyle = ref(customStyles.value[0] || "");
+const styleReady = computed(() => style.value !== "custom" || !!customStyle.value.trim());
+/** Every wide-picture prompt this dialog asks for, in the style picked. */
+function buildSheetPrompt(body) {
+  return buildAnySheetPrompt({
+    ...body,
+    style: style.value,
+    ...(style.value === "custom" ? { custom_style: customStyle.value.trim() } : {}),
+  });
+}
 
 /** The built-ins this draws with, by the names they ship under. */
 const SHOTS_WORKFLOW = "MiniMax H3 Location Shots (PixlStash)";
@@ -1000,7 +1030,8 @@ async function embellish() {
 /** A new location: draw its wide pictures, then choose one and its views.
  * Again from the pictures step: four new ones in place of the four shown. */
 async function drawWide() {
-  if (working.value || !description.value.trim()) return;
+  if (working.value || !description.value.trim() || !styleReady.value) return;
+  if (style.value === "custom") customStyles.value = rememberCustomStyle(customStyle.value);
   const again = candidates.value.length > 0;
   const mine = drawing;
   working.value = true;
