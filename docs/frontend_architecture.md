@@ -9139,12 +9139,17 @@ inside its lightboxes, so the rail is empty on `/studio`.
   fewer shots than asked; the server
   returns the ones it made and the dialog numbers them rather than guess
   which preset went missing.
-  The wide pictures' prompt is a field: *Write it from the place* fills it
-  from the server, the owner may change it, and *Draw 4 again* on the picture
-  step draws four new ones from it in place of those shown. *Embellish*
-  appears when *Krea 2 Scene* or, without it, *Qwen-Image 2.1 Sheet*
-  (`LLM_WORKFLOWS`) encodes with a chat LLM (its exported CLIPLoader's `type`
-  is in `LLM_TYPES`) and rewrites the field with it. Never with the wide
+  The place is the one field: the wide pictures' prompt is shown under it,
+  read-only, written by the server `PREVIEW_MS` after the typing rests (only
+  the latest answer lands, and a failed one empties it), so the additions
+  that ask for the place empty and in daylight are seen and always sent;
+  no edit removes them, though a place that names other light still says so
+  inside them. *Draw 4 again* on the
+  picture step draws four new ones from the place as changed there, in
+  place of those shown. *Embellish* appears when *Krea 2 Scene* or, without
+  it, *Qwen-Image 2.1 Sheet* (`LLM_WORKFLOWS`) encodes with a chat LLM (its
+  exported CLIPLoader's `type` is in `LLM_TYPES`) and rewrites the place
+  with it, never the prompt around it. Never with the wide
   workflow's own: MiniMax H3's and FLUX.2 Klein 9B's encoder files stop
   before the layers that write, and answer commas. At
   the end the picture started from leads the row of views, and the zoom

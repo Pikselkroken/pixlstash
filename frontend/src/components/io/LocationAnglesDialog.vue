@@ -21,38 +21,29 @@
           placeholder="a narrow trail through a snowy pine forest, a fallen log across the path"
           data-testid="la-description"
         />
-        <p class="la-hint">
-          First {{ WIDE_COUNT }} wide pictures of it to choose from, then the other views
-          are filmed from the one you choose, so they all show the same place. Always
-          empty, in plain daylight.
-        </p>
-        <AppTextarea
-          v-model="widePrompt"
-          label="Prompt for the wide pictures"
-          :rows="4"
-          placeholder="Written from the place when you draw. Write it now to change it first."
-          data-testid="la-prompt"
-        />
-        <div class="la-prompt-tools">
+        <div v-if="llm" class="la-prompt-tools">
           <AppButton
-            size="sm"
-            :disabled="!description.trim() || embellishing"
-            data-testid="la-write"
-            @click="writePromptHere"
-            >Write it from the place</AppButton
-          >
-          <AppButton
-            v-if="llm"
             size="sm"
             icon-left="auto-fix"
             :loading="embellishing"
-            :disabled="!description.trim() && !widePrompt.trim()"
+            :disabled="!description.trim()"
             :tooltip="llmTip"
             data-testid="la-embellish"
             @click="embellish"
             >Embellish</AppButton
           >
         </div>
+        <p class="la-hint">
+          First {{ WIDE_COUNT }} wide pictures of it to choose from, then the other views
+          are filmed from the one you choose, so they all show the same place. Always
+          empty, in plain daylight.
+        </p>
+        <section class="la-section">
+          <FieldLabel>The prompt it draws with</FieldLabel>
+          <p class="la-prompt" data-testid="la-prompt">
+            {{ widePrompt || "Written from the place as you type." }}
+          </p>
+        </section>
       </template>
 
       <template v-else-if="phase === 'describe'">
@@ -108,20 +99,24 @@
           other runs made nothing. Draw them again below for more.
         </p>
         <details v-if="isNew" class="la-redo" data-testid="la-redo">
-          <summary>None looks right? Change the prompt and draw them again</summary>
+          <summary>None looks right? Change the place and draw them again</summary>
           <AppTextarea
-            v-model="widePrompt"
-            label="Prompt for the wide pictures"
-            :rows="4"
-            data-testid="la-prompt-again"
+            v-model="description"
+            label="The place"
+            :rows="3"
+            data-testid="la-description-again"
           />
+          <section class="la-section">
+            <FieldLabel>The prompt it draws with</FieldLabel>
+            <p class="la-prompt" data-testid="la-prompt-again">{{ widePrompt }}</p>
+          </section>
           <div class="la-prompt-tools">
             <AppButton
               v-if="llm"
               size="sm"
               icon-left="auto-fix"
               :loading="embellishing"
-              :disabled="!widePrompt.trim()"
+              :disabled="!description.trim()"
               :tooltip="llmTip"
               data-testid="la-embellish-again"
               @click="embellish"
@@ -130,7 +125,7 @@
             <AppButton
               size="sm"
               icon-left="refresh"
-              :disabled="!widePrompt.trim() || embellishing"
+              :disabled="!description.trim() || embellishing"
               data-testid="la-wide-again"
               @click="drawWide"
               >Draw {{ WIDE_COUNT }} again</AppButton
@@ -524,6 +519,8 @@ const LIGHTS = [
   "neon signs at night",
 ];
 const POLL_MS = 3000;
+// How long the typing in *The place* rests before its prompt is rewritten.
+const PREVIEW_MS = 400;
 // Text encoders that are chat LLMs, by their loader's type: ComfyUI's Generate
 // Text node can run them (Krea 2: Qwen3-VL 4B; Qwen-Image, HunyuanImage,
 // OmniGen2, LongCat: Qwen2.5-VL; Z-Image and Lumina 2: Qwen3 4B or Gemma).
@@ -560,7 +557,7 @@ const nameTaken = ref(false);
 const working = ref(false);
 const views = ref([]);
 const kept = ref([]);
-// The wide pictures' prompt: written from the place, the owner's to change.
+// The wide pictures' prompt: written from the place, shown read-only.
 const widePrompt = ref("");
 // The LLM Embellish writes with: `{ loader: {class_type, inputs}, name,
 // workflow }`, else null.
@@ -949,44 +946,47 @@ async function findLlm() {
 
 const llmTip = computed(() =>
   llm.value
-    ? `Rewrites the prompt richer with ${llm.value.name}, the LLM ${llm.value.workflow} reads its prompt with. Every fact in it is kept.`
+    ? `Rewrites the place richer with ${llm.value.name}, the LLM ${llm.value.workflow} reads its prompt with. Every fact in it is kept, and the prompt still keeps the place empty.`
     : "",
 );
 
-/** The server's prompt for one wide picture of the place, into the field. */
-async function writePrompt() {
-  const wide = await buildSheetPrompt({
-    kind: "location",
-    description: description.value.trim(),
-    single: true,
-  });
-  widePrompt.value = wide.prompt;
-  return wide;
-}
-
-/** *Write it from the place*: the same, its failure said on the error line. */
-async function writePromptHere() {
-  error.value = "";
-  try {
-    await writePrompt();
-  } catch (e) {
-    console.warn("Writing the wide pictures' prompt failed", e);
-    error.value = `Couldn't write the prompt. ${errorMessage(e, "Please try again.")}`;
+// The prompt shown under the place, rewritten a moment after the typing
+// stops; only the latest answer lands.
+let previewTimer = null;
+let previewAsk = 0;
+watch(description, (text) => {
+  clearTimeout(previewTimer);
+  const ask = ++previewAsk;
+  if (!text.trim()) {
+    widePrompt.value = "";
+    return;
   }
-}
+  previewTimer = setTimeout(async () => {
+    try {
+      const wide = await buildSheetPrompt({ kind: "location", description: text.trim(), single: true });
+      if (alive && ask === previewAsk) widePrompt.value = wide.prompt;
+    } catch (e) {
+      // Not the last place's prompt left showing as if it were this one's.
+      console.warn("Writing the wide pictures' prompt failed", text, e);
+      if (alive && ask === previewAsk) widePrompt.value = "";
+    }
+  }, PREVIEW_MS);
+});
+onBeforeUnmount(() => clearTimeout(previewTimer));
 
+/** The place rewritten richer: the prompt's own additions stay around it. */
 async function embellish() {
   if (!llm.value || embellishing.value) return;
   embellishing.value = true;
   error.value = "";
   // A session change while it is asked lets the answer go: it is the last
-  // library's prompt, and the form it would land in has been cleared.
+  // library's place, and the form it would land in has been cleared.
   const gen = cacheGen;
   try {
-    if (!widePrompt.value.trim()) await writePrompt();
-    if (gen !== cacheGen) return;
-    const { prompt } = await embellishPrompt(llm.value.loader, widePrompt.value);
-    if (alive && gen === cacheGen) widePrompt.value = prompt;
+    const asked = description.value;
+    const { prompt } = await embellishPrompt(llm.value.loader, asked.trim());
+    // Typing while the LLM answered wins: the rewrite is of words now gone.
+    if (alive && gen === cacheGen && description.value === asked) description.value = prompt;
   } catch (e) {
     console.warn("Embellishing the wide pictures' prompt failed", llm.value?.name, e);
     if (gen === cacheGen) {
@@ -1015,8 +1015,7 @@ async function drawWide() {
       getWorkflowCard(card.id),
       buildSheetPrompt({ kind: "location", description: description.value.trim(), single: true }),
     ]);
-    // The owner's prompt when they wrote or changed one; shown either way.
-    const prompt = widePrompt.value.trim() || wide.prompt;
+    const prompt = wide.prompt;
     widePrompt.value = prompt;
     ifStopped(mine);
     const sizes = (full?.defaults || []).filter((d) => ["width", "height"].includes(d.input_name));
@@ -1621,6 +1620,18 @@ async function use() {
 .la-view--original .la-view__foot {
   cursor: default;
   color: rgba(var(--v-theme-on-surface), 0.6);
+}
+
+/* The prompt the place is drawn with: read-only, so text on the surface
+   rather than a field, set apart by a rule instead of an input's box. */
+.la-prompt {
+  margin: 0;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 2px solid rgb(var(--v-theme-border));
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+  white-space: pre-wrap;
 }
 
 .la-prompt-tools {
