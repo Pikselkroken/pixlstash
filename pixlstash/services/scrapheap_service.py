@@ -490,15 +490,9 @@ def apply_retention_config(
 
 
 def fetch_scrapheap_rows_in_session(
-    session: Session,
-    ids: Optional[list[int]],
-    deleted_before: Optional[datetime] = None,
+    session: Session, ids: Optional[list[int]]
 ) -> list[ScrapheapRow]:
-    """Return the soft-deleted pictures in ``ids`` (all of them when ``None``).
-
-    ``deleted_before`` keeps only pictures binned at or before it (see
-    :func:`binned_by`); ``None`` keeps them all.
-    """
+    """Return the soft-deleted pictures in ``ids`` (all of them when ``None``)."""
     query = select(
         Picture.id,
         Picture.file_path,
@@ -509,20 +503,7 @@ def fetch_scrapheap_rows_in_session(
     if ids is not None:
         scope = scope_id_subquery(session, ids, name="_pixlstash_scrapheap_row_ids")
         query = query.where(Picture.id.in_(scope))
-    if deleted_before is not None:
-        query = query.where(binned_by(deleted_before))
     return [ScrapheapRow(*row) for row in session.exec(query).all()]
-
-
-def binned_by(deleted_before: datetime):
-    """SQL: the picture was binned at or before ``deleted_before``.
-
-    The consent bound of a delete-forever: a confirmation covers what its
-    preview could have shown, so a picture binned after the preview is not
-    destroyed by it. A soft-deleted row with no ``deleted_at`` was binned
-    before the stamp existed, so it was in the preview and stays in scope.
-    """
-    return or_(Picture.deleted_at.is_(None), Picture.deleted_at <= deleted_before)
 
 
 def fetch_no_delete_folder_ids_in_session(session: Session) -> set[int]:
@@ -1153,7 +1134,6 @@ def plan_and_purge_in_session(
     ids: Optional[list[int]],
     include_protected: bool,
     retention_guard: Optional["RetentionGuard"],
-    deleted_before: Optional[datetime] = None,
 ) -> tuple[ScrapheapPurgePlan, int, set[str], set[int]]:
     """Select, plan and destroy in ONE DB-queue submission.
 
@@ -1179,15 +1159,11 @@ def plan_and_purge_in_session(
     covered" is only true once the DELETE has committed. Doing either outside
     this submission would reintroduce the gap the rest of this function closes.
 
-    ``deleted_before`` is the manual path's consent bound (the confirming
-    preview's time; see :func:`binned_by`): pictures binned after it are not
-    selected at all, so they stay in the Scrapheap untouched.
-
     Returns:
         ``(plan, deleted_count, owned_path_shas, skipped_restored_ids,
         ghost_context)``.
     """
-    rows = fetch_scrapheap_rows_in_session(session, ids, deleted_before)
+    rows = fetch_scrapheap_rows_in_session(session, ids)
     if not rows:
         return (
             ScrapheapPurgePlan(),
@@ -1347,18 +1323,13 @@ class DeleteConfirmation:
         fingerprint: The selection the preview was computed over.
         total_count: What the preview reported, for the audit log.
         expires_at: ``time.monotonic()`` deadline.
-        deleted_before: When the preview read the Scrapheap; the delete it
-            confirms destroys only pictures binned at or before it.
         picture_ids: The pictures the preview read; the delete it confirms
-            destroys none outside them. A bin stamps ``deleted_at`` before it
-            commits, so a picture whose bin was still open when the preview
-            read is under ``deleted_before`` yet was never shown.
+            destroys none outside them.
     """
 
     fingerprint: str
     total_count: int
     expires_at: float
-    deleted_before: datetime
     picture_ids: tuple[int, ...]
     library_uuid: Optional[str] = None
     generation: Optional[int] = None
@@ -1396,7 +1367,6 @@ class ScrapheapDeleteConfirmations:
         ids: Optional[list[int]],
         total_count: int,
         *,
-        deleted_before: datetime,
         picture_ids: list[int],
         library_uuid: Optional[str] = None,
         generation: Optional[int] = None,
@@ -1407,7 +1377,6 @@ class ScrapheapDeleteConfirmations:
             fingerprint=selection_fingerprint(ids),
             total_count=int(total_count),
             expires_at=time.monotonic() + self._ttl_seconds,
-            deleted_before=deleted_before,
             picture_ids=tuple(picture_ids),
             library_uuid=library_uuid,
             generation=generation,
@@ -1784,7 +1753,6 @@ def purge_scrapheap_pictures(
     include_protected: bool,
     schedule_file_removal: Optional[Callable[..., None]] = None,
     retention_guard: Optional[RetentionGuard] = None,
-    deleted_before: Optional[datetime] = None,
 ) -> ScrapheapPurgeOutcome:
     """Permanently destroy a scrapheap selection. THE destruction path.
 
@@ -1807,9 +1775,6 @@ def purge_scrapheap_pictures(
             ``deleted_at``. Supplied by the auto-purge task; ``None`` on the
             manual, consent-gated path. (The locked-set freeze is NOT part of
             this - it binds on every path and is enforced unconditionally below.)
-        deleted_before: The manual path's consent bound, from the redeemed
-            confirmation: pictures binned after it are left in the Scrapheap.
-            ``None`` on the automatic path, which the retention guard bounds.
 
     Returns:
         A :class:`ScrapheapPurgeOutcome`.
@@ -1824,7 +1789,6 @@ def purge_scrapheap_pictures(
             ids,
             include_protected,
             retention_guard,
-            deleted_before,
             priority=DBPriority.IMMEDIATE,
         )
     )
