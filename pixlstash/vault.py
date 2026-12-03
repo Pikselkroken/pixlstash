@@ -139,6 +139,20 @@ def _move_trained_attachment(
         replace_attachments(vault, new_sha, kept + [entity])
 
 
+def _uncovered_run_lora(hub, run_id: int):
+    """The LoRA of a trained run whose stack has no cover: its final, or its
+    highest step without one (``id``, ``sha256``).
+
+    The stack has none when the import's first file was already on the shelf:
+    that row keeps the stack it was in.
+    """
+    return hub.fetchone(
+        "SELECT id, sha256 FROM model WHERE training_run_id = ? "
+        "ORDER BY training_step IS NOT NULL, training_step DESC, id DESC LIMIT 1",
+        (run_id,),
+    )
+
+
 def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
     """Make the step chosen while the run trained its stack's cover, and attach
     the cover to the job's character or set.
@@ -149,12 +163,12 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
 
     Args:
         vault: The vault whose hub holds the stack.
-        info: The run's fields (``uuid``, ``name``, ``set_id``,
+        info: The run's fields (``id``, ``uuid``, ``name``, ``set_id``,
             ``character_id``).
         stack_id: The ``adapter_stack`` the run's import made.
 
     Returns:
-        The cover's ``sha256``, or None when the stack has no cover to attach.
+        The cover's ``sha256``, or None when the run has no model to attach.
     """
     hub = vault._hub
     members = hub.fetchall(
@@ -188,6 +202,8 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
         elif cover is None or picked["id"] != cover["id"]:
             set_cover(hub, stack_id, picked["id"])
             cover = picked
+    if cover is None:
+        cover = _uncovered_run_lora(hub, info["id"])
     if cover is None:
         logger.warning(
             "The cover of %s did not import; no LoRA is attached to the job's "
@@ -1580,6 +1596,8 @@ class Vault:
             ),
             None,
         )
+        if current is None:
+            current = _uncovered_run_lora(hub, run["id"])
         set_cover(hub, target["stack_id"], target["id"])
         old_sha = current["sha256"] if current is not None else None
         if target["sha256"] and target["sha256"] != old_sha:

@@ -2122,12 +2122,18 @@ class TrainingService:
         Returns:
             ``{"stack_id", "imported"}`` like the importer's answer, or None.
         """
+        # Newest first: a file already on the shelf keeps its row and its stack,
+        # so the newest model is in the stack the run's last import wrote to.
         rows = self._hub.fetchall(
             "SELECT sha256, stack_id, training_step, created_at FROM model "
-            "WHERE training_run_id = ?",
+            "WHERE training_run_id = ? ORDER BY id DESC",
             (info["id"],),
         )
-        if not rows:
+        # A run trained longer has models from its earlier stretch, which do
+        # not show this one landed: like its import, it counts this stretch's.
+        since = info.get("continued_at")
+        imported = sum(1 for row in rows if since is None or row["created_at"] >= since)
+        if not imported:
             return None
         shelved = {row["sha256"] for row in rows}
         if not final_in_folder and all(
@@ -2155,13 +2161,8 @@ class TrainingService:
                     exc,
                 )
                 return None
-        # The final first: a run trained longer has models from its earlier
-        # stretch, and its new final has none until its import lands.
-        if any(file_digest(c.path) not in shelved for c in reversed(checkpoints)):
+        if any(file_digest(c.path) not in shelved for c in checkpoints):
             return None
-        # Like its import, a run trained longer counts this stretch's models.
-        since = info.get("continued_at")
-        imported = sum(1 for row in rows if since is None or row["created_at"] >= since)
         return {"stack_id": rows[0]["stack_id"], "imported": imported}
 
     # ------------------------------------------------------------------

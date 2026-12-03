@@ -1565,8 +1565,11 @@ def create_router(server) -> APIRouter:
         is the final file once it is written.
         """
         total = job["total_steps"]
+        # Newest first: a final already on the shelf keeps the stack it was in,
+        # so the run's models can cover two stacks, and its own is the newer.
         models = server.vault.hub.fetchall(
-            "SELECT training_step, stack_position FROM model WHERE training_run_id = ?",
+            "SELECT training_step, stack_position FROM model WHERE training_run_id = ? "
+            "ORDER BY id DESC",
             (job["id"],),
         )
         if models:
