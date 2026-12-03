@@ -2411,6 +2411,7 @@ Every vault table whose primary key is one integer column of its own is `AUTOINC
 - File-based **SQLite** at `{image_root}/vault.db`
 - All writes are serialised through `VaultDatabase`'s task queue (single writer); reads run in parallel.
 - **No model inference runs inside a database task.** An encode on the writer thread blocks every write for the length of the model call. Encode on the calling thread and pass the result in as a value: text search (`GET /pictures/search`) and export by query encode before `db.run_task`, and `Picture.semantic_search` takes `query_embedding` / `clip_query_embedding`. `tests/test_server.py` asserts both routes encode off the writer thread.
+- **A slow writer task names itself.** A task that waited or ran past `SLOW_DB_TASK_S` (2 s) logs one `Slow DB task` warning with its function's module, name and line, its priority, both times and the queue depth behind it. The one that *ran* long is the cause; the ones that *waited* long are what it held up, such as a request's create or delete timing out in the browser.
 
 ### Stored path containment (#776)
 
