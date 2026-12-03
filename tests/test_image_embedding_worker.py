@@ -360,6 +360,24 @@ def test_a_clip_checkpoint_not_yet_cached_is_downloaded(clip_hub):
     ]
 
 
+def test_a_clip_tag_that_names_its_checkpoint_is_looked_up_in_its_repo(
+    clip_hub, monkeypatch
+):
+    """Some open_clip tags name their checkpoint: ``"org/repo/file"``."""
+    import open_clip
+
+    tag = open_clip.get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS)
+    monkeypatch.setattr(
+        open_clip,
+        "get_pretrained_cfg",
+        lambda *_args: {**tag, "hf_hub": "example/repo/model.safetensors"},
+    )
+
+    ClipService(device="cpu")._load()
+
+    assert clip_hub.asked == [("example/repo", "model.safetensors", True)]
+
+
 def test_a_clip_cache_that_cannot_be_read_fails_the_load_without_a_download(
     clip_hub,
 ):
