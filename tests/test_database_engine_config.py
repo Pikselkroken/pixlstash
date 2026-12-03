@@ -17,7 +17,6 @@ from contextlib import closing
 import pytest
 from alembic import command
 
-import pixlstash.database as database_module
 from pixlstash.database import (
     SQLITE_BUSY_TIMEOUT_S,
     SQLITE_CACHE_SIZE_KIB,
@@ -277,10 +276,9 @@ def test_slow_writer_tasks_are_named_with_what_held_them(vault_db, monkeypatch):
     that times out behind the queue can be traced to what held it.
     """
     warnings = []
-    monkeypatch.setattr(database_module, "SLOW_DB_TASK_S", 0.2)
+    monkeypatch.setattr("pixlstash.database.SLOW_DB_TASK_S", 0.2)
     monkeypatch.setattr(
-        database_module.logger,
-        "warning",
+        "pixlstash.database.logger.warning",
         lambda msg, *args: warnings.append(msg % args),
     )
 
