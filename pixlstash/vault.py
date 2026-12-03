@@ -148,7 +148,7 @@ def _uncovered_run_lora(hub, run_id: int):
     """
     return hub.fetchone(
         "SELECT id, sha256 FROM model WHERE training_run_id = ? "
-        "ORDER BY training_step IS NOT NULL, training_step DESC LIMIT 1",
+        "ORDER BY training_step IS NOT NULL, training_step DESC, id DESC LIMIT 1",
         (run_id,),
     )
 
