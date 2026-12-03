@@ -17,31 +17,11 @@
          dialog it has always been. -->
     <div class="editor-body" :class="{ 'editor-body--split': isExisting }">
       <div class="editor-col">
-        <AppInput
+        <CharacterFields
           ref="nameInputRef"
-          v-model="localCharacter.name"
-          label="Name *"
-          placeholder="Name"
-          icon="account-outline"
+          v-model="localCharacter"
+          :projects="projects"
           @enter="save"
-        />
-        <AppTextarea
-          v-model="localCharacter.description"
-          label="Description"
-          placeholder="A short description of this person…"
-          :rows="3"
-        />
-        <AppTextarea
-          v-model="localCharacter.extra_metadata"
-          label="Metadata"
-          placeholder="Notes, source, tags…"
-          :rows="2"
-        />
-        <AppSelect
-          v-model="projectSelection"
-          label="Projects"
-          :options="projectOptions"
-          :multiple="true"
         />
       </div>
       <div v-if="isExisting" class="editor-col">
@@ -246,14 +226,13 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppButton from "../widgets/AppButton.vue";
-import AppInput from "../widgets/AppInput.vue";
-import AppTextarea from "../widgets/AppTextarea.vue";
 import AppSelect from "../widgets/AppSelect.vue";
 import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import StackLayer from "../widgets/StackLayer.vue";
 import AdapterTray from "../widgets/AdapterTray.vue";
 import FaceClustersDialog from "../io/FaceClustersDialog.vue";
+import CharacterFields from "./CharacterFields.vue";
 import { errorDetail } from "../../utils/apiError";
 
 // Failures report through the notice surface instead of a blocking native
@@ -280,17 +259,6 @@ const openCount = ref(0);
 
 // Ties the reference grid to its heading (see the template).
 const refsHeadingId = useId();
-
-const projectOptions = computed(() =>
-  props.projects.map((p) => ({ value: String(p.id), label: p.name })),
-);
-
-const projectSelection = computed({
-  get: () => localCharacter.value.project_ids.map(String),
-  set: (v) => {
-    localCharacter.value.project_ids = v.map(Number);
-  },
-});
 
 const emit = defineEmits(["close", "saved"]);
 

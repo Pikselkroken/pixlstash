@@ -2038,6 +2038,17 @@ step is `working` (the `useSheets` call, before `cut`), nor under its zoom or
 the faces dialog: AppDialog's X ignores `persistent`, so `close()` checks too.
 Focus goes back to the person's row on every close.
 
+The Studio opens it too: *New character sheet…* in a person's lightbox
+toolbar, on the blank card after their reference pictures and on their card
+and sidebar row menus. With `newPerson` it is the *Generate new person*
+wizard (the blank card ending All people, and the Cast row's menu): step one
+is the New person dialog's own fields (`editors/CharacterFields.vue`, shared
+with `CharacterEditor`), and *Next* makes the person (`made`, so App refreshes
+Media's sidebar and the Studio) before the sheet step opens on them. *Back*
+returns to the fields only while the step is in `describe` with nothing drawn,
+so it never drops a draw; *Next* again patches the same person. Cancelling
+after *Next* keeps the person.
+
 A step with nothing saved, here or on a training set's build screen, starts
 from the choices last made on this machine (`CharacterSheetStep.vue`,
 `localStorage` `pixlstash:characterSheetChoices`): the mode, each mode's
