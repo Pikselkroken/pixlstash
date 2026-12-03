@@ -311,7 +311,11 @@ class QualityTask(BaseTask):
                 self._db.image_root, pic.file_path
             )
             img = ImageUtils.load_image_or_video(file_path)
-            if img is None:
+            # Not img.shape: the array is turned upright, which swaps the sides
+            # for orientations 5-8, and the columns hold the stored size. The
+            # read finds nothing if the file changed after the decode.
+            size = None if img is None else ImageUtils.load_metadata(file_path)
+            if size is None:
                 # Raising here aborted the whole batch (good pictures included)
                 # and left every column unset, so the finder re-selected the
                 # same corrupt picture on every sweep (#585). Mark it and move
@@ -333,7 +337,7 @@ class QualityTask(BaseTask):
                     )
                 continue
 
-            height, width = img.shape[:2]
+            height, width, _ = size
             ext = os.path.splitext(pic.file_path or "")[1].lstrip(".").upper()
             fmt = pic.format if pic.format is not None else (ext or None)
             if fmt is None:
