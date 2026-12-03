@@ -47,6 +47,7 @@ from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
+    snapshot_scratch_dir,
 )
 from tests.utils import (
     delete_characters,
@@ -143,6 +144,14 @@ def _create_file(server, relative_path: str):
     abs_path = os.path.join(server.vault.image_root, relative_path)
     open(abs_path, "wb").close()
     return abs_path
+
+
+def _restore_scratch(server) -> set[str]:
+    """The upgraded snapshot copies in the vault's scratch directory."""
+    scratch = snapshot_scratch_dir(server.vault.image_root)
+    return {
+        name for name in os.listdir(scratch) if name.startswith("pixlstash_restore_")
+    }
 
 
 def _create_picture_share(owner, server, filename: str) -> tuple[Picture, dict]:
@@ -708,10 +717,12 @@ def test_full_restore_dry_run_leaves_db_unchanged(server):
 
     server.vault.db.run_task(_mutate)
 
+    scratch_before = _restore_scratch(server)
     report = server.vault.restore_service.restore_full(cp.id, dry_run=True)
 
     # dry_run must not error out.
     assert not report.errors
+    assert _restore_scratch(server) == scratch_before, "the dry run left its copy"
 
     # The mutation must still be present.
     desc = _get_picture(server, pic.id).description
@@ -1796,6 +1807,7 @@ def test_restore_batch_unions_missing_dependencies_across_items(server):
         {"type": "picture", "id": pa.id},
         {"type": "picture", "id": pb.id},
     ]
+    scratch_before = _restore_scratch(server)
     with pytest.raises(MissingDependenciesError) as exc_info:
         server.vault.restore_service.restore_batch(cp.id, resources)
     missing_chars = set(exc_info.value.missing.get("characters", []))
@@ -1803,6 +1815,7 @@ def test_restore_batch_unions_missing_dependencies_across_items(server):
         "Batch missing-deps union must include BOTH characters; "
         f"got {exc_info.value.missing}"
     )
+    assert _restore_scratch(server) == scratch_before, "the refusal left its copy"
 
 
 def test_restore_batch_confirm_restores_all_missing_parents_once(server):
@@ -1862,6 +1875,59 @@ def test_restore_batch_confirm_restores_all_missing_parents_once(server):
     assert chars_after == {c1_id: "char_c", c2_id: "char_d"}, (
         f"Confirmed batch must restore BOTH missing characters; got {chars_after}"
     )
+
+
+def test_restore_batch_keeps_a_parent_deleted_while_it_runs(server, monkeypatch):
+    """A parent deleted after the batch's dependency check is not brought
+    back by a later item: nothing confirmed restoring it."""
+    _create_file(server, "batch_e.jpg")
+    _create_file(server, "batch_f.jpg")
+    pe = _add_picture(server, filename="batch_e.jpg")
+    pf = _add_picture(server, filename="batch_f.jpg")
+
+    def _setup(session):
+        ids = []
+        for pic, name in ((pe, "char_e"), (pf, "char_f")):
+            character = Character(name=name)
+            session.add(character)
+            session.commit()
+            session.refresh(character)
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character.id,
+                    bbox_="[0,0,1,1]",
+                )
+            )
+            session.commit()
+            ids.append(character.id)
+        return ids
+
+    ce_id, cf_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    service = server.vault.restore_service
+    restore_item = service._restore_resource_from_snapshot
+
+    def restore_then_delete_char_f(*args, **kwargs):
+        sub = restore_item(*args, **kwargs)
+        if args[3] == pe.id:
+            server.vault.db.run_task(delete_characters, [cf_id])
+        return sub
+
+    monkeypatch.setattr(
+        service, "_restore_resource_from_snapshot", restore_then_delete_char_f
+    )
+    service.restore_batch(
+        cp.id, [{"type": "picture", "id": pe.id}, {"type": "picture", "id": pf.id}]
+    )
+
+    chars_after = server.vault.db.run_immediate_read_task(
+        lambda s: {c.id for c in s.exec(select(Character)).all()}
+    )
+    assert cf_id not in chars_after, "the batch brought back a deleted character"
 
 
 # ---------------------------------------------------------------------------
@@ -2239,12 +2305,14 @@ def test_full_restore_refuses_when_most_files_missing(server):
 
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
+    scratch_before = _restore_scratch(server)
     with pytest.raises(RuntimeError) as exc_info:
         server.vault.restore_service.restore_full(cp.id)
     msg = str(exc_info.value).lower()
     assert "missing" in msg and "mount" in msg, (
         f"Refusal must explain the mount-failure heuristic; got: {exc_info.value}"
     )
+    assert _restore_scratch(server) == scratch_before, "the refusal left its copy"
 
     # Live DB untouched - all 10 rows still present (no swap happened).
     count_after = server.vault.db.run_immediate_read_task(
@@ -2333,6 +2401,27 @@ def test_restore_nonexistent_snapshot_emits_no_started(server):
         f"Missing-snapshot restore must emit no lifecycle events; "
         f"got {[e.name for e in events]}"
     )
+
+
+def test_a_refused_restore_and_a_dry_run_tell_no_other_tab(server):
+    """A restore the missing-file check refuses, and a dry run, change
+    nothing, so they broadcast no lifecycle event: every other open tab
+    resets its session on RESTORE_STARTED and reloads on RESTORE_FAILED."""
+    for i in range(10):
+        name = f"quiet_{i}.jpg"
+        if i < 3:
+            _create_file(server, name)
+        _add_picture(server, filename=name)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    events = _capture_restore_events(server)
+    with pytest.raises(RuntimeError, match="mount"):
+        server.vault.restore_service.restore_full(cp.id)
+    server.vault.restore_service.restore_full(
+        cp.id, dry_run=True, allow_without_safety=True
+    )
+
+    assert [e.name for e in events] == []
 
 
 def test_missing_deps_refusal_emits_started_then_failed(server):
