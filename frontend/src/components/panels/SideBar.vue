@@ -827,7 +827,19 @@ function openFolderMappingWizard(resume = null) {
   mappingStore.openWizard(resume);
 }
 
-async function folderMappingWizardCommitted() {
+/** A finished folder-structure commit leaves the folders matched to a locked
+ * set unfiled, and says so only in its result. */
+function warnLockedSetsSkipped(result) {
+  const count = result?.skipped_locked_set_ids?.length ?? 0;
+  if (!count) return;
+  noticeStore.warning(
+    `Nothing was filed into ${count} locked set${count === 1 ? "" : "s"} - a locked set's members can't change until it is unlocked.`,
+    { key: "folder-mapping-locked-sets" },
+  );
+}
+
+async function folderMappingWizardCommitted(result) {
+  warnLockedSetsSkipped(result);
   mappingStore.closeWizard();
   await fetchReferenceFolders();
   // A newly added folder may be active-but-unscanned, same as a plain add.
@@ -913,7 +925,11 @@ async function pendingEntryIsLive(entry) {
     commitChecks.set(
       id,
       getFolderStructureCommitStatus(id)
-        .then((body) => body?.status === "completed")
+        .then((body) => {
+          if (body?.status !== "completed") return false;
+          warnLockedSetsSkipped(body.result);
+          return true;
+        })
         .catch((error) => {
           console.warn("Could not check whether the saved import finished", {
             commitTaskId: id,
