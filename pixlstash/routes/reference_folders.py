@@ -3,7 +3,6 @@
 import os
 import pathlib
 import shutil
-import subprocess
 import sys
 from typing import Optional
 
@@ -38,6 +37,7 @@ from pixlstash.utils.caption_file_utils import (
     write_sidecar,
     writeback_path,
 )
+from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.host_path_utils import is_absolute_host_path, normalize_host_path
 from pixlstash.utils.library_roots import (
     holding_folder_overlap_lock,
@@ -1845,15 +1845,7 @@ def create_router(server) -> APIRouter:
         if not os.path.isdir(folder):
             raise HTTPException(status_code=404, detail="Folder not found on disk.")
 
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(folder)
-            elif sys.platform == "darwin":
-                subprocess.run(["open", folder], check=False)
-            else:
-                subprocess.run(["xdg-open", folder], check=False)
-        except Exception as exc:
-            logger.warning("Failed to open folder %s: %s", folder, exc)
+        if not open_in_file_manager(folder):
             raise HTTPException(status_code=500, detail="Failed to open folder.")
 
         return {"status": "ok"}
