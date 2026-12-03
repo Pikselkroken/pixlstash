@@ -610,13 +610,8 @@ class FullRestoreMixin:
                     len(rescued_ids),
                 )
 
-            # A locked set's membership cannot change, so a picture it holds keeps
-            # its row though its file is missing. Read here, after the swap, so
-            # the lock state is the restored one. A ledger match is dropped for
-            # being permanently deleted, not for its file, so it is not kept.
-            kept_locked = locked_picture_ids(
-                session, set(missing_ids) - set(deleted_ids)
-            )
+            # Read here, after the swap, so the lock state is the restored one.
+            kept_locked = self._kept_missing_ids(session, missing_ids, deleted_ids)
             if kept_locked:
                 logger.info(
                     "RestoreService: keeping %d missing-file picture(s) a locked "
@@ -1058,6 +1053,24 @@ class FullRestoreMixin:
             return path_shas, pixel_shas
 
         return self._vault.db.run_immediate_read_task(_load)
+
+    @staticmethod
+    def _kept_missing_ids(session: Session, missing_ids, deleted_ids) -> set[int]:
+        """Return the missing-file pictures a full restore keeps.
+
+        A locked set's membership cannot change, so a picture it holds keeps its
+        row though its file is missing. A ledger match is dropped for being
+        permanently deleted, not for its file, so it is not kept.
+
+        Args:
+            session: Session on the database being restored (the snapshot).
+            missing_ids: Snapshot picture ids whose file is missing.
+            deleted_ids: Snapshot picture ids the permanent-deletion ledger drops.
+
+        Returns:
+            The subset of *missing_ids* the restore keeps.
+        """
+        return locked_picture_ids(session, set(missing_ids) - set(deleted_ids))
 
     @staticmethod
     def _match_deleted_picture_ids(
