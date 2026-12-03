@@ -24,7 +24,13 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.watermark import apply_watermark, get_watermark_bytes
+from pixlstash.utils.image_processing.orientation import png_text_after_turn
+from pixlstash.utils.watermark import (
+    VIDEO_WATERMARK_REFUSAL,
+    apply_watermark,
+    get_watermark_bytes,
+    request_requires_watermark,
+)
 
 from ._helpers import MEDIA_TYPE_BY_FORMAT
 
@@ -37,6 +43,10 @@ logger = get_logger(__name__)
 # before it is served - see the measurement in `get_picture` below, and the
 # matching table in `utils/image_processing/orientation.py`.
 BROWSER_ORIENTED_FORMATS = {"jpg", "jpeg"}
+
+# Before #3047 a server with no watermark wrote UNMARKED renders under the old
+# "_watermarked" suffix. A new name means none of those is ever served.
+WATERMARK_CACHE_SUFFIX = "_watermarked-v2"
 
 
 def register_routes(router, server):
@@ -75,20 +85,31 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"
             )
-        if pic.format.lower() != ext.lower():
+        # A video row stored without a format keeps none until the quality
+        # task fills it in from the extension.
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
+        if fmt_lower != ext.lower():
             logger.error(
-                f"Requested extension '{ext}' does not match picture format '{pic.format}' for id={pic.id}"
+                f"Requested extension '{ext}' does not match picture format '{fmt_lower}' for id={pic.id}"
             )
             raise HTTPException(
                 status_code=400,
                 detail="Requested extension does not match picture format",
             )
 
-        fmt_lower = pic.format.lower()
-
         # Determine whether the active token requires a watermark.
-        _token_scope = getattr(request.state, "token_scope", None)
-        apply_wm = bool(_token_scope and getattr(_token_scope, "watermark", False))
+        apply_wm = request_requires_watermark(request)
+        if apply_wm and pic.is_video:
+            # The watermark is drawn on still images only; a video would leave
+            # here whole and unmarked.
+            logger.info(
+                "Refused video picture id=%s to watermark token %s",
+                pic.id,
+                getattr(request.state, "token_public_id", None),
+            )
+            raise HTTPException(status_code=403, detail=VIDEO_WATERMARK_REFUSAL)
 
         def _get_user_watermark_bytes() -> bytes | None:
             user_id = getattr(request.state, "auth_user_id", None)
@@ -106,7 +127,8 @@ def register_routes(router, server):
         # Transcode to JPEG on-the-fly so the overlay image loads correctly.
         # Watermark compositing also requires PIL, so we share this branch.
         #
-        # Disk cache for watermarked images: stored as {stem}_watermarked.{ext}
+        # Disk cache for watermarked images: stored as
+        # {stem}{WATERMARK_CACHE_SUFFIX}{ext}
         # next to the original. Valid while the cached file is at least as new as
         # the source. Served directly via FileResponse so the browser can also
         # cache it by ETag.
@@ -138,13 +160,19 @@ def register_routes(router, server):
             reencoding or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
+        # Refused before the cache is even looked at, so no cached file can
+        # stand in for a watermark this server cannot draw.
+        wm_bytes = _get_user_watermark_bytes() if apply_wm else None
+        if apply_wm and not wm_bytes:
+            raise HTTPException(status_code=503, detail="No watermark is available")
+
         # Reference-folder pictures are the user's own files in the user's own
         # folders; this library does not write beside them. They render per
         # request.
         cacheable = not (pic.file_path and os.path.isabs(pic.file_path))
         if not is_heic and cacheable and (apply_wm or needs_transpose):
             file_stem, file_ext = os.path.splitext(file_path)
-            suffix = "_watermarked" if apply_wm else "_oriented"
+            suffix = WATERMARK_CACHE_SUFFIX if apply_wm else "_oriented"
             wm_cache_path = f"{file_stem}{suffix}{file_ext}"
             if os.path.isfile(wm_cache_path):
                 try:
@@ -185,16 +213,18 @@ def register_routes(router, server):
                     # silently lost its graph would be a worse bug than the one
                     # this branch exists to fix.
                     pil_img.load()
-                    png_text = dict(getattr(pil_img, "text", {}) or {})
+                    source_info = pil_img.info
                     # Turned FIRST, so anything composited below lands the right
                     # way up. `exif_transpose` also drops the orientation tag it
                     # has just applied, so the result cannot be turned twice.
                     if needs_transpose:
                         pil_img = ImageOps.exif_transpose(pil_img)
+                    # The text chunks are the str values of the image's info,
+                    # taken after the turn, which removes an orientation kept
+                    # in the XMP or a ``Raw profile type exif`` chunk.
+                    png_text = png_text_after_turn(source_info, pil_img.info)
                     if apply_wm:
-                        wm_bytes = _get_user_watermark_bytes()
-                        if wm_bytes:
-                            pil_img = apply_watermark(pil_img, wm_bytes)
+                        pil_img = apply_watermark(pil_img, wm_bytes)
                     # HEIC/HEIF → JPEG (browser compat);
                     # other formats preserve original so content-type matches URL.
                     if is_heic:
@@ -254,8 +284,9 @@ def register_routes(router, server):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response
 
-        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower)
+        media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         response = FileResponse(file_path, media_type=media_type)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'

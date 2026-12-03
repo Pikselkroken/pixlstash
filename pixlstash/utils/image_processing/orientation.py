@@ -70,7 +70,7 @@ import zlib
 from io import BytesIO
 
 import piexif
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
 
@@ -216,6 +216,19 @@ def read_orientation(file_path: str) -> int:
     return value
 
 
+def opens_upright(image_format: str | None) -> bool:
+    """Whether Pillow applies the EXIF orientation of *image_format* itself.
+
+    Its TIFF reader reports the shown size on open and turns the pixels as it
+    loads them, while the tag still reads 5-8 until then. A TIFF's ``size``,
+    and the ``Picture.width``/``height`` stored from it, are already as shown,
+    so turning it by the tag again turns it twice. A stored ``format`` of
+    ``TIF`` is a TIFF too: the quality stage takes a missing format from the
+    file's extension.
+    """
+    return image_format in ("TIFF", "TIF")
+
+
 def write_orientation(file_path: str, orientation: int) -> None:
     """Write *orientation* into *file_path*, leaving its pixel data untouched.
 
@@ -307,6 +320,24 @@ def write_orientation(file_path: str, orientation: int) -> None:
                 cleanup_exc,
             )
         raise
+
+
+def png_text_after_turn(before: dict, after: dict) -> dict:
+    """The str values of *after*, the info of a PNG ``exif_transpose`` turned.
+
+    The turn hands back the text it edits (the XMP) as a plain ``str``, which
+    ``PngInfo.add_text`` writes as ``tEXt``; a value that was an ``iTXt`` in
+    *before* is wrapped again with its language tag and translated keyword.
+    """
+    text = {}
+    for key, value in after.items():
+        if not isinstance(value, str):
+            continue
+        was = before.get(key)
+        if isinstance(was, PngImagePlugin.iTXt):
+            value = PngImagePlugin.iTXt(value, was.lang, was.tkey)
+        text[key] = value
+    return text
 
 
 def _carry_file_identity(

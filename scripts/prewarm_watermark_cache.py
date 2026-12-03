@@ -2,7 +2,7 @@
 """prewarm_watermark_cache.py - Pre-generate watermarked image files for the demo.
 
 Visits every picture through a share token so the server writes
-{stem}_watermarked.{ext} files next to the originals. Those files are then
+{stem}_watermarked-v2.{ext} files next to the originals. Those files are then
 picked up by the Dockerfile.demo COPY step and baked into the image, meaning
 first-time visitors get instant image loads rather than waiting for PIL to
 decode and re-encode each file.

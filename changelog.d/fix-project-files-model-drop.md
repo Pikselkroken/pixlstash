@@ -1,1 +1,0 @@
-- Fixed: a model file dropped on Project Files with other files was attached to the project as well as added to the model shelf, and when it was past the attachment size limit the files after it were not attached.

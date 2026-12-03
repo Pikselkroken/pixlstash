@@ -1,0 +1,1 @@
+- LoRAs trained with the FLUX.2 Klein 9B Base recipe are now recognised as FLUX.2 LoRAs, so LoRA lists narrowed to FLUX.2 offer them.

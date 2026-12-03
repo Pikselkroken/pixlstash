@@ -13,6 +13,7 @@ import pytest
 
 from pixlstash.services.comfyui_recipe_service import CLIP_TYPE_BY_FAMILY
 from pixlstash.services.workflow_card_service import ShelfMark, _mark_fields
+from pixlstash.training import presets
 from pixlstash.utils.known_base_models import (
     COMPANION_LAYOUTS,
     FAMILY_ICONS,
@@ -149,6 +150,28 @@ def test_minimax_h3_image_is_a_model_of_its_own():
         "MiniMax H3",
         "filename",
     )
+
+
+def test_every_training_recipe_base_folds_to_its_family():
+    """A trained LoRA's base model is its header's `ss_base_model_version`
+    (`run_importer`), which ai-toolkit fills with the arch, read through
+    `family_of`. One that does not fold leaves the LoRA with no family, so
+    family-filtered LoRA lists never offer it: Klein's `flux2_klein_9b` did not."""
+    expected = {
+        "chroma1-base": "chroma",
+        "flux2-klein-9b-base": "flux2",
+        "krea2-raw": "krea2",
+        "minimax-h3-image": "minimax_h3",
+        "minimax-h3-image-model": "minimax_h3_image",
+        "minimax-h3-motion": "minimax_h3",
+        "moss-image-base": "moss_image",
+        "zimage-turbo": "zimage",
+    }
+    shipped = presets.list_presets()
+    assert {preset["id"] for preset in shipped} == set(expected)
+    for preset in shipped:
+        header = preset["locked"]["model.arch"].split(":")[0]
+        assert family_of(header) == expected[preset["id"]], (preset["id"], header)
 
 
 def test_moss_image_is_named_by_its_file_and_loads_its_encoder_as_itself():

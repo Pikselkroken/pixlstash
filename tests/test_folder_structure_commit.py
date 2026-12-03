@@ -874,6 +874,67 @@ def test_a_picture_frozen_by_a_locked_set_is_skipped_not_filed(owner_env):
     assert frozen_id not in tagged, "a picture frozen by a locked set must be skipped"
 
 
+def test_a_folder_matched_to_a_locked_set_adds_no_member(owner_env):
+    """A folder accepted as an existing set that is locked files its pictures
+    into no set; a folder matched to an unlocked set still does."""
+    from pixlstash.db_models.picture import Picture
+    from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+    from pixlstash.services.folder_structure_commit_service import (
+        Assignment,
+        CommitResult,
+        _link_pictures,
+    )
+    from sqlmodel import select
+
+    server = owner_env["server"]
+    image_root = server.vault.image_root
+
+    def scenario(session):
+        into_locked = Picture(file_path="locked-target/frozen/a.jpg")
+        into_open = Picture(file_path="locked-target/open/b.jpg")
+        locked_set = PictureSet(name="locked-target-frozen", locked=True)
+        open_set = PictureSet(name="locked-target-open")
+        session.add_all([into_locked, into_open, locked_set, open_set])
+        session.flush()
+
+        _link_pictures(
+            session,
+            [into_locked, into_open],
+            [
+                Assignment(relative_path="frozen", kind="set", match_id=locked_set.id),
+                Assignment(relative_path="open", kind="set", match_id=open_set.id),
+            ],
+            os.path.join(image_root, "locked-target"),
+            image_root,
+            result,
+        )
+        session.commit()
+
+        def members(set_id):
+            return session.exec(
+                select(PictureSetMember.picture_id).where(
+                    PictureSetMember.set_id == set_id
+                )
+            ).all()
+
+        return (
+            members(locked_set.id),
+            members(open_set.id),
+            into_open.id,
+            locked_set.id,
+        )
+
+    result = CommitResult()
+    locked_members, open_members, into_open_id, locked_set_id = (
+        server.vault.db.run_task(scenario)
+    )
+    assert locked_members == [], "a locked set's membership cannot change"
+    assert open_members == [into_open_id], "an unlocked set must still be filed"
+    assert result.as_dict()["skipped_locked_set_ids"] == [locked_set_id], (
+        "the result must say which matched set was locked"
+    )
+
+
 def test_a_folder_tag_survives_the_tagger_reaching_the_picture(owner_env):
     """The commit runs while the tagger is still draining the import.
 

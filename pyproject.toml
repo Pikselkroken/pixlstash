@@ -36,10 +36,13 @@ dependencies = [
     # Hard floor: route_inventory.py needs fastapi.routing.iter_route_contexts,
     # added in 0.138.0. Below that the server fails to import at startup.
     "fastapi>=0.138.0",
-    "uvicorn>=0.41.0",
-    "uvicorn[standard]>=0.41.0",
-    # Already installed by uvicorn[standard], which accepts older ones: the
-    # ComfyUI progress listener needs the sync client, added in 11.0.
+    # Floor: on 0.50 to 0.52.0 uvicorn's default WebSocket protocol never
+    # makes a send wait for a peer that stopped reading, so a stalled tab's
+    # updates pile up in server memory without bound.
+    "uvicorn>=0.53.0",
+    "uvicorn[standard]>=0.53.0",
+    # The ComfyUI progress listener needs the sync client, added in 11.0.
+    # uvicorn[standard] installs 13.0 or newer anyway.
     "websockets>=11.0",
     "numpy>=2.4.3",
     "pillow>=13.0.0",

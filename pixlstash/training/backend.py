@@ -91,7 +91,9 @@ class TrainingProgress:
             if it could not be determined.
         speed: Speed string from the trainer (e.g. ``"2.31 iter/sec"``), used
             to derive an ETA. Empty string when unknown.
-        loss_curve: Ordered list of ``{"step": int, "loss": float}`` points.
+        loss_curve: Ordered list of ``{"step": int, "loss": float}`` points;
+            a step whose loss is not finite is ``{"step": int, "loss": None,
+            "non_finite": True}``.
         samples: Absolute paths to generated preview sample files.
         checkpoints: Absolute paths to intermediate ``.safetensors`` checkpoints
             (excluding the final one), oldest first.

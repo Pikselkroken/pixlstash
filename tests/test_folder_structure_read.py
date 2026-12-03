@@ -828,20 +828,21 @@ def test_a_relative_path_is_refused_before_anything_is_walked(owner_env):
     assert r.status_code == 400, r.text
 
 
-def _relocate_to(owner, env, value):
-    """Relocate a real reference folder: a missing one 404s before the path."""
-    source = os.path.join(env["tmp"], "relocate-source")
-    os.makedirs(source, exist_ok=True)
-    created = owner.post(f"{API}/reference-folders", json={"folder": source})
-    assert created.status_code in {200, 201}, created.text
-    folder_id = created.json()["id"]
-    try:
-        return owner.post(
-            f"{API}/reference-folders/{folder_id}/relocate",
-            json={"destination_folder": value},
-        )
-    finally:
-        owner.delete(f"{API}/reference-folders/{folder_id}")
+def _on_a_reference_folder(send):
+    """A request on a real reference folder: a missing one 404s before the path."""
+
+    def request(owner, env, value):
+        source = os.path.join(env["tmp"], "reference-source")
+        os.makedirs(source, exist_ok=True)
+        created = owner.post(f"{API}/reference-folders", json={"folder": source})
+        assert created.status_code in {200, 201}, created.text
+        folder_url = f"{API}/reference-folders/{created.json()['id']}"
+        try:
+            return send(owner, folder_url, value)
+        finally:
+            owner.delete(folder_url)
+
+    return request
 
 
 _NUL_PATH_REQUESTS = {
@@ -857,7 +858,20 @@ _NUL_PATH_REQUESTS = {
     "export/folder": lambda o, e, v: o.post(
         f"{API}/pictures/export/folder", params={"destination": v}
     ),
-    "reference-folders/relocate": _relocate_to,
+    "reference-folders/relocate": _on_a_reference_folder(
+        lambda o, url, v: o.post(f"{url}/relocate", json={"destination_folder": v})
+    ),
+    "reference-folders/update": _on_a_reference_folder(
+        lambda o, url, v: o.patch(url, json={"folder": v})
+    ),
+    "reference-folders/metadata/import": _on_a_reference_folder(
+        lambda o, url, v: o.post(
+            f"{url}/metadata/import", json={"scope_path": v, "types": ["tags"]}
+        )
+    ),
+    "reference-folders/open": _on_a_reference_folder(
+        lambda o, url, v: o.post(f"{url}/open", params={"subpath": v})
+    ),
     "folder-structure/commit": lambda o, e, v: o.post(
         f"{API}/folder-structure/commit",
         json={"read_result": {"root": {"path": v}, "picture_count": 0}},

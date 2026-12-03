@@ -279,7 +279,7 @@
             @focus="onFieldFocus"
             @click="!readOnly && startEditDescription()"
             @keydown.enter.prevent="
-              isEditingDescription && !$event.shiftKey && saveDescription()
+              !isImeKey($event) && isEditingDescription && !$event.shiftKey && saveDescription()
             "
             @keydown="handleDescriptionEditorKey"
             @blur="onFieldBlur"
@@ -362,6 +362,7 @@ import {
   flattenWords,
   joinPictureText,
 } from "../../composables/usePictureText";
+import { isImeKey } from "../../utils/keyboard";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -729,17 +730,22 @@ async function refreshDescription(model = null) {
     cancelEditDescription();
   } catch (err) {
     console.error("Failed to reset description", err);
-    noticeStore.error(
-      `Couldn't reset the description. ${errorDetail(err) || err?.message || "Please try again."}`,
-      { key: "description-reset" },
-    );
+    // The server's 409 asks for the request to be sent again "with your
+    // text", which fits a save; a reset has no text to send.
+    const reason =
+      err?.response?.status === 409
+        ? "Its description file was changed outside PixlStash and has been read in. Reset again to replace it."
+        : errorDetail(err) || err?.message || "Please try again.";
+    noticeStore.error(`Couldn't reset the description. ${reason}`, {
+      key: "description-reset",
+    });
   } finally {
     isDescriptionRefreshing.value = false;
   }
 }
 
 function handleDescriptionEditorKey(event) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !isImeKey(event)) {
     event.preventDefault();
     cancelEditDescription();
     return;

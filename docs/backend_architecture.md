@@ -231,7 +231,7 @@ Background processing is **data-driven**: each task type has a *finder* that que
 | Component | Library | Notes |
 |-----------|---------|-------|
 | Web framework | **FastAPI** ≥ 0.135 | Async REST + WebSocket, auto OpenAPI |
-| ASGI server | **Uvicorn** ≥ 0.41 | Lifespan hooks for startup/shutdown |
+| ASGI server | **Uvicorn** ≥ 0.53 | Lifespan hooks for startup/shutdown |
 | Multipart | **python-multipart** | Image upload |
 | Auth | **passlib[bcrypt]**, **cryptography** | bcrypt; self-signed TLS certs (`ssl_setup.py`) |
 | Rate limit | Custom middleware in `utils/rate_limiter.py` | IP-based throttling |
@@ -923,6 +923,9 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
 | POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
 | DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                         |
+| GET    | /api/v1/studio/workbench                                                      | studio          | A project's Workbench                                         |
+| POST   | /api/v1/studio/workbench                                                      | studio          | Put pictures on a Workbench                                   |
+| POST   | /api/v1/studio/workbench/remove                                               | studio          | Take pictures off a Workbench                                 |
 | GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                             |
 | POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                         |
 | POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)              |
@@ -1420,7 +1423,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
 | `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
 | `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
-| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders |
+| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass. A refused folder is skipped and logged when its refusal changes; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. |
 | `COMFYUI_EXTRACTION` | CPU | `MissingComfyUIExtractionFinder` | Parse ComfyUI metadata, and file the picture's workflow in the hub (see *The workflow scan rides the ComfyUI extraction* below) |
 | `SOURCE_FACE_LIKENESS` | GPU | `MissingSourceFaceLikenessCharacterFinder` | Face↔reference similarity |
 | `MISSING_FILE_PURGE` | CPU | `MissingFilePurgeFinder` | Remove records for vanished files |
@@ -2250,7 +2253,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | [utils/caption_file_utils.py](../pixlstash/utils/caption_file_utils.py) | Sidecar `.txt` caption I/O |
 | [utils/face_tags.py](../pixlstash/utils/face_tags.py) | Face-derived tag helpers |
 | [utils/library_layout.py](../pixlstash/utils/library_layout.py) | The library layout model — `render` / `is_true` (§24.3) |
-| [utils/library_roots.py](../pixlstash/utils/library_roots.py) | The directories this installation reads or writes as library content, and the two rules that read them: the folder export may write inside none of them (#1206 item 1); a watch or reference folder may not overlap a library's folder **or another watch or reference folder** — `refuse_overlapping_folder`, two-way, `exclude=` for the caller's own row — and `LibraryRegistry.create`/`attach`/`relocate` (so `POST /libraries` and the CLI alike) refuse a library overlapping a watch or reference folder of any registered library, under `FOLDER_OVERLAP_LOCK`, which the watch and reference folder writes also hold from check to commit (#1223) |
+| [utils/library_roots.py](../pixlstash/utils/library_roots.py) | The directories this installation reads or writes as library content, and the two rules that read them: the folder export may write inside none of them (#1206 item 1); a watch or reference folder may not overlap a library's folder **or another watch or reference folder** — `refuse_overlapping_folder`, two-way, `exclude=` for the caller's own row — and `LibraryRegistry.create`/`attach`/`relocate` (so `POST /libraries` and the CLI alike) refuse a library overlapping a watch or reference folder of any registered library, under `FOLDER_OVERLAP_LOCK`, which the watch and reference folder writes also hold from check to commit (#1223). The watch-folder scan applies the same rule, `folder_overlap_detail`, to each watch folder's resolved path on every pass (the `WATCH_FOLDERS` finder row) |
 | [utils/path_mapper.py](../pixlstash/utils/path_mapper.py) | Host↔container path translation |
 | [utils/host_path_utils.py](../pixlstash/utils/host_path_utils.py) | Host-aware path resolution |
 | [utils/reference_folder_watcher.py](../pixlstash/utils/reference_folder_watcher.py) | watchdog-based folder monitoring |
@@ -2411,6 +2414,7 @@ Every vault table whose primary key is one integer column of its own is `AUTOINC
 - File-based **SQLite** at `{image_root}/vault.db`
 - All writes are serialised through `VaultDatabase`'s task queue (single writer); reads run in parallel.
 - **No model inference runs inside a database task.** An encode on the writer thread blocks every write for the length of the model call. Encode on the calling thread and pass the result in as a value: text search (`GET /pictures/search`) and export by query encode before `db.run_task`, and `Picture.semantic_search` takes `query_embedding` / `clip_query_embedding`. `tests/test_server.py` asserts both routes encode off the writer thread.
+- **A slow writer task names itself.** A task that waited or ran past `SLOW_DB_TASK_S` (2 s) logs one `Slow DB task` warning with its function's module, name and line, its priority, both times and the queue depth behind it. The one that *ran* long is the cause; the ones that *waited* long are what it held up, such as a request's create or delete timing out in the browser.
 
 ### Stored path containment (#776)
 
@@ -3209,7 +3213,10 @@ deletable by its old routes, and read once by data step 7.
 with `manual=True` and **the id as its topology**, so nothing keyed per
 topology (a core hash, a slot mark, a model fix) reaches it from an automatic
 workflow or the other way; `workflow_index` files it as a `Workflow` with no
-topologies, no variants and itself as `base_card`. Identical copies are
+topologies, no variants and itself as `base_card`. `find_card` reads its one card's rows,
+and `find_workflow` a manual id's own row or, for an automatic id, the automatic
+cards alone, never every manual document: the Edit tab pre-flights every edit
+card, and each pre-flight read every workflow in the hub twice. Identical copies are
 allowed and stay apart. It is always `imported`, so no manual workflow
 is ever a one-off: those are workflows known
 from their pictures alone. A model fix is refused on it (409); its graph changes
@@ -4966,14 +4973,17 @@ directory without the sticky bit another account can remove `vault.db-wal`
 check catches because there is no file left to inspect. And the repair sweep is
 narrower than the risk — `find_startup_permission_issues` walks the config root
 and the active library, not reference-folder roots and not registered libraries
-that are not currently attached.
+that are not currently attached. The sidecar check is inside this record too:
+`_validate_sidecars` skips a `-wal`/`-journal` that vanishes between `lexists`
+and `lstat` (a concurrent opener's transient journal), and in such a folder
+another account can time that to race the ownership refusal (#2979).
 
 *What would reopen it:* multi-user, a shared or multi-tenant host, or any
 deployment where a second local principal is expected. In any of those the mode
 test stops being a proxy and becomes an observation, and this reverts to a
 refusal.
 
-Owner: lindkvis. Revisit with W17 (2026-11-08), and **immediately** if
+Owner: lindkvis. Revisit with W17 (2027-06-01), and **immediately** if
 multi-user work starts. CSO sign-off: accepted 2026-09-06 (#1177 item 16).
 
 **Group-write is not automatically an exposure.** `mode & 0o022` is a *proxy*
@@ -5095,7 +5105,8 @@ can only over-report: deny ACEs never cancel an allow, callback and object
 allows count unconditionally, an unknown ACE type or a SID running past its ACE
 is a stranger with full control, a NULL DACL is Everyone. The default ACLs of
 `%APPDATA%`, `%LOCALAPPDATA%` and the profile folders are silent.
-`_accept_unverifiable_windows_acl` is the single switch for unreadable paths.
+`_accept_unverifiable_windows_acl` is the single switch for unreadable paths
+(the login import below refuses them before reaching it).
 What still refuses on Windows is what refuses everywhere: redirects (symlinks
 and junctions), non-regular files, an identity change across the open.
 
@@ -5112,8 +5123,12 @@ whose identity is verified before the first row is read - there is no separate
 check a rename could slip between. Other accounts' *write* access
 is still only reported, so an upgrade from an ordinary `D:\` folder goes
 ahead; an in-place edit by an account that can write a loose folder is covered
-by the location principle. An unreadable owner (FAT32/exFAT) is reported and
-not refused.
+by the location principle. A vault or sidecar whose owner cannot be read is
+refused too - a FAT32/exFAT volume, or any failed Windows call, including the access
+denied a file's own owner can arrange on NTFS - because "could not tell who
+owns it" is no better than "someone else owns it" for a credential copy. The folders
+around it are judged as for any open, and every other open of an unreadable
+path still reports and opens.
 
 *Intended behaviour, not risk.* A library the user keeps in a folder other
 accounts can write - a folder at the top of a second NTFS drive inherits
@@ -5166,7 +5181,13 @@ go through it.
 The vault is authorization-bearing (`authz/membership.py` answers scope
 questions out of it), so where nothing is enforced the blast radius is the one
 stated in the module docstring. Revisit when any item above is taken up, and
-immediately if multi-user work starts. Recorded here rather than in a review
+immediately if multi-user work starts.
+
+*Re-decided 2026-12-01 (#2979), the 2026-11-08 revisit having passed:* Windows
+findings still warn and the open proceeds, except the login import, which
+refuses an untrusted owner (#2977). Nothing since has added a second principal
+to the product, which is what would turn a warning into a refusal. Owner:
+lindkvis. Revisit 2027-06-01, and immediately if multi-user work starts. Recorded here rather than in a review
 document because `docs/reviews/` is gitignored: an accepted risk nobody else can
 read is not a record.
 
@@ -5687,7 +5708,7 @@ In addition, every scoped token (any token for which `request.state.token_scope`
 1. **Only an owner credential can be exchanged for a session.** `POST /login` with a `token` issues a cookie only for an *unexpired* `ALL`-scope token with **no** `resource_type`. A `READ` token, a resource-restricted token, and an expired token are each refused. The rule has one spelling, the module-level `is_unscoped_owner_token` / `is_token_expired` predicates, shared with the WebSocket handshake (`authenticate_websocket`) and matching what `require_unscoped_owner` derives from `request.state`. A refused exchange returns the same `401 {"detail": "Invalid token"}` as an unrecognised token, so the response does not distinguish the two cases; the reason is logged server-side.
 2. **Removing a token ends the sessions it created.** This is the enforced rule, and it is narrower than "a session never outlives its token": see the gaps below. `_register_session` records the minting token id in `_sessions_by_token_id` / `_token_id_by_session` (both directions, so lookup and cleanup are O(1)), and every path that removes a token calls `_drop_sessions_for_tokens` with the removed ids before flushing the token cache. That covers `delete_token` and `revoke_resource_tokens` (which `revoke_tokens_for_resource` and every object delete go through). Sessions from a password login and the seeded desktop session carry no token id and are deliberately untouched by token removal; the credential-changing paths (`change_password`, `remove_password_hash`) call `_clear_all_sessions`, which ends everything. `update_token` only toggles `watermark` and does not withdraw access, so it flushes the token cache but keeps sessions. `_session_lock` and `_token_cache_lock` are always taken separately, never nested.
 
-   Live-update sockets follow the same ends. `authenticate_websocket` records the socket's `session_id`, or its token's `public_id` and `expires_at`, and each session end (`_forget_session`, `_drop_sessions_for_tokens`, `_clear_all_sessions`) and token removal (after `_flush_token_cache`) runs `_close_websockets_of_ended_credentials`. Every path that removes a token or changes its reach without a request to act through goes through `AuthService.end_tokens(public_ids)`, which ends the tokens' sessions, flushes the cache and closes their sockets in that order: `revoke_resource_tokens` (stop sharing, every object delete, the open-time sweeps) and the ComfyUI link key's start-up delete and narrowing (`comfyui_link_service._delete_key`, `_narrow`). That closes with 1008 every socket whose session is no longer in `active_session_ids` or whose token was removed, and increments the admission generation (§18.5.1) so a handshake whose credential check ran across the change is refused and retries. A socket opened with an expiring token is closed with 1008 when it expires, and so is a socket opened by a session that token signed in (below).
+   Live-update sockets follow the same ends. `authenticate_websocket` records the socket's `session_id`, or its token's `public_id` and `expires_at`, and each session end (`_forget_session`, `_drop_sessions_for_tokens`, `_clear_all_sessions`) and token removal (after `_flush_token_cache`) runs `_close_websockets_of_ended_credentials`. Every path that removes a token or changes its reach without a request to act through goes through `AuthService.end_tokens(public_ids)`, which ends the tokens' sessions, flushes the cache and closes their sockets in that order: `revoke_resource_tokens` (stop sharing, every object delete, the open-time sweeps) and the ComfyUI link key's start-up delete and narrowing (`comfyui_link_service._delete_key`, `_narrow`). That closes with 1008 every socket whose session is no longer in `active_session_ids` or whose token was removed, and increments the admission generation (§18.5.1) so a handshake whose credential check ran across the change is refused and retries. A socket opened with an expiring token is closed with 1008 when it expires, and so is a socket opened by a session that token signed in (below). The loop's clock that times the close stops while the machine sleeps, so the timer wakes at least once a minute to compare `expires_at` with the wall clock. `_broadcast_ws_event` also compares each socket's `expires_at` with the wall clock and closes one past it (`check_websocket_expiry`) instead of sending to it.
 
    Matching a token costs a bcrypt call per candidate row plus a database round trip, so a removal can land *between* the read that matched the token and `_register_session`, which is before the sweep has a session to find. `_confirm_session_token_still_exists` re-reads the row immediately after registering and discards the session if it is gone. This settles the ordering rather than narrowing it. `_session_lock` totally orders the registration against the sweep, so there are exactly two cases and no third: either the sweep sees the registration and ends the session, or the sweep ran first — and the sweep only runs after `run_task(remove_token)` has returned, so the delete had already committed before the registration, hence before the re-read starts, and the re-read cannot see the row.
 
@@ -5719,6 +5740,8 @@ It is follow-up work. Do not read rule 2 as covering it.
 **Project scope is membership-based since v1.9 (issue #125).** `enforce_character_scope` and `enforce_set_scope` resolve the `project` branch through `CharacterProjectMember` / `PictureSetProjectMember`, not the scalar `project_id`. A project-scoped token therefore reaches an entity that lists its project among several — the intended widening — while an entity in a different project is still refused. Both directions are pinned in `tests/multi_project_authz/test_multi_project_membership_authz.py` (in-scope 200 **and** out-of-scope 403, across by-id, by-name, list, locked-members, project-set-listing and the picture-level consequence). Reading the FK instead would *under*-grant, which is its own regression: see §6 *Grouping & scoping*.
 
 **Residual inline exception — 4 name-derived routes.** Four `*_SCOPED` routes resolve their object id from a *name* rather than a numeric path id: `GET /projects/{project_name}/characters/{character_name}`, `GET /projects/{project_name}/picture_sets/{picture_set_name}`, `GET /projects/{id_or_name}`, and `GET /projects/{id_or_name}/picture_sets`. The gate cannot resolve name→id without duplicating each handler's own int-or-name lookup — a gate/handler divergence risk, the exact defect this refactor exists to kill. These carry `resolved_inline=True` in the registry and KEEP their inline check as the live enforcement. This is the only place an inline object check remains; it retires when a shared name→id resolver exists. Two of the four (`GET /projects/{id_or_name}` and `GET /projects/{id_or_name}/picture_sets`) had their inline `_require_scope_allows_project` **replaced** by `enforce_project_path_scope`, and the other two gained it *in addition to* their `_require_scope_allows_{character,picture_set}` check: all four also name a **project** in the path, which is a second question the gate cannot see, and answering it after resolving the project made the routes a project-existence oracle (#708 condition 2 — see §16.6 for the reproduction and the uniform-refusal rule). (Two aggregate-summary handlers, `get_characters_summary` and `get_project_summary`, also retain a small inline `ALL`/`UNASSIGNED` guard that doubles as input validation; the gate independently fails those closed for a scoped token, so the inline guard is defence-in-depth, not the sole enforcement.)
+
+**Who started an export is not object scope, and the gate does not answer it.** `GET /pictures/export` is `scoped_list`, so a share token may start a ZIP export of its own scope, which keeps `GET /pictures/export/status` and `GET /pictures/export/download/{task_id}` at `any_token`. The task id is all those two take, so each export records its starter at creation (`principal`: `("owner",)` for the owner, `("token", <public_id>)` for a scoped token, keyed on the public id for the reason in §16.5) and both routes answer only that starter (`owned_export` in `routes/pictures/_export.py`). Any other credential gets exactly the 404 an unknown id gets, so a refusal does not confirm the id. This is an ownership check on an in-memory task, the same shape as the guest-score routes' `token_public_id` match, not a library-object check the registry could declare; `tests/test_read_token_security.py::TestResourceScopedReadTokenIsolation::test_an_export_answers_only_the_credential_that_started_it` holds both directions.
 
 ### 16.2 Centralised authorization chokepoint (SHIPPED — the authz gate)
 
@@ -5893,6 +5916,8 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 
 **A token check that misses the cache runs on a worker thread.** It costs a `bcrypt.verify` per candidate row plus the candidate fetch, which on the event loop would stall every other request. The HTTP middleware (header and `?token=`) goes through `_token_from_value_off_loop`: a cached token is answered on the loop, and a miss runs `_token_from_value` through `anyio.to_thread.run_sync` on `_token_check_limiter`, at most four at once and apart from the threads that serve sync routes. WebSocket handshakes are checked two at once: a handshake takes a slot on `_websocket_check_limiter` before its library read lease, which a library switch waits to drain, so a burst of handshakes holds two leases and two of the threads that serve sync routes. Each limiter is one per event loop, held in an anyio `RunVar`, because a limiter shared by two loops can leave a waiter asleep. A value that matched no token is remembered for the same TTL as a matched one (`_unmatched_token_digests`, capped at 1000), so a client repeating a wrong or removed value costs one check per TTL; tokens are minted with fresh random values and legacy ones are copied in only at start-up, so a value that matches nothing will not match later in that process. Wrong values that differ each time still cost a check each, and are not throttled, for the reason `_verify_legacy_token` gives.
 
+**Accepted risk: pre-prefix tokens (#2979).** A value no prefixed token matches costs one bcrypt per token minted before migration 0034, which carries no `token_prefix`, with no rate limit; that is no worse than v2.0.3, and the limiter above caps it at four threads. Rate-limiting failed checks is rejected because junk values could exhaust a limit a real legacy token then hits. They are retired instead: a legacy token gains its prefix the first time it is used, and start-up logs how many remain (`log_legacy_tokens`). Plan: the first release after 2027-06-01 deletes, in a migration, the rows still without a prefix, so a token unused for over a year since prefixes arrived must be regenerated in Settings. Owner: lindkvis. Revisit 2027-06-01.
+
 **Writes stay on the writer queue.** Everything that mutates auth state — `ensure_user`, credential claims, `create_token`, `delete_token`, `update_token`, `revoke_tokens_for_resource` — still goes through `run_task` and is still awaited synchronously. The one exception is `last_used_at` (below).
 
 **Revocation is still immediate, and does not depend on the queue.** The property to preserve is *revoke → next request 401*. It rests on two things, neither of which is queue serialisation:
@@ -5945,6 +5970,8 @@ This is not gate-enforceable today: the gate runs before the handler and never s
 Without it, a filter needs no payload to answer the hidden question: `GET /picture_sets?project_id=7` returning a row told a set-scoped token that project 7 exists and holds its set, and the same channel existed on `/pictures`, `/pictures/count`, `/pictures/stream`, `/pictures/stats`, `/pictures/export`, `/pictures/likeness-groups`, `/pictures/face-search`, `/characters`, `/characters/likeness-search`, `/characters/{id}/summary`, `/picture_sets/{id}` and `/tag_suggestions` — twelve-plus routes, which is exactly why it is one chokepoint and not twelve patches. **Do not re-add a per-handler `project_id` scope check.** The handler-side "force `project_id` to the token's own project" lines that predate this remain as defence in depth; new code does not need them. A new *spelling* of the parameter must be added to `PROJECT_FILTER_QUERY_PARAMS`, or the gate will miss it — and that much is machine-checked: `tests/test_architecture_guardrails.py::test_project_filter_params_are_declared` walks every mounted route's declared query parameters (including ones contributed by nested `Depends(...)`) and fails the build on a project-ish name that is not listed. It carries an anti-vacuity assertion, because a parameter enumeration that silently collapses to empty would report false completeness.
 
 **Read that as "declared parameters with project-ish wire names", not "every way a route can take a project".** Three shapes get past it, enumerated in full in the test's own docstring: (a) a parameter *aliased* to a name that does not say project (`project_id: str = Query(None, alias="proj")`) — the guardrail sees `proj` and so does the gate, which matches `request.query_params` against `PROJECT_FILTER_QUERY_PARAMS`, so **guardrail and gate fail together**; (b) a value read straight off `request.query_params` without being declared, which the enumeration cannot see (the gate still catches it, since it reads the raw query string — but only if the spelling is declared elsewhere; `routes/pictures/_misc.py` and `routes/pictures/_listing.py` already read `project_id` this way, so the pattern is in-tree and copyable); (c) the nested-`Depends` capability advertised above is real but **exercised by no route today**, and the anti-vacuity assertion does not protect it — `project_id` is taken at top level by a dozen routes, so stubbing `flatten_dependant_fields` to a no-op still passes the assertion while every nested parameter vanishes; `test_query_parameter_enumeration_descends_nested_depends` covers the flattening synthetically instead (a no-descent, a one-level-only and a Python-name-instead-of-alias mutant were each verified to fail it).
+
+**The set filter has the same chokepoint.** Right after `enforce_project_filter_scope`, `_enforce_policy` runs `enforce_set_filter_scope` (in `authz/membership.py`) for a resource-scoped token that sends one of `SET_FILTER_QUERY_PARAMS` (`set_id`, `set_ids`): every value, repeats and non-numeric ones included, must be one of the sets `fetch_scope_allowed_set_ids` lets the token see (a set token's own set, a project token's project's sets, none for a picture or person token), and anything else, a non-existent set included, gets the same 403. The handlers apply a set filter on top of the token's picture scope, so answering it would tell a token which of its pictures are in a set it cannot list. A project token's sets are a database read, so the check runs on a worker thread. `tests/test_architecture_guardrails.py::test_set_filter_params_are_declared` is its declared-parameter guardrail, with the same limits as the project one: a set-ish query parameter (`set` as a whole snake_case word) must be in `SET_FILTER_QUERY_PARAMS` or in `_NON_SET_FILTER_QUERY_PARAMS` with a reason (`source_set_id` / `exclude_set_id`, which likeness-search checks itself with `enforce_set_scope`; `base_set_id`, which only reorders the named sets; `set_mode`). Every refusal in this module logs the refused value and how many sets or projects the token may see, never the visible ids. The unassigned views ask the same question without a filter, through the stack and set rules; §16.7 covers them.
 
 #### The chokepoint's boundary: query parameters, and nothing else
 
@@ -6017,6 +6044,8 @@ The common cause is `Picture.metadata_fields()` = every scalar column minus the 
 **The fix is `narrow_picture_project_ids(server, request, rows)`** in [`filter_helpers.py`](../pixlstash/utils/service/filter_helpers.py): the picture-row twin of `narrow_project_fields`, minus the `project_ids` list a picture payload does not carry. It re-derives the scalar from the picture's *narrowed* `PictureProjectMember` membership (batched, one query per request via `picture_project_ids_map`) instead of letting the model's own column reach the wire. Owners and unscoped tokens return on the first line, so their payload and their query count are both unchanged; only a scoped token pays for the extra read.
 
 Deriving from the join table rather than intersecting the raw scalar is deliberate and matches R1b: a P2 token reading a picture whose stored primary is P1 gets `project_id: 2`, not `null`. Intersecting the raw scalar would have been safe too, but it makes a picture the token legitimately shares look unassigned, which is the over-blocking half of the regression pair.
+
+**Stack fields are narrowed beside it.** `stack_id` and `stack_position` are global too: as stored they tell a share link that its picture is stacked with pictures outside its grant. `_narrow_stack_fields(server, request, rows)` (`routes/pictures/_helpers.py`) runs next to `narrow_picture_project_ids` at every site in the table, and also in `GET /pictures` and `GET /pictures/stream`, whose `GridPicture` declares both fields. For a scoped token, a stack with fewer than two live members in scope reads as no stack (`stack_id` and `stack_position` null, `stack_count` 0), and positions number only the live members in scope, in stack order. The stack routes apply the same rule: `GET /stacks/{id}` and `GET /stacks/{id}/pictures` answer 404 as for a missing stack, and `GET /pictures/{id}/stack` answers as for an unstacked picture. The `stacked` and `unstacked` filters and the "Recently changed stacks" sort count only the members in scope (`in_a_live_stack(scope)`), `select_pictures_for_listing` ignores the `stack_id` and `stack_position` filters for a scoped token, and `stack_state=unresolved` matches nothing under a scope, because the duplicate queue is the owner's and a group can hold pictures outside the grant. A new route that emits picture rows owes `_narrow_stack_fields` as well as `narrow_picture_project_ids`.
 
 `Picture.metadata_fields()` was **not** changed. Dropping `project_id` from it would fail closed for future routes, but it is also the default `select_fields` of `Picture.find` (`db_models/picture.py`) and feeds `scoring/smart_score.py`, `scoring/character_likeness.py` and `utils/service/export_utils.py`, so removing the column changes what internal callers load, not just what six handlers serialise. Tracked as the residual below.
 
@@ -6097,6 +6126,14 @@ Design notes, each of which is a trap someone will otherwise re-open:
 - **Residual (open): the large-binary branch 500s on a NULL value.** `GET /pictures/{id}/{image_embedding,text_embedding,likeness_parameters}` runs `base64.b64encode(None)` → `TypeError` → 500 when the column is NULL. Pre-existing, unrelated to the allowlist, and not fixed here.
 - **Closed during #721: `faces` no longer serves the face embedding.** It is a denied relationship name on both by-name readers and is served instead by the two projected routes above, which withhold `features` and `model_pack`.
 - **Owner:** backend (`senior-backend-developer`), tracked on issue #721.
+
+### 16.7 Unassigned views count only the assignments a token can see
+
+No character, In no set and the Inbox (`character_id=UNASSIGNED`, `unassigned_by`, `inbox`) all come from `Picture.build_unassigned_conditions`: a picture is assigned when it has a named face (the character half) or a set membership (the set half), and with the **stack rule** (`enforce_stack_assignment=True`, which every reader uses) when *any* live member of its stack does, so a whole stack leaves the view together. Its readers are the listing, stream and count (`Picture.find_unassigned`), the CHARACTER_LIKENESS candidates, `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats`; `/characters/UNASSIGNED/summary` and the insights service read it too but are owner-only.
+
+**For a resource-scoped token each of those facts counts only when the token can see it.** The readers pass an `AssignmentScope` (`fetch_assignment_scope` in `utils/service/filter_helpers.py`): the token's pictures (`fetch_scope_allowed_picture_ids`), the sets it can see (`fetch_scope_allowed_set_ids`) and the characters it can see (`fetch_scope_allowed_character_ids`). A face named as another character, a membership of another set, and a stack mate outside the token's pictures make nothing assigned. Otherwise the view is an oracle: a picture token sees no set, yet `?character_id=UNASSIGNED&unassigned_by=set` answered `[]` while its picture was in some set and `[pic]` once the owner removed it (#2952 review); a stack mate outside the scope did the same for the stack rule (#2951). An empty visible set means the picture is in no set *for that token*. The listing forces a project token's `project_id`, which already narrowed it to the project's sets and characters; search, likeness groups and stats force no project, so they needed the scope as well, and now agree with the listing. The ids go into temp tables (`scope_id_subquery`), never bound lists. The owner and a whole-library token pass `None` and get the unrestricted rule, unchanged SQL included.
+
+A token cannot move the rule either: `project_id` also chooses which project's sets and characters count, and `enforce_project_filter_scope` (§16.6) already refuses any project a token cannot see, pinned by `test_a_scoped_token_cannot_move_the_assignment_project` in `tests/test_read_token_security.py` beside the tests for both halves and every reader.
 
 ---
 
@@ -6191,7 +6228,9 @@ Whether such a legacy file needs upgrading is decided by **schema currency, not 
 | `compare_hashes(snapshot_id, picture_ids)` | Returns per-picture hash equality so the UI can show which pictures changed. |
 | `preview_full(snapshot_id)` | Dry-run diff. Classifies every picture across the whole vault via `metadata_hash` (revert / recreate / delete / missing-file / unchanged) and lists **only the changed** resources (capped at 200), so the preview spends its budget on what actually changes rather than the first 200 rows. Scans only id/path/hash columns — the retained embeddings are never loaded for the full set. |
 
-Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
+Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. `RESTORE_STARTED` goes out only after the safety snapshot, the schema upgrade and the missing-file check (`_restore_full_checks`), so a restore those refuse, or a dry run, tells no other tab. Until then other tabs stay live: an edit made in one after the safety snapshot is in neither that snapshot nor the restored database. The server stops admitting requests only at the swap. The swap can still refuse after `RESTORE_STARTED` when another handle holds the database open (see below), and that emits `RESTORE_FAILED`. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
+
+**A locked set's picture keeps its row though its file is missing.** A locked set's membership cannot change, so `_post_restore_cleanup` leaves out of that drop every picture `locked_picture_ids` reports, read in the restored database. A picture the permanent-deletion ledger drops is still dropped.
 
 **The swap closes every handle on the live file before it touches one, or refuses.** `engine.dispose()` closes only connections checked *in* to the pool; one still checked out, or another connection on the file (another process), keeps `vault.db`, `-wal` and `-shm` open across the swap. POSIX would let the swap unlink them under that connection (its writes then go to files nobody reads again); Windows refuses the delete with WinError 32. So `_swap_database`, under `exclusive_engine_access()`:
 
@@ -6309,10 +6348,19 @@ and updates `file_path` on the existing row instead.
   tree and persisted, and `caption_utils.sync_picture_sidecar` writes a
   managed picture's edits back by the same settings. A picture's recorded
   file wins while it exists (`recorded_sidecar`); a file on disk the picture
-  never recorded is left for the scan (`writeback_target`), never replaced by
-  an edit; a pending-description sentinel never reaches a file
-  (`description_caption_content`); and one suffix for both kinds is refused
-  everywhere a suffix is stored (`suffixes_collide`). **The root scan
+  never recorded, or a recorded one whose mtime changed since it was read or
+  written (`changed_since_recorded`: edited outside PixlStash), is left for
+  the scan (`writeback_target`), never replaced by an
+  edit (the explicit `POST /reference-folders/{folder_id}/metadata/export`
+  does replace it: the owner asked for the database's copy); a tag edit first
+  reads a changed tags file in, as the scan does, and applies the edit over it:
+  the edited tags follow the picture and every other tag follows the file
+  (`sync_picture_sidecar`'s `edited_tags`), and a description edit first
+  reads a changed description file in and answers 409, so the owner saves
+  again over what it says (`read_in_outside_description`); a
+  pending-description sentinel never reaches a file (`description_caption_content`); and one
+  suffix for both kinds is refused everywhere a suffix is stored
+  (`suffixes_collide`). **The root scan
   waits for the first import offer to be answered** (`root_import_answered`,
   `folder_structure_commit_service`): an empty library over a folder that
   holds pictures is one whose owner has not been asked what those pictures
@@ -6676,7 +6724,7 @@ Recorded content (`op_type` / `target_ids` / `before_state` / `after_state` / `a
 
 ### Locked sets are not bypassed
 
-A locked picture set is a hard freeze on its members' label data. `apply_state_in_session` — the single sink every restore goes through — calls `enforce_pictures_not_locked` over the whole recorded state before dispatching, so undo/redo cannot become the one write path around the freeze; a frozen target yields `423` and the operation stays `applied`.
+A locked picture set is a hard freeze on its members' label data and on its membership. `apply_state_in_session` — the single sink every restore goes through — calls `enforce_pictures_not_locked` over the whole recorded state before dispatching, so undo/redo cannot become the one write path around the freeze; a frozen target yields `423` and the operation stays `applied`. The picture guard sees only the sets a target is in now, so the sink also refuses (`423`) a state that would add a picture to, or take one out of, a locked set (`locked_set_ids` over the sets the state changes): a picture taken out of a set before the set was locked cannot be put back by undo.
 
 ### Endpoints and authorization
 
@@ -7365,7 +7413,13 @@ empty; tier 2 then commits **after each bucket**, so a bucket's groups appear in
 the queue the moment that bucket finishes and `scanned_buckets` advances with it;
 tier 3 appends last. Restarting a scan is safe because persistence is an upsert.
 The finder `depends_on` `PIXEL_SHA` and `IMAGE_EMBEDDING` so a scan reports honest
-counts rather than a partially hashed library.
+counts rather than a partially hashed library. A picture whose drive is gone, or
+whose file cannot be read, is held out of both by the unprocessable-image
+registry (#585) until its drive comes back, its file changes or the server
+restarts, so a scan runs without it rather than waiting for it. A read that fails
+for want of file handles or memory, is interrupted, or on Windows meets a file
+another program has open, is retried instead, since that can clear without the
+file changing.
 
 **A commit is not a scheduling boundary; a queued callback is.** The database has
 one writer thread (§13), so the original task's per-bucket commits still held that
@@ -8052,7 +8106,8 @@ soft-deleted to the Scrapheap.
 
   `stack_count` is the field name because it is the **derived, listing-only**
   value the client re-reads: computed per stack over the live members the
-  caller can see by `_enrich_stack_counts` in the `fields=grid` projection and
+  caller can see by `_enrich_stack_counts` in the `fields=grid` projection (a
+  share link that sees fewer than two gets 0) and
   absent from `GET /pictures/{id}/metadata`, so the SPA's per-card metadata
   refresh cannot repair a badge. The SPA routes it to a targeted stack read of
   its own.
@@ -9497,6 +9552,9 @@ happened to return last — the same safe direction as an unparseable
 component, not a coin flip between two real entities. A name refused at
 either layer is logged and the one change it belonged to is skipped; the rest
 of the review's changes (and every other review in the batch) still apply.
+A change into or out of a locked set is skipped the same way
+(`set_lock_service.drop_locked_set_ids`, logged): a locked set's membership
+cannot change.
 **A review whose only change was refused is still cleared from the queue**
 (it was explicitly acted on by id) but is reported back as
 `skipped_review_ids`, distinct from `applied_picture_ids`, so an apply that
@@ -12731,6 +12789,20 @@ measured stills at 1024, an upper bound and not a measurement of this checkpoint
 The Train dialog lists every recipe and filters none by base model, so no dialog
 change was needed for the recipe to be offered.
 
+**A recipe's base model must fold.** A trained LoRA's shelf row stores the
+base model its header names (`ss_base_model_version`, which ai-toolkit fills
+with the arch, `minimax_h3_image` for this recipe), else the recipe's
+`model.name_or_path` (`run_importer`). The shelf reads its family from that
+with `family_of`, an exact fold, so a value the folding table
+(`known_base_models.py`) does not list leaves the LoRA with no family and a
+family-filtered picker never offers it. Every recipe's arch is therefore an
+alias of its base model (`flux2_klein_9b` for Klein), and
+`tests/test_known_base_models.py::test_every_training_recipe_base_folds_to_its_family`
+fails on a recipe whose arch does not fold to its family. The recipes' repo
+ids are deliberately not aliases: the header always names the arch, and a
+repo-id alias also reclassifies that repo in the shared HuggingFace cache
+(`builtin_caches`) from `unknown` to a checkpoint.
+
 **Clip datasets (#2179).** The builder leaves a set's video clips out unless
 the run's recipe trains on them: `presets.trains_clips` is true when its locked
 dataset keys make ai-toolkit read the dataset as video (`num_frames` above 1 or
@@ -13677,7 +13749,17 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   (§25.31): the prose prompt drops "photorealistic" and appends nothing,
   whatever `photo_look` says, and the sheet context's default (the camera's
   finish) then sends the model `PHOTO_LOOK` byte for byte. `photo_look` stays for the prose engines
-  with no presets file. The MOSS and regions layouts ignore all three. Every panel's caption carries the whole character,
+  with no presets file. The MOSS and regions layouts ignore all three.
+  **`style`** (`photo` by default, or `render_3d`, `anime`, `cartoon`,
+  `claymation`, `custom`) is how every sheet is drawn, characters' and items' alike,
+  and a location's single view: any but `photo` swaps every photo word for
+  "picture" in every layout (`_in_style`: "photorealistic" and
+  "passport-style" go, "photography" becomes "presentation"), adds no photo
+  look whatever `photo_look` says, and closes the prose, or the MOSS summary,
+  with the style's sentence (`STYLES`, unprobed; `custom`'s is "Every
+  picture is drawn in this style:" and the owner's `custom_style`, a 422
+  without one). The client sends no `prompt_assist` then, since the sheet
+  context's finish is a photo look. Every panel's caption carries the whole character,
   build included (a different build draws a different face), and the summary
   asks for the `background` given, a plain light-grey studio by default (only
   the summary says it; no probe has measured how well each model keeps it, or
@@ -14322,6 +14404,16 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+- **The Workbench**: a picture set per project, and one of no project,
+  marked by a `studio_item` row of kind `workbench` (`WORKBENCH_KIND`), so
+  Media shows it as a set and every set action works on it; the overview
+  reads only `ITEM_KINDS` and leaves it out. `GET /studio/workbench` answers
+  the set (null until first used) and its pictures; `POST /studio/workbench`
+  makes the set on first use and adds; `POST /studio/workbench/remove` takes
+  pictures off. All take `project_id` as the overview does, any project
+  being the Workbench of no project. Membership is the plain set's, so a
+  picture on a project's Workbench is not put in the project. A picture in
+  the Scrapheap is neither listed nor added; a locked Workbench refuses both.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the
   design proposes): a shot is one run of one workflow.
 

@@ -26,12 +26,21 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
-import { defineComponent, h, onMounted, reactive, ref, watch } from "vue";
+import {
+  defineComponent,
+  h,
+  nextTick,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
 import { mount } from "@vue/test-utils";
 
 import { useViewStore } from "./useViewStore";
 import { useProjectStore } from "./useProjectStore";
 import { useSelectionStore } from "./useSelectionStore";
+import { useEntityListsStore } from "./useEntityListsStore";
 import { sessionContext } from "../utils/apiClient";
 import { useGridFetch } from "../composables/useGridFetch";
 import { getPictureCount, streamPictures } from "../api/pictures";
@@ -313,6 +322,57 @@ describe("a scoped share session landing on a set URL", () => {
     );
 
     const selection = useSelectionStore();
+    expect(selection.selectedSet).toBe(3);
+    expect(selection.selectedSetIds).toEqual([3]);
+    wrapper.unmount();
+  });
+
+  it("keeps the URL's set when it is the set token's own, and drops the others", () => {
+    scopedSession("picture_set", 3);
+    const wrapper = mountWithRouteSync(
+      routeOf("set", { id: "3" }, { ids: "3,8", mode: "union" }),
+    );
+
+    const selection = useSelectionStore();
+    expect(selection.selectedSet).toBe(3);
+    expect(selection.selectedSetIds).toEqual([3]);
+    wrapper.unmount();
+  });
+
+  it("keeps a plain set route on a project token when the set is in its project", () => {
+    scopedSession("project", 5);
+    // What `GET /picture_sets` returns a project token: its project's sets.
+    useEntityListsStore().lists.sets = [{ id: 3 }, { id: 4 }];
+    const wrapper = mountWithRouteSync(
+      routeOf("set", { id: "3" }, { ids: "3,8", mode: "union" }),
+    );
+
+    const selection = useSelectionStore();
+    expect(selection.selectedSet).toBe(3);
+    expect(selection.selectedSetIds).toEqual([3]);
+    wrapper.unmount();
+  });
+
+  it("drops a plain set route's set that is not in the project token's project", () => {
+    scopedSession("project", 5);
+    useEntityListsStore().lists.sets = [{ id: 3 }];
+    const wrapper = mountWithRouteSync(routeOf("set", { id: "8" }));
+
+    const selection = useSelectionStore();
+    expect(selection.selectedSet).toBe(null);
+    expect(selection.selectedSetIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("restores the project token's set once its set list arrives", async () => {
+    scopedSession("project", 5);
+    const wrapper = mountWithRouteSync(routeOf("set", { id: "3" }));
+
+    const selection = useSelectionStore();
+    // The list has not loaded, so nothing shows the set is the project's.
+    expect(selection.selectedSetIds).toEqual([]);
+    useEntityListsStore().lists.sets = [{ id: 3 }];
+    await nextTick();
     expect(selection.selectedSet).toBe(3);
     expect(selection.selectedSetIds).toEqual([3]);
     wrapper.unmount();

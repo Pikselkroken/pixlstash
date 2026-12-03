@@ -31,7 +31,7 @@ from pixlstash.db_models import (
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 
-def in_a_live_stack():
+def in_a_live_stack(in_scope=None):
     """A picture that is in a stack **that is still a stack**.
 
     ``stack_id IS NOT NULL`` on its own is not that. A soft-deleted picture keeps
@@ -51,16 +51,23 @@ def in_a_live_stack():
     One definition, used by every surface that asks the question, so the filter,
     the count and the badge cannot drift apart again.
 
+    Args:
+        in_scope: A share link's scope clause over :class:`Picture`. A stack
+            then counts only its members inside the scope, so a link does not
+            see a picture as stacked with ones it cannot see.
+
     Returns:
         A SQLAlchemy predicate over :class:`Picture`, true when the picture is
         live, carries a ``stack_id``, and at least one OTHER live picture shares
         it.
     """
+    members = select(Picture.stack_id).where(
+        Picture.stack_id.is_not(None), Picture.deleted.is_(False)
+    )
+    if in_scope is not None:
+        members = members.where(in_scope)
     return Picture.stack_id.is_not(None) & Picture.stack_id.in_(
-        select(Picture.stack_id)
-        .where(Picture.stack_id.is_not(None), Picture.deleted.is_(False))
-        .group_by(Picture.stack_id)
-        .having(func.count(Picture.id) >= 2)
+        members.group_by(Picture.stack_id).having(func.count(Picture.id) >= 2)
     )
 
 

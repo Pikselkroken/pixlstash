@@ -70,9 +70,10 @@ class ApplyMovesResponse(BaseModel):
     skipped_review_ids: list[int] = Field(
         default_factory=list,
         description=(
-            "Rows that had a change to make but it could not be applied - most "
-            "commonly a set or person name that is no longer unique - and were "
-            "cleared from the queue anyway, since they were explicitly acted on."
+            "Rows that had a change to make but it could not be applied - a "
+            "set it changes is locked, or a set or person name is no longer "
+            "unique - and were cleared from the queue anyway, since they were "
+            "explicitly acted on."
         ),
     )
 

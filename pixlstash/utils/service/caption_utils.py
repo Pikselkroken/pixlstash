@@ -2,17 +2,24 @@
 
 import json
 import re
+from collections.abc import Collection
 
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.tag import description_caption_content, is_tag_sentinel
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.caption_file_utils import (
     DEFAULT_DESCRIPTION_SUFFIX,
     DEFAULT_TAGS_SUFFIX,
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
+    changed_since_recorded,
+    get_sidecar_mtime,
+    parse_caption_tags,
+    read_caption_text,
+    recorded_sidecar,
     write_sidecar,
     writeback_target,
 )
@@ -157,7 +164,102 @@ def normalize_hidden_tags(value):
     return cleaned
 
 
-def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
+def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
+    """The settings a picture's sidecars follow, and the picture's file path.
+
+    A reference picture follows its folder's toggles and suffixes; a managed
+    picture follows the library's own (`LibrarySettings`).
+
+    Returns:
+        ``(owner, image_path, tags_suffix, description_suffix)``, or ``None``
+        when the picture has no file or both of the owner's toggles are off.
+    """
+    from pixlstash.db_models.library_settings import LibrarySettings
+    from pixlstash.db_models.reference_folder import ReferenceFolder
+    from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+    if not pic_db.file_path:
+        return None
+    if pic_db.reference_folder_id:
+        rf = session.get(ReferenceFolder, pic_db.reference_folder_id)
+        image_path = pic_db.file_path
+        tags_suffix = rf.tags_suffix if rf else None
+        description_suffix = rf.description_suffix if rf else None
+    else:
+        # A managed picture syncs by the library's own settings; its stored
+        # path is root-relative. An unset suffix here means the default,
+        # not a probe: the root has no convention to find, and probing
+        # would open whatever .txt sits beside the picture.
+        rf = session.exec(select(LibrarySettings)).first()
+        image_path = ImageUtils.resolve_picture_path(
+            server.vault.image_root, pic_db.file_path
+        )
+        tags_suffix = (rf.tags_suffix if rf else None) or DEFAULT_TAGS_SUFFIX
+        description_suffix = (
+            rf.description_suffix if rf else None
+        ) or DEFAULT_DESCRIPTION_SUFFIX
+    if rf is None or not (rf.sync_tags or rf.sync_descriptions) or not image_path:
+        return None
+    return rf, image_path, tags_suffix, description_suffix
+
+
+def read_in_outside_description(server, pic_id: int) -> bool:
+    """Read in a description file edited outside PixlStash since it was recorded.
+
+    A description edit leaves such a file for the folder scan
+    (`writeback_target`), which would then replace the edit with it, so the
+    edit reads the file in first. A locked picture is left alone, as the scan
+    leaves it. The file's mtime is recorded even when its text matches the
+    picture's, so the edit that follows writes over it.
+
+    Args:
+        server: The Server instance providing vault/db access.
+        pic_id: Primary key of the Picture.
+
+    Returns:
+        Whether the picture's description changed.
+    """
+    from pixlstash.db_models import Picture
+    from pixlstash.services.set_lock_service import locked_picture_ids
+
+    def _read_in(session: Session, _pic_id: int) -> bool:
+        pic_db = session.get(Picture, _pic_id)
+        owner = _sidecar_owner(server, session, pic_db)
+        if owner is None or not owner[0].sync_descriptions:
+            return False
+        recorded = recorded_sidecar(owner[1], pic_db.description_file)
+        if not recorded or not changed_since_recorded(
+            recorded, pic_db.description_file_mtime
+        ):
+            return False
+        if locked_picture_ids(session, [_pic_id]):
+            return False
+        mtime = get_sidecar_mtime(recorded)
+        raw = read_caption_text(recorded)
+        if raw is None:
+            return False
+        content = raw.strip() or None
+        changed = content != (description_caption_content(pic_db.description) or None)
+        if changed:
+            pic_db.description = content
+            _logger.info(
+                "Picture %s: read in description file %s changed outside "
+                "PixlStash: %.80r",
+                _pic_id,
+                recorded,
+                content,
+            )
+        pic_db.description_file_mtime = mtime
+        session.add(pic_db)
+        session.commit()
+        return changed
+
+    return server.vault.db.run_task(_read_in, pic_id, priority=DBPriority.IMMEDIATE)
+
+
+def sync_picture_sidecar(
+    server, pic_id: int, *, edited_tags: Collection[str] = ()
+) -> list[dict]:
     """Write current tags and description back to their sidecar files.
 
     Fetches all required data inside a single DB task so no detached-instance
@@ -172,7 +274,11 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
       already exists).
     - A file beside the picture that is not the picture's *recorded* sidecar is
       never replaced: nothing has read it in yet, so it is left to the scan
-      (`writeback_target`).
+      (`writeback_target`). Nor is a recorded sidecar edited outside PixlStash
+      since it was last read or written: the scan reads that edit in. When
+      the caller edited tags, such a tags file is read in first, as the scan
+      reads it, and the edit is applied over it: the *edited_tags* follow the
+      picture, every other tag follows the file.
     - The new mtime is persisted so the next folder scan does not re-import the
       write-back as an external change.
 
@@ -183,63 +289,104 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
     Args:
         server: The Server instance providing vault/db access.
         pic_id: Primary key of the Picture.
+        edited_tags: The tags the caller added to or removed from the picture.
 
     Returns:
         List of ``{"id": ..., "tag": ...}`` dicts for all non-sentinel tags.
     """
     # Import here to avoid circular imports between db_models and utils.
     from pixlstash.db_models import Picture, Tag
-    from pixlstash.db_models.library_settings import LibrarySettings
-    from pixlstash.db_models.reference_folder import ReferenceFolder
-    from pixlstash.utils.image_processing.image_utils import ImageUtils
+    from pixlstash.services.set_lock_service import locked_picture_ids
+    from pixlstash.utils.service.smart_score_invalidation import (
+        invalidate_on_anomaly_change,
+    )
 
-    def _do_sync(session: Session, _pic_id: int) -> list[dict]:
-        pic_db = session.get(Picture, _pic_id)
-        if pic_db is None:
-            return []
+    def _read_tags(session: Session, _pic_id: int) -> tuple[list, list[dict]]:
         # Fetch tags via explicit query - avoids triggering the lazy relationship
         # on pic_db (which would interact with cascade="all, delete-orphan").
         tag_rows = session.exec(select(Tag).where(Tag.picture_id == _pic_id)).all()
-        current_tags = [t.tag for t in tag_rows if t.tag and not is_tag_sentinel(t.tag)]
         fresh_tags = [
             {"id": t.id, "tag": t.tag}
             for t in tag_rows
             if t.tag and not is_tag_sentinel(t.tag)
         ]
+        return tag_rows, fresh_tags
 
-        if not pic_db.file_path:
+    def _do_sync(session: Session, _pic_id: int) -> list[dict]:
+        pic_db = session.get(Picture, _pic_id)
+        if pic_db is None:
+            return []
+        tag_rows, fresh_tags = _read_tags(session, _pic_id)
+        current_tags = [t["tag"] for t in fresh_tags]
+
+        owner = _sidecar_owner(server, session, pic_db)
+        if owner is None:
             return fresh_tags
-        if pic_db.reference_folder_id:
-            rf = session.get(ReferenceFolder, pic_db.reference_folder_id)
-            image_path = pic_db.file_path
-            tags_suffix = rf.tags_suffix if rf else None
-            description_suffix = rf.description_suffix if rf else None
-        else:
-            # A managed picture syncs by the library's own settings; its stored
-            # path is root-relative. An unset suffix here means the default,
-            # not a probe: the root has no convention to find, and probing
-            # would open whatever .txt sits beside the picture.
-            rf = session.exec(select(LibrarySettings)).first()
-            image_path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, pic_db.file_path
-            )
-            tags_suffix = (rf.tags_suffix if rf else None) or DEFAULT_TAGS_SUFFIX
-            description_suffix = (
-                rf.description_suffix if rf else None
-            ) or DEFAULT_DESCRIPTION_SUFFIX
-        if rf is None or not (rf.sync_tags or rf.sync_descriptions) or not image_path:
-            return fresh_tags
+        rf, image_path, tags_suffix, description_suffix = owner
 
         dirty = False
 
         # The picture's recorded file wins while it exists; the configured
         # suffix only names a file that has to be created (`writeback_target`).
         if rf.sync_tags:
+            recorded = recorded_sidecar(image_path, pic_db.tags_file)
+            if (
+                edited_tags
+                and recorded
+                and changed_since_recorded(recorded, pic_db.tags_file_mtime)
+                and not locked_picture_ids(session, [_pic_id])
+            ):
+                mtime = get_sidecar_mtime(recorded)
+                raw = read_caption_text(recorded)
+                if raw is not None:
+                    # The file's tags are read in `normalise_tag` form and the
+                    # picture's keep the spelling they were added with, so
+                    # both are compared in that form.
+                    edited = {normalise_tag(t) for t in edited_tags}
+                    merged = {t: t for t in parse_caption_tags(raw) if t not in edited}
+                    for t in current_tags:
+                        if normalise_tag(t) in edited:
+                            merged.setdefault(normalise_tag(t), t)
+                    present = {normalise_tag(t) for t in current_tags}
+                    added = [t for key, t in merged.items() if key not in present]
+                    # The empty-tag sentinel goes only when tags remain.
+                    gone = [
+                        row
+                        for row in tag_rows
+                        if (
+                            merged
+                            if is_tag_sentinel(row.tag)
+                            else normalise_tag(row.tag) not in merged
+                        )
+                    ]
+                    if added or gone:
+                        _logger.info(
+                            "Picture %s: read in tags file %s changed outside "
+                            "PixlStash: added %s, removed %s",
+                            _pic_id,
+                            recorded,
+                            added,
+                            [row.tag for row in gone if not is_tag_sentinel(row.tag)],
+                        )
+                        with invalidate_on_anomaly_change(
+                            session, [_pic_id], context="sidecar tag merge"
+                        ):
+                            for row in gone:
+                                session.delete(row)
+                            session.add_all(
+                                [Tag(picture_id=_pic_id, tag=t) for t in added]
+                            )
+                            session.flush()
+                        _, fresh_tags = _read_tags(session, _pic_id)
+                        current_tags = [t["tag"] for t in fresh_tags]
+                    pic_db.tags_file_mtime = mtime
+                    dirty = True
             target = writeback_target(
                 image_path,
                 SIDECAR_TYPE_TAGS,
                 tags_suffix,
                 pic_db.tags_file,
+                pic_db.tags_file_mtime,
                 bool(current_tags),
             )
             new_mtime = (
@@ -259,6 +406,7 @@ def sync_picture_sidecar(server, pic_id: int) -> list[dict]:
                 SIDECAR_TYPE_DESCRIPTION,
                 description_suffix,
                 pic_db.description_file,
+                pic_db.description_file_mtime,
                 bool(description),
             )
             new_mtime = (

@@ -47,6 +47,7 @@ from pixlstash.services.restore import full_restore as full_restore_module
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
+    snapshot_scratch_dir,
 )
 from tests.utils import (
     delete_characters,
@@ -143,6 +144,14 @@ def _create_file(server, relative_path: str):
     abs_path = os.path.join(server.vault.image_root, relative_path)
     open(abs_path, "wb").close()
     return abs_path
+
+
+def _restore_scratch(server) -> set[str]:
+    """The upgraded snapshot copies in the vault's scratch directory."""
+    scratch = snapshot_scratch_dir(server.vault.image_root)
+    return {
+        name for name in os.listdir(scratch) if name.startswith("pixlstash_restore_")
+    }
 
 
 def _create_picture_share(owner, server, filename: str) -> tuple[Picture, dict]:
@@ -510,6 +519,218 @@ def test_full_restore_drops_row_for_missing_file(server):
     )
 
 
+def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
+    """A locked set's membership cannot change, so restore keeps the row of a
+    picture it holds though the file is missing; a loose one is still dropped."""
+    held = _add_picture(server, filename="held.jpg")
+    loose = _add_picture(server, filename="loose.jpg")
+
+    def _lock(session):
+        locked = PictureSet(name="locked", locked=True)
+        session.add(locked)
+        session.commit()
+        session.refresh(locked)
+        session.add(PictureSetMember(set_id=locked.id, picture_id=held.id))
+        session.commit()
+        return locked.id
+
+    set_id = server.vault.db.run_task(_lock)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert report.missing_files_count == 2
+    assert _get_picture(server, held.id) is not None
+    assert _get_picture(server, loose.id) is None
+    members = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(PictureSetMember.picture_id).where(PictureSetMember.set_id == set_id)
+        ).all()
+    )
+    assert members == [held.id]
+
+
+def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_path):
+    """A picture whose folder is gone, or behind a link into such a folder, is
+    on an unplugged drive: restore keeps its row, and its preview says so."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    away = _add_picture(server, filename=str(drive / "away.jpg"))
+    linked_path = _create_file(server, "linked.jpg")
+    os.remove(linked_path)
+    os.symlink(str(drive / "away.jpg"), linked_path)
+    linked = _add_picture(server, filename="linked.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert _get_picture(server, away.id) is not None
+    assert _get_picture(server, linked.id) is not None
+    assert report.missing_files_count == 0
+    assert preview.summary["missing_files"] == 0, preview.summary
+
+
+def test_full_restore_drops_a_link_whose_file_was_deleted(server, tmp_path):
+    """A link into a folder that is there, to a file that is not, is a deleted
+    file: the link is judged by what it points at."""
+    linked_path = _create_file(server, "dead.jpg")
+    os.remove(linked_path)
+    os.symlink(str(tmp_path / "dead.jpg"), linked_path)
+    # The link's folder lists another file, so its file is gone rather than on
+    # an unplugged drive.
+    (tmp_path / "notes.txt").write_text("kept")
+    dead = _add_picture(server, filename="dead.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert (
+        preview.summary["missing_files"],
+        report.missing_files_count,
+        _get_picture(server, dead.id),
+    ) == (1, 1, None)
+
+
+def test_restore_resource_keeps_a_picture_on_an_unplugged_drive(server, tmp_path):
+    """A picture restore judges the file as the full restore does: one on an
+    unplugged drive is restored, and its preview does not call it missing."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    pic = _add_picture(server, filename=str(drive / "away.jpg"))
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _del(session):
+        session.delete(session.get(Picture, pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_del)
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    report = server.vault.restore_service.restore_resource(cp.id, "picture", pic.id)
+
+    assert (
+        [w for w in preview.warnings if "missing on disk" in w],
+        report.missing_files_count,
+        _get_picture(server, pic.id) is not None,
+    ) == ([], 0, True)
+
+
+def test_restore_batch_asks_for_a_missing_character_of_a_picture_on_an_unplugged_drive(
+    server, tmp_path
+):
+    """The batch pre-flight keeps such a picture too, so a character its face
+    needs is asked for before anything is written."""
+    from pixlstash.services.restore import MissingDependenciesError
+
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    open(drive / "away.jpg", "wb").close()
+    pic = _add_picture(server, filename=str(drive / "away.jpg"))
+
+    def _setup(session):
+        character = Character(name="away")
+        session.add(character)
+        session.commit()
+        session.refresh(character)
+        session.add(
+            Face(
+                picture_id=pic.id,
+                frame_index=0,
+                face_index=0,
+                character_id=character.id,
+                bbox_="[0,0,1,1]",
+            )
+        )
+        session.commit()
+        return character.id
+
+    character_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(delete_characters, [character_id])
+    shutil.move(str(drive), str(tmp_path / "unmounted"))
+
+    with pytest.raises(MissingDependenciesError) as exc_info:
+        server.vault.restore_service.restore_batch(
+            cp.id, [{"type": "picture", "id": pic.id}]
+        )
+    assert character_id in exc_info.value.missing["characters"]
+
+
+def test_restores_keep_a_picture_on_an_empty_mount_point(server, tmp_path):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures through a restore."""
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    open(mount / "away.jpg", "wb").close()
+
+    def _add_folder(session):
+        session.add(ReferenceFolder(folder=str(mount), label="refs", status="active"))
+        session.commit()
+
+    server.vault.db.run_task(_add_folder)
+    pic = _add_picture(server, filename=str(mount / "away.jpg"))
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _del(session):
+        session.delete(session.get(Picture, pic.id))
+        session.commit()
+
+    server.vault.db.run_task(_del)
+    os.remove(mount / "away.jpg")
+
+    restore = server.vault.restore_service
+    resource_preview = restore.preview_resource(cp.id, "picture", pic.id)
+    resource_report = restore.restore_resource(cp.id, "picture", pic.id)
+    full_preview = restore.preview_full(cp.id)
+    full_report = restore.restore_full(cp.id)
+
+    assert (
+        [w for w in resource_preview.warnings if "missing on disk" in w],
+        resource_report.missing_files_count,
+        full_preview.summary["missing_files"],
+        full_report.missing_files_count,
+        _get_picture(server, pic.id) is not None,
+    ) == ([], 0, 0, 0, True)
+
+
+def test_delete_forever_of_a_file_deleted_by_hand_is_not_restored(server):
+    """A file deleted by hand inside a library folder that is there is gone,
+    even when it was its folder's last one: Delete forever records it as
+    removed, and neither restore brings the picture back."""
+    os.makedirs(os.path.join(server.vault.image_root, "emptied"))
+    last = _create_file(server, "emptied/last.jpg")
+    pic = _add_picture(server, filename="emptied/last.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    os.remove(last)
+    _set_deleted(server, pic.id, datetime.now(timezone.utc))
+    _empty_scrapheap_via_http(server)
+    path_sha = DeletedFileLog.hash_path("emptied/last.jpg")
+    ledger = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(DeletedFileLog.file_removed).where(
+                DeletedFileLog.path_sha == path_sha
+            )
+        ).all()
+    )
+
+    restore = server.vault.restore_service
+    restore.restore_resource(cp.id, "picture", pic.id)
+    after_resource_restore = _get_picture(server, pic.id)
+    restore.restore_full(cp.id)
+
+    assert (ledger, after_resource_restore, _get_picture(server, pic.id)) == (
+        [True],
+        None,
+        None,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Full restore with dry_run=True: DB is not modified
 # ---------------------------------------------------------------------------
@@ -527,10 +748,12 @@ def test_full_restore_dry_run_leaves_db_unchanged(server):
 
     server.vault.db.run_task(_mutate)
 
+    scratch_before = _restore_scratch(server)
     report = server.vault.restore_service.restore_full(cp.id, dry_run=True)
 
     # dry_run must not error out.
     assert not report.errors
+    assert _restore_scratch(server) == scratch_before, "the dry run left its copy"
 
     # The mutation must still be present.
     desc = _get_picture(server, pic.id).description
@@ -1615,6 +1838,7 @@ def test_restore_batch_unions_missing_dependencies_across_items(server):
         {"type": "picture", "id": pa.id},
         {"type": "picture", "id": pb.id},
     ]
+    scratch_before = _restore_scratch(server)
     with pytest.raises(MissingDependenciesError) as exc_info:
         server.vault.restore_service.restore_batch(cp.id, resources)
     missing_chars = set(exc_info.value.missing.get("characters", []))
@@ -1622,6 +1846,7 @@ def test_restore_batch_unions_missing_dependencies_across_items(server):
         "Batch missing-deps union must include BOTH characters; "
         f"got {exc_info.value.missing}"
     )
+    assert _restore_scratch(server) == scratch_before, "the refusal left its copy"
 
 
 def test_restore_batch_confirm_restores_all_missing_parents_once(server):
@@ -1681,6 +1906,59 @@ def test_restore_batch_confirm_restores_all_missing_parents_once(server):
     assert chars_after == {c1_id: "char_c", c2_id: "char_d"}, (
         f"Confirmed batch must restore BOTH missing characters; got {chars_after}"
     )
+
+
+def test_restore_batch_keeps_a_parent_deleted_while_it_runs(server, monkeypatch):
+    """A parent deleted after the batch's dependency check is not brought
+    back by a later item: nothing confirmed restoring it."""
+    _create_file(server, "batch_e.jpg")
+    _create_file(server, "batch_f.jpg")
+    pe = _add_picture(server, filename="batch_e.jpg")
+    pf = _add_picture(server, filename="batch_f.jpg")
+
+    def _setup(session):
+        ids = []
+        for pic, name in ((pe, "char_e"), (pf, "char_f")):
+            character = Character(name=name)
+            session.add(character)
+            session.commit()
+            session.refresh(character)
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character.id,
+                    bbox_="[0,0,1,1]",
+                )
+            )
+            session.commit()
+            ids.append(character.id)
+        return ids
+
+    ce_id, cf_id = server.vault.db.run_task(_setup)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    service = server.vault.restore_service
+    restore_item = service._restore_resource_from_snapshot
+
+    def restore_then_delete_char_f(*args, **kwargs):
+        sub = restore_item(*args, **kwargs)
+        if args[3] == pe.id:
+            server.vault.db.run_task(delete_characters, [cf_id])
+        return sub
+
+    monkeypatch.setattr(
+        service, "_restore_resource_from_snapshot", restore_then_delete_char_f
+    )
+    service.restore_batch(
+        cp.id, [{"type": "picture", "id": pe.id}, {"type": "picture", "id": pf.id}]
+    )
+
+    chars_after = server.vault.db.run_immediate_read_task(
+        lambda s: {c.id for c in s.exec(select(Character)).all()}
+    )
+    assert cf_id not in chars_after, "the batch brought back a deleted character"
 
 
 # ---------------------------------------------------------------------------
@@ -2058,12 +2336,14 @@ def test_full_restore_refuses_when_most_files_missing(server):
 
     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
+    scratch_before = _restore_scratch(server)
     with pytest.raises(RuntimeError) as exc_info:
         server.vault.restore_service.restore_full(cp.id)
     msg = str(exc_info.value).lower()
     assert "missing" in msg and "mount" in msg, (
         f"Refusal must explain the mount-failure heuristic; got: {exc_info.value}"
     )
+    assert _restore_scratch(server) == scratch_before, "the refusal left its copy"
 
     # Live DB untouched - all 10 rows still present (no swap happened).
     count_after = server.vault.db.run_immediate_read_task(
@@ -2152,6 +2432,27 @@ def test_restore_nonexistent_snapshot_emits_no_started(server):
         f"Missing-snapshot restore must emit no lifecycle events; "
         f"got {[e.name for e in events]}"
     )
+
+
+def test_a_refused_restore_and_a_dry_run_tell_no_other_tab(server):
+    """A restore the missing-file check refuses, and a dry run, change
+    nothing, so they broadcast no lifecycle event: every other open tab
+    resets its session on RESTORE_STARTED and reloads on RESTORE_FAILED."""
+    for i in range(10):
+        name = f"quiet_{i}.jpg"
+        if i < 3:
+            _create_file(server, name)
+        _add_picture(server, filename=name)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    events = _capture_restore_events(server)
+    with pytest.raises(RuntimeError, match="mount"):
+        server.vault.restore_service.restore_full(cp.id)
+    server.vault.restore_service.restore_full(
+        cp.id, dry_run=True, allow_without_safety=True
+    )
+
+    assert [e.name for e in events] == []
 
 
 def test_missing_deps_refusal_emits_started_then_failed(server):

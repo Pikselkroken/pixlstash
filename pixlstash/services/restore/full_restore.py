@@ -12,6 +12,7 @@ import gc
 import os
 import shutil
 import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -41,6 +42,8 @@ from pixlstash.db_models.picture_likeness import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
@@ -98,6 +101,12 @@ class FullRestoreMixin:
         restore_request_lease: int | None = None,
     ) -> RestoreReport:
         """Replace the live database with a snapshot snapshot.
+
+        ``RESTORE_STARTED`` is emitted only after step 3, so a restore that
+        steps 1-3 refuse, or a dry run, broadcasts no lifecycle event. Until
+        then other tabs stay live, so an edit made in one after the safety
+        snapshot is in neither that snapshot nor the restored database. The
+        swap in step 4 can still refuse after STARTED, which emits FAILED.
 
         Steps:
         1. Take an OPPORTUNISTIC safety snapshot of the current state.
@@ -196,44 +205,55 @@ class FullRestoreMixin:
         if not os.path.exists(abs_snapshot):
             raise ValueError(f"Snapshot file not found on disk: {abs_snapshot}")
 
-        # Emit STARTED only AFTER the snapshot is known to exist (and the
-        # lock was already acquired in the outer ``restore_full``) - a 404
-        # or 409 must not leave the UI with ``activeJob`` set forever.
-        # Anything that throws or early-returns from here on emits FAILED
-        # so the frontend can clear ``activeJob``.
-        started_payload = {"snapshot_id": snapshot_id, "resource_type": "full"}
-        self._emit_lifecycle(EventType.RESTORE_STARTED, started_payload)
-        try:
-            return self._restore_full_steps(
-                snapshot_id,
-                dry_run,
-                vault_root,
-                report,
-                allow_without_safety,
-                abs_snapshot,
-                restore_request_lease,
+        with ExitStack() as scratch:
+            # Steps 1-3 run before STARTED, and a dry run returns before it:
+            # on STARTED every other open tab drops its session, and on
+            # FAILED it reloads.
+            upgraded_snapshot, missing_ids, deleted_ids = self._restore_full_checks(
+                vault_root, report, allow_without_safety, abs_snapshot, scratch
             )
-        except Exception as exc:
-            self._emit_lifecycle(
-                EventType.RESTORE_FAILED,
-                {**started_payload, "error": str(exc)},
-            )
-            raise
+            if dry_run:
+                logger.info("RestoreService: dry_run=True - skipping DB swap.")
+                return report
+            # Anything that throws from here on emits FAILED so the frontend
+            # can clear ``activeJob``.
+            started_payload = {"snapshot_id": snapshot_id, "resource_type": "full"}
+            self._emit_lifecycle(EventType.RESTORE_STARTED, started_payload)
+            try:
+                return self._restore_full_steps(
+                    snapshot_id,
+                    vault_root,
+                    report,
+                    upgraded_snapshot,
+                    missing_ids,
+                    deleted_ids,
+                    restore_request_lease,
+                )
+            except Exception as exc:
+                self._emit_lifecycle(
+                    EventType.RESTORE_FAILED,
+                    {**started_payload, "error": str(exc)},
+                )
+                raise
 
-    def _restore_full_steps(
+    def _restore_full_checks(
         self,
-        snapshot_id: int,
-        dry_run: bool,
         vault_root: str,
         report: "RestoreReport",
         allow_without_safety: bool,
         abs_snapshot: str,
-        restore_request_lease: int | None,
-    ) -> "RestoreReport":
-        """The body of full restore steps 1-9 (separated so the lifecycle
-        wrapper in ``_restore_full_inner`` stays narrow)."""
-        db = self._vault.db
+        scratch: ExitStack,
+    ) -> tuple[str, list[int], set[int]]:
+        """Full restore steps 1-3: everything before the first change that
+        can refuse the restore.
 
+        ``scratch`` removes the upgraded snapshot copy when the caller's
+        block ends, however it ends; after a swap the copy is already gone.
+
+        Returns:
+            The upgraded snapshot copy's path, the snapshot picture ids whose
+            files are missing, and those the permanent-deletion ledger holds.
+        """
         # 1. Safety snapshot of current state.
         # The safety snapshot is the user's ONLY rollback if the restore
         # breaks something. Failing silently here trades a working DB for
@@ -261,6 +281,9 @@ class FullRestoreMixin:
         if upgraded_snapshot is None:
             report.errors.append("Schema upgrade failed; aborting restore.")
             raise RuntimeError("Schema upgrade failed; aborting restore.")
+        scratch.callback(
+            shutil.rmtree, os.path.dirname(upgraded_snapshot), ignore_errors=True
+        )
 
         # 3. Find missing-file Picture IDs from the snapshot.
         # Raises if vault_root is unreachable (transient mount failure).
@@ -271,7 +294,8 @@ class FullRestoreMixin:
         if missing_ids:
             logger.info(
                 "RestoreService: %d picture file(s) missing on disk; "
-                "those rows will be dropped after restore.",
+                "those rows will be dropped after restore, except any that a "
+                "locked set holds.",
                 len(missing_ids),
             )
 
@@ -319,11 +343,21 @@ class FullRestoreMixin:
                 "really did delete that many files, pass "
                 "allow_without_safety=True."
             )
+        return upgraded_snapshot, missing_ids, deleted_ids
 
-        if dry_run:
-            logger.info("RestoreService: dry_run=True - skipping DB swap.")
-            shutil.rmtree(os.path.dirname(upgraded_snapshot), ignore_errors=True)
-            return report
+    def _restore_full_steps(
+        self,
+        snapshot_id: int,
+        vault_root: str,
+        report: "RestoreReport",
+        upgraded_snapshot: str,
+        missing_ids: list[int],
+        deleted_ids: set[int],
+        restore_request_lease: int | None,
+    ) -> "RestoreReport":
+        """Full restore steps 3b-9, after ``RESTORE_STARTED`` (separated so
+        the lifecycle wrapper in ``_restore_full_inner`` stays narrow)."""
+        db = self._vault.db
 
         # 3b. Capture the live likeness pipeline state BEFORE the swap so
         #     the file swap doesn't reset progress-tracking to whatever
@@ -576,7 +610,24 @@ class FullRestoreMixin:
                     len(rescued_ids),
                 )
 
-            all_drop_ids = sorted((set(drop_ids) - rescued_ids) | shadow_ids)
+            # A locked set's membership cannot change, so a picture it holds keeps
+            # its row though its file is missing. Read here, after the swap, so
+            # the lock state is the restored one. A ledger match is dropped for
+            # being permanently deleted, not for its file, so it is not kept.
+            kept_locked = locked_picture_ids(
+                session, set(missing_ids) - set(deleted_ids)
+            )
+            if kept_locked:
+                logger.info(
+                    "RestoreService: keeping %d missing-file picture(s) a locked "
+                    "set holds %s",
+                    len(kept_locked),
+                    sorted(kept_locked),
+                )
+
+            all_drop_ids = sorted(
+                (set(drop_ids) - rescued_ids - kept_locked) | shadow_ids
+            )
             if all_drop_ids:
                 # Drop dependents explicitly in FK-safe order, then the
                 # pictures. SQLite FK CASCADE would normally take care of
@@ -610,7 +661,7 @@ class FullRestoreMixin:
                     "ghost(s) shadowing a live added-after file - files kept; "
                     "%d ledger match(es) rescued as live).",
                     dropped,
-                    len(missing_ids),
+                    len(missing_ids) - len(kept_locked),
                     len(deleted_ids) - len(rescued_ids),
                     len(shadow_ids),
                     len(rescued_ids),
@@ -936,6 +987,7 @@ class FullRestoreMixin:
                 "network mount, verify it is mounted before retrying."
             )
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
         missing: list[int] = []
         total: int = 0
         try:
@@ -951,7 +1003,7 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if not os.path.isfile(resolved):
+                            if picture_file_is_gone(resolved, roots):
                                 missing.append(pic.id)
                         except Exception as exc:
                             logger.debug(

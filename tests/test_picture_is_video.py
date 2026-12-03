@@ -36,6 +36,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
+from pixlstash.services.folder_structure_commit_service import _build_managed_picture
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.vault import Vault
@@ -176,9 +177,11 @@ class TestReferenceFolderScanIsVideo:
             return task._build_picture(str(target), "sha-for-test", 1)
 
     def test_scan_marks_a_video_file(self, tmp_path):
-        """A .mp4 found on disk is indexed as a video."""
+        """A .mp4 found on disk is indexed as a video, with its format: the
+        lightbox and grid build no URL for a video without one."""
         pic = self._build(tmp_path, "clip.mp4", b"not-a-decodable-image")
         assert pic.is_video is True
+        assert pic.format == "MP4"
 
     def test_scan_marks_a_still_image(self, tmp_path):
         """A .png found on disk is not."""
@@ -188,6 +191,15 @@ class TestReferenceFolderScanIsVideo:
         Image.new("RGB", (64, 64), color="blue").save(buf, format="PNG")
         pic = self._build(tmp_path, "still.png", buf.getvalue())
         assert pic.is_video is False
+
+
+def test_local_import_stores_a_video_with_its_format(tmp_path):
+    """A folder import indexes files in place too, so it stores a video's
+    format itself; the lightbox and grid build no URL for a video without one."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"not-a-decodable-image")
+    pic = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+    assert (pic.is_video, pic.format) == (True, "MP4")
 
 
 # ---------------------------------------------------------------------------

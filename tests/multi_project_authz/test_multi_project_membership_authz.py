@@ -1082,6 +1082,11 @@ def test_picture_search_and_likeness_group_rows_are_narrowed(env):
         == projects["P1"]
     ), "the scalar must be backfilled, or every assertion below is vacuous"
 
+    # Search keeps only pictures that answer the query, so pic_a gets the CLIP
+    # vector of "picture" itself. The reset restores `image_embedding`.
+    clip_query = env["server"].vault.generate_clip_text_embedding("picture")
+    assert clip_query is not None, "the search needs the CLIP model loaded"
+
     def seed(session):
         # The reset already emptied both tables; re-emptying them inside the
         # seed transaction keeps the invariant local to the code that depends on
@@ -1098,6 +1103,9 @@ def test_picture_search_and_likeness_group_rows_are_narrowed(env):
                 picture_id_a=low, picture_id_b=high, likeness=0.99, metric="test"
             )
         )
+        pic = session.get(Picture, pic_a)
+        pic.image_embedding = clip_query.tobytes()
+        session.add(pic)
         session.commit()
 
     env["server"].vault.db.run_task(seed)

@@ -1317,6 +1317,30 @@ class TestTheLoginImportRequiresATrustedOwner:
             ):
                 pass
 
+    @pytest.mark.parametrize("sidecar", [False, True], ids=["vault", "wal"])
+    def test_an_unreadable_owner_is_refused_only_when_asked(
+        self, vault, monkeypatch, caplog, sidecar
+    ):
+        """#2977: "could not tell who owns it" refuses a login import, the same
+        as "someone else owns it"; every other open still warns and opens."""
+        target = vault + "-wal" if sidecar else vault
+        if sidecar:
+            open(target, "wb").close()
+        reason = "GetNamedSecurityInfoW failed with Windows error 5 (Access is denied.)"
+        install_fake_windows_security(
+            monkeypatch, {target: trusted_sqlite._UnverifiableWindowsAcl(reason)}
+        )
+
+        with trusted_sqlite.checked_read_connection(vault):
+            pass
+        assert _warned(caplog, reason)
+
+        with pytest.raises(TrustedSQLiteLocationError, match="does not import a login"):
+            with trusted_sqlite.checked_read_connection(
+                vault, require_trusted_owner=True
+            ):
+                pass
+
     def test_a_foreign_owned_vault_is_refused_at_open_before_sqlite_runs(
         self, vault, monkeypatch
     ):

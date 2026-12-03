@@ -61,6 +61,7 @@ from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
 from pixlstash.event_types import EventType
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from pixlstash.tagger_plugins.registry import (
     get_tagger_plugin_manager,
@@ -137,6 +138,93 @@ def _move_trained_attachment(
     kept = [(a["entity_type"], a["entity_id"]) for a in held]
     if entity not in kept:
         replace_attachments(vault, new_sha, kept + [entity])
+
+
+def _uncovered_run_lora(hub, run_id: int):
+    """The LoRA of a trained run whose stack has no cover: its final, or its
+    highest step without one (``id``, ``sha256``).
+
+    The stack has none when the import's first file was already on the shelf:
+    that row keeps the stack it was in.
+    """
+    return hub.fetchone(
+        "SELECT id, sha256 FROM model WHERE training_run_id = ? "
+        "ORDER BY training_step IS NOT NULL, training_step DESC, id DESC LIMIT 1",
+        (run_id,),
+    )
+
+
+def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
+    """Make the step chosen while the run trained its stack's cover, and attach
+    the cover to the job's character or set.
+
+    What a trained run's import does once its files are on the shelf. Running it
+    again changes nothing: a chosen step already the cover is not moved, and an
+    attachment already made is kept.
+
+    Args:
+        vault: The vault whose hub holds the stack.
+        info: The run's fields (``id``, ``uuid``, ``name``, ``set_id``,
+            ``character_id``).
+        stack_id: The ``adapter_stack`` the run's import made.
+
+    Returns:
+        The cover's ``sha256``, or None when the run has no model to attach.
+    """
+    hub = vault._hub
+    members = hub.fetchall(
+        "SELECT id, training_step, stack_position FROM model WHERE stack_id = ? "
+        "ORDER BY stack_position",
+        (stack_id,),
+    )
+    cover = next((m for m in members if m["stack_position"] == 0), None)
+    # The row is read again: the one the worker claimed predates a step chosen
+    # in the live view.
+    run = training_runs.get_run_by_uuid(hub, info["uuid"]) if info.get("uuid") else None
+    chosen = run.get("cover_step") if run else None
+    if chosen is not None:
+        final_step = run.get("total_steps")
+        picked = next(
+            (
+                m
+                for m in members
+                if m["training_step"] == chosen
+                or (m["training_step"] is None and chosen == final_step)
+            ),
+            None,
+        )
+        if picked is None:
+            logger.warning(
+                "Step %s chosen as the cover of %s has no imported checkpoint "
+                "(pruned by the trainer?); the final stays the cover.",
+                chosen,
+                info.get("name"),
+            )
+        elif cover is None or picked["id"] != cover["id"]:
+            set_cover(hub, stack_id, picked["id"])
+            cover = picked
+    if cover is None:
+        cover = _uncovered_run_lora(hub, info["id"])
+    if cover is None:
+        logger.warning(
+            "The cover of %s did not import; no LoRA is attached to the job's "
+            "character or set.",
+            info.get("name"),
+        )
+        return None
+    cover_row = hub.fetchone("SELECT sha256 FROM model WHERE id = ?", (cover["id"],))
+    if cover_row is None:
+        # The files have landed, so do not fail the run for a row that vanished
+        # after the import: the cover just has no hash to attach.
+        logger.warning(
+            "Cover model %s of %s landed but its row is gone; its hash is not "
+            "attached to the job's character or set.",
+            cover["id"],
+            info.get("name"),
+        )
+        return None
+    _move_trained_attachment(vault, info, None, cover_row["sha256"])
+    return cover_row["sha256"]
 
 
 class Vault:
@@ -372,6 +460,8 @@ class Vault:
             # The two sweeps that delete pictures revoke their share links on
             # the spot, before anything can take the ids.
             revoke_share_links=self.revoke_share_links,
+            # The purge judges a missing file by the library folder holding it.
+            reference_folder_roots=self.reference_folder_roots,
         )
         from pixlstash.tasks import (
             TaskType,
@@ -497,6 +587,15 @@ class Vault:
                     library_uuid=self._library_uuid,
                     vault=self,
                 )
+            )
+            # Replaces the hubless one too: the scan checks each watch folder
+            # against the libraries, which only the hub lists.
+            from pixlstash.tasks.missing_watch_folder_import_finder import (
+                MissingWatchFolderImportFinder,
+            )
+
+            self._planner_work_finders[TaskType.WATCH_FOLDERS] = (
+                MissingWatchFolderImportFinder(database=self.db, vault=self)
             )
             # A training run's previews are files in its folder, so nothing
             # else finds their faces; the live view scores them against the
@@ -1197,6 +1296,9 @@ class Vault:
             self.image_root,
             request_gpu=self._request_training_gpu,
             import_run=self._import_training_run,
+            settle_cover=lambda info, stack_id: _settle_trained_cover(
+                self, info, stack_id
+            ),
             notify=self.notify,
             config_provider=self.training_config,
             dataset_builder=dataset_builder,
@@ -1312,70 +1414,10 @@ class Vault:
         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
         if not landed:
             raise RuntimeError(f"No checkpoint of {report.run_name} could be imported.")
-
-        # Nothing is cancelled here, so outcomes[0] is the cover (position 0),
-        # unless the owner chose a step in the live view while it trained. The
-        # row is read again: the one the worker claimed predates that choice.
-        cover = report.outcomes[0]
-        run = (
-            training_runs.get_run_by_uuid(hub, info["uuid"])
-            if info.get("uuid")
-            else None
-        )
-        chosen = run.get("cover_step") if run else None
-        if chosen is not None:
-            final_step = run.get("total_steps")
-            picked = next(
-                (
-                    o
-                    for o in report.outcomes
-                    if o.status == STATUS_IMPORTED
-                    and o.model_id is not None
-                    and (o.step == chosen or (o.step is None and chosen == final_step))
-                ),
-                None,
-            )
-            if picked is None:
-                logger.warning(
-                    "Step %s chosen as the cover of %s has no imported checkpoint "
-                    "(pruned by the trainer?); the final stays the cover.",
-                    chosen,
-                    report.run_name,
-                )
-            elif picked is not cover:
-                set_cover(hub, report.stack_id, picked.model_id)
-                cover = picked
-        cover_sha = None
-        if cover.status == STATUS_IMPORTED and cover.model_id is not None:
-            cover_row = hub.fetchone(
-                "SELECT sha256 FROM model WHERE id = ?", (cover.model_id,)
-            )
-            if cover_row is None:
-                # The files have landed, so do not fail the run for a row that
-                # vanished after the import: the cover just has no hash to attach.
-                logger.warning(
-                    "Cover model %s of %s landed but its row is gone; its hash is "
-                    "not attached to the job's character or set.",
-                    cover.model_id,
-                    report.run_name,
-                )
-            else:
-                cover_sha = cover_row["sha256"]
-        else:
-            logger.warning(
-                "The cover of %s (%s) did not import; no LoRA is attached to %s.",
-                report.run_name,
-                cover.filename,
-                info.get("name"),
-            )
-
-        if cover_sha is not None:
-            _move_trained_attachment(self, info, None, cover_sha)
-
         return {
             "stack_id": report.stack_id,
             "imported": len(landed),
-            "cover_sha256": cover_sha,
+            "cover_sha256": _settle_trained_cover(self, info, report.stack_id),
         }
 
     def _import_trained_longer(
@@ -1555,6 +1597,8 @@ class Vault:
             ),
             None,
         )
+        if current is None:
+            current = _uncovered_run_lora(hub, run["id"])
         set_cover(hub, target["stack_id"], target["id"])
         old_sha = current["sha256"] if current is not None else None
         if target["sha256"] and target["sha256"] != old_sha:
@@ -2780,7 +2824,7 @@ class Vault:
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
         if suppressed:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -2798,7 +2842,7 @@ class Vault:
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
         if suppressed:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -2822,7 +2866,9 @@ class Vault:
             .where(Picture.file_path.is_not(None))
         )
         if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]

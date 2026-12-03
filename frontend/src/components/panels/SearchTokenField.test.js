@@ -183,6 +183,17 @@ describe("SearchTokenField", () => {
     expect(wrapper.find("input.stf-input").exists()).toBe(false);
   });
 
+  it("leaves an input method's Enter and Escape to it", async () => {
+    await mountField();
+    await type("look");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await press("Enter", init);
+      await press("Escape", init);
+    }
+    expect(useSearchStore().searchQuery).toBe("");
+    expect(wrapper.find(".stf-drop").exists()).toBe(true);
+  });
+
   it("Tab on the highlighted tag adds a Has filter and clears the text", async () => {
     await mountField();
     await type("look");

@@ -33,8 +33,8 @@
           :aria-label="`New name for ${item.name}`"
           maxlength="200"
           data-testid="studio-item-rename"
-          @keydown.enter.prevent="commitTitle"
-          @keydown.esc.prevent.stop="renamingTitle = false"
+          @keydown.enter.prevent="!isImeKey($event) && commitTitle()"
+          @keydown.esc.prevent.stop="!isImeKey($event) && (renamingTitle = false)"
           @blur="commitTitle"
         />
         <span
@@ -64,6 +64,14 @@
             data-testid="studio-more-angles"
             @click="openAngles"
             >More angles…</AppButton
+          >
+          <AppButton
+            v-if="kind === 'cast'"
+            variant="ghost"
+            icon-left="draw"
+            data-testid="studio-new-character-sheet"
+            @click="drawCharacterSheet"
+            >New character sheet…</AppButton
           >
           <AppButton
             v-if="kind === 'cast'"
@@ -107,7 +115,7 @@
             <div class="studio-person__wardrobe">
               <!-- The pictures their likeness is drawn from, chosen in Media. -->
               <h3 class="studio-heading">Reference pictures</h3>
-              <div v-if="references.length" class="studio-refs" data-testid="studio-refs">
+              <div class="studio-refs" data-testid="studio-refs">
                 <button
                   v-for="(pid, i) in references"
                   :key="pid"
@@ -120,8 +128,18 @@
                 >
                   <img :src="pictureThumbnailUrl(pid)" alt="" loading="lazy" />
                 </button>
+                <!-- A blank one after them: draw a character sheet. -->
+                <button
+                  type="button"
+                  class="studio-ref studio-ref--new"
+                  data-testid="studio-new-sheet-card"
+                  @click="drawCharacterSheet"
+                >
+                  <v-icon size="24">mdi-draw</v-icon>
+                  <span>New character sheet</span>
+                </button>
               </div>
-              <p v-else-if="referencesRead" class="studio-hint" data-testid="studio-refs-none">
+              <p v-if="!references.length && referencesRead" class="studio-hint" data-testid="studio-refs-none">
                 No reference pictures yet. They are chosen from {{ item.name }}'s faces in Media.
               </p>
               <h3 class="studio-heading">Wardrobe</h3>
@@ -381,6 +399,7 @@ import {
   STUDIO_KINDS,
   kindStyle,
 } from "../../utils/studioKinds";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   kind: { type: String, required: true },
@@ -691,6 +710,19 @@ async function addOutfits(outfits) {
   }
 }
 
+/** Character sheets of this person, drawn and cut into pictures on them. */
+function drawCharacterSheet(event) {
+  emit("item-sheets", {
+    kind: "character",
+    character: {
+      id: item.value.id,
+      name: item.value.name,
+      image_count: item.value.picture_count ?? 0,
+      returnFocusTo: event?.currentTarget ?? null,
+    },
+  });
+}
+
 function drawOutfit() {
   emit("item-sheets", { kind: "outfit", character: { id: item.value.id, name: item.value.name } });
 }
@@ -800,6 +832,25 @@ onBeforeUnmount(() => {
   height: 100%;
   object-fit: contain;
   display: block;
+}
+
+/* A slot, not a picture yet: DrawPlaceholder's dashed frame. */
+.studio-ref--new {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px dashed rgb(var(--v-theme-border));
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.studio-ref--new:hover {
+  background: var(--hover-wash);
+  color: rgb(var(--v-theme-on-surface));
 }
 
 .studio-ref:focus-visible {

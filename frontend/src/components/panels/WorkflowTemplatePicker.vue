@@ -17,7 +17,7 @@
       role="dialog"
       aria-label="New workflow set"
       data-testid="workflow-template-picker"
-      @keydown.esc.stop.prevent="emit('close')"
+      @keydown.esc.stop.prevent="!isImeKey($event) && emit('close')"
     >
       <div class="wtp__search">
         <div class="tbm-input-wrap">
@@ -293,6 +293,7 @@ import ModelDownloadButton from "../widgets/ModelDownloadButton.vue";
 import ModelMark from "../widgets/ModelMark.vue";
 import Segmented from "../widgets/Segmented.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 /** How many partial rows draw before "Show more", without a search. */
 const PARTIAL_DEPTH = 30;
@@ -497,7 +498,7 @@ function onKeydown(event) {
   } else if (event.key === "ArrowLeft" && at >= 0) {
     event.preventDefault();
     toggle(cursor.value, false);
-  } else if (event.key === "Enter" && at >= 0) {
+  } else if (event.key === "Enter" && at >= 0 && !isImeKey(event)) {
     event.preventDefault();
     press(list[at]);
   }

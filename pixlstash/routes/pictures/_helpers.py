@@ -2,6 +2,7 @@ import concurrent.futures
 import os
 import re
 import uuid
+from collections import defaultdict
 
 from fastapi import (
     HTTPException,
@@ -23,11 +24,13 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
 from pixlstash.utils.service.filter_helpers import project_membership_exists_clause
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 
 logger = get_logger(__name__)
@@ -52,6 +55,7 @@ MEDIA_TYPE_BY_FORMAT = {
     "gif": "image/gif",
     "bmp": "image/bmp",
     "tiff": "image/tiff",
+    "tif": "image/tiff",
     "avif": "image/avif",
     "mp4": "video/mp4",
     "webm": "video/webm",
@@ -238,12 +242,6 @@ def _normalise_sidecar_stem(filename: str) -> str:
     return os.path.splitext(os.path.basename(filename or ""))[0].strip().lower()
 
 
-def _normalise_vocab_token(value: str) -> str:
-    if not value:
-        return ""
-    return " ".join(str(value).replace("_", " ").strip().lower().split())
-
-
 def _parse_sidecar_tags(raw_text: str) -> list[str]:
     text = (raw_text or "").strip()
     if not text or "," not in text:
@@ -263,7 +261,7 @@ def _parse_sidecar_tags(raw_text: str) -> list[str]:
             continue
         # Preserve sidecar tag semantics (e.g. "1girl") while still
         # normalising separators/spacing for storage.
-        candidate = _normalise_vocab_token(compact_raw)
+        candidate = normalise_tag(compact_raw)
         if not candidate:
             continue
         if candidate in seen:
@@ -477,6 +475,58 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
             }
         )
     return enriched
+
+
+def _narrow_stack_fields(server, request: Request, pics: list[dict]) -> None:
+    """Show a resource-scoped token only the stacks it holds two members of.
+
+    ``stack_id`` and ``stack_position`` are global, so as stored they tell a
+    share link that its picture is stacked with pictures outside its scope.
+    For such a token a stack with fewer than two live members in scope reads
+    as no stack (``stack_count`` 0), and positions number only the live
+    members in scope, in stack order. Owner and unscoped rows are left as they
+    are, without a query. Mutates *pics* in place.
+    """
+    scope_clause = _token_scope_clause(request)
+    if scope_clause is None or not pics:
+        return
+    ids = [pic["id"] for pic in pics if pic.get("id") is not None]
+
+    def fetch_visible_members(session: Session):
+        row_stacks = select(Picture.stack_id).where(
+            Picture.id.in_(scope_id_subquery(session, ids))
+        )
+        return session.exec(
+            select(Picture.stack_id, Picture.id)
+            .where(
+                Picture.stack_id.in_(row_stacks),
+                Picture.deleted.is_(False),
+                scope_clause,
+            )
+            .order_by(
+                Picture.stack_position.is_(None), Picture.stack_position, Picture.id
+            )
+        ).all()
+
+    members = defaultdict(list)
+    for stack_id, picture_id in server.vault.db.run_immediate_read_task(
+        fetch_visible_members
+    ):
+        members[stack_id].append(picture_id)
+    visible = {
+        picture_id: (stack_id, position)
+        for stack_id, picture_ids in members.items()
+        if len(picture_ids) > 1
+        for position, picture_id in enumerate(picture_ids)
+    }
+    for pic in pics:
+        stack_id, position = visible.get(pic.get("id"), (None, None))
+        if "stack_id" in pic:
+            pic["stack_id"] = stack_id
+        if "stack_position" in pic:
+            pic["stack_position"] = position
+        if "stack_count" in pic and stack_id is None:
+            pic["stack_count"] = 0
 
 
 # enforce_picture_scope and its private _picture_id_in_scoped_* helpers live in

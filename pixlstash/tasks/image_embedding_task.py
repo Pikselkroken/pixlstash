@@ -21,6 +21,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 
 logger = get_logger(__name__)
@@ -277,7 +278,9 @@ class ImageEmbeddingTask(BaseTask):
             )
         stmt = select(func.count()).select_from(Picture).where(condition)
         if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         result = session.exec(stmt).one()
         if isinstance(result, tuple):
             return result[0]
@@ -317,7 +320,9 @@ class ImageEmbeddingTask(BaseTask):
             Picture.id, Picture.file_path, Picture.width, Picture.height
         ).where(condition)
         if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         stmt = stmt.limit(int(limit or cls.BATCH_SIZE))
         return session.exec(stmt).all()
 
@@ -338,6 +343,8 @@ class ImageEmbeddingTask(BaseTask):
         transient inference failure (CLIP/GPU OOM), which must keep retrying. A
         failed picture keeps a NULL embedding, which ``fetch_work`` treats as
         still-missing, so without this a corrupt image is re-selected every sweep.
+        A file whose folder is gone cannot be stat'd to pin that mark to, so it
+        is held as unreachable instead.
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is None or not pids:
@@ -347,11 +354,11 @@ class ImageEmbeddingTask(BaseTask):
             file_path = batch_files.get(pid)
             if not file_path:
                 continue
-            registry.mark_unprocessable(
-                pid,
-                ImageUtils.resolve_picture_path(image_root, str(file_path)),
-                reason="image could not be decoded",
-            )
+            path = ImageUtils.resolve_picture_path(image_root, str(file_path))
+            if not registry.mark_unreachable(pid, str(path)):
+                registry.mark_unprocessable(
+                    pid, path, reason="image could not be decoded"
+                )
 
     @staticmethod
     def _compute_dhash(image: Image.Image, hash_size: int = 8) -> Optional[str]:

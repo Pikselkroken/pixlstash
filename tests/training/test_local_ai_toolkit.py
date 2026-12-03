@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import signal
 import sqlite3
@@ -24,6 +25,8 @@ import pytest
 from pixlstash.training_plugins.ai_toolkit import adapter as local_ai_toolkit_module
 from pixlstash.training.backend import TrainingHandle, TrainingSpec
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin, safe_job_stem
+
+from tests.training.fake_run import _init_loss_db, _log_step
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 # A trimmed, fast template (12 steps, save_every 4) used to drive the stub.
@@ -931,3 +934,27 @@ def test_scan_checkpoints_survives_a_checkpoint_pruned_mid_scan(tmp_path, monkey
 
     assert intermediate == [str(save_root / "run_000000200.safetensors")]
     assert final is None
+
+
+def test_a_loss_that_is_not_finite_is_flagged_in_the_curve(tmp_path):
+    """A diverged step logs ``inf`` or NaN (stored as NULL): it keeps its place, flagged."""
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "fake-loss-run", "loss")
+    writer = _init_loss_db(handle.loss_db_path)
+    try:
+        for step, loss in [
+            (1, 0.9),
+            (2, math.inf),
+            (3, -math.inf),
+            (4, math.nan),
+            (5, 0.6),
+        ]:
+            _log_step(writer, step, loss)
+    finally:
+        writer.close()
+
+    curve, max_step = _make_backend()._read_loss_db(handle)
+
+    flagged = [{"step": s, "loss": None, "non_finite": True} for s in (2, 3, 4)]
+    assert curve == [{"step": 1, "loss": 0.9}, *flagged, {"step": 5, "loss": 0.6}]
+    assert max_step == 5
+    json.dumps(curve, allow_nan=False)

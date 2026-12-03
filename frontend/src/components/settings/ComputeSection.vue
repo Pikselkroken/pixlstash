@@ -19,6 +19,7 @@ import SettingsRow from "./SettingsRow.vue";
 import SettingsTwoCol from "./SettingsTwoCol.vue";
 import { VSlider, VSwitch, VIcon, VProgressLinear } from "vuetify/components";
 import { errorDetail } from "../../utils/apiError";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -708,7 +709,7 @@ watch(
               placeholder="Password (min 8 characters)"
               autocomplete="new-password"
               :disabled="busy"
-              @keydown.enter.prevent="applyServer"
+              @keydown.enter.prevent="!isImeKey($event) && applyServer()"
             />
             <button
               type="button"

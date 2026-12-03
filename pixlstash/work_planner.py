@@ -53,6 +53,7 @@ class WorkPlanner:
         path_mapper=None,
         notifier=None,
         revoke_share_links=None,
+        reference_folder_roots=None,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -181,6 +182,7 @@ class WorkPlanner:
                 database=database,
                 is_ready=reference_folder_scan_finder.root_scan_complete,
                 revoke_removed=revoke_share_links,
+                reference_folder_roots=reference_folder_roots,
             ),
             TaskType.SNAPSHOT_IDENTITY_SCRUB: MissingSnapshotIdentityScrubFinder(
                 database=database,

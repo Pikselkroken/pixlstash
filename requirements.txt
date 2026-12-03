@@ -7,8 +7,8 @@ open_clip_torch==3.3.0
 # flattens lazily-included routers through fastapi.routing.iter_route_contexts,
 # which first appears in 0.138.0. On 0.135–0.137 the server does not start.
 fastapi==0.138.0
-uvicorn==0.41.0
-uvicorn[standard]==0.41.0
+uvicorn==0.53.0
+uvicorn[standard]==0.53.0
 setuptools==84.1.0
 wheel==0.46.3
 numpy==2.4.3

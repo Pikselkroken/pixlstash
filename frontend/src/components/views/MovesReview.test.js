@@ -78,6 +78,27 @@ describe("MovesReview - unambiguous", () => {
 
     expect(applyMoves).toHaveBeenCalledWith([1, 2]);
   });
+
+  it("names a locked set among the reasons a move was skipped", async () => {
+    applyMoves.mockResolvedValue({
+      applied_picture_ids: [],
+      skipped_review_ids: [1],
+    });
+    const wrapper = await mountScreen(
+      summary({
+        unambiguous: [
+          { review_id: 1, picture_id: 11, removals: [], additions: [] },
+        ],
+      }),
+    );
+
+    await wrapper.find(".mv-card--clear button").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[role="alert"]').text()).toContain(
+      "a set it changes is locked",
+    );
+  });
 });
 
 describe("MovesReview - ambiguous", () => {

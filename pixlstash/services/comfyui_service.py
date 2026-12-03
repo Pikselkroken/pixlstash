@@ -65,6 +65,7 @@ from pixlstash.services.comfyui_recipe_service import (
     VIDEO_SAVE_CLASSES,
     format_prompt_rejection,
 )
+from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import vram_history
 from pixlstash.stacking import normalize_stack_positions
@@ -2352,16 +2353,7 @@ def _process_comfyui_outputs(
         ):
             coordinator.release_read(candidate)
             return None, None
-
-        class PinnedServer:
-            def __init__(self, original, vault):
-                self._original = original
-                self.vault = vault
-
-            def __getattr__(self, name):
-                return getattr(self._original, name)
-
-        return candidate, PinnedServer(server, candidate.vault)
+        return candidate, PinnedVaultServer(server, candidate.vault)
 
     def emit_failure(
         message: str, stopped: bool = False, code: str | None = None

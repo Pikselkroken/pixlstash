@@ -8,6 +8,7 @@ spurious "missing model" blocks a run that would have worked.
 import json
 
 import pytest
+import requests
 
 from pixlstash.services.comfyui_recipe_service import (
     MAX_SEED_64,
@@ -23,7 +24,9 @@ from pixlstash.services.comfyui_recipe_service import (
     collect_node_classes,
     detect_lora_targets,
     detect_model_targets,
+    _object_info_inflight,
     detect_seed_targets,
+    fetch_object_info,
     format_prompt_rejection,
     bypass_node,
     insert_adapter,
@@ -3282,8 +3285,6 @@ def test_object_info_requests_arriving_together_share_one_get(monkeypatch):
     import threading
     import time
 
-    import pixlstash.services.comfyui_recipe_service as service
-
     release = threading.Event()
     asked = []
 
@@ -3296,12 +3297,12 @@ def test_object_info_requests_arriving_together_share_one_get(monkeypatch):
         release.wait(5)
         return Answer()
 
-    monkeypatch.setattr(service.requests, "get", slow_get)
+    monkeypatch.setattr(
+        "pixlstash.services.comfyui_recipe_service.requests.get", slow_get
+    )
     results = []
     callers = [
-        threading.Thread(
-            target=lambda: results.append(service.fetch_object_info("http://c"))
-        )
+        threading.Thread(target=lambda: results.append(fetch_object_info("http://c")))
         for _ in range(4)
     ]
     for caller in callers:
@@ -3320,8 +3321,29 @@ def test_object_info_requests_arriving_together_share_one_get(monkeypatch):
     # Each its own copy: callers edit the map they are handed.
     assert len({id(result) for result in results}) == 4
     # Nothing outlives the GET: the next caller asks ComfyUI again.
-    service.fetch_object_info("http://c")
+    fetch_object_info("http://c")
     assert len(asked) == 2
+
+
+@pytest.mark.parametrize(
+    "failure, said",
+    [
+        (requests.ReadTimeout("read timed out"), "did not answer within 15 seconds"),
+        (requests.ConnectionError("refused"), "Could not reach ComfyUI at http://c"),
+    ],
+)
+def test_an_object_info_timeout_is_not_said_as_unreachable(monkeypatch, failure, said):
+    """A ComfyUI that accepted the connection and never answered is running:
+    telling the owner it could not be reached sends them to the wrong fix."""
+
+    def failing_get(url, timeout=None):
+        raise failure
+
+    monkeypatch.setattr(
+        "pixlstash.services.comfyui_recipe_service.requests.get", failing_get
+    )
+    with pytest.raises(RuntimeError, match=said):
+        fetch_object_info("http://c")
 
 
 def test_a_shutdown_signal_in_the_shared_get_reaches_waiters_as_a_failure(
@@ -3330,27 +3352,27 @@ def test_a_shutdown_signal_in_the_shared_get_reaches_waiters_as_a_failure(
     import threading
     import time
 
-    import pixlstash.services.comfyui_recipe_service as service
-
     release = threading.Event()
 
     def interrupted_get(url, timeout=None):
         release.wait(5)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(service.requests, "get", interrupted_get)
+    monkeypatch.setattr(
+        "pixlstash.services.comfyui_recipe_service.requests.get", interrupted_get
+    )
     seen = {}
 
     def call(name):
         try:
-            service.fetch_object_info("http://c")
+            fetch_object_info("http://c")
         except BaseException as exc:  # noqa: BLE001 - the type is the assertion
             seen[name] = type(exc)
 
     owner = threading.Thread(target=call, args=("owner",))
     owner.start()
     for _ in range(500):
-        if service._object_info_inflight:
+        if _object_info_inflight:
             break
         time.sleep(0.01)
     waiter = threading.Thread(target=call, args=("waiter",))

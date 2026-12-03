@@ -29,6 +29,7 @@ import { defineStore } from "pinia";
 import { useSelectionStore } from "./useSelectionStore";
 import { useProjectStore } from "./useProjectStore";
 import { useFilterStore } from "./useFilterStore";
+import { useEntityListsStore } from "./useEntityListsStore";
 import { sessionContext } from "../utils/apiClient";
 
 export const ALL_PICTURES_ID = "ALL";
@@ -363,18 +364,22 @@ function scopeProjectToSession(view, ctx) {
  * The server refuses a scoped token's set filter for a set outside the token's
  * own sets, and a person, set or project link shared from the sidebar carries
  * the owner's current page (see `scopeProjectToSession`), so it can open on
- * `/set/5?token=…`. A `picture_set` token filters by its own set, a `project`
- * token keeps the URL's sets only on its own project's set route, and any other
- * scoped token filters by no set. Owner and whole-library READ sessions keep
- * the URL's sets.
+ * `/set/5?token=…`. The URL's sets the token can see are kept and the rest
+ * dropped: a `picture_set` token sees its own set (and filters by it when the
+ * URL names none it can see), a `project` token sees the sets linked to its
+ * project, which are the sets `GET /picture_sets` returned it, and keeps every
+ * set on its own project's set route; any other scoped token sees no set.
+ * Owner and whole-library READ sessions keep the URL's sets.
  *
  * Must run before `scopeProjectToSession`, which replaces the URL's project.
  *
  * @param {object|null} view the parsed view, mutated in place
  * @param {object|null} ctx `sessionContext` from the transport
+ * @param {number[]} projectSetIds a project token's sets, as listed by the
+ *   server (empty until the list has loaded)
  * @returns {object|null} the same view
  */
-function scopeSetsToSession(view, ctx) {
+function scopeSetsToSession(view, ctx, projectSetIds) {
   const resourceType = ctx?.resource_type;
   if (!view?.selectedSetIds.length || !resourceType) return view;
   if (
@@ -386,8 +391,16 @@ function scopeSetsToSession(view, ctx) {
 
   const ownSetIds =
     resourceType === "picture_set" ? [Number(ctx.resource_id)] : [];
-  view.selectedSet = ownSetIds[0] ?? null;
-  view.selectedSetIds = ownSetIds;
+  const visible =
+    resourceType === "project" ? projectSetIds.map(Number) : ownSetIds;
+  const kept = view.selectedSetIds
+    .map(Number)
+    .filter((id) => visible.includes(id));
+  const setIds = kept.length ? kept : ownSetIds;
+  view.selectedSet = setIds.includes(Number(view.selectedSet))
+    ? Number(view.selectedSet)
+    : (setIds[0] ?? null);
+  view.selectedSetIds = setIds;
   return view;
 }
 
@@ -471,6 +484,15 @@ export const useViewStore = defineStore("view", () => {
   const selectionStore = useSelectionStore();
   const projectStore = useProjectStore();
   const filterStore = useFilterStore();
+  const entityLists = useEntityListsStore();
+
+  // A project token's sets, the ones `GET /picture_sets` returned it. Empty for
+  // every other session, so its route watcher never re-runs on a list load.
+  const projectSetIds = computed(() =>
+    sessionContext.value?.resource_type === "project"
+      ? entityLists.pictureSets.map((set) => Number(set.id))
+      : [],
+  );
 
   // The last parsed route. `null` for a route the grid is not driven from.
   const view = ref(null);
@@ -487,7 +509,11 @@ export const useViewStore = defineStore("view", () => {
    */
   function applyRoute(route) {
     view.value = scopeProjectToSession(
-      scopeSetsToSession(parseRouteView(route), sessionContext.value),
+      scopeSetsToSession(
+        parseRouteView(route),
+        sessionContext.value,
+        projectSetIds.value,
+      ),
       sessionContext.value,
     );
     applyView(view.value, selectionStore, projectStore, filterStore);
@@ -507,10 +533,14 @@ export const useViewStore = defineStore("view", () => {
    */
   function startRouteSync(route, { watch }) {
     stopRouteWatch?.();
-    stopRouteWatch = watch(route, () => applyRoute(route), {
-      immediate: true,
-      deep: true,
-    });
+    // A project token's set list arrives after the first route tick, and a
+    // plain `/set/N` link keeps its set only once the list shows it is one of
+    // the project's; so the route is re-applied when that list changes.
+    stopRouteWatch = watch(
+      [route, () => projectSetIds.value.join(",")],
+      () => applyRoute(route),
+      { immediate: true, deep: true },
+    );
     return stopRouteWatch;
   }
 

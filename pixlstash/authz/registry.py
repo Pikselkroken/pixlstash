@@ -1121,6 +1121,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # The folder branch used to return that export's absolute host path here,
     # which is owner data in an any_token payload - it no longer does. Do not
     # put a host path, a picture id or a filename in this response.
+    # Neither route is an object check the gate can make: both answer only the
+    # credential that started the export, checked in the handler against the
+    # starter the task records (routes/pictures/_export.py, owned_export).
     ("GET", "/api/v1/pictures/export/status"): RoutePolicy(_ANY),
     ("GET", "/api/v1/pictures/export/download/{task_id}"): RoutePolicy(_ANY),
     ("POST", "/api/v1/pictures/export/folder"): RoutePolicy(
@@ -1635,6 +1638,18 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("PUT", "/api/v1/studio/favourites"): RoutePolicy(
         _OWNER,
         justification="Star a Studio item; PUT blocked for READ tokens; owner only",
+    ),
+    ("GET", "/api/v1/studio/workbench"): RoutePolicy(
+        _OWNER,
+        justification="A project's Workbench set and its pictures; owner only. Under READ_BLOCKED_GET_PATHS too",
+    ),
+    ("POST", "/api/v1/studio/workbench"): RoutePolicy(
+        _OWNER,
+        justification="Put pictures on a Workbench; POST blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/studio/workbench/remove"): RoutePolicy(
+        _OWNER,
+        justification="Take pictures off a Workbench; POST blocked for READ tokens; owner only",
     ),
     # ── picture_sets.py ─────────────────────────────────────────────────────
     ("GET", "/api/v1/picture_sets"): _LIST_AWARE,
