@@ -972,6 +972,31 @@ describe("LibraryLayoutDialog", () => {
     expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
   });
 
+  it("keeps Move inert when a count from before it closed lands after it reopens", async () => {
+    let finishOlder;
+    getLayoutMigrationPreview.mockReturnValueOnce(
+      new Promise((resolve) => (finishOlder = resolve)),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    await wrapper.setProps({ open: false });
+    let answerReopen;
+    getLayoutSettings.mockReturnValueOnce(
+      new Promise((resolve) => (answerReopen = resolve)),
+    );
+    await wrapper.setProps({ open: true });
+    finishOlder({ ...WOULD_MOVE, picture_count: 17 });
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+    answerReopen(WITH_LAYOUT);
+    await flushPromises();
+    expect(wrapper.find(".layout-consequence__num").text()).toContain("4,109");
+  });
+
   it("does not re-read under a move that is still running", async () => {
     let finishPass;
     runLayoutMigrationPass.mockReturnValue(

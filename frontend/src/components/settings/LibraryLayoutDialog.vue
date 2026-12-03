@@ -161,9 +161,10 @@ async function load() {
   error.value = "";
   loadError.value = "";
   refused.value = false;
-  // The last visit's count is not this visit's plan: "counting…", and Move
-  // inert, until this visit's count lands.
+  // The last visit's count is not this visit's plan, nor is one it is still
+  // reading: "counting…", and Move inert, until this visit's count lands.
   countStale.value = true;
+  previewSeq += 1;
   const seq = editSeq;
   try {
     const body = await getLayoutSettings();
