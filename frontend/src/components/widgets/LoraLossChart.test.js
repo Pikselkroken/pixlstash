@@ -55,12 +55,16 @@ describe("the loss chart", () => {
       props: {
         curve: [{ step: 1, loss: 0.9 }, flagged(2), { step: 3, loss: 0.6 }],
       },
-      global: { stubs },
+      // The real tip, unopened, so the attributes it sets on the marker show.
+      global: { stubs: { "v-icon": true, "v-tooltip": true } },
     });
     const marker = wrapper.find(".lora-loss-nonfinite");
     expect(marker.attributes("tabindex")).toBe("0");
+    expect(marker.attributes("role")).toBe("img");
     expect(marker.attributes("aria-label")).toBe("Loss not finite at step 2");
     await wrapper.find(".lora-loss-table-toggle").trigger("click");
+    // The tip says what the label says; described as well, it is read twice.
+    expect(marker.attributes("aria-describedby")).toBeUndefined();
     const rows = wrapper
       .findAll(".lora-loss-table tbody tr")
       .map((r) => r.findAll("td").map((c) => c.text()));
