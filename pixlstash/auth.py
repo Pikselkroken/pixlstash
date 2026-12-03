@@ -854,9 +854,10 @@ class AuthService:
         # the machine sleeps, so it wakes at least this often to compare the
         # expiry with the wall clock.
         self._WEBSOCKET_EXPIRY_CHECK_SECONDS = 60.0
-        # In-memory guest session tracking: session_id → last_active_at (wall-clock
-        # seconds, as GuestSession.last_active_at is: these windows measure how long
-        # a guest has been away, and the monotonic clock stops during a suspend).
+        # In-memory guest session tracking: session_id → last_active_at, in epoch
+        # seconds from the wall clock, the clock that stamps the UTC datetime
+        # GuestSession.last_active_at: these windows measure how long a guest has
+        # been away, and the monotonic clock stops during a suspend.
         # Entries expire after _GUEST_SESSION_INACTIVE_TTL (30 days) and are pruned lazily
         # in record_guest_activity().  When the cache reaches _guest_max_tracked_sessions
         # the oldest entry is evicted, provided it is at least _GUEST_SESSION_EVICT_MIN_AGE
