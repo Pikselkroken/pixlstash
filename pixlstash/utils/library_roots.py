@@ -228,7 +228,9 @@ def _overlaps(path: str, root: str) -> bool:
     return path_is_within(path, root) or path_is_within(root, path)
 
 
-def folder_overlap_detail(path: str, libraries, folders) -> str | None:
+def folder_overlap_detail(
+    path: str, libraries: list[str], folders: list[str]
+) -> str | None:
     """Why the watch or reference folder *path* may not be used, or None.
 
     The rule :func:`refuse_overlapping_folder` applies: *path* may not equal,
