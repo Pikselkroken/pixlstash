@@ -27,6 +27,7 @@ The assertions here are the ones that fail if that stops being true:
    in-scope and an out-of-scope id is refused **whole**.
 """
 
+import asyncio
 import gc
 import io
 import json
@@ -706,6 +707,32 @@ def test_the_thumbnail_route_regenerates_a_turned_bitmap_on_the_next_request(
         f"the pre-rotate bitmap. The grid paints that until the background sweep "
         f"gets round to the picture, which is the wrong-then-right refresh."
     )
+
+
+def test_the_thumbnail_route_keeps_no_lock_for_a_build_that_has_finished(
+    client, server
+):
+    """A build's lock goes once no request holds it, rather than staying per picture."""
+
+    def _build_on_demand(picture_id):
+        row = _picture_row(server, picture_id)
+        os.remove(
+            ImageUtils.get_thumbnail_path(server.vault.image_root, row["file_path"])
+        )
+        resp = client.get(f"{API}/pictures/thumbnails/{picture_id}.webp")
+        assert resp.status_code == 200, resp.text
+
+    def _live_asyncio_locks():
+        gc.collect()
+        return sum(1 for obj in gc.get_objects() if type(obj) is asyncio.Lock)
+
+    picture_ids = [_upload(client) for _ in range(4)]
+    _build_on_demand(picture_ids[0])
+    before = _live_asyncio_locks()
+    for picture_id in picture_ids[1:]:
+        _build_on_demand(picture_id)
+
+    assert _live_asyncio_locks() == before
 
 
 def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, server):

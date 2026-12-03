@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -128,7 +129,11 @@ def _copy_answer(
 
 
 def register_routes(router, server):
-    thumbnail_generation_locks: dict[int, asyncio.Lock] = {}
+    # Weak values: a picture's lock lives only while a request holds or awaits
+    # it, so the map does not keep one per picture ever built.
+    thumbnail_generation_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
+        weakref.WeakValueDictionary()
+    )
     storyboard_generation_locks: dict[int, asyncio.Lock] = {}
     waveform_generation_locks: dict[int, asyncio.Lock] = {}
     # (library root, picture id) -> the copy queued or being made for it.
