@@ -9540,10 +9540,11 @@ happened to return last — the same safe direction as an unparseable
 component, not a coin flip between two real entities. A name refused at
 either layer is logged and the one change it belonged to is skipped; the rest
 of the review's changes (and every other review in the batch) still apply.
-A change into or out of a locked set is skipped the same way
-(`set_lock_service.drop_locked_set_ids`, logged): a locked set's membership
-cannot change.
-**A review whose only change was refused is still cleared from the queue**
+A review that changes a locked set is skipped whole (`_apply_one`, logged): a
+locked set's membership cannot change, and applying only the other half of a
+move from one set's folder to another's would leave the picture in both sets
+or in neither.
+**A review none of whose changes applied is still cleared from the queue**
 (it was explicitly acted on by id) but is reported back as
 `skipped_review_ids`, distinct from `applied_picture_ids`, so an apply that
 silently changed nothing does not read the same as one that worked.

@@ -43,7 +43,7 @@ from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.project import Project
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import layout_move_service, operation_log_service
-from pixlstash.services.set_lock_service import drop_locked_set_ids
+from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.utils.library_layout import (
     Facet,
     MoveOutcome,
@@ -59,9 +59,6 @@ logger = get_logger(__name__)
 
 #: The operation type the frontend keys its undo affordance off.
 OP_EXTERNAL_MOVE_RECONCILE = "pictures.external_move.reconcile"
-
-#: The action a skipped locked set is logged under.
-_APPLY_ACTION = "apply a move made outside PixlStash"
 
 
 # ---------------------------------------------------------------------------
@@ -367,8 +364,6 @@ def _add_project(session: Session, picture: Picture, project_id: int) -> bool:
 
 
 def _remove_set(session: Session, picture: Picture, set_id: int) -> bool:
-    if not drop_locked_set_ids(session, [set_id], _APPLY_ACTION, [picture.id]):
-        return False
     member = session.exec(
         select(PictureSetMember).where(
             PictureSetMember.picture_id == picture.id,
@@ -382,8 +377,6 @@ def _remove_set(session: Session, picture: Picture, set_id: int) -> bool:
 
 
 def _add_set(session: Session, picture: Picture, set_id: int) -> bool:
-    if not drop_locked_set_ids(session, [set_id], _APPLY_ACTION, [picture.id]):
-        return False
     member = session.exec(
         select(PictureSetMember).where(
             PictureSetMember.picture_id == picture.id,
@@ -476,21 +469,36 @@ def _apply_one(
     removals: tuple[tuple[Facet, str], ...],
     additions: tuple[tuple[Facet, str], ...],
 ) -> bool:
+    """Apply one move's changes, or none of them when it changes a locked set.
+
+    A move out of one set's folder into another's is one change of place:
+    applying only the half the lock allows would leave the picture in both
+    sets, or in neither.
+    """
+    steps = []
+    for handlers, changes in ((_REMOVERS, removals), (_ADDERS, additions)):
+        for facet, name in changes:
+            handler = handlers.get(facet)
+            if handler is None:
+                continue
+            entity_id = _resolve_entity_id(session, facet, name)
+            if entity_id is not None:
+                steps.append((handler, facet, entity_id))
+    locked = locked_set_ids(
+        session, [entity_id for _, facet, entity_id in steps if facet == Facet.SET]
+    )
+    if locked:
+        logger.warning(
+            "External-move reconciliation: the move of picture %s changes "
+            "locked set(s) %s, whose membership cannot change, so none of it "
+            "is applied.",
+            picture.id,
+            sorted(locked),
+        )
+        return False
     changed = False
-    for facet, name in removals:
-        remover = _REMOVERS.get(facet)
-        if remover is None:
-            continue
-        entity_id = _resolve_entity_id(session, facet, name)
-        if entity_id is not None:
-            changed = remover(session, picture, entity_id) or changed
-    for facet, name in additions:
-        adder = _ADDERS.get(facet)
-        if adder is None:
-            continue
-        entity_id = _resolve_entity_id(session, facet, name)
-        if entity_id is not None:
-            changed = adder(session, picture, entity_id) or changed
+    for handler, _facet, entity_id in steps:
+        changed = handler(session, picture, entity_id) or changed
     return changed
 
 
@@ -520,8 +528,8 @@ def _apply_or_dismiss(
         make - not the harmless ``NONE``/``OFF_LAYOUT`` case, which has
         nothing to apply and is never "skipped" - but every one of those
         changes was refused, by :func:`_resolve_entity_id` declining a
-        non-unique ``Character``/``PictureSet`` name or because the set is
-        locked (its membership cannot change). The row is
+        non-unique ``Character``/``PictureSet`` name, or because the move
+        changes a locked set, which refuses all of it. The row is
         cleared from the queue either way, because it was explicitly acted on
         by id; the caller reports the skip rather than letting an apply that
         silently did nothing look identical to one that worked.

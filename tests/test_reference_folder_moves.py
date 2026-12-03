@@ -817,7 +817,8 @@ def test_applying_a_move_to_a_non_unique_set_name_is_skipped_not_guessed(
 
 def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_path):
     """Moving a file into or out of a locked set's folder changes no membership
-    of that set; a move into an unlocked set's folder still applies."""
+    at all, not even of an unlocked set at the other end; a move into an
+    unlocked set's folder from no set still applies."""
 
     def _make_sets(session):
         frozen = PictureSet(name="Frozen (lock)")
@@ -836,6 +837,10 @@ def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_pa
     _make_image(
         os.path.join(shoots, "Frozen (lock)", "out-of-frozen.png"), (70, 80, 90)
     )
+    _make_image(
+        os.path.join(shoots, "Frozen (lock)", "frozen-to-open.png"), (15, 25, 35)
+    )
+    _make_image(os.path.join(shoots, "Open (lock)", "open-to-frozen.png"), (45, 55, 65))
     _run_scan(server, folder_id, folder_dir)
     ids = {
         os.path.basename(p.file_path): int(p.id) for p in _pictures(server, folder_dir)
@@ -844,8 +849,14 @@ def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_pa
         _assign_project(server, picture_id, project_id)
 
     def _lock_with_member(session):
-        session.add(
-            PictureSetMember(set_id=frozen_id, picture_id=ids["out-of-frozen.png"])
+        session.add_all(
+            [
+                PictureSetMember(set_id=frozen_id, picture_id=ids["out-of-frozen.png"]),
+                PictureSetMember(
+                    set_id=frozen_id, picture_id=ids["frozen-to-open.png"]
+                ),
+                PictureSetMember(set_id=open_id, picture_id=ids["open-to-frozen.png"]),
+            ]
         )
         frozen = session.get(PictureSet, frozen_id)
         frozen.locked = True
@@ -858,6 +869,14 @@ def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_pa
         ("into-frozen.png", os.path.join("Frozen (lock)", "into-frozen.png")),
         ("into-open.png", os.path.join("Open (lock)", "into-open.png")),
         (os.path.join("Frozen (lock)", "out-of-frozen.png"), "out-of-frozen.png"),
+        (
+            os.path.join("Frozen (lock)", "frozen-to-open.png"),
+            os.path.join("Open (lock)", "frozen-to-open.png"),
+        ),
+        (
+            os.path.join("Open (lock)", "open-to-frozen.png"),
+            os.path.join("Frozen (lock)", "open-to-frozen.png"),
+        ),
     ):
         os.makedirs(os.path.dirname(os.path.join(shoots, new)), exist_ok=True)
         os.rename(os.path.join(shoots, old), os.path.join(shoots, new))
@@ -879,11 +898,13 @@ def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_pa
             )
         )
 
-    assert members(frozen_id) == [ids["out-of-frozen.png"]]
-    assert members(open_id) == [ids["into-open.png"]]
+    assert members(frozen_id) == sorted(
+        [ids["out-of-frozen.png"], ids["frozen-to-open.png"]]
+    )
+    assert members(open_id) == sorted([ids["into-open.png"], ids["open-to-frozen.png"]])
     assert result["applied_picture_ids"] == [ids["into-open.png"]]
     assert sorted(result["skipped_review_ids"]) == sorted(
-        [reviews["into-frozen.png"].id, reviews["out-of-frozen.png"].id]
+        review.id for name, review in reviews.items() if name != "into-open.png"
     )
 
 
