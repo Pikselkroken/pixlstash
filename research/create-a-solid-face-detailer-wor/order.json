@@ -1,0 +1,88 @@
+{
+  "at": "2026-12-03T14:08:49.305Z",
+  "cause": "question approved, first ideas filed",
+  "order": [
+    "1-build-a-baseline-face-detailer-from-the",
+    "2-find-the-redraw-strength-where-the-lora",
+    "5-blend-the-redrawn-face-back-with-a-soft",
+    "3-redraw-small-faces-at-a-larger-size-and",
+    "6-compare-the-impact-pack-facedetailer-wit",
+    "4-in-pictures-with-several-people-give-eac"
+  ],
+  "notes": {
+    "1-build-a-baseline-face-detailer-from-the": {
+      "impact": 3,
+      "odds": 3,
+      "time": 2,
+      "line": "The baseline every other idea tunes or compares against, built from parts that already ship.",
+      "why": {
+        "impact": "If it works it is most of the answer: a shippable detailer with a measured likeness gain.",
+        "odds": "Crop & Stitch inpaint and LoRA loading both already work in shipped workflows; only the partial redraw strength is new.",
+        "time": "Building one graph and running about 20 pictures with before and after scores.",
+        "path": "Ideas 2, 3, 4, 5 and 6 all need this detailer to exist first."
+      }
+    },
+    "2-find-the-redraw-strength-where-the-lora": {
+      "impact": 3,
+      "odds": 3,
+      "time": 2,
+      "line": "Strength is the main setting; it decides whether the LoRA helps or invents a new face.",
+      "why": {
+        "impact": "Gives the workflow its default, which matters more than any other single setting.",
+        "odds": "A sweep almost always finds a usable band; the risk is only that the band is narrow.",
+        "time": "Five strengths over the same pictures and seeds, scored automatically, plus one contact sheet.",
+        "path": "Waits for idea 1; sizes and blending are better judged at the strength this sets."
+      }
+    },
+    "5-blend-the-redrawn-face-back-with-a-soft": {
+      "impact": 2,
+      "odds": 3,
+      "time": 1,
+      "line": "Cheap to test on idea 1's outputs, and a visible seam would sink the detailer whatever its likeness.",
+      "why": {
+        "impact": "Seams are what the owner notices first; still a polish on top of a working detailer.",
+        "odds": "Feathering and a colour match are well-known fixes and the compose research found colour cuts helped.",
+        "time": "Re-pastes existing crops three ways and measures a border colour difference; no new renders needed.",
+        "path": "Waits for idea 1's redrawn crops."
+      }
+    },
+    "3-redraw-small-faces-at-a-larger-size-and": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "Decides whether small faces need a larger working size; unclear how much it adds over the 1024 px default.",
+      "why": {
+        "impact": "Small faces are where detailing matters most, but the default size may already cover them.",
+        "odds": "The idea that pixels are the limit is plausible but untested; the gain may be flat across sizes.",
+        "time": "Two working sizes over three groups of face sizes; needs enough small faces in the test set.",
+        "path": "Waits for idea 1; best run at idea 2's strength."
+      }
+    },
+    "6-compare-the-impact-pack-facedetailer-wit": {
+      "impact": 1,
+      "odds": 2,
+      "time": 2,
+      "line": "Low priority: the Impact Pack finds faces itself, which does not fit the owner's marked-face Lightbox use.",
+      "why": {
+        "impact": "Even a win would not give a Lightbox workflow that reads the owner's mark.",
+        "odds": "It was written for older SD-style models and may not run on Qwen, Klein or MiniMax at all.",
+        "time": "Needs the pack and its detector installed and the same pictures run again.",
+        "path": "Waits for idea 1 to have something to compare with."
+      }
+    },
+    "4-in-pictures-with-several-people-give-eac": {
+      "impact": 1,
+      "odds": 2,
+      "time": 3,
+      "line": "Low priority: in the Lightbox the owner marks one face and names the person, so matching faces to LoRAs is not needed.",
+      "why": {
+        "impact": "Only matters for an automatic detailer, which is not how the owner wants to use it.",
+        "odds": "The compose research's attempts to confine a LoRA to one person split one positive, one negative.",
+        "time": "Needs group pictures with several LoRA'd characters, likeness matching and one redraw per face.",
+        "path": "Waits for idea 1."
+      }
+    }
+  },
+  "pinned": {},
+  "moved": {}
+}
