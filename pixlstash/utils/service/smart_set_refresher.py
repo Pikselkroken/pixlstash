@@ -150,6 +150,11 @@ class SmartSetRefresher:
         self.server = server
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
+        # One refresh at a time: two beside each other repeat the same listing,
+        # and the one that read first can write last. An event during a refresh
+        # sets ``_rerun`` and gets one more refresh after it.
+        self._running = False
+        self._rerun = False
         self._closed = False
 
     def on_event(self, event_type: EventType, data=None) -> None:
@@ -159,11 +164,12 @@ class SmartSetRefresher:
         if isinstance(data, dict) and data.get("source") == SMART_SET_SOURCE:
             return
         with self._lock:
-            if self._closed or self._timer is not None:
+            if self._closed:
                 return
-            self._timer = threading.Timer(REFRESH_WINDOW_S, self._run)
-            self._timer.daemon = True
-            self._timer.start()
+            if self._running:
+                self._rerun = True
+            elif self._timer is None:
+                self._schedule()
 
     def close(self) -> None:
         """Stop: a pending refresh is dropped and none is scheduled again."""
@@ -173,12 +179,25 @@ class SmartSetRefresher:
                 self._timer.cancel()
                 self._timer = None
 
+    def _schedule(self) -> None:
+        """Start the gathering window; the caller holds ``_lock``."""
+        self._timer = threading.Timer(REFRESH_WINDOW_S, self._run)
+        self._timer.daemon = True
+        self._timer.start()
+
     def _run(self) -> None:
         with self._lock:
             self._timer = None
             if self._closed:
                 return
+            self._running = True
         try:
             refresh_smart_sets(self.server)
         except Exception as exc:
             logger.warning("Smart set refresh failed: %s", exc, exc_info=True)
+        finally:
+            with self._lock:
+                self._running = False
+                if self._rerun and not self._closed:
+                    self._rerun = False
+                    self._schedule()
