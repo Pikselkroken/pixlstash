@@ -35,6 +35,7 @@ from pixlstash.utils.quality.smart_score_utils import (
     SmartScoreUtils,
     smart_score_penalised_tags,
 )
+from pixlstash.utils.image_processing.orientation import opens_upright
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
 from pixlstash.utils.service.label_ledger import HUMAN, NEG, POS
 from pixlstash.utils.sql_chunking import chunked
@@ -336,11 +337,12 @@ def fetch_main_face_mpx(session: Session, picture_ids) -> dict:
                 Picture.width,
                 Picture.height,
                 Picture.orientation,
+                Picture.format,
             )
             .join(Picture, Picture.id == Face.picture_id)
             .where(Face.picture_id.in_(chunk), Face.bbox_.is_not(None))
         ).all()
-        for picture_id, raw, width, height, orientation in rows:
+        for picture_id, raw, width, height, orientation, image_format in rows:
             try:
                 x1, y1, x2, y2 = (float(v) for v in json.loads(raw))
             except (TypeError, ValueError) as exc:
@@ -354,7 +356,7 @@ def fetch_main_face_mpx(session: Session, picture_ids) -> dict:
             area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
             # The box is in the picture as shown; a quarter turn swaps the file's
             # width and height.
-            if orientation in (5, 6, 7, 8):
+            if orientation in (5, 6, 7, 8) and not opens_upright(image_format):
                 width, height = height, width
             at_edge = (
                 x1 <= 0

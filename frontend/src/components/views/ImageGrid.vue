@@ -482,7 +482,7 @@
           variant="primary"
           icon-left="refresh"
           data-testid="sort-changed-pill"
-          @click="emit('load-sort-changed')"
+          @click="handleSortChangedPillClick"
         >
           View changed externally - Refresh
         </AppButton>
@@ -668,7 +668,7 @@
               @dragleave="handleStackReorderDragLeave(img, $event)"
             >
               <!-- Top-left permanent badges (top→bottom): stack count, new run,
-                   stack place, problem, reference folder, lock, share -->
+                   stack place, problem, reference folder, lock, share, Workbench -->
               <div
                 v-if="
                   isThumbnailReady(img.id) &&
@@ -679,7 +679,8 @@
                     (gridStore.showProblemIcon && hasPenalisedTags(img)) ||
                     img.reference_folder_id ||
                     lockedSetsStore.isLocked(img.id) ||
-                    (!isReadOnly && sharedPictureIds.has(img.id)))
+                    (!isReadOnly && sharedPictureIds.has(img.id)) ||
+                    (!isReadOnly && workbench.has(img.id)))
                 "
                 class="thumbnail-top-left-badges"
               >
@@ -770,6 +771,16 @@
                   <Tooltip text="Has active share link" activator="parent" />
                   <v-icon :size="badgeIconSizes.penalised"
                     >mdi-link-variant</v-icon
+                  >
+                </div>
+                <div
+                  v-if="!isReadOnly && workbench.has(img.id)"
+                  class="thumbnail-workbench-badge thumbnail-badge"
+                  data-testid="thumbnail-workbench-badge"
+                >
+                  <Tooltip text="On the Workbench (W)" activator="parent" />
+                  <v-icon :size="badgeIconSizes.penalised"
+                    >mdi-wrench-outline</v-icon
                   >
                 </div>
               </div>
@@ -1343,6 +1354,7 @@ import { useTasksStore } from "../../stores/useTasksStore";
 import { usePublishTransientProgress } from "../../composables/usePublishTransientProgress";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
+import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useNewBatchStore } from "../../stores/useNewBatchStore";
 import { useScrapheapRetentionStore } from "../../stores/useScrapheapRetentionStore";
@@ -2777,6 +2789,19 @@ watch(
   },
 );
 
+// Count the pill's pictures as seen so the reload its click asks for does not
+// flash them as new. An id the New pictures pill also holds is a real import
+// (a scan's bare change or a smart-score recompute can put it in both), so it
+// keeps its flash.
+function handleSortChangedPillClick() {
+  const imports = new Set(wsStore.pendingExternalImportIds);
+  for (const id of wsStore.sortChangedExternalIds) {
+    if (imports.has(id)) continue;
+    previousImageIds.add(getPictureId(id));
+  }
+  emit("load-sort-changed");
+}
+
 watch(
   () => wsStore.wsTagUpdate,
   (payload) => {
@@ -3427,6 +3452,25 @@ const visibleRangeLabel = computed(() => {
 const tasksStore = useTasksStore();
 const reviewSessionsStore = useReviewSessionsStore();
 const lockedSetsStore = useLockedSetsStore();
+// The Workbench of the project on show: its pictures wear a wrench, and W
+// (useGridKeyboardNav) or the selection pill puts them on or takes them off.
+const workbench = useWorkbenchStore();
+if (!isReadOnly.value && !workbench.loaded) workbench.refresh();
+// Showing the Workbench's own set, a picture taken off leaves the grid, as an
+// unhearted one leaves Favourites.
+watch(
+  () => workbench.pictureIds,
+  (now, before) => {
+    if (
+      workbench.setId == null ||
+      Number(selectionStore.selectedSet) !== workbench.setId
+    ) {
+      return;
+    }
+    const kept = new Set(now);
+    removeImagesById((before || []).filter((id) => !kept.has(id)));
+  },
+);
 const scrapheapRetentionStore = useScrapheapRetentionStore();
 const operationStore = useOperationStore();
 // Every failure path in this component reports through the notice surface. A

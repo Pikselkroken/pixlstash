@@ -3137,6 +3137,63 @@ def test_a_run_trained_longer_completed_from_the_shelf_keeps_its_cover(
     assert settled == []
 
 
+def test_a_run_trained_longer_is_imported_without_hashing_its_files_first(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """Nothing of the new stretch is on the shelf before its import, so its
+    end goes straight to the import, which reads the files itself."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (stepped, 2))
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET created_at = '2026-01-01T00:00:00+00:00'")
+    training_runs.update_run(
+        hub,
+        job["uuid"],
+        continued_from_step=2,
+        continued_at="2026-01-02T00:00:00+00:00",
+    )
+    hashed = []
+
+    def file_digest(path):
+        hashed.append(os.path.basename(path))
+        return "0" * 64
+
+    monkeypatch.setattr(training_service_module, "file_digest", file_digest)
+
+    service.reconcile_on_startup()
+
+    assert hashed == []
+    assert len(importer.calls) == 1
+
+
+def test_a_run_completed_from_the_shelf_reports_the_stack_its_import_made(
+    hub, repo_dir, tmp_path
+):
+    """A final whose bytes were already on the shelf keeps its stack when the
+    import stamps it with the run, so the run's models are in two stacks. The
+    run completed from the shelf reports and settles the one its import made."""
+    settled = []
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: settled.append(stack_id),
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (final, None))
+    own = _stack_the_run(hub, job["id"], (stepped, 2))
+
+    service.reconcile_on_startup()
+
+    run = _job_status(hub, job["uuid"])
+    assert run.status == "completed"
+    assert f"(stack {own})" in run.report
+    assert settled == [own]
+
+
 def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
     hub, repo_dir, tmp_path
 ):

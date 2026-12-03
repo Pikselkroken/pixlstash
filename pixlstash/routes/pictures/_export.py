@@ -17,6 +17,7 @@ from typing import Literal, Optional
 
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
@@ -37,17 +38,6 @@ logger = get_logger(__name__)
 # downloaded, a folder export's status not read, any failed one) is dropped
 # with its files when the next export starts. The app downloads at once.
 _UNCLAIMED_EXPORT_TTL_S = 3600
-
-
-class _PinnedVaultServer:
-    """Delegate machine-global state while fixing export work to one vault."""
-
-    def __init__(self, server, vault):
-        self._server = server
-        self.vault = vault
-
-    def __getattr__(self, name):
-        return getattr(self._server, name)
 
 
 class ExportStartResponse(BaseModel):
@@ -273,7 +263,7 @@ def register_routes(router, server):
             run_export,
             server.export_tasks[task_id],
             PictureServiceUtils.generate_zip,
-            _PinnedVaultServer(server, lease.vault),
+            PinnedVaultServer(server, lease.vault),
             request,
             task_id,
             server.export_tasks,
@@ -425,7 +415,7 @@ def register_routes(router, server):
             run_export,
             server.export_tasks[task_id],
             PictureServiceUtils.generate_folder_export,
-            _PinnedVaultServer(server, lease.vault),
+            PinnedVaultServer(server, lease.vault),
             request,
             task_id,
             server.export_tasks,

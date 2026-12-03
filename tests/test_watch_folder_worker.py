@@ -1,10 +1,14 @@
+import builtins
 import logging
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -722,6 +726,68 @@ def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
     assert result["imported_picture_ids"] == []
 
 
+def _import_watch_folder(tmp_path, monkeypatch, watch):
+    """Scan *watch* twice, import what it offers and return the pictures."""
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        return server.vault.db.run_task(lambda session: Picture.find(session))
+
+
+def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
+    tmp_path, monkeypatch
+):
+    """A link is refused for where it leads, not for being a link. Wrong if a
+    picture the scan reaches only through a link to a file inside the folder,
+    or the sidecar linked beside it, is not imported."""
+    watch = tmp_path / "watch"
+    store = watch / "store"
+    store.mkdir(parents=True)
+    # Not a picture extension, so the scan finds it only through the link.
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(store / "kept.bin", "PNG")
+    (store / "notes.md").write_text("A calm lake at dawn.")
+    try:
+        (watch / "linked.png").symlink_to(store / "kept.bin")
+        (watch / "linked.txt").symlink_to(store / "notes.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    imported = {(pic.original_file_name, pic.description) for pic in pictures}
+    assert imported == {("linked.png", "A calm lake at dawn.")}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_a_junction_in_a_watch_folder_to_a_folder_outside_it_is_not_imported(
+    tmp_path, monkeypatch
+):
+    """A junction needs no symlink privilege, so anyone who can write to the
+    folder can make one. Wrong if a picture reached through a junction to a
+    folder outside is imported, or if the folder's own picture is not."""
+    outside = tmp_path / "outside"
+    watch = tmp_path / "watch"
+    outside.mkdir()
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(watch / "linked"), str(outside)],
+        check=True,
+        capture_output=True,
+    )
+    assert os.path.isfile(watch / "linked" / "secret.png")
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert {pic.original_file_name for pic in pictures} == {"own.png"}
+
+
 def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
     tmp_path, monkeypatch, caplog
 ):
@@ -766,6 +832,28 @@ def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
     assert len(refusals) == 2
 
 
+def test_a_finder_without_a_vault_says_its_scan_skips_the_overlap_check(
+    tmp_path, monkeypatch, caplog
+):
+    """A finder built without a vault cannot list the libraries and reference
+    folders, so it scans with the path rules alone. Wrong if it says nothing,
+    or says it again for each folder or each scan."""
+    rows = []
+    for index, name in enumerate(("one", "two"), 1):
+        (tmp_path / name).mkdir()
+        rows.append(ImportFolder(id=index, folder=str(tmp_path / name), label=name))
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    said = [r for r in caplog.records if "path rules only" in r.getMessage()]
+    assert len(said) == 1
+
+
 def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):
     """The scan walks the folder's resolved path, the one the path rules
     checked, not the saved link. Wrong if the files are found through the
@@ -794,25 +882,34 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     tmp_path, monkeypatch
 ):
     """A watch folder's saved path can be a link re-pointed after the folder
-    was added. Wrong if the scan walks a folder that now leads into the data
-    folder, a reference folder or another watch folder, where a file without a
-    picture row is imported and, with delete after import, deleted; or if a
-    folder that overlaps none of them is not scanned."""
+    was added. Wrong if the scan walks a folder that now leads to, into or
+    above the data folder, a reference folder or another watch folder, where a
+    file without a picture row is imported and, with delete after import,
+    deleted; or if a folder that overlaps none of them is not scanned; or if a
+    pass reads the reference folders again for each watch folder."""
     reference = tmp_path / "reference"
     watched = tmp_path / "watched"
     plain = tmp_path / "plain"
-    for folder in (reference, watched, plain):
+    for folder in (reference, reference / "sub", watched, plain):
         folder.mkdir()
         Image.new("RGB", (8, 8), color=(0, 0, 200)).save(folder / "own.png")
 
-    with Server(str(tmp_path / "server-config.json")) as server:
+    # In its own folder, so a link to the folder above the data folder holds
+    # nothing else the test scans.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
         image_root = server.vault.image_root
         Image.new("RGB", (8, 8), color=(200, 0, 0)).save(
             os.path.join(image_root, "stray.png")
         )
         try:
             (tmp_path / "to-data").symlink_to(image_root, target_is_directory=True)
+            (tmp_path / "above-data").symlink_to(
+                os.path.dirname(image_root), target_is_directory=True
+            )
             (tmp_path / "to-reference").symlink_to(reference, target_is_directory=True)
+            (tmp_path / "in-reference").symlink_to(
+                reference / "sub", target_is_directory=True
+            )
             (tmp_path / "to-watched").symlink_to(watched, target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("symlinks are not available here")
@@ -822,13 +919,30 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
             session.commit()
 
         server.vault.db.run_task(add_reference_folder)
+        reads = []
+        read_roots = server.vault.reference_folder_roots
+
+        def count_reads():
+            reads.append(1)
+            return read_roots()
+
+        monkeypatch.setattr(server.vault, "reference_folder_roots", count_reads)
         finder = server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
         rows = [
             ImportFolder(id=index, folder=str(tmp_path / name), label=name)
             for index, name in enumerate(
-                ("to-data", "to-reference", "to-watched", "watched", "plain"), 1
+                (
+                    "to-data",
+                    "above-data",
+                    "to-reference",
+                    "in-reference",
+                    "to-watched",
+                    "watched",
+                    "plain",
+                ),
+                1,
             )
         ]
         scanned = []
@@ -838,6 +952,7 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
                 scanned += [c["file_path"] for c in task._candidate_files]
 
     assert scanned == [os.path.join(os.path.realpath(plain), "own.png")]
+    assert len(reads) == 2
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
@@ -845,8 +960,9 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
 ):
     """Anyone who can write to the folder can link to any file the server may
     read. Wrong if a picture whose file or sidecar leads outside the folder is
-    imported, whatever the file outside holds, or if the folder's own picture
-    and sidecar are not."""
+    imported, whatever the file outside holds and even if nothing is there or
+    it is a folder; if anything outside is opened; or if the folder's own
+    picture and sidecar are not imported."""
     outside = tmp_path / "outside"
     watch = tmp_path / "watch"
     outside.mkdir()
@@ -856,15 +972,29 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     (outside / "settings.json").write_text('{"theme": "dark"}')
     Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "captioned.png")
     Image.new("RGB", (8, 8), color=(200, 200, 0)).save(watch / "configured.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "dangling.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 200)).save(watch / "foldered.png")
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
     (watch / "own.txt").write_text("A calm lake at dawn.")
     try:
         (watch / "linked.png").symlink_to(outside / "secret.png")
         (watch / "captioned.txt").symlink_to(outside / "notes.txt")
         (watch / "configured.txt").symlink_to(outside / "settings.json")
+        (watch / "dangling.txt").symlink_to(outside / "gone.txt")
+        (watch / "foldered.txt").symlink_to(outside, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    real_outside = outside.resolve()
+    opened_outside = []
+    real_open = builtins.open
+
+    def recording_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            target = Path(os.path.realpath(file))
+            if target.is_relative_to(real_outside):
+                opened_outside.append(target)
+        return real_open(file, *args, **kwargs)
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
@@ -872,11 +1002,15 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
-        finder._find_task_from_db(rows).run()
+        task = finder._find_task_from_db(rows)
+        with monkeypatch.context() as patch:
+            patch.setattr(builtins, "open", recording_open)
+            task.run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
     imported = {(pic.original_file_name, pic.description) for pic in pictures}
     assert imported == {("own.png", "A calm lake at dawn.")}
+    assert opened_outside == []
 
 
 def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(

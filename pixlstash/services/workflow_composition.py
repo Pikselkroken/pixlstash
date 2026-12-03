@@ -26,6 +26,7 @@ from pixlstash.services.workflow_fan_out import (
     FanOutError,
     unused_id,
 )
+from pixlstash.utils.image_processing.orientation import opens_upright
 
 CanvasAspect = Literal["1:1", "4:3", "3:2", "16:9", "21:9", "3:4", "2:3", "9:16"]
 CanvasMegapixels = Literal[1, 2, 4, 8, 16]
@@ -45,15 +46,22 @@ _SCALE_TO_PIXELS = "ImageScaleToTotalPixels"
 _GET_SIZE = "GetImageSize"
 
 
-def shown_size(width: int | None, height: int | None, orientation: int | None):
+def shown_size(
+    width: int | None,
+    height: int | None,
+    orientation: int | None,
+    image_format: str | None,
+):
     """The ``(width, height)`` a picture is shown at, or ``None`` if unknown.
 
-    The stored size is the file's raw bitmap; an EXIF orientation of 5-8 turns
-    it a quarter, and ComfyUI's loaders apply that before anything is cropped.
+    The stored size is the file's raw bitmap, except a TIFF's, which is already
+    as shown (``opens_upright``); an EXIF orientation of 5-8 turns the raw
+    bitmap a quarter, and ComfyUI's loaders apply that before anything is
+    cropped.
     """
     if not width or not height:
         return None
-    if orientation in (5, 6, 7, 8):
+    if orientation in (5, 6, 7, 8) and not opens_upright(image_format):
         return height, width
     return width, height
 

@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models.tag import description_caption_content, is_tag_sentinel
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.caption_file_utils import (
     DEFAULT_DESCRIPTION_SUFFIX,
     DEFAULT_TAGS_SUFFIX,
@@ -296,7 +297,6 @@ def sync_picture_sidecar(
     # Import here to avoid circular imports between db_models and utils.
     from pixlstash.db_models import Picture, Tag
     from pixlstash.services.set_lock_service import locked_picture_ids
-    from pixlstash.services.tag_group_defaults import normalise_tag
     from pixlstash.utils.service.smart_score_invalidation import (
         invalidate_on_anomaly_change,
     )

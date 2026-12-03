@@ -319,6 +319,16 @@ def _get_object_info_text(base_url: str) -> str:
     url = f"{base_url}/object_info"
     try:
         response = requests.get(url, timeout=OBJECT_INFO_TIMEOUT_S)
+    except requests.ReadTimeout as exc:
+        # Connected but no answer: ComfyUI is running and stuck or swamped,
+        # which "could not reach" would send the owner looking for a server
+        # that is not down.
+        logger.warning("ComfyUI object_info request timed out (%s): %s", url, exc)
+        raise RuntimeError(
+            f"ComfyUI at {base_url} did not answer within "
+            f"{OBJECT_INFO_TIMEOUT_S:g} seconds. It is running but stuck or "
+            "too busy; if it stays that way, restart it."
+        ) from exc
     except requests.RequestException as exc:
         logger.warning("ComfyUI object_info request failed (%s): %s", url, exc)
         raise RuntimeError(f"Could not reach ComfyUI at {base_url}") from exc

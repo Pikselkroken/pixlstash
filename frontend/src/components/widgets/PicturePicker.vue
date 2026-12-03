@@ -324,6 +324,8 @@ const props = defineProps({
   // videos". Set it only where a video is usable as a frame - see the
   // checkbox in the template.
   offerVideos: { type: Boolean, default: false },
+  // The project the picker opens on (its facet), or Everything when null.
+  project: { type: Number, default: null },
 });
 
 const emit = defineEmits(["close", "pick"]);
@@ -818,8 +820,8 @@ watch(
       includeVideos.value = false;
       return;
     }
-    facet.kind = "";
-    facet.id = null;
+    facet.kind = props.project != null ? "project" : "";
+    facet.id = props.project;
     facet.cluster = null;
     landOn = null;
     fold();

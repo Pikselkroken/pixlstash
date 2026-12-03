@@ -3925,7 +3925,8 @@ The result, once `status` is `completed`:
   "projects_created": 12, "projects_matched": 1,
   "people_created": 114, "people_matched": 4,
   "sets_created": 31, "sets_matched": 0,
-  "tags_created": 4
+  "tags_created": 4,
+  "skipped_locked_set_ids": []  // matched sets that are locked: nothing filed into them
 }
 ```
 
@@ -4189,7 +4190,8 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    implies the row is still in the queue.** Every `review_id` the caller sent
    is cleared once acted on, whether or not anything changed. A `review_id`
    lands in `skipped_review_ids` when it had a genuine removal or addition to
-   make but the entity name it needed could not be resolved uniquely (backend §24.5) —
+   make but the entity name it needed could not be resolved uniquely, or the
+   set it changes is locked (backend §24.5) —
    the client must not read an empty `applied_picture_ids` as "nothing was
    asked for" without also checking whether anything was skipped.
 
@@ -4393,6 +4395,6 @@ never composes a prompt: it asks the scene for one.
 | Read | `GET /studio/scenes/{id}` | files ended runs as `takes`; `ended` says `completed`, `failed` or `lost` |
 | Items | `PUT`/`DELETE /studio/items/{set_id}` | a set as an outfit, location or prop; the sheet dialog calls `PUT` for each set it makes |
 | Favourites | `PUT /studio/favourites` | `{kind, item_id, favourite}` |
-| New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt, which the owner sees and may change before a draw or a redraw of the four |
+| New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt from the place, which the owner sees read-only and changes through the place before a draw or a redraw of the four |
 | Embellish | `GET /workflows/{id}/export` of *Krea 2 Scene*, else *Qwen-Image 2.1 Sheet*, for its text encoder loader, then `POST /item-sheets/prompt/embellish` `{loader, prompt}` → `{prompt}` | offered only when the loader's `type` names a chat-LLM encoder; the server runs it through ComfyUI's Generate Text (`services/prompt_llm.py`), 409 when it cannot |
 | More angles | `POST /item-sheets/shots/prompt` (1-4 shots; `last_picture` for two pictures, run on *…First and Last* with `ends_on_picture` on the frames call), run *MiniMax H3 Location Shots* with its duration (the `value` of the node titled *duration*, from `GET /workflows/{id}/form-inputs`) set to the prompt's `seconds`, `POST /item-sheets/shots`, run *MiniMax H3 Restore a Frame* per frame (`hold`), `POST /item-sheets/shots/check` | the client orders the runs; the server writes the prompt, finds the frames and checks the views |

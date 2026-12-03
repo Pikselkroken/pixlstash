@@ -231,7 +231,7 @@ Background processing is **data-driven**: each task type has a *finder* that que
 | Component | Library | Notes |
 |-----------|---------|-------|
 | Web framework | **FastAPI** ≥ 0.135 | Async REST + WebSocket, auto OpenAPI |
-| ASGI server | **Uvicorn** ≥ 0.41 | Lifespan hooks for startup/shutdown |
+| ASGI server | **Uvicorn** ≥ 0.53 | Lifespan hooks for startup/shutdown |
 | Multipart | **python-multipart** | Image upload |
 | Auth | **passlib[bcrypt]**, **cryptography** | bcrypt; self-signed TLS certs (`ssl_setup.py`) |
 | Rate limit | Custom middleware in `utils/rate_limiter.py` | IP-based throttling |
@@ -923,6 +923,9 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
 | POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
 | DELETE | /api/v1/studio/scenes/{scene_id}/takes/{picture_id}                           | studio          | Take a picture out of a scene's takes                         |
+| GET    | /api/v1/studio/workbench                                                      | studio          | A project's Workbench                                         |
+| POST   | /api/v1/studio/workbench                                                      | studio          | Put pictures on a Workbench                                   |
+| POST   | /api/v1/studio/workbench/remove                                               | studio          | Take pictures off a Workbench                                 |
 | GET    | /api/v1/tag_groups                                                            | tag_groups      | The tag group map                                             |
 | POST   | /api/v1/tag_groups                                                            | tag_groups      | Create a tag group (last in position)                         |
 | POST   | /api/v1/tag_groups/assign                                                     | tag_groups      | File tags under a group (or make them Ungrouped)              |
@@ -1420,7 +1423,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
 | `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
 | `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
-| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders |
+| `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass. A refused folder is skipped and logged when its refusal changes; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. |
 | `COMFYUI_EXTRACTION` | CPU | `MissingComfyUIExtractionFinder` | Parse ComfyUI metadata, and file the picture's workflow in the hub (see *The workflow scan rides the ComfyUI extraction* below) |
 | `SOURCE_FACE_LIKENESS` | GPU | `MissingSourceFaceLikenessCharacterFinder` | Face↔reference similarity |
 | `MISSING_FILE_PURGE` | CPU | `MissingFilePurgeFinder` | Remove records for vanished files |
@@ -2250,7 +2253,7 @@ This rule is enforced by **`tests/test_architecture_guardrails.py::test_services
 | [utils/caption_file_utils.py](../pixlstash/utils/caption_file_utils.py) | Sidecar `.txt` caption I/O |
 | [utils/face_tags.py](../pixlstash/utils/face_tags.py) | Face-derived tag helpers |
 | [utils/library_layout.py](../pixlstash/utils/library_layout.py) | The library layout model — `render` / `is_true` (§24.3) |
-| [utils/library_roots.py](../pixlstash/utils/library_roots.py) | The directories this installation reads or writes as library content, and the two rules that read them: the folder export may write inside none of them (#1206 item 1); a watch or reference folder may not overlap a library's folder **or another watch or reference folder** — `refuse_overlapping_folder`, two-way, `exclude=` for the caller's own row — and `LibraryRegistry.create`/`attach`/`relocate` (so `POST /libraries` and the CLI alike) refuse a library overlapping a watch or reference folder of any registered library, under `FOLDER_OVERLAP_LOCK`, which the watch and reference folder writes also hold from check to commit (#1223) |
+| [utils/library_roots.py](../pixlstash/utils/library_roots.py) | The directories this installation reads or writes as library content, and the two rules that read them: the folder export may write inside none of them (#1206 item 1); a watch or reference folder may not overlap a library's folder **or another watch or reference folder** — `refuse_overlapping_folder`, two-way, `exclude=` for the caller's own row — and `LibraryRegistry.create`/`attach`/`relocate` (so `POST /libraries` and the CLI alike) refuse a library overlapping a watch or reference folder of any registered library, under `FOLDER_OVERLAP_LOCK`, which the watch and reference folder writes also hold from check to commit (#1223). The watch-folder scan applies the same rule, `folder_overlap_detail`, to each watch folder's resolved path on every pass (the `WATCH_FOLDERS` finder row) |
 | [utils/path_mapper.py](../pixlstash/utils/path_mapper.py) | Host↔container path translation |
 | [utils/host_path_utils.py](../pixlstash/utils/host_path_utils.py) | Host-aware path resolution |
 | [utils/reference_folder_watcher.py](../pixlstash/utils/reference_folder_watcher.py) | watchdog-based folder monitoring |
@@ -2411,6 +2414,7 @@ Every vault table whose primary key is one integer column of its own is `AUTOINC
 - File-based **SQLite** at `{image_root}/vault.db`
 - All writes are serialised through `VaultDatabase`'s task queue (single writer); reads run in parallel.
 - **No model inference runs inside a database task.** An encode on the writer thread blocks every write for the length of the model call. Encode on the calling thread and pass the result in as a value: text search (`GET /pictures/search`) and export by query encode before `db.run_task`, and `Picture.semantic_search` takes `query_embedding` / `clip_query_embedding`. `tests/test_server.py` asserts both routes encode off the writer thread.
+- **A slow writer task names itself.** A task that waited or ran past `SLOW_DB_TASK_S` (2 s) logs one `Slow DB task` warning with its function's module, name and line, its priority, both times and the queue depth behind it. The one that *ran* long is the cause; the ones that *waited* long are what it held up, such as a request's create or delete timing out in the browser.
 
 ### Stored path containment (#776)
 
@@ -3209,7 +3213,10 @@ deletable by its old routes, and read once by data step 7.
 with `manual=True` and **the id as its topology**, so nothing keyed per
 topology (a core hash, a slot mark, a model fix) reaches it from an automatic
 workflow or the other way; `workflow_index` files it as a `Workflow` with no
-topologies, no variants and itself as `base_card`. Identical copies are
+topologies, no variants and itself as `base_card`. `find_card` reads its one card's rows,
+and `find_workflow` a manual id's own row or, for an automatic id, the automatic
+cards alone, never every manual document: the Edit tab pre-flights every edit
+card, and each pre-flight read every workflow in the hub twice. Identical copies are
 allowed and stay apart. It is always `imported`, so no manual workflow
 is ever a one-off: those are workflows known
 from their pictures alone. A model fix is refused on it (409); its graph changes
@@ -6223,6 +6230,8 @@ Whether such a legacy file needs upgrading is decided by **schema currency, not 
 
 Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. `RESTORE_STARTED` goes out only after the safety snapshot, the schema upgrade and the missing-file check (`_restore_full_checks`), so a restore those refuse, or a dry run, tells no other tab. Until then other tabs stay live: an edit made in one after the safety snapshot is in neither that snapshot nor the restored database. The server stops admitting requests only at the swap. The swap can still refuse after `RESTORE_STARTED` when another handle holds the database open (see below), and that emits `RESTORE_FAILED`. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
 
+**A locked set's picture keeps its row though its file is missing.** A locked set's membership cannot change, so `_post_restore_cleanup` leaves out of that drop every picture `locked_picture_ids` reports, read in the restored database. A picture the permanent-deletion ledger drops is still dropped.
+
 **The swap closes every handle on the live file before it touches one, or refuses.** `engine.dispose()` closes only connections checked *in* to the pool; one still checked out, or another connection on the file (another process), keeps `vault.db`, `-wal` and `-shm` open across the swap. POSIX would let the swap unlink them under that connection (its writes then go to files nobody reads again); Windows refuses the delete with WinError 32. So `_swap_database`, under `exclusive_engine_access()`:
 
 1. `_close_live_engine` refuses if `pool.checkedout()` is non-zero, runs `PRAGMA wal_checkpoint(TRUNCATE)` (refusing if it reports busy, i.e. another connection is inside a read transaction; `_SWAP_CHECKPOINT_BUSY_TIMEOUT_MS`), then disposes. The disposed pool's close is the last close, which is what makes SQLite delete `-wal`/`-shm` itself.
@@ -6715,7 +6724,7 @@ Recorded content (`op_type` / `target_ids` / `before_state` / `after_state` / `a
 
 ### Locked sets are not bypassed
 
-A locked picture set is a hard freeze on its members' label data. `apply_state_in_session` — the single sink every restore goes through — calls `enforce_pictures_not_locked` over the whole recorded state before dispatching, so undo/redo cannot become the one write path around the freeze; a frozen target yields `423` and the operation stays `applied`.
+A locked picture set is a hard freeze on its members' label data and on its membership. `apply_state_in_session` — the single sink every restore goes through — calls `enforce_pictures_not_locked` over the whole recorded state before dispatching, so undo/redo cannot become the one write path around the freeze; a frozen target yields `423` and the operation stays `applied`. The picture guard sees only the sets a target is in now, so the sink also refuses (`423`) a state that would add a picture to, or take one out of, a locked set (`locked_set_ids` over the sets the state changes): a picture taken out of a set before the set was locked cannot be put back by undo.
 
 ### Endpoints and authorization
 
@@ -9525,6 +9534,9 @@ happened to return last — the same safe direction as an unparseable
 component, not a coin flip between two real entities. A name refused at
 either layer is logged and the one change it belonged to is skipped; the rest
 of the review's changes (and every other review in the batch) still apply.
+A change into or out of a locked set is skipped the same way
+(`set_lock_service.drop_locked_set_ids`, logged): a locked set's membership
+cannot change.
 **A review whose only change was refused is still cleared from the queue**
 (it was explicitly acted on by id) but is reported back as
 `skipped_review_ids`, distinct from `applied_picture_ids`, so an apply that
@@ -13719,7 +13731,17 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   (§25.31): the prose prompt drops "photorealistic" and appends nothing,
   whatever `photo_look` says, and the sheet context's default (the camera's
   finish) then sends the model `PHOTO_LOOK` byte for byte. `photo_look` stays for the prose engines
-  with no presets file. The MOSS and regions layouts ignore all three. Every panel's caption carries the whole character,
+  with no presets file. The MOSS and regions layouts ignore all three.
+  **`style`** (`photo` by default, or `render_3d`, `anime`, `cartoon`,
+  `claymation`, `custom`) is how every sheet is drawn, characters' and items' alike,
+  and a location's single view: any but `photo` swaps every photo word for
+  "picture" in every layout (`_in_style`: "photorealistic" and
+  "passport-style" go, "photography" becomes "presentation"), adds no photo
+  look whatever `photo_look` says, and closes the prose, or the MOSS summary,
+  with the style's sentence (`STYLES`, unprobed; `custom`'s is "Every
+  picture is drawn in this style:" and the owner's `custom_style`, a 422
+  without one). The client sends no `prompt_assist` then, since the sheet
+  context's finish is a photo look. Every panel's caption carries the whole character,
   build included (a different build draws a different face), and the summary
   asks for the `background` given, a plain light-grey studio by default (only
   the summary says it; no probe has measured how well each model keeps it, or
@@ -14364,6 +14386,16 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+- **The Workbench**: a picture set per project, and one of no project,
+  marked by a `studio_item` row of kind `workbench` (`WORKBENCH_KIND`), so
+  Media shows it as a set and every set action works on it; the overview
+  reads only `ITEM_KINDS` and leaves it out. `GET /studio/workbench` answers
+  the set (null until first used) and its pictures; `POST /studio/workbench`
+  makes the set on first use and adds; `POST /studio/workbench/remove` takes
+  pictures off. All take `project_id` as the overview does, any project
+  being the Workbench of no project. Membership is the plain set's, so a
+  picture on a project's Workbench is not put in the project. A picture in
+  the Scrapheap is neither listed nor added; a locked Workbench refuses both.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the
   design proposes): a shot is one run of one workflow.
 

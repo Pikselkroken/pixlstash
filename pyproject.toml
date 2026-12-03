@@ -41,8 +41,8 @@ dependencies = [
     # updates pile up in server memory without bound.
     "uvicorn>=0.53.0",
     "uvicorn[standard]>=0.53.0",
-    # Already installed by uvicorn[standard], which accepts older ones: the
-    # ComfyUI progress listener needs the sync client, added in 11.0.
+    # The ComfyUI progress listener needs the sync client, added in 11.0.
+    # uvicorn[standard] installs 13.0 or newer anyway.
     "websockets>=11.0",
     "numpy>=2.4.3",
     "pillow>=13.0.0",

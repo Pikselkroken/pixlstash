@@ -260,9 +260,11 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # (Open with). LOOPBACK_OWNER_ONLY at the gate; untemplated (the picture
         # is a query parameter) precisely so it can sit on this belt.
         "/api/v1/open-with",
-        # The Studio's scenes, cast and items (#2819); its templated reads sit
-        # under the /api/v1/studio/ prefix below.
+        # The Studio's scenes, cast and items (#2819), and the pictures on a
+        # Workbench; its templated reads sit under the /api/v1/studio/ prefix
+        # below.
         "/api/v1/studio/overview",
+        "/api/v1/studio/workbench",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path
@@ -943,11 +945,18 @@ class AuthService:
             lambda: self.check_websocket_expiry(lease, rearm=True),
         )
 
-    def check_websocket_expiry(self, lease: int, *, rearm: bool = False) -> None:
+    def check_websocket_expiry(
+        self, lease: int, *, now: Optional[datetime] = None, rearm: bool = False
+    ) -> None:
         """Close the socket if its token has expired by the wall clock.
 
         Args:
             lease: The socket's admission lease.
+            now: The wall-clock time to compare the expiry with, read here if
+                not given. A broadcast passes the time it found the token
+                expired at, since it has already taken the socket off its
+                list: a clock step back before a second read would leave the
+                socket open and sent nothing.
             rearm: Arm the next check if the token has not expired. Only the
                 socket's own timer passes it, from the socket's loop: a
                 broadcast can run on another loop, where arming or cancelling
@@ -958,7 +967,9 @@ class AuthService:
             if entry is None:
                 return
             websocket, loop, task, auth, _expiry = entry
-            if datetime.now(timezone.utc) < auth.expires_at:
+            if now is None:
+                now = datetime.now(timezone.utc)
+            if now < auth.expires_at:
                 if rearm:
                     expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
                     self._active_restore_websockets[lease] = (

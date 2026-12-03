@@ -116,7 +116,12 @@ describe("the Studio sidebar's row menus", () => {
     await rightClick(wrapper, "studio-item-scene-1");
     expect(verbs(wrapper)).toEqual(["open", "rename", "favourite", "delete"]);
     await rightClick(wrapper, "studio-item-cast-5");
-    expect(verbs(wrapper)).toEqual(["open", "rename", "favourite", "new-outfit"]);
+    expect(verbs(wrapper)).toEqual(["open", "rename", "favourite", "character-sheet", "new-outfit"]);
+    await verb(wrapper, "character-sheet").trigger("click");
+    expect(wrapper.emitted("item-sheets").at(-1)).toEqual([
+      { kind: "character", character: { id: 5, name: "Mira", image_count: 0 } },
+    ]);
+    await rightClick(wrapper, "studio-item-cast-5");
     await rightClick(wrapper, "studio-item-location-30");
     expect(verbs(wrapper)).toEqual([
       "open",
@@ -140,7 +145,12 @@ describe("the Studio sidebar's row menus", () => {
     await rightClick(wrapper, "studio-row-favourites");
     expect(verbs(wrapper)).toEqual(["show"]);
     await rightClick(wrapper, "studio-row-cast");
-    expect(verbs(wrapper)).toEqual(["show"]);
+    expect(verbs(wrapper)).toEqual(["show", "generate-person"]);
+    // The new-person wizard, the person made in no project here.
+    await verb(wrapper, "generate-person").trigger("click");
+    expect(wrapper.emitted("item-sheets").shift()).toEqual([
+      { kind: "character", newPerson: true, projectId: null },
+    ]);
     await rightClick(wrapper, "studio-row-props");
     expect(verbs(wrapper)).toEqual(["show", "add-set", "draw-sheets"]);
 

@@ -8078,18 +8078,20 @@ def create_router(server) -> APIRouter:
                 body.saved_recipe_id,
                 recipe_key,
             )
-        groups = _groups_for(
-            body,
-            recipe_key,
-            recipe.base_card
-            if recipe is not None and not body.target and not own_card
-            else None,
-        )
         if body.target:
             # One target replaces every group's graph, keeping the pictures
-            # that chose it: "run this workflow over what I selected".
-            pictures = [pid for _, ids, _ in groups for pid in ids]
-            groups = [(recipe.base_card, pictures, [])]
+            # that chose it: "run this workflow over what I selected". Not
+            # grouped by their own workflows first: that read each picture's
+            # recipe (its file, for one with none) for an answer unused here.
+            # A saved recipe's run takes no pictures, as `_groups_for` has it.
+            pictures = [] if body.saved_recipe_id is not None else body.picture_ids
+            groups = [(recipe.base_card, list(pictures), [])]
+        else:
+            groups = _groups_for(
+                body,
+                recipe_key,
+                recipe.base_card if recipe is not None and not own_card else None,
+            )
         if (body.skip_loras or body.choices) and len(
             {key for key, _, _ in groups if key}
         ) > 1:

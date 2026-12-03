@@ -23,6 +23,7 @@ import numpy as np
 
 from pixlstash.scoring import compute_character_likeness_for_faces
 from pixlstash.services.face_clusters import most_central, vector
+from pixlstash.utils.image_processing.orientation import opens_upright
 
 MAX_PICKS = 50
 """The longest ranking a group returns: the dialog's slider stops here."""
@@ -130,16 +131,19 @@ def face_room(
     width: int | None,
     height: int | None,
     orientation: int | None = None,
+    image_format: str | None = None,
 ) -> float | None:
     """Face heights from the top of *box* to the bottom of the picture.
 
     How much of the body the frame has room for, whatever its shape. *box* is
     a stored face box, in the picture as shown; *width* and *height* are the
     file's raw size, so an EXIF orientation of 5-8 (a quarter turn) swaps
-    them. ``None`` for a box or size that cannot be measured.
+    them, except a TIFF's, which is already as shown (``opens_upright``).
+    ``None`` for a box or size that cannot be measured.
     """
     _x1, y1, _x2, y2 = box
-    shown_height = width if orientation in (5, 6, 7, 8) else height
+    turned = orientation in (5, 6, 7, 8) and not opens_upright(image_format)
+    shown_height = width if turned else height
     if not shown_height or y2 <= y1:
         return None
     return (shown_height - max(0.0, y1)) / (y2 - y1)

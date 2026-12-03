@@ -427,6 +427,93 @@ def test_plugin_output_drops_exif_orientation_so_it_is_not_rotated_twice():
         assert stored_size == (40, 20)
 
 
+def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
+    """A PNG output gets the source's text chunks but no EXIF block.
+
+    Pillow then reads an orientation from a ``Raw profile type exif`` chunk,
+    or failing that from the XMP, and either would turn the upright output
+    a second time. The rest of either is kept.
+    """
+    from PIL import PngImagePlugin
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "sideways.png")
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        raw = exif.tobytes()
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+        info.add_itxt(
+            "XML:com.adobe.xmp",
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+            'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+            'tiff:Orientation="6" xmp:Rating="4"/>'
+            "</rdf:RDF></x:xmpmeta>",
+        )
+        Image.new("RGB", (40, 20), color=(200, 30, 30)).save(source, pnginfo=info)
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert out.getexif().get(0x0112, 1) == 1, (
+                "output carried the source's orientation and will be double-rotated"
+            )
+            assert out.getexif().get(0x0110) == "PixlCam 9000"
+            assert 'xmp:Rating="4"' in out.text["XML:com.adobe.xmp"]
+
+
+def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable():
+    """An EXIF chunk Pillow cannot parse must not cost the output the source's
+    other text chunks. The output is saved straight from the pixels, because
+    only some platforms' OpenCV loads such a file (Windows' does not)."""
+    from PIL import PngImagePlugin
+
+    from pixlstash.image_plugins.service import _save_output_images
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "bad-exif.png")
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", "\nexif\n       4\nzzzz\n")
+        info.add_text("workflow", '{"1": {"class_type": "KSampler", "inputs": {}}}')
+        pixels = Image.new("RGB", (24, 32), color=(10, 20, 30))
+        pixels.save(source, pnginfo=info)
+
+        output_bytes, _ext = _save_output_images(pixels, "PNG", source)
+        with Image.open(BytesIO(output_bytes)) as out:
+            assert (
+                out.text.get("workflow")
+                == '{"1": {"class_type": "KSampler", "inputs": {}}}'
+            )
+
+
+def test_plugin_png_output_keeps_a_text_chunk_written_after_an_animated_pngs_frames():
+    """Pillow lists such a chunk in ``text`` but not in ``info`` once the file
+    is back on its first frame."""
+    import struct
+    import zlib
+
+    workflow = b'{"1": {"class_type": "KSampler", "inputs": {}}}'
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "late-text.png")
+        buffer = BytesIO()
+        first, second = (Image.new("RGB", (24, 32), color=c) for c in ("red", "blue"))
+        first.save(buffer, "PNG", save_all=True, append_images=[second])
+        data = buffer.getvalue()
+        body = b"tEXt" + b"workflow\0" + workflow
+        chunk = (
+            struct.pack(">I", len(body) - 4)
+            + body
+            + struct.pack(">I", zlib.crc32(body))
+        )
+        iend = data.rindex(b"IEND") - 4
+        with open(source, "wb") as handle:
+            handle.write(data[:iend] + chunk + data[iend:])
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert out.text.get("workflow") == workflow.decode()
+
+
 def test_plugin_output_invents_no_metadata_when_the_source_has_none():
     with tempfile.TemporaryDirectory() as temp_dir:
         for name, fmt in (("plain.png", "PNG"), ("plain.jpg", "JPEG")):
@@ -1124,6 +1211,62 @@ def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
     # The worker's lease ends with it: the switch goes through now.
     assert _switch_library(server, library_b, vault_b, 0.2)
     assert server.vault is vault_b
+
+
+def test_a_plugin_run_cancelled_while_waiting_for_a_thread_never_starts(
+    monkeypatch,
+):
+    """A cancel cannot stop a worker thread that runs, but one still queued
+    behind busy threads has done nothing yet: it stops there, and its lease
+    ends with it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    applied = []
+    events = []
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(
+        plugin_service, "apply_plugin_to_pictures", lambda *a, **k: applied.append(a)
+    )
+    server = _leased_server(lambda event, data: events.append(data["status"]))
+    library_b, vault_b = _library_runtime("library-b", lambda event, data: None)
+    busy = threading.Event()
+    switched = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        acquire_read = server.library_coordinator.acquire_read
+        leased = asyncio.Event()
+
+        def acquire_and_fill_the_pool():
+            loop.run_in_executor(None, busy.wait, 10)
+            leased.set()
+            return acquire_read()
+
+        server.library_coordinator.acquire_read = acquire_and_fill_the_pool
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        await leased.wait()
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        busy.set()
+        # Queued behind the worker: it runs once the worker has ended.
+        switched.append(
+            await loop.run_in_executor(
+                None, _switch_library, server, library_b, vault_b, 5
+            )
+        )
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        busy.set()
+
+    assert applied == [], "the cancelled run went ahead"
+    assert events == []
+    assert switched == [True]
 
 
 def test_a_plugin_run_is_refused_while_the_library_switches(monkeypatch):

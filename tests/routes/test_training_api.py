@@ -601,6 +601,48 @@ def test_get_job_detail_owner_works():
         _teardown(temp_dir, server)
 
 
+def test_a_stored_loss_that_is_not_finite_is_flagged_in_the_curve():
+    """A curve stored with a diverged step's ``Infinity`` answers that step flagged."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        stored = '[{"step": 1, "loss": 0.5}, {"step": 2, "loss": Infinity}, {"step": 3, "loss": 0.4}]'
+        job_id, _ = _seed_job(server, loss_curve=stored)
+        flagged = [
+            {"step": 1, "loss": 0.5},
+            {"step": 2, "loss": None, "non_finite": True},
+            {"step": 3, "loss": 0.4},
+        ]
+
+        for path in (f"/training/jobs/{job_id}", f"/training/jobs/{job_id}/live"):
+            r = owner.get(path)
+            assert r.status_code == 200, r.text
+            assert r.json()["loss_curve"] == flagged, path
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_stored_loss_curve_of_another_shape_does_not_break_the_run():
+    """A curve that is not a list, or holds a point that is not an object, still answers."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        mixed = [0.5, {"step": 2, "loss": 0.4}]
+        cases = [
+            ('{"step": 1, "loss": 0.5}', None, []),
+            (json.dumps(mixed), mixed, mixed),
+        ]
+        for stored, detail, live in cases:
+            job_id, _ = _seed_job(server, loss_curve=stored)
+            for path, expected in (
+                (f"/training/jobs/{job_id}", detail),
+                (f"/training/jobs/{job_id}/live", live),
+            ):
+                r = owner.get(path)
+                assert r.status_code == 200, r.text
+                assert r.json()["loss_curve"] == expected, path
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_get_job_detail_missing_is_404():
     temp_dir, owner, server, read_token = _setup()
     try:
@@ -636,6 +678,7 @@ def test_job_status_owner_works():
         assert body["step"] == 1500
         assert body["progress"] == 0.5
         assert body["latest_loss"] == 0.4
+        assert body["latest_step_non_finite"] is False
     finally:
         _teardown(temp_dir, server)
 
@@ -647,6 +690,26 @@ def test_job_status_progress_stops_at_one_past_the_planned_total():
         r = owner.get(f"/training/jobs/{job_id}/status")
         assert r.status_code == 200, r.text
         assert r.json()["progress"] == 1.0
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_job_status_reports_the_last_finite_loss_after_a_diverged_step():
+    """A latest step whose loss is not finite is said; the loss is the last finite one."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        head = '{"step": 1, "loss": 0.5}, {"step": 2, "loss": 0.4}'
+        # As stored before such a step was flagged, and as the loss reader stores it now.
+        for last in (
+            '{"step": 3, "loss": Infinity}',
+            '{"step": 3, "loss": null, "non_finite": true}',
+        ):
+            job_id, _ = _seed_job(server, loss_curve=f"[{head}, {last}]")
+            r = owner.get(f"/training/jobs/{job_id}/status")
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["latest_loss"] == 0.4, last
+            assert body["latest_step_non_finite"] is True, last
     finally:
         _teardown(temp_dir, server)
 
@@ -832,6 +895,40 @@ def test_live_view_draws_a_run_from_its_folder_and_its_logs():
         r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
         assert r.status_code == 500, r.text
         assert owner.get(f"/training/jobs/{job_id}/live").json()["cover_step"] == 750
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_live_view_shows_the_cover_of_the_stack_its_run_made():
+    """A final already on the shelf keeps the stack it was in, so once a step
+    is chosen the run's models are the cover of two stacks. The live view
+    shows the step chosen, the cover of the stack the run's import made."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        job_id, _, _, _ = _live_run(server, temp_dir)
+        with server.vault.hub.transaction() as conn:
+            for name, members in (
+                ("elsewhere", [(None, "feed")]),
+                ("my_run", [(750, "f00d"), (1000, "c0de")]),
+            ):
+                stack_id = conn.execute(
+                    "INSERT INTO adapter_stack (name, created_at, updated_at) "
+                    "VALUES (?, '2026-10-26T00:00:00+00:00', "
+                    "'2026-10-26T00:00:00+00:00')",
+                    (name,),
+                ).lastrowid
+                for position, (step, sha) in enumerate(members):
+                    conn.execute(
+                        "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                        "training_run_id, training_step, stack_id, stack_position) "
+                        "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                        (sha, job_id, step, stack_id, position),
+                    )
+
+        body = owner.get(f"/training/jobs/{job_id}/live").json()
+
+        assert body["imported"] is True
+        assert body["cover_step"] == 750
     finally:
         _teardown(temp_dir, server)
 

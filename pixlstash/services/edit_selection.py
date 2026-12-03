@@ -38,6 +38,8 @@ import numpy as np
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
+from pixlstash.utils.image_processing.orientation import opens_upright
+
 MAX_STEPS = 200
 MAX_POINTS = 20000
 MAX_GROW = 100
@@ -279,7 +281,8 @@ def upright_size(path: str) -> tuple[int, int]:
     with Image.open(path) as image:
         width, height = image.size
         # Orientations 5-8 turn the picture a quarter.
-        if image.getexif().get(0x0112) in (5, 6, 7, 8):
+        quarter = image.getexif().get(0x0112) in (5, 6, 7, 8)
+        if quarter and not opens_upright(image.format):
             return height, width
         return width, height
 

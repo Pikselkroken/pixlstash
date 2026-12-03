@@ -815,6 +815,78 @@ def test_applying_a_move_to_a_non_unique_set_name_is_skipped_not_guessed(
     assert _pending_review(server, picture_id) is None, "the row must clear either way"
 
 
+def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_path):
+    """Moving a file into or out of a locked set's folder changes no membership
+    of that set; a move into an unlocked set's folder still applies."""
+
+    def _make_sets(session):
+        frozen = PictureSet(name="Frozen (lock)")
+        open_set = PictureSet(name="Open (lock)")
+        session.add_all([frozen, open_set])
+        session.commit()
+        return int(frozen.id), int(open_set.id)
+
+    frozen_id, open_id = server.vault.db.run_task(_make_sets)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, layout=format_layout(DEFAULT_LAYOUT))
+    project_id = _make_project(server, "Shoots (lock)")
+    shoots = os.path.join(folder_dir, "Shoots (lock)")
+    _make_image(os.path.join(shoots, "into-frozen.png"), (10, 20, 30))
+    _make_image(os.path.join(shoots, "into-open.png"), (40, 50, 60))
+    _make_image(
+        os.path.join(shoots, "Frozen (lock)", "out-of-frozen.png"), (70, 80, 90)
+    )
+    _run_scan(server, folder_id, folder_dir)
+    ids = {
+        os.path.basename(p.file_path): int(p.id) for p in _pictures(server, folder_dir)
+    }
+    for picture_id in ids.values():
+        _assign_project(server, picture_id, project_id)
+
+    def _lock_with_member(session):
+        session.add(
+            PictureSetMember(set_id=frozen_id, picture_id=ids["out-of-frozen.png"])
+        )
+        frozen = session.get(PictureSet, frozen_id)
+        frozen.locked = True
+        session.add(frozen)
+        session.commit()
+
+    server.vault.db.run_task(_lock_with_member)
+
+    for old, new in (
+        ("into-frozen.png", os.path.join("Frozen (lock)", "into-frozen.png")),
+        ("into-open.png", os.path.join("Open (lock)", "into-open.png")),
+        (os.path.join("Frozen (lock)", "out-of-frozen.png"), "out-of-frozen.png"),
+    ):
+        os.makedirs(os.path.dirname(os.path.join(shoots, new)), exist_ok=True)
+        os.rename(os.path.join(shoots, old), os.path.join(shoots, new))
+    _run_scan(server, folder_id, folder_dir)
+    reviews = {name: _pending_review(server, pid) for name, pid in ids.items()}
+    assert all(reviews.values()), reviews
+
+    result = move_reconciliation_service.apply_reviews(
+        server.vault, [review.id for review in reviews.values()]
+    )
+
+    def members(set_id):
+        return server.vault.db.run_task(
+            lambda s: sorted(
+                int(m.picture_id)
+                for m in s.exec(
+                    select(PictureSetMember).where(PictureSetMember.set_id == set_id)
+                ).all()
+            )
+        )
+
+    assert members(frozen_id) == [ids["out-of-frozen.png"]]
+    assert members(open_id) == [ids["into-open.png"]]
+    assert result["applied_picture_ids"] == [ids["into-open.png"]]
+    assert sorted(result["skipped_review_ids"]) == sorted(
+        [reviews["into-frozen.png"].id, reviews["out-of-frozen.png"].id]
+    )
+
+
 def test_a_reference_folder_cannot_be_given_a_layout_over_http(server, tmp_path):
     """v1.11 ships the field disarmed.
 

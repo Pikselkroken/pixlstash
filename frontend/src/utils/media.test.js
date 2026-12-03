@@ -219,6 +219,19 @@ describe('displayedAspectRatio', () => {
     }
   })
 
+  it('keeps a TIFF at its stored size, which is already as shown', () => {
+    for (const format of ['TIFF', 'TIF']) {
+      expect(
+        displayedAspectRatio({
+          width: 3000,
+          height: 4000,
+          orientation: 6,
+          format,
+        }),
+      ).toBeCloseTo(3 / 4)
+    }
+  })
+
   it('falls back to square rather than dividing by zero', () => {
     expect(displayedAspectRatio(null)).toBe(1)
     expect(displayedAspectRatio({ width: 0, height: 0 })).toBe(1)

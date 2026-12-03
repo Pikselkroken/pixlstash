@@ -665,7 +665,8 @@ class PreviewMixin:
 
         for pid, file_path, scanned_hash in snap_rows:
             # File presence - a picture whose file vanished is dropped on
-            # restore, so it counts as a change regardless of its hash.
+            # restore unless a locked set holds it, so it counts as a change
+            # regardless of its hash.
             file_ok = True
             if file_path:
                 try:
@@ -765,7 +766,8 @@ class PreviewMixin:
         if missing_files:
             preview.warnings.append(
                 f"{missing_files} picture file(s) missing on disk; "
-                "those rows will be removed after restore."
+                "those rows will be removed after restore, except any that a "
+                "locked set holds."
             )
 
         # Permanent-deletion ledger: surface how many snapshot pictures will be

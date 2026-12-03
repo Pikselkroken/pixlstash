@@ -5,6 +5,7 @@ Provides the async orchestration for running image plugins with progress trackin
 """
 
 import asyncio
+import threading
 import uuid
 from typing import TYPE_CHECKING
 
@@ -14,7 +15,7 @@ from pixlstash.event_types import EventType
 from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.image_plugins.service import apply_plugin_to_pictures
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.edit_copies import _PinnedVaultServer
+from pixlstash.services.edit_copies import PinnedVaultServer
 
 if TYPE_CHECKING:
     from pixlstash.image_plugins.base import ImagePlugin
@@ -103,7 +104,7 @@ async def run_plugin_on_pictures(
             detail="Library is switching or unavailable. Try again.",
         )
     vault: "Vault" = lease.vault
-    pinned = _PinnedVaultServer(server, vault)
+    pinned = PinnedVaultServer(server, vault)
     plugin_run_id = str(uuid.uuid4())
 
     def _emit_progress(progress_payload: dict) -> None:
@@ -214,8 +215,13 @@ async def run_plugin_on_pictures(
             )
         return result
 
-    def _leased_run() -> dict:
+    cancelled = threading.Event()
+
+    def _leased_run() -> dict | None:
         try:
+            # A run cancelled while it waited for a thread has done nothing yet.
+            if cancelled.is_set():
+                return None
             return _run()
         finally:
             server.library_coordinator.release_read(lease)
@@ -226,6 +232,9 @@ async def run_plugin_on_pictures(
     worker.add_done_callback(lambda done: done.cancelled() or done.exception())
     try:
         result = await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
     except ValueError:
         raise
     except Exception as exc:
