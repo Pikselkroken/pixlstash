@@ -23,7 +23,10 @@ from pixlstash.utils.image_processing.generation_data import strip_generation_da
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import CaptionUtils
-from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.service.filter_helpers import (
+    fetch_scope_allowed_picture_ids,
+    text_search_arguments,
+)
 from sqlmodel import select
 
 
@@ -817,20 +820,16 @@ class ExportUtils:
             logger.debug("Exporting pictures using search query: {}".format(query))
 
             words = re.findall(r"\b\w+\b", query.lower())
-            query_full = "A photo of " + query
-            # Encoded on this thread, never inside the database task - see
-            # ``Picture.semantic_search`` for why an encode must not hold the
-            # DB writer.
-            query_embedding = server.vault.generate_text_embedding(query_full)
+            search_arguments = text_search_arguments(server.vault, query)
 
             def find_by_text(session):
                 return [
                     r[0]
                     for r in Picture.semantic_search(
                         session,
-                        query_full,
+                        query,
                         words,
-                        query_embedding=query_embedding,
+                        **search_arguments,
                         offset=0,
                         limit=sys.maxsize,
                         threshold=threshold,

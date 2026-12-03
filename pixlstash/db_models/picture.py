@@ -828,6 +828,7 @@ class Picture(LibraryScoped, table=True):
         fuzzy_weight: float = 0.5,
         embedding_weight: float = 0.5,
         text_match_weight: float = 0.0,
+        match_floors: Optional[dict[str, float]] = None,
         threshold: float = 0.0,
         offset: int = 0,
         limit: int = sys.maxsize,
@@ -861,6 +862,13 @@ class Picture(LibraryScoped, table=True):
         word appears in it (``ocr_text_match``), and nothing otherwise, so a
         picture full of words gains nothing on searches its words do not answer.
         The search route passes ``database.OCR_TEXT_MATCH_WEIGHT``.
+
+        ``match_floors`` keeps only the pictures that answer the query: a row
+        stays when its CLIP cosine, SBERT cosine or tag match reaches that
+        signal's floor, or its text matches. No floor on the combined score
+        can do this, because a tagged or captioned picture scores more for
+        nonsense than an untagged one does for a true visual match. The search
+        route passes ``database.SEARCH_MATCH_FLOORS``.
 
         The query embeddings come in as values, not as encoder callables,
         because this runs inside a database task: an encode here would hold the
@@ -908,13 +916,11 @@ class Picture(LibraryScoped, table=True):
 
         # Calculate cosine similarity for both text (tags) and image (visuals) embeddings
         if query_embedding_bytes:
-            text_sim = (
-                func.coalesce(
-                    func.cosine_similarity(cls.text_embedding, query_embedding_bytes),
-                    0.0,
-                )
-                * 2.0
+            text_cos = func.coalesce(
+                func.cosine_similarity(cls.text_embedding, query_embedding_bytes),
+                0.0,
             )
+            text_sim = text_cos * 2.0
         else:
             text_sim = 0.0
 
@@ -924,15 +930,11 @@ class Picture(LibraryScoped, table=True):
             # Fuzzy match is 0.0 to 1.0 (usually 1.0 for matches).
             # To make CLIP comparable and impactful, we multiply by a factor (e.g., 2.5).
             # This brings 0.3 -> 0.75, which can rival a messy tag match.
-            image_sim = (
-                func.coalesce(
-                    func.cosine_similarity(
-                        cls.image_embedding, clip_query_embedding_bytes
-                    ),
-                    0.0,
-                )
-                * 2.5
+            image_cos = func.coalesce(
+                func.cosine_similarity(cls.image_embedding, clip_query_embedding_bytes),
+                0.0,
             )
+            image_sim = image_cos * 2.5
         else:
             image_sim = 0.0
 
@@ -969,6 +971,15 @@ class Picture(LibraryScoped, table=True):
             .offset(offset)
             .limit(limit)
         )
+        if match_floors:
+            answers = [raw_fuzzy_score >= match_floors["tags"]]
+            if clip_query_embedding_bytes:
+                answers.append(image_cos >= match_floors["clip"])
+            if query_embedding_bytes:
+                answers.append(text_cos >= match_floors["sbert"])
+            if text_match_weight:
+                answers.append(text_match_score > 0)
+            stmt = stmt.where(or_(*answers))
 
         # The deleted / unimported lifecycle predicates are applied exactly once,
         # by the PredicateFilter compiler below (it receives only_deleted /

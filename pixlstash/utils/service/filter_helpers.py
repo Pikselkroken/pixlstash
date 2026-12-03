@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 from sqlmodel import Session
 import numpy as np
 
+from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import (
     CharacterProjectMember,
     Face,
@@ -60,6 +61,27 @@ def combine_likeness_scores(scores: np.ndarray, combine: str) -> np.ndarray:
 
     # Default: arithmetic mean
     return scores.mean(axis=0)
+
+
+def text_search_arguments(vault, query: str) -> dict:
+    """The ``Picture.semantic_search`` arguments that decide which pictures
+    answer *query*: both query embeddings, the read-text weight and the match
+    floors.
+
+    ``/pictures/search`` and the export of a search both pass these, so an
+    export of a search holds the same pictures the search answers. The encodes
+    run on the caller's thread; see ``Picture.semantic_search`` for why never
+    in a database task.
+
+    Raises:
+        CpuQueryEncodersNotReadyError: The query encoders failed to load.
+    """
+    return {
+        "query_embedding": vault.generate_text_embedding(query),
+        "clip_query_embedding": vault.generate_clip_text_embedding(query),
+        "text_match_weight": OCR_TEXT_MATCH_WEIGHT,
+        "match_floors": SEARCH_MATCH_FLOORS,
+    }
 
 
 def normalize_set_mode(value: str | None) -> str:

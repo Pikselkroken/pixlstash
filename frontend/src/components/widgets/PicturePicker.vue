@@ -334,9 +334,9 @@ const emit = defineEmits(["close", "pick"]);
 const BATCH = 120;
 // The same ceiling for search, which needs one imposed HERE: `GET
 // /pictures/search` ignores `top_n` and defaults its `limit` to `sys.maxsize`,
-// so a loose query answers with every match above the similarity threshold and
-// this grid is not virtualised. Cut, and SAID (see `capped` below) - a silent
-// truncation reads as "that is all there is".
+// so a loose query answers with every picture that clears the server's match
+// floors and this grid is not virtualised. Cut, and SAID (see `capped` below) -
+// a silent truncation reads as "that is all there is".
 const SEARCH_CAP = 120;
 // How many rows of a facet group are shown before `All N ›`. Three is the
 // artboard's count and is enough to show what the group is.

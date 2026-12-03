@@ -586,6 +586,40 @@ def _exported_stems(client, params):
         return sorted(os.path.splitext(n)[0] for n in zf.namelist())
 
 
+def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        lighthouse = _upload_picture(client, "Bad1.png")
+        whale = _upload_picture(client, "Bad2.png")
+        stems = {lighthouse: "Bad1", whale: "Bad2"}
+        tags = {
+            lighthouse: ["lighthouse", "cliff", "fog", "outdoors", "no_humans"],
+            # A weak tag match for "lighthouse", under the tag floor.
+            whale: ["whale", "ocean", "water", "splash", "outdoors", "no_humans"],
+        }
+        for picture_id, picture_tags in tags.items():
+            for tag in picture_tags:
+                resp = client.post(f"/pictures/{picture_id}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+
+        resp = client.get("/pictures/search", params={"query": "lighthouse"})
+        assert resp.status_code == 200, resp.text
+        searched = [row["id"] for row in resp.json()]
+        assert searched == [lighthouse]
+        assert _exported_stems(client, [("query", "lighthouse")]) == sorted(
+            stems[picture_id] for picture_id in searched
+        )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
     temp_dir, client, server = _setup()
     try:
