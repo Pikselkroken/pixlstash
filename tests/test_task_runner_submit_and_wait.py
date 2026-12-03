@@ -1,9 +1,11 @@
 """``TaskRunner.submit_and_wait``: a request that gives up leaves nothing behind.
+A stop waits for its stuck workers once, not once each.
 
 No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
 
 import threading
+import time
 
 import pytest
 
@@ -49,3 +51,32 @@ def test_a_timed_out_task_is_skipped_when_the_worker_reaches_it():
     finally:
         gate.set()
         runner.stop()
+
+
+class _CpuTask(_GpuTask):
+    @property
+    def queue_type(self) -> QueueType:
+        return QueueType.CPU
+
+
+def test_a_stop_waits_for_its_stuck_workers_once_not_once_each(monkeypatch):
+    """Two workers stuck in tasks that ignore the cancel: the stop gives up
+    after one budget, not one per worker."""
+    monkeypatch.setattr("pixlstash.task_runner._STOP_TIMEOUT_S", 1.0)
+    runner = TaskRunner(name="test-runner")
+    runner.start()
+    gate = threading.Event()
+    stuck = [_CpuTask(gate), _GpuTask(gate)]
+    try:
+        for task in stuck:
+            runner.submit(task)
+        for task in stuck:
+            assert task.ran.wait(timeout=30), f"the {task.queue_type} task never ran"
+        started = time.monotonic()
+        runner.stop()
+        elapsed = time.monotonic() - started
+    finally:
+        gate.set()
+        runner.stop()
+
+    assert elapsed < 1.5, f"stop() took {elapsed:.2f} s on a 1 s budget"
