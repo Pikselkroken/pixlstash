@@ -846,8 +846,9 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
 ):
     """Anyone who can write to the folder can link to any file the server may
     read. Wrong if a picture whose file or sidecar leads outside the folder is
-    imported, whatever the file outside holds; if anything outside is opened;
-    or if the folder's own picture and sidecar are not imported."""
+    imported, whatever the file outside holds and even if nothing is there or
+    it is a folder; if anything outside is opened; or if the folder's own
+    picture and sidecar are not imported."""
     outside = tmp_path / "outside"
     watch = tmp_path / "watch"
     outside.mkdir()
@@ -857,12 +858,16 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     (outside / "settings.json").write_text('{"theme": "dark"}')
     Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "captioned.png")
     Image.new("RGB", (8, 8), color=(200, 200, 0)).save(watch / "configured.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "dangling.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 200)).save(watch / "foldered.png")
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
     (watch / "own.txt").write_text("A calm lake at dawn.")
     try:
         (watch / "linked.png").symlink_to(outside / "secret.png")
         (watch / "captioned.txt").symlink_to(outside / "notes.txt")
         (watch / "configured.txt").symlink_to(outside / "settings.json")
+        (watch / "dangling.txt").symlink_to(outside / "gone.txt")
+        (watch / "foldered.txt").symlink_to(outside, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
