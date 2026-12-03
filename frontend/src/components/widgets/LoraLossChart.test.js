@@ -38,4 +38,25 @@ describe("the loss chart", () => {
         "Loss not finite at 3 steps, the first at step 2.",
     );
   });
+
+  it("lets a keyboard or screen reader reach a step whose loss was not finite", async () => {
+    const wrapper = mount(LoraLossChart, {
+      props: {
+        curve: [{ step: 1, loss: 0.9 }, flagged(2), { step: 3, loss: 0.6 }],
+      },
+      global: { stubs },
+    });
+    const marker = wrapper.find(".lora-loss-nonfinite");
+    expect(marker.attributes("tabindex")).toBe("0");
+    expect(marker.attributes("aria-label")).toBe("Loss not finite at step 2");
+    await wrapper.find(".lora-loss-table-toggle").trigger("click");
+    const rows = wrapper
+      .findAll(".lora-loss-table tbody tr")
+      .map((r) => r.findAll("td").map((c) => c.text()));
+    expect(rows).toEqual([
+      ["1", "0.900"],
+      ["2", "Not finite"],
+      ["3", "0.600"],
+    ]);
+  });
 });

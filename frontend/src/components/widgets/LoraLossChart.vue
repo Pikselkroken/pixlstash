@@ -47,12 +47,18 @@ const canvasRef = ref(null);
 const showTable = ref(false);
 let resizeObserver = null;
 
-const points = computed(() =>
-  (props.curve || [])
-    .filter((p) => !p.non_finite)
-    .map((p) => ({ step: Number(p.step), loss: Number(p.loss) }))
-    .filter((p) => Number.isFinite(p.step) && Number.isFinite(p.loss)),
+/** Each recorded step: its loss, or null where the loss was not finite. */
+const entries = computed(() =>
+  (props.curve || []).flatMap((p) => {
+    const step = Number(p.step);
+    if (!Number.isFinite(step)) return [];
+    if (p.non_finite) return [{ step, loss: null }];
+    const loss = Number(p.loss);
+    return Number.isFinite(loss) ? [{ step, loss }] : [];
+  }),
 );
+
+const points = computed(() => entries.value.filter((e) => e.loss !== null));
 
 /** Each run of steps whose loss was not finite, with no plotted point between. */
 const nonFinite = computed(() => {
@@ -321,7 +327,13 @@ watch(
           :key="stretch.from"
           class="lora-loss-nonfinite"
           :style="nonFiniteStyle(stretch)"
-          ><Tooltip :text="nonFiniteTip(stretch)" activator="parent"
+          tabindex="0"
+          role="img"
+          :aria-label="nonFiniteTip(stretch)"
+          ><Tooltip
+            :text="nonFiniteTip(stretch)"
+            activator="parent"
+            :describe="false"
         /></span>
       </div>
       <p v-if="!hasData" class="lora-loss-empty">{{ emptyText }}</p>
@@ -334,7 +346,7 @@ watch(
     </figure>
 
     <button
-      v-if="points.length && !compact"
+      v-if="entries.length && !compact"
       type="button"
       class="lora-loss-table-toggle"
       :aria-expanded="showTable ? 'true' : 'false'"
@@ -346,7 +358,7 @@ watch(
       {{ showTable ? "Hide loss data table" : "Show loss data table" }}
     </button>
 
-    <div v-if="showTable && points.length" class="lora-loss-table-wrap">
+    <div v-if="showTable && entries.length" class="lora-loss-table-wrap">
       <table class="lora-loss-table">
         <caption class="lora-loss-table-caption">
           Training loss by step
@@ -358,9 +370,9 @@ watch(
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(p, i) in points" :key="i">
+          <tr v-for="(p, i) in entries" :key="i">
             <td>{{ p.step }}</td>
-            <td>{{ formatLoss(p.loss) }}</td>
+            <td>{{ p.loss === null ? "Not finite" : formatLoss(p.loss) }}</td>
           </tr>
         </tbody>
       </table>
