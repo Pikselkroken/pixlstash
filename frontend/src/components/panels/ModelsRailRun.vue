@@ -37,9 +37,12 @@
           <dt>Time left</dt>
           <dd>{{ remaining }}</dd>
         </div>
-        <div v-if="loss" class="mrs-fact">
+        <div v-if="loss || nonFiniteSince !== null" class="mrs-fact">
           <dt>Loss</dt>
-          <dd>{{ loss }} <span class="mrs-hint">smoothed</span></dd>
+          <dd v-if="nonFiniteSince !== null" class="mrr-nonfinite">
+            Not finite since step {{ nonFiniteSince }}
+          </dd>
+          <dd v-else>{{ loss }} <span class="mrs-hint">smoothed</span></dd>
         </div>
       </dl>
       <LoraLossChart
@@ -342,6 +345,16 @@ const loss = computed(() => {
     chartRef.value?.latestSmoothed ?? curve.value[curve.value.length - 1]?.loss;
   if (value == null || !Number.isFinite(value)) return "";
   return value < 0.01 ? value.toExponential(2) : value.toFixed(3);
+});
+// Where the newest steps' loss stopped being finite: the run has diverged, and
+// the last finite loss above would read as if it had not.
+const nonFiniteSince = computed(() => {
+  let since = null;
+  for (let i = curve.value.length - 1; i >= 0; i -= 1) {
+    if (!curve.value[i].non_finite) break;
+    since = curve.value[i].step;
+  }
+  return since;
 });
 
 const grid = computed(() =>
@@ -691,6 +704,10 @@ onBeforeUnmount(() => {
 
 .mrr-stop {
   color: rgb(var(--v-theme-error));
+}
+
+.mrr-nonfinite {
+  color: rgb(var(--v-theme-surface-error));
 }
 
 /* An unsummarised trainer paragraph breaks anywhere rather than overflow. */

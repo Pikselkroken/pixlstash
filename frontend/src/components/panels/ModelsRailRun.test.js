@@ -314,16 +314,20 @@ describe("the rail's training card", () => {
     expect(wrapper.find('[data-testid="mrr-shelve"]').exists()).toBe(false);
   });
 
-  it("shows no loss when the only step's loss was not finite", async () => {
+  it("says the loss stopped being finite when the newest steps' loss was not", async () => {
     const wrapper = await openRail(
       { card: failedCard },
       {
         ...failedLive,
-        loss_curve: [{ step: 10, loss: null, non_finite: true }],
+        loss_curve: [
+          { step: 10, loss: 0.2 },
+          { step: 20, loss: null, non_finite: true },
+          { step: 30, loss: null, non_finite: true },
+        ],
       },
     );
-    expect(wrapper.find("[data-section='progress']").text()).not.toContain(
-      "Loss",
+    expect(wrapper.find("[data-section='progress']").text()).toMatch(
+      /Loss\s*Not finite since step 20/,
     );
   });
 
