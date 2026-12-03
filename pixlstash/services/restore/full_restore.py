@@ -42,6 +42,7 @@ from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.scrapheap_service import picture_file_is_gone
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
@@ -272,7 +273,8 @@ class FullRestoreMixin:
         if missing_ids:
             logger.info(
                 "RestoreService: %d picture file(s) missing on disk; "
-                "those rows will be dropped after restore.",
+                "those rows will be dropped after restore, except any a locked "
+                "set holds.",
                 len(missing_ids),
             )
 
@@ -577,7 +579,24 @@ class FullRestoreMixin:
                     len(rescued_ids),
                 )
 
-            all_drop_ids = sorted((set(drop_ids) - rescued_ids) | shadow_ids)
+            # A locked set's membership cannot change, so a picture it holds keeps
+            # its row though its file is missing. Read here, after the swap, so
+            # the lock state is the restored one. A ledger match is dropped for
+            # being permanently deleted, not for its file, so it is not kept.
+            kept_locked = locked_picture_ids(
+                session, set(missing_ids) - set(deleted_ids)
+            )
+            if kept_locked:
+                logger.info(
+                    "RestoreService: keeping %d missing-file picture(s) a locked "
+                    "set holds %s",
+                    len(kept_locked),
+                    sorted(kept_locked),
+                )
+
+            all_drop_ids = sorted(
+                (set(drop_ids) - rescued_ids - kept_locked) | shadow_ids
+            )
             if all_drop_ids:
                 # Drop dependents explicitly in FK-safe order, then the
                 # pictures. SQLite FK CASCADE would normally take care of
@@ -611,7 +630,7 @@ class FullRestoreMixin:
                     "ghost(s) shadowing a live added-after file - files kept; "
                     "%d ledger match(es) rescued as live).",
                     dropped,
-                    len(missing_ids),
+                    len(missing_ids) - len(kept_locked),
                     len(deleted_ids) - len(rescued_ids),
                     len(shadow_ids),
                     len(rescued_ids),
