@@ -481,6 +481,9 @@ async function refreshPreview() {
   // Only the latest call writes the bar: an older count, or an older failure,
   // that lands after it describes a layout or sweep the owner has moved on from.
   const seq = ++previewSeq;
+  // The server counts the stored layout. While an edit's save is pending, that
+  // count describes the old layout; the save counts again when it settles.
+  if (settledEditSeq !== editSeq) return;
   if (!isOn.value) {
     preview.value = null;
     countStale.value = false;
