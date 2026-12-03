@@ -2047,8 +2047,9 @@ with `CharacterEditor`), and *Next* makes the person (`made`, so App refreshes
 Media's sidebar and the Studio) before the sheet step opens on them. *Back*
 returns to the fields only while the step is in `describe` with nothing drawn,
 so it never drops a draw, and carries the description typed in the step back
-as the person's; *Next* again patches the same person. Cancelling
-after *Next* keeps the person.
+as the person's; *Next* again patches the same person. *Cancel* deletes
+the person the wizard made, as does closing on the fields (`people-changed`
+tells App either way); closing on the sheets keeps the person and the draw.
 
 A step with nothing saved, here or on a training set's build screen, starts
 from the choices last made on this machine (`CharacterSheetStep.vue`,

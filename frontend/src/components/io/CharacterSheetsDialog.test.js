@@ -49,6 +49,7 @@ vi.mock("./CharacterSheetStep.vue", () => ({
 }));
 vi.mock("../../api/characters", () => ({
   createCharacter: vi.fn(),
+  deleteCharacter: vi.fn(),
   patchCharacter: vi.fn(),
 }));
 vi.mock("../../api/projects", () => ({
@@ -61,7 +62,7 @@ vi.mock("./FaceClustersDialog.vue", () => ({
 import CharacterSheetsDialog from "./CharacterSheetsDialog.vue";
 import CharacterSheetStep from "./CharacterSheetStep.vue";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
-import { createCharacter, patchCharacter } from "../../api/characters";
+import { createCharacter, deleteCharacter, patchCharacter } from "../../api/characters";
 
 function mountDialog(character, kind = "character") {
   return mount(CharacterSheetsDialog, {
@@ -256,7 +257,7 @@ describe("CharacterSheetsDialog", () => {
       extra_metadata: "",
       project_ids: [7],
     });
-    expect(wrapper.emitted("made")[0][0]).toMatchObject({ id: 21 });
+    expect(wrapper.emitted("people-changed")).toHaveLength(1);
     const step = wrapper.findComponent(CharacterSheetStep);
     expect(step.props("character")).toEqual({ id: 21, name: "Nova", image_count: 0 });
     expect(wrapper.text()).toContain("Character sheets for Nova");
@@ -320,7 +321,56 @@ describe("CharacterSheetsDialog", () => {
     await flushPromises();
     expect(wrapper.find('[role="alert"]').text()).toContain("Couldn't save Ode");
     expect(wrapper.findComponent(CharacterSheetStep).exists()).toBe(false);
-    expect(wrapper.emitted("made")).toBeUndefined();
+    expect(wrapper.emitted("people-changed")).toBeUndefined();
     wrapper.unmount();
+  });
+
+  it("deletes the person it made when the wizard is cancelled, or closed on their fields", async () => {
+    createCharacter.mockResolvedValue({ status: "ok", character: { id: 23, name: "Ivy" } });
+    deleteCharacter.mockResolvedValue({ status: "success" });
+    const open = async () => {
+      const wrapper = mount(CharacterSheetsDialog, {
+        props: { open: true, newPerson: true },
+        global: { stubs: { teleport: true } },
+        attachTo: document.body,
+      });
+      await flushPromises();
+      await wrapper.find('[data-testid="csd-person"] input').setValue("Ivy");
+      await wrapper.find('[data-testid="csd-next"]').trigger("click");
+      await flushPromises();
+      return wrapper;
+    };
+
+    const cancelled = await open();
+    await cancelButton(cancelled).trigger("click");
+    await flushPromises();
+    expect(deleteCharacter).toHaveBeenCalledWith(23);
+    expect(cancelled.emitted("people-changed")).toHaveLength(2);
+    expect(cancelled.emitted("close")).toHaveLength(1);
+    cancelled.unmount();
+
+    // Back on the fields there is no draw to keep: the X discards too.
+    deleteCharacter.mockClear();
+    const backed = await open();
+    await backed.find('[data-testid="csd-back-person"]').trigger("click");
+    await closeButton(backed).trigger("click");
+    await flushPromises();
+    expect(deleteCharacter).toHaveBeenCalledWith(23);
+    backed.unmount();
+
+    // Closed on the sheets, the person stays with the draw kept for them.
+    deleteCharacter.mockClear();
+    const kept = await open();
+    await closeButton(kept).trigger("click");
+    await flushPromises();
+    expect(deleteCharacter).not.toHaveBeenCalled();
+    kept.unmount();
+
+    // Outside the wizard Cancel never deletes the person it was opened on.
+    const plain = mountDialog({ id: 3, name: "Wren" });
+    await flushPromises();
+    await cancelButton(plain).trigger("click");
+    expect(deleteCharacter).not.toHaveBeenCalled();
+    plain.unmount();
   });
 });

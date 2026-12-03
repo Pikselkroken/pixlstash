@@ -22,13 +22,15 @@
     </template>
 
     <!-- The new-person wizard's first step: the New person dialog's fields. -->
-    <div v-if="open && onPersonStep" class="csd-person" data-testid="csd-person">
-      <CharacterFields
-        ref="fields"
-        v-model="draft"
-        :projects="projects"
-        @enter="next"
-      />
+    <div v-if="open && onPersonStep" class="csd-person">
+      <div class="csd-person__frame" data-testid="csd-person">
+        <CharacterFields
+          ref="fields"
+          v-model="draft"
+          :projects="projects"
+          @enter="next"
+        />
+      </div>
     </div>
     <CharacterSheetStep
       v-else-if="open && (person || item)"
@@ -135,8 +137,10 @@
  *
  * With `newPerson` it is the Studio's "Generate new person" wizard: first the
  * New person dialog's fields (CharacterFields), and Next makes the person
- * (`made` says so) and goes on to their sheets; Back returns to the fields,
- * and Next again saves what changed on the same person.
+ * and goes on to their sheets; Back returns to the fields, and Next again
+ * saves what changed on the same person. Cancel deletes the person it made,
+ * as does closing on the fields (there is no draw to come back to); closing
+ * on the sheets keeps them, with the draw. `people-changed` says either.
  */
 import { computed, nextTick, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
@@ -150,7 +154,8 @@ import CharacterSheetStep from "./CharacterSheetStep.vue";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import FaceClustersDialog from "./FaceClustersDialog.vue";
 import CharacterFields from "../editors/CharacterFields.vue";
-import { createCharacter, patchCharacter } from "../../api/characters";
+import { createCharacter, deleteCharacter, patchCharacter } from "../../api/characters";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { listProjects } from "../../api/projects";
 import { errorMessage } from "../../utils/apiError";
 
@@ -168,10 +173,11 @@ const props = defineProps({
   projectId: { type: Number, default: null },
 });
 
-const emit = defineEmits(["close", "done", "made"]);
+const emit = defineEmits(["close", "done", "people-changed"]);
 // The draws closed mid-way, by person or item, kept for the next open and
 // for the Studio's placeholders.
 const sheetDraws = useSheetDrawsStore();
+const noticeStore = useNoticeStore();
 
 const step = ref(null);
 const facesOpen = ref(false);
@@ -246,7 +252,7 @@ async function next() {
     if (!saved?.id) throw new Error("The server did not return the person.");
     draft.value.name = fieldsNow.name;
     made.value = { id: saved.id, name: saved.name, image_count: made.value?.image_count ?? 0 };
-    emit("made", saved);
+    emit("people-changed");
     stage.value = "sheet";
   } catch (e) {
     console.error("Couldn't save the new person", { name: fieldsNow.name, id: made.value?.id }, e);
@@ -301,6 +307,11 @@ function savedFor() {
 
 function close() {
   if (held.value) return;
+  if (onPersonStep.value) {
+    discardMade();
+    leave();
+    return;
+  }
   const snapshot = step.value?.snapshot;
   if ((person.value || item.value) && snapshot) {
     // Kept where the Studio reads it, for a placeholder while it draws.
@@ -325,7 +336,26 @@ function cancel() {
   if (held.value) return;
   step.value?.stopAll?.();
   sheetDraws.forget(savedKey.value);
+  discardMade();
   leave();
+}
+
+/** The wizard is abandoned: the person it made goes too. Not awaited, so a
+ * busy server does not hold the dialog open; a failure says so. */
+function discardMade() {
+  const doomed = made.value;
+  if (!wizard.value || !doomed) return;
+  made.value = null;
+  deleteCharacter(doomed.id)
+    .then(() => emit("people-changed"))
+    .catch((e) => {
+      console.error("Couldn't delete the person the wizard made", doomed, e);
+      noticeStore.error(
+        `Couldn't delete ${doomed.name}. ${errorMessage(e, "Please try again.")} Delete them from their card if they are not wanted.`,
+        { key: "csd-discard-person" },
+      );
+      emit("people-changed");
+    });
 }
 
 function leave() {
@@ -371,16 +401,27 @@ function onFacesClosed() {
 
 
 <style scoped>
-/* The person's fields at the New person dialog's width, on the sheet
-   screen's surface. */
+/* The person's fields in a framed panel, centred on the sheet screen. */
 .csd-person {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6) var(--space-5);
+}
+
+.csd-person__frame {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
   width: 100%;
-  max-width: var(--dialog-w-md);
-  margin: 0 auto;
-  padding: var(--space-6) var(--space-5);
+  max-width: var(--dialog-w-sm);
+  padding: var(--space-5);
+  border: 1px solid rgb(var(--v-theme-border));
+  border-radius: var(--radius-lg);
+  background: rgb(var(--v-theme-surface));
 }
 
 .csd-lead {

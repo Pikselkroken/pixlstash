@@ -698,8 +698,8 @@ function openSheets({
   sheetsOpen.value = true;
 }
 
-/** The wizard made a person: Media's sidebar and the Studio list them. */
-function onSheetsPersonMade() {
+/** The wizard made or deleted a person: Media's sidebar and the Studio. */
+function onSheetsPeopleChanged() {
   sidebarRef.value?.refreshSidebar();
   if (isStudioView.value) studioStore.refresh();
 }
@@ -1507,7 +1507,7 @@ defineExpose({
       :return-focus-to="sheetsReturnFocus"
       @close="closeSheets"
       @done="onSheetsCut"
-      @made="onSheetsPersonMade"
+      @people-changed="onSheetsPeopleChanged"
     />
     <FaceClustersDialog
       :open="!!faceClustersCharacter"
