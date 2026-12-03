@@ -508,7 +508,7 @@ def test_keep_cover_only_gives_its_person_to_the_face_already_found_undoably(ser
     assert _person_state(server, ids) == (None, None)
 
 
-def test_a_redo_gives_its_person_to_a_face_found_since_the_undo(server):
+def test_undoing_a_redo_leaves_a_face_found_since_the_merge_unnamed(server):
     ids = _seed_person_pair(server, second_has_face=False)
     _scan(server)
     verdicts.apply_stack_verdict(server.vault, _one_signature(server))
@@ -521,11 +521,12 @@ def test_a_redo_gives_its_person_to_a_face_found_since_the_undo(server):
         return int(face.id)
 
     ids["unnamed_face"] = _run(server, extract)
-    assert _person_state(server, ids) == (None, None)
 
     operation_log_service.redo(server.vault)
+    assert _person_state(server, ids) == (ids["alice"], None)
 
-    assert _person_state(server, ids) == (None, ids["alice"])
+    operation_log_service.undo(server.vault)
+    assert _person_state(server, ids) == (None, None)
 
 
 # ── keep separate, and the memory ─────────────────────────────────────────────

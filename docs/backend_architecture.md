@@ -8783,19 +8783,20 @@ the immediate one — the existing background pipeline reconciles the assignment
 against a real detected face once extraction runs, on its own schedule, with no
 new code here to do it.
 
-**A write that sets a person on a picture whose faces already exist resolves it
-after its commit**, because extraction resolves a pending person only for the
-pictures it has just extracted. `resolve_pending_people_with_faces(vault,
-picture_ids, *, origin)` hands those of one write's pictures that hold a
+**A mapping that sets a person on a picture whose faces already exist resolves
+it after its commit**, because extraction resolves a pending person only for the
+pictures it has just extracted. Both passes (`apply_mapping`,
+`apply_local_mapping`) call `resolve_pending_people_with_faces(server,
+picture_ids)`, which hands those of their pictures that hold a
 `pending_character_id` and at least one face row to
 `Vault._process_pending_character_assignments`, after `run_task` returns; a
 picture with no face row is left for extraction. The resolver gives the person
 the largest face that names nobody: a face naming someone else is never taken,
-and a picture with a face already naming the person is left as it is. Its
-callers: the folder structure commit's two passes, and the undo, redo and batch
-undo wrappers (`operation_log_service._finish`) when the restore wrote the
-pending person. A duplicate merge's metadata union names the face itself, inside
-the verdict's transaction, so that the operation records it.
+and a picture with a face already naming the person is left as it is. An undo
+or redo restores `pending_character_id` as recorded and leaves it pending: a
+face named after its commit would be in neither state of the operation, so no
+undo could take it back. A duplicate merge's metadata union names the face
+itself, inside the verdict's transaction, so that the operation records it.
 
 #### Nearest-ancestor-wins, tags are not exclusive
 
