@@ -1,3 +1,4 @@
+import builtins
 import logging
 import os
 import shutil
@@ -7,6 +8,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -957,8 +959,9 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
 ):
     """Anyone who can write to the folder can link to any file the server may
     read. Wrong if a picture whose file or sidecar leads outside the folder is
-    imported, whatever the file outside holds, or if the folder's own picture
-    and sidecar are not."""
+    imported, whatever the file outside holds and even if nothing is there or
+    it is a folder; if anything outside is opened; or if the folder's own
+    picture and sidecar are not imported."""
     outside = tmp_path / "outside"
     watch = tmp_path / "watch"
     outside.mkdir()
@@ -968,15 +971,29 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     (outside / "settings.json").write_text('{"theme": "dark"}')
     Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "captioned.png")
     Image.new("RGB", (8, 8), color=(200, 200, 0)).save(watch / "configured.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "dangling.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 200)).save(watch / "foldered.png")
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
     (watch / "own.txt").write_text("A calm lake at dawn.")
     try:
         (watch / "linked.png").symlink_to(outside / "secret.png")
         (watch / "captioned.txt").symlink_to(outside / "notes.txt")
         (watch / "configured.txt").symlink_to(outside / "settings.json")
+        (watch / "dangling.txt").symlink_to(outside / "gone.txt")
+        (watch / "foldered.txt").symlink_to(outside, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
     rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    real_outside = outside.resolve()
+    opened_outside = []
+    real_open = builtins.open
+
+    def recording_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            target = Path(os.path.realpath(file))
+            if target.is_relative_to(real_outside):
+                opened_outside.append(target)
+        return real_open(file, *args, **kwargs)
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
@@ -984,11 +1001,15 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
         )
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
-        finder._find_task_from_db(rows).run()
+        task = finder._find_task_from_db(rows)
+        with monkeypatch.context() as patch:
+            patch.setattr(builtins, "open", recording_open)
+            task.run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
     imported = {(pic.original_file_name, pic.description) for pic in pictures}
     assert imported == {("own.png", "A calm lake at dawn.")}
+    assert opened_outside == []
 
 
 def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
