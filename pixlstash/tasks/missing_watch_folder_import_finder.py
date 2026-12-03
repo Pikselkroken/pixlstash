@@ -67,6 +67,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         # For the overlap check; a vault opened without a hub has no registry
         # of libraries, so it passes None and only the path rules apply.
         self._vault = vault
+        self._said_no_vault = False
         # Candidacy is decided from a per-path *stat signature* rather than from
         # timestamps compared against ``last_checked``.  Timestamps are not a
         # reliable "is this file new" signal in a watch folder: copy tools
@@ -226,6 +227,13 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         someone else. *overlap_roots* gives ``_overlap_roots()`` for this pass.
         """
         if self._vault is None:
+            if not self._said_no_vault:
+                logger.warning(
+                    "Watch folders are scanned with the path rules only: this "
+                    "finder has no vault, so it cannot check them against the "
+                    "libraries and reference folders."
+                )
+                self._said_no_vault = True
             return None
         roots = overlap_roots()
         if roots is None:

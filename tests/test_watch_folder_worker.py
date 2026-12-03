@@ -765,6 +765,28 @@ def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
     assert len(refusals) == 2
 
 
+def test_a_finder_without_a_vault_says_its_scan_skips_the_overlap_check(
+    tmp_path, monkeypatch, caplog
+):
+    """A finder built without a vault cannot list the libraries and reference
+    folders, so it scans with the path rules alone. Wrong if it says nothing,
+    or says it again for each folder or each scan."""
+    rows = []
+    for index, name in enumerate(("one", "two"), 1):
+        (tmp_path / name).mkdir()
+        rows.append(ImportFolder(id=index, folder=str(tmp_path / name), label=name))
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    said = [r for r in caplog.records if "path rules only" in r.getMessage()]
+    assert len(said) == 1
+
+
 def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):
     """The scan walks the folder's resolved path, the one the path rules
     checked, not the saved link. Wrong if the files are found through the
