@@ -1125,12 +1125,10 @@ function runsFraction(keys, done) {
 
 /** Why none of *keys* is drawing yet, as Tasks says it: queued in ComfyUI
  * behind work that is not theirs, or held for the GPU and why. "" while one
- * of them draws, or when Tasks does not list them. */
+ * of them draws, or while Tasks does not list them all. */
 function holdUp(keys) {
-  const runs = keys
-    .map((key) => tasks.comfyuiRuns.find((run) => runMatches(run, key)))
-    .filter(Boolean);
-  if (!runs.length || runs.some((run) => run.status === "running")) return "";
+  const runs = keys.map((key) => tasks.comfyuiRuns.find((run) => runMatches(run, key)));
+  if (!runs.length || runs.some((run) => !run || run.status === "running")) return "";
   if (runs.some((run) => run.status === "queued")) return "Queued in ComfyUI behind other work.";
   const wait = tasks.waitingEntries.find((entry) =>
     keys.some((key) => runMatches({ run_id: entry.runId }, key)),
@@ -1192,6 +1190,7 @@ async function draw() {
   phase.value = "working";
   try {
     heldUp.value = "";
+    unrestored.value = [];
     report("Getting the workflows ready…", 0, { count: shots.value.length, making: "views" });
     const { cards } = await listWorkflowCards();
     ifStopped(mine);

@@ -9136,8 +9136,9 @@ inside its lightboxes, so the rail is empty on `/studio`.
   puts them and the video in the location's set and sends the frames to the
   Scrapheap. The built-ins are found by the names they ship under. Closing it
   stops its runs. A restore that fails or makes nothing costs only its own
-  view, which the pick step names with the reason; only when every run of a
-  step fails does the draw fail. While none of a step's runs draws, the
+  view, which the pick step names with the reason, and a wide picture that
+  fails costs only itself; the draw fails when every run of a step fails or
+  makes nothing. While none of a step's runs draws, the
   dialog says why under its bar, as Tasks does: the lease's waiting reason,
   or queued in ComfyUI behind other work.
 - **A new location starts from a video, not a sheet.** *Draw location

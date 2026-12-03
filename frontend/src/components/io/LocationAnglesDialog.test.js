@@ -867,6 +867,7 @@ describe("More angles", () => {
       { frame_id: 703, restored_id: 603 },
     ]);
     expect(wrapper.find('[data-testid="la-unrestored"]').text()).toContain("A restore run made nothing.");
+    wrapper.unmount();
 
     api.checkLocationShots.mockClear();
     api.getRunOutcome.mockImplementation(async (key) => ({
@@ -977,22 +978,29 @@ describe("More angles", () => {
     };
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     const wrapper = mountDialog();
-    await wrapper.find('[data-testid="la-draw"]').trigger("click");
-    await vi.advanceTimersByTimeAsync(10);
-    expect(wrapper.find('[data-testid="la-held-up"]').text()).toBe(
-      "Waiting for the GPU: ComfyUI is busy with work started outside PixlStash.",
-    );
-    // Granted, but behind work in ComfyUI that is not the draw's.
-    tasks.resources = { leases: [] };
-    tasks.comfyuiRuns = ["run-r1", "run-r2", "run-r3"].map((run_id) => ({ run_id, status: "queued" }));
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(wrapper.find('[data-testid="la-held-up"]').text()).toBe("Queued in ComfyUI behind other work.");
-    // One of them draws: nothing to explain.
-    tasks.comfyuiRuns = [{ run_id: "run-r1", status: "running" }, ...tasks.comfyuiRuns.slice(1)];
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(wrapper.find('[data-testid="la-held-up"]').exists()).toBe(false);
-    vi.useRealTimers();
-    wrapper.unmount();
+    try {
+      await wrapper.find('[data-testid="la-draw"]').trigger("click");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(wrapper.find('[data-testid="la-held-up"]').text()).toBe(
+        "Waiting for the GPU: ComfyUI is busy with work started outside PixlStash.",
+      );
+      // Granted, but behind work in ComfyUI that is not the draw's.
+      tasks.resources = { leases: [] };
+      tasks.comfyuiRuns = ["run-r1", "run-r2", "run-r3"].map((run_id) => ({ run_id, status: "queued" }));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(wrapper.find('[data-testid="la-held-up"]').text()).toBe("Queued in ComfyUI behind other work.");
+      // One of them draws: nothing to explain.
+      tasks.comfyuiRuns = [{ run_id: "run-r1", status: "running" }, ...tasks.comfyuiRuns.slice(1)];
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(wrapper.find('[data-testid="la-held-up"]').exists()).toBe(false);
+      // A run Tasks does not list may be the one drawing: nothing is claimed.
+      tasks.comfyuiRuns = tasks.comfyuiRuns.slice(1).map((run) => ({ ...run, status: "queued" }));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(wrapper.find('[data-testid="la-held-up"]').exists()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      wrapper.unmount();
+    }
   });
 
   it("says so when a built-in it draws with is gone, and runs nothing", async () => {
