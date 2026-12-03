@@ -127,3 +127,57 @@ describe("a model file dropped on Project Files with other files", () => {
     expect(api.uploadProjectAttachment.mock.calls).toEqual([[3, notes]]);
   });
 });
+
+describe("Project Files across a scope switch", () => {
+  function renderPanel(projectId) {
+    setActivePinia(createPinia());
+    return mount(ProjectFiles, {
+      props: { projectId, backendUrl: "/api/v1" },
+      attachTo: document.body,
+      global: {
+        stubs: {
+          Tooltip: true,
+          "v-icon": { template: "<i />" },
+          AppButton: { template: '<button type="button"><slot /></button>' },
+        },
+      },
+    });
+  }
+
+  function documentDrop(names) {
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    event.dataTransfer = {
+      types: ["Files"],
+      files: names.map((n) => new File(["x"], n, { type: "application/pdf" })),
+      items: [],
+      getData: () => "",
+    };
+    return event;
+  }
+
+  it("files dropped on one project all go to it when the scope moves mid-upload", async () => {
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    const pending = [];
+    api.uploadProjectAttachment
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve) => pending.push(resolve)),
+      );
+    const wrapper = renderPanel(3);
+    await flushPromises();
+
+    wrapper
+      .find(".pf-header")
+      .element.dispatchEvent(documentDrop(["a.pdf", "b.pdf", "c.pdf"]));
+    await flushPromises();
+    await wrapper.setProps({ projectId: 4 });
+    while (pending.length) {
+      pending.shift()({});
+      await flushPromises();
+    }
+
+    expect(
+      api.uploadProjectAttachment.mock.calls.map(([projectId]) => projectId),
+    ).toEqual([3, 3, 3]);
+  });
+});
