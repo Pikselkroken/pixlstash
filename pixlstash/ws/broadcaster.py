@@ -466,13 +466,14 @@ class WsBroadcasterMixin:
             # broadcasts can start meanwhile, so it leaves the list here and only
             # the broadcast that removed it closes it.
             expires_at = client.get("expires_at")
-            if expires_at is not None and datetime.now(timezone.utc) >= expires_at:
+            now = datetime.now(timezone.utc)
+            if expires_at is not None and now >= expires_at:
                 with self._ws_clients_lock:
                     registered = client in self._ws_clients
                     if registered:
                         self._ws_clients.remove(client)
                 if registered:
-                    self.auth.check_websocket_expiry(client["admission_lease"])
+                    self.auth.check_websocket_expiry(client["admission_lease"], now=now)
                 continue
             # The global vault-activity stream is owner-level. A resource-scoped
             # / READ token authenticates the connection but is not entitled to
