@@ -6,9 +6,16 @@ from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.import_folder import ImportFolder
+from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.library_roots import (
+    ROOTS_UNAVAILABLE_DETAIL,
+    folder_overlap_detail,
+    library_folders,
+)
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.reference_folder_validator import resolve_and_validate_folder_path
 
 from .base_task_finder import BaseTaskFinder
@@ -52,9 +59,12 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
 
     _supported_image_exts = SUPPORTED_IMAGE_EXTS
 
-    def __init__(self, database):
+    def __init__(self, database, vault=None):
         super().__init__()
         self._db = database
+        # For the overlap check; a vault opened without a hub has no registry
+        # of libraries, so it passes None and only the path rules apply.
+        self._vault = vault
         # Candidacy is decided from a per-path *stat signature* rather than from
         # timestamps compared against ``last_checked``.  Timestamps are not a
         # reliable "is this file new" signal in a watch folder: copy tools
@@ -130,6 +140,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             # path that was checked, so a link in the saved path that is
             # re-pointed after the check is not followed.
             resolved, refusal = resolve_and_validate_folder_path(folder)
+            if refusal is None:
+                refusal = self._overlap_refusal(entry, resolved, watch_folders)
             if refusal is not None:
                 if refused_before.get(int(entry.id)) != refusal:
                     logger.warning(
@@ -182,6 +194,27 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             last_checked_updates=last_checked_updates,
             finder=self,
         )
+
+    def _overlap_refusal(
+        self, entry: ImportFolder, resolved: str, watch_folders: list[ImportFolder]
+    ) -> str | None:
+        """Why *resolved*, where *entry* leads now, may not be scanned, or None.
+
+        The rule ``POST /import-folders`` applies when the folder is added. A
+        link or mount in the saved path can be re-pointed later, into the data
+        folder or another library, watch or reference folder, where files the
+        scan imports (and deletes, with ``delete_after_import``) belong to
+        someone else.
+        """
+        if self._vault is None:
+            return None
+        others = [row.folder for row in watch_folders if row.id != entry.id]
+        try:
+            libraries = library_folders(LibraryRegistry(self._vault.hub), self._vault)
+            others.extend(self._vault.reference_folder_roots())
+        except LibraryRootsUnavailable:
+            return ROOTS_UNAVAILABLE_DETAIL
+        return folder_overlap_detail(resolved, libraries, others)
 
     def discard_seen_paths(self, file_paths: list[str]) -> None:
         """Forget paths so a later scan re-discovers them as new.
