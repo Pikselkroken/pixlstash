@@ -9128,8 +9128,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   which preset went missing.
   The place is the one field: the wide pictures' prompt is shown under it,
   read-only, written by the server `PREVIEW_MS` after the typing rests (only
-  the latest answer lands), so the additions that keep the place empty and
-  in daylight are seen and cannot be edited away. *Draw 4 again* on the
+  the latest answer lands, and a failed one empties it), so the additions
+  that ask for the place empty and in daylight are seen and always sent;
+  no edit removes them, though a place that names other light still says so
+  inside them. *Draw 4 again* on the
   picture step draws four new ones from the place as changed there, in
   place of those shown. *Embellish* appears when *Krea 2 Scene* or, without
   it, *Qwen-Image 2.1 Sheet* (`LLM_WORKFLOWS`) encodes with a chat LLM (its

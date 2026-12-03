@@ -964,9 +964,11 @@ watch(description, (text) => {
   previewTimer = setTimeout(async () => {
     try {
       const wide = await buildSheetPrompt({ kind: "location", description: text.trim(), single: true });
-      if (ask === previewAsk) widePrompt.value = wide.prompt;
+      if (alive && ask === previewAsk) widePrompt.value = wide.prompt;
     } catch (e) {
+      // Not the last place's prompt left showing as if it were this one's.
       console.warn("Writing the wide pictures' prompt failed", text, e);
+      if (alive && ask === previewAsk) widePrompt.value = "";
     }
   }, PREVIEW_MS);
 });
@@ -981,8 +983,10 @@ async function embellish() {
   // library's place, and the form it would land in has been cleared.
   const gen = cacheGen;
   try {
-    const { prompt } = await embellishPrompt(llm.value.loader, description.value.trim());
-    if (alive && gen === cacheGen) description.value = prompt;
+    const asked = description.value;
+    const { prompt } = await embellishPrompt(llm.value.loader, asked.trim());
+    // Typing while the LLM answered wins: the rewrite is of words now gone.
+    if (alive && gen === cacheGen && description.value === asked) description.value = prompt;
   } catch (e) {
     console.warn("Embellishing the wide pictures' prompt failed", llm.value?.name, e);
     if (gen === cacheGen) {
@@ -1626,7 +1630,7 @@ async function use() {
   border-left: 2px solid rgb(var(--v-theme-border));
   font-size: var(--text-sm);
   line-height: var(--leading-body);
-  color: rgba(var(--v-theme-on-surface), 0.75);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
   white-space: pre-wrap;
 }
 

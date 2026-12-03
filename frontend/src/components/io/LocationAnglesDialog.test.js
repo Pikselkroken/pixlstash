@@ -1156,6 +1156,21 @@ describe("More angles", () => {
     });
   });
 
+  it("keeps what the owner typed while Embellish was answering", async () => {
+    let answer;
+    api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = newLocation();
+    await flushPromises();
+    const place = wrapper.find('[data-testid="la-description"] textarea');
+    await place.setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    await place.setValue("a pub by the sea");
+    answer({ prompt: "A richer pub." });
+    await flushPromises();
+    expect(place.element.value).toBe("a pub by the sea");
+  });
+
   it("drops an Embellish answer that comes back after the session changed", async () => {
     let answer;
     api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
