@@ -5,6 +5,7 @@ import tempfile
 import threading
 import numpy as np
 import pytest
+from types import SimpleNamespace
 
 from datetime import datetime, timezone
 from io import BytesIO
@@ -17,6 +18,9 @@ from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
 from pixlstash.services import plugin_service
+from pixlstash.services.library_generation_coordinator import (
+    LibraryGenerationCoordinator,
+)
 
 API_PREFIX = "/api/v1"
 
@@ -985,3 +989,159 @@ def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
 
     assert sorted(ran_on) == ["get_image_plugin_manager", "get_plugin", "reload"]
     assert [call for call, thread in ran_on.items() if thread is loop_thread] == []
+
+
+class _FoundPluginManager:
+    def reload(self):
+        pass
+
+    def get_plugin(self, name):
+        return object()
+
+
+def _library_runtime(name: str, notify):
+    """A library and an open vault that records what it is told."""
+    db = SimpleNamespace(is_open=True)
+    vault = SimpleNamespace(is_open=True, db=db, image_root=f"/{name}", notify=notify)
+    return SimpleNamespace(uuid=name, path=f"/{name}"), vault
+
+
+def _leased_server(notify):
+    """A server on one coherent library, with the real library coordinator."""
+    library, vault = _library_runtime("library-a", notify)
+    server = SimpleNamespace(
+        vault=vault,
+        auth=SimpleNamespace(vault_db=vault.db),
+        library_registry=SimpleNamespace(active_library=lambda: library),
+    )
+    server.library_coordinator = LibraryGenerationCoordinator(server)
+    return server
+
+
+def _switch_library(server, library, vault, timeout: float) -> bool:
+    """Switch the server to another library as the switch service does."""
+    try:
+        server.library_coordinator.begin_switch(timeout=timeout)
+    except RuntimeError:
+        return False
+    server.vault = vault
+    server.auth.vault_db = vault.db
+    server.library_registry.active_library = lambda: library
+    server.library_coordinator.publish_ready()
+    return True
+
+
+def test_a_cancelled_plugin_run_still_ends_its_progress(monkeypatch):
+    """A cancel reaches the request awaiting a run but not the worker thread,
+    which goes on to import the outputs: the run's progress must still end, and
+    its pictures be announced, when the work does."""
+    from pixlstash.event_types import EventType
+
+    applying = threading.Event()
+    release = threading.Event()
+
+    def apply(*_args, **_kwargs):
+        applying.set()
+        release.wait(10)
+        return {"created_picture_ids": [7], "output_picture_ids": [7]}
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    async def scenario():
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        assert await asyncio.to_thread(applying.wait, 5)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        release.set()
+
+    try:
+        asyncio.run(scenario())  # returns once the worker thread has ended
+    finally:
+        release.set()
+
+    statuses = [
+        data["status"] for event, data in events if event == EventType.PLUGIN_PROGRESS
+    ]
+    assert statuses == ["started", "completed"]
+    assert [
+        data["ids"] for event, data in events if event == EventType.PICTURE_IMPORTED
+    ] == [[7]]
+
+
+def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
+    monkeypatch,
+):
+    """A cancel ends the request, and with it the request's library lease,
+    while the worker goes on importing through ``server.vault``. A switch let
+    through in that gap sends the outputs into the incoming library."""
+    applying = threading.Event()
+    release = threading.Event()
+    written_to = []
+
+    def apply(server, *_args, **_kwargs):
+        applying.set()
+        release.wait(10)
+        written_to.append(server.vault)  # where the importer writes
+        return {"created_picture_ids": [7], "output_picture_ids": [7]}
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    server = _leased_server(lambda event, data: None)
+    first_vault = server.vault
+    library_b, vault_b = _library_runtime("library-b", lambda event, data: None)
+    switched = []
+
+    async def scenario():
+        request_lease = server.library_coordinator.acquire_read()
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        try:
+            assert await asyncio.to_thread(applying.wait, 5)
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+        finally:
+            server.library_coordinator.release_read(request_lease)
+        switched.append(
+            await asyncio.to_thread(_switch_library, server, library_b, vault_b, 0.2)
+        )
+        release.set()
+
+    try:
+        asyncio.run(scenario())  # returns once the worker thread has ended
+    finally:
+        release.set()
+
+    assert written_to == [first_vault], "the outputs went to the incoming library"
+    assert switched == [False]
+    # The worker's lease ends with it: the switch goes through now.
+    assert _switch_library(server, library_b, vault_b, 0.2)
+    assert server.vault is vault_b
+
+
+def test_a_plugin_run_is_refused_while_the_library_switches(monkeypatch):
+    """No lease, no run: the run would otherwise read the outgoing library."""
+    from fastapi import HTTPException
+
+    applied = []
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(
+        plugin_service, "apply_plugin_to_pictures", lambda *a, **k: applied.append(a)
+    )
+    server = _leased_server(lambda event, data: None)
+    server.library_coordinator.begin_switch(timeout=0.2)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    assert refused.value.status_code == 503
+    assert applied == []
