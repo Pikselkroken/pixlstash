@@ -1070,7 +1070,7 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
             "VALUES ('elsewhere', '2026-08-09T00:00:00+00:00', "
             "'2026-08-09T00:00:00+00:00')"
         ).lastrowid
-        ahead = [("feed" * 16, 0)] if final_position else []
+        ahead = [("feed" * 16, 0)] if final_position > 0 else []
         for sha, position in ahead + [(final_sha, final_position)]:
             conn.execute(
                 "INSERT INTO model (file_kind, kind, sha256, provenance, stack_id, "
