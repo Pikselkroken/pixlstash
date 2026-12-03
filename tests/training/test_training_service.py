@@ -3156,11 +3156,12 @@ def test_a_run_trained_longer_is_imported_without_hashing_its_files_first(
         continued_at="2026-01-02T00:00:00+00:00",
     )
     hashed = []
-    monkeypatch.setattr(
-        training_service_module,
-        "file_digest",
-        lambda path: hashed.append(os.path.basename(path)),
-    )
+
+    def file_digest(path):
+        hashed.append(os.path.basename(path))
+        return "0" * 64
+
+    monkeypatch.setattr(training_service_module, "file_digest", file_digest)
 
     service.reconcile_on_startup()
 
