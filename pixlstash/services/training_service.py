@@ -2122,9 +2122,11 @@ class TrainingService:
         Returns:
             ``{"stack_id", "imported"}`` like the importer's answer, or None.
         """
+        # Newest first: a file already on the shelf keeps its row and its stack,
+        # so the newest model is in the stack the run's last import wrote to.
         rows = self._hub.fetchall(
             "SELECT sha256, stack_id, training_step, created_at FROM model "
-            "WHERE training_run_id = ?",
+            "WHERE training_run_id = ? ORDER BY id DESC",
             (info["id"],),
         )
         # A run trained longer has models from its earlier stretch, which do

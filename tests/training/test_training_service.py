@@ -3168,6 +3168,31 @@ def test_a_run_trained_longer_is_imported_without_hashing_its_files_first(
     assert len(importer.calls) == 1
 
 
+def test_a_run_completed_from_the_shelf_reports_the_stack_its_import_made(
+    hub, repo_dir, tmp_path
+):
+    """A final whose bytes were already on the shelf keeps its stack when the
+    import stamps it with the run, so the run's models are in two stacks. The
+    run completed from the shelf reports and settles the one its import made."""
+    settled = []
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: settled.append(stack_id),
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (final, None))
+    own = _stack_the_run(hub, job["id"], (stepped, 2))
+
+    service.reconcile_on_startup()
+
+    run = _job_status(hub, job["uuid"])
+    assert run.status == "completed"
+    assert f"(stack {own})" in run.report
+    assert settled == [own]
+
+
 def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
     hub, repo_dir, tmp_path
 ):
