@@ -20,7 +20,7 @@ from fastapi import (
 from sqlalchemy import (
     delete,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
 from typing import Literal, Optional
 
@@ -155,7 +155,7 @@ class StagingOpenRequest(BaseModel):
     (a drop-to-character target; deferred via ``pending_character_id`` until face
     extraction runs). Independent of ``set_id``."""
 
-    total_files: Optional[int] = None
+    total_files: Optional[int] = Field(None, ge=0)
     """Client-declared count of the media files and archives it will stream,
     caption ``.txt`` files not counted. Over ``_STAGING_MAX_FILES`` the open is
     refused (413); otherwise a hint for the progress UI / safe threshold, and

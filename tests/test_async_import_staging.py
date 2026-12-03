@@ -754,6 +754,17 @@ def test_an_open_declaring_more_files_than_the_cap_is_refused(
     client.delete(f"{API}/pictures/import/staging/{r.json()['staging_id']}")
 
 
+def test_an_open_declaring_a_negative_file_count_is_refused(owner_server):
+    """A count below zero is not a count, so it opens nothing."""
+    srv, client = owner_server
+    sessions_before = set(srv.staging_sessions)
+
+    r = client.post(f"{API}/pictures/import/staging", json={"total_files": -5})
+
+    assert r.status_code == 422, r.text
+    assert set(srv.staging_sessions) == sessions_before
+
+
 def test_direct_import_with_nonexistent_project_errors(owner_server):
     """The direct multipart endpoint fails fast on a stale project id too.
 
