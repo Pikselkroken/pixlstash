@@ -30,11 +30,15 @@ from pixlstash.routes.pictures import clear_stats_cache
 
 logger = get_logger(__name__)
 
-# Sends that may wait on one socket at once. A send waits only while the
-# socket's write buffer is full, that is while the peer is not reading, so a
-# live peer never has one waiting. Past this many the peer is closed rather
-# than handed more events it is not reading.
-_MAX_PENDING_SENDS = 8
+# Sends that may wait on one socket at once. A send waits while the socket's
+# write buffer is full, which a peer slower than a burst reaches as well as
+# one that stopped reading. Past this many the socket is closed; the close
+# goes out after the sends already waiting. Each waiting send holds its
+# payload, so this bounds memory.
+_MAX_PENDING_SENDS = 64
+
+# How long one send may wait on its socket before the socket is closed.
+_SEND_TIMEOUT_SECONDS = 2.0
 
 
 _WS_SNAPSHOT_EVENT_TYPES = {
@@ -136,7 +140,7 @@ class WsBroadcasterMixin:
         await asyncio.gather(*(close_within_bound(client) for client in clients))
 
     async def _drop_stalled_websocket(self, client) -> None:
-        """Take a peer that stopped reading out of the registry, then close it.
+        """Take a socket that fell behind out of the registry, then close it.
 
         Removal comes first, so a broadcast that starts while the close waits
         sends the peer nothing more. Only the call that removes it closes it.
@@ -476,7 +480,7 @@ class WsBroadcasterMixin:
         stale = []
 
         async def send(client) -> None:
-            # A peer that stops reading is closed with the reason that makes
+            # A socket that falls behind is closed with the reason that makes
             # the tab reload: it has missed this event, and a plain reconnect
             # would not fetch it again.
             pending = client.get("pending_sends", 0)
@@ -488,7 +492,7 @@ class WsBroadcasterMixin:
                 logger.debug("Sending websocket event: %s", payload)
                 await asyncio.wait_for(
                     client["ws"].send_json(payload),
-                    timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
+                    timeout=_SEND_TIMEOUT_SECONDS,
                 )
             except TimeoutError:
                 await self._drop_stalled_websocket(client)

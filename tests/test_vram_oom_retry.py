@@ -233,8 +233,6 @@ def test_the_wire_payload_carries_the_attempt_count():
             self.sent.append(payload)
 
     class _Broadcaster(WsBroadcasterMixin):
-        auth = SimpleNamespace(_RESTORE_SOCKET_EXIT_SECONDS=2.0)
-
         def __init__(self, ws):
             self._ws_clients = [{"ws": ws, "owner": True, "filters": {}}]
             self._ws_clients_lock = threading.Lock()
@@ -298,8 +296,6 @@ def test_only_the_owners_socket_hears_who_holds_the_gpu(event_type, data):
     owner, scoped = _FakeWs(), _FakeWs()
 
     class _Broadcaster(WsBroadcasterMixin):
-        auth = SimpleNamespace(_RESTORE_SOCKET_EXIT_SECONDS=2.0)
-
         def __init__(self):
             self._ws_clients = [
                 {"ws": scoped, "owner": False, "filters": {}},

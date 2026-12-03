@@ -31,6 +31,7 @@ from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.ws import broadcaster as broadcaster_module
+from pixlstash.ws.broadcaster import _MAX_PENDING_SENDS
 from tests.utils import ensure_share_target
 
 API = "/api/v1"
@@ -402,7 +403,7 @@ def test_broadcast_closes_a_peer_that_stopped_reading_without_holding_the_rest(
     socket with the reason that makes the tab reload, while a live socket after
     it gets each event at once."""
     limit = 0.25
-    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", limit)
+    monkeypatch.setattr(broadcaster_module, "_SEND_TIMEOUT_SECONDS", limit)
     live = _CaptureWS()
 
     class _StalledWS:
@@ -461,10 +462,8 @@ def test_overlapping_broadcasts_queue_no_more_sends_for_a_stalled_peer(
     """Overlapping broadcasts hand a peer that stopped reading a bounded number
     of sends, and take it out of the registry before closing it, so a broadcast
     that starts while the close waits sends it nothing."""
-    from pixlstash.ws.broadcaster import _MAX_PENDING_SENDS
-
     limit = 0.25
-    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", limit)
+    monkeypatch.setattr(broadcaster_module, "_SEND_TIMEOUT_SECONDS", limit)
     live = _CaptureWS()
     burst = _MAX_PENDING_SENDS + 3
 
@@ -526,6 +525,58 @@ def test_overlapping_broadcasts_queue_no_more_sends_for_a_stalled_peer(
         "descriptions_changed"
     ]
     assert stalled_client not in remaining
+
+
+def test_a_peer_slower_than_a_burst_is_not_closed(server):
+    """A peer that reads, only slower than a burst, has sends waiting while
+    its write buffer is full. It is not closed for that, and gets every event
+    once it reads."""
+    live = _CaptureWS()
+    burst = 32
+
+    class _SlowWS:
+        def __init__(self):
+            self.reading = asyncio.Event()
+            self.received = []
+            self.closed = None
+
+        async def send_json(self, payload):
+            await self.reading.wait()
+            self.received.append(payload["picture_ids"])
+
+        async def close(self, code, reason):
+            self.closed = (code, reason)
+
+    slow = _SlowWS()
+    slow_client = {"ws": slow, "filters": {}, "owner": True}
+
+    async def live_has_the_burst():
+        while len(live.received) < burst:
+            await asyncio.sleep(0)
+
+    async def scenario():
+        tasks = [
+            asyncio.create_task(server._broadcast_ws_event(EventType.CHANGED_TAGS, [n]))
+            for n in range(burst)
+        ]
+        await asyncio.wait_for(live_has_the_burst(), timeout=5)
+        slow.reading.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+
+    with server._ws_clients_lock:
+        saved = list(server._ws_clients)
+        server._ws_clients = [slow_client, {"ws": live, "filters": {}, "owner": True}]
+    try:
+        asyncio.run(scenario())
+        with server._ws_clients_lock:
+            remaining = list(server._ws_clients)
+    finally:
+        with server._ws_clients_lock:
+            server._ws_clients = saved
+
+    assert slow.closed is None
+    assert slow.received == [[n] for n in range(burst)]
+    assert slow_client in remaining
 
 
 # ---------------------------------------------------------------------------
