@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Collection
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import require_regular_file
@@ -384,7 +385,7 @@ def parse_caption_tags(raw_text: str) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
     for raw_tag in parts:
-        normalised = " ".join(raw_tag.replace("_", " ").lower().split())
+        normalised = normalise_tag(raw_tag)
         if normalised and normalised not in seen:
             seen.add(normalised)
             result.append(normalised)

@@ -24,6 +24,7 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
@@ -241,12 +242,6 @@ def _normalise_sidecar_stem(filename: str) -> str:
     return os.path.splitext(os.path.basename(filename or ""))[0].strip().lower()
 
 
-def _normalise_vocab_token(value: str) -> str:
-    if not value:
-        return ""
-    return " ".join(str(value).replace("_", " ").strip().lower().split())
-
-
 def _parse_sidecar_tags(raw_text: str) -> list[str]:
     text = (raw_text or "").strip()
     if not text or "," not in text:
@@ -266,7 +261,7 @@ def _parse_sidecar_tags(raw_text: str) -> list[str]:
             continue
         # Preserve sidecar tag semantics (e.g. "1girl") while still
         # normalising separators/spacing for storage.
-        candidate = _normalise_vocab_token(compact_raw)
+        candidate = normalise_tag(compact_raw)
         if not candidate:
             continue
         if candidate in seen:
