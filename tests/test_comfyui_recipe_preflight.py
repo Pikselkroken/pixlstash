@@ -8,6 +8,7 @@ spurious "missing model" blocks a run that would have worked.
 import json
 
 import pytest
+import requests
 
 from pixlstash.services.comfyui_recipe_service import (
     MAX_SEED_64,
@@ -3322,6 +3323,26 @@ def test_object_info_requests_arriving_together_share_one_get(monkeypatch):
     # Nothing outlives the GET: the next caller asks ComfyUI again.
     service.fetch_object_info("http://c")
     assert len(asked) == 2
+
+
+@pytest.mark.parametrize(
+    "failure, said",
+    [
+        (requests.ReadTimeout("read timed out"), "did not answer within 15 seconds"),
+        (requests.ConnectionError("refused"), "Could not reach ComfyUI at http://c"),
+    ],
+)
+def test_an_object_info_timeout_is_not_said_as_unreachable(monkeypatch, failure, said):
+    """A ComfyUI that accepted the connection and never answered is running:
+    telling the owner it could not be reached sends them to the wrong fix."""
+    import pixlstash.services.comfyui_recipe_service as service
+
+    def failing_get(url, timeout=None):
+        raise failure
+
+    monkeypatch.setattr(service.requests, "get", failing_get)
+    with pytest.raises(RuntimeError, match=said):
+        service.fetch_object_info("http://c")
 
 
 def test_a_shutdown_signal_in_the_shared_get_reaches_waiters_as_a_failure(

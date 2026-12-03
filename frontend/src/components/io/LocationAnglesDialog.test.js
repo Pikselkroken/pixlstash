@@ -446,21 +446,61 @@ describe("More angles", () => {
     return mount(LocationAnglesDialog, { props: { open: true, location: null } });
   }
 
-  it("shows the wide pictures' prompt to change, and draws with the changed one", async () => {
+  it("shows the prompt the place is drawn with, read-only, and draws with it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
     const wrapper = newLocation();
     await flushPromises();
     await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
-    await wrapper.find('[data-testid="la-write"]').trigger("click");
-    await flushPromises();
-    const field = wrapper.find('[data-testid="la-prompt"] textarea');
-    expect(field.element.value).toBe("WIDE");
-    await field.setValue("WIDE, with green leather booths");
+    await vi.advanceTimersByTimeAsync(500);
+    vi.useRealTimers();
+    expect(api.buildSheetPrompt).toHaveBeenCalledWith({ kind: "location", description: "a pub", single: true });
+    const shown = wrapper.find('[data-testid="la-prompt"]');
+    expect(shown.text()).toBe("WIDE");
+    // One field to write in: the prompt is shown, not edited.
+    expect(shown.find("textarea").exists()).toBe(false);
+    expect(wrapper.findAll("textarea")).toHaveLength(1);
     await wrapper.find('[data-testid="la-wide"]').trigger("click");
     await flushPromises();
-    expect(api.runWorkflowCard.mock.calls[0][0].prompt).toBe("WIDE, with green leather booths");
+    expect(api.runWorkflowCard.mock.calls[0][0].prompt).toBe("WIDE");
   });
 
-  it("draws four new wide pictures in place of the four shown, from the prompt as changed", async () => {
+  it("writes the prompt once the typing rests, from the place as it ends", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wrapper = newLocation();
+    api.buildSheetPrompt.mockImplementation(async ({ description }) => ({ prompt: `WIDE ${description}` }));
+    await flushPromises();
+    const place = wrapper.find('[data-testid="la-description"] textarea');
+    await place.setValue("a pub");
+    await vi.advanceTimersByTimeAsync(100);
+    await place.setValue("a barn");
+    await vi.advanceTimersByTimeAsync(500);
+    vi.useRealTimers();
+    expect(api.buildSheetPrompt.mock.calls.map((c) => c[0].description)).toEqual(["a barn"]);
+    expect(wrapper.find('[data-testid="la-prompt"]').text()).toBe("WIDE a barn");
+  });
+
+  it("never shows the prompt of a place typed over while it was being written", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let pub;
+    const wrapper = newLocation();
+    api.buildSheetPrompt.mockImplementation(({ description }) =>
+      description === "a pub"
+        ? new Promise((resolve) => (pub = resolve))
+        : Promise.resolve({ prompt: `WIDE ${description}` }),
+    );
+    await flushPromises();
+    const place = wrapper.find('[data-testid="la-description"] textarea');
+    await place.setValue("a pub");
+    await vi.advanceTimersByTimeAsync(500);
+    await place.setValue("a barn");
+    await vi.advanceTimersByTimeAsync(500);
+    vi.useRealTimers();
+    pub({ prompt: "WIDE a pub" });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-prompt"]').text()).toBe("WIDE a barn");
+  });
+
+  it("draws four new wide pictures in place of the four shown, from the place as changed", async () => {
     const wrapper = newLocation();
     await flushPromises();
     await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
@@ -471,12 +511,12 @@ describe("More angles", () => {
     // Two of the four asked for: said, not left to be noticed.
     expect(wrapper.find('[data-testid="la-wide-short"]').text()).toContain("2 of the 4");
     // The prompt it drew with is the one shown.
-    const again = wrapper.find('[data-testid="la-prompt-again"] textarea');
-    expect(again.element.value).toBe("WIDE");
-    await again.setValue("WIDE at dusk");
+    expect(wrapper.find('[data-testid="la-prompt-again"]').text()).toBe("WIDE");
+    api.buildSheetPrompt.mockImplementation(async ({ description }) => ({ prompt: `WIDE ${description}` }));
+    await wrapper.find('[data-testid="la-description-again"] textarea').setValue("a pub at dusk");
     await wrapper.find('[data-testid="la-wide-again"]').trigger("click");
     await flushPromises();
-    expect(api.runWorkflowCard.mock.calls[1][0]).toMatchObject({ prompt: "WIDE at dusk", count: 4, hold: true });
+    expect(api.runWorkflowCard.mock.calls[1][0]).toMatchObject({ prompt: "WIDE a pub at dusk", count: 4, hold: true });
     expect(ids()).toEqual(["/thumb/51.webp", "/thumb/52.webp"]);
     expect(wrapper.find('[data-testid="la-source-0"]').attributes("aria-checked")).toBe("true");
   });
@@ -494,19 +534,20 @@ describe("More angles", () => {
     expect(wrapper.find('[data-testid="la-embellish"]').exists()).toBe(false);
   });
 
-  it("embellishes the prompt with Krea 2's encoder, and only with one that can write", async () => {
+  it("embellishes the place with Krea 2's encoder, and only with one that can write", async () => {
     api.embellishPrompt.mockResolvedValue({ prompt: "A richer pub." });
     const wrapper = newLocation();
     await flushPromises();
     await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
     await wrapper.find('[data-testid="la-embellish"]').trigger("click");
     await flushPromises();
-    // Nothing written yet: the place's prompt first, then its rewrite.
+    // The place is rewritten, never the prompt around it: what keeps the
+    // place empty is added after, so no rewrite can drop it.
     expect(api.embellishPrompt).toHaveBeenCalledWith(
       { class_type: "CLIPLoader", inputs: { clip_name: "krea2.safetensors", type: "krea2" } },
-      "WIDE",
+      "a pub",
     );
-    expect(wrapper.find('[data-testid="la-prompt"] textarea').element.value).toBe("A richer pub.");
+    expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe("A richer pub.");
     wrapper.unmount();
 
     // Without Krea 2, Qwen-Image's encoder.
@@ -961,16 +1002,6 @@ describe("More angles", () => {
     expect(draws.job).toBeNull();
   });
 
-  it("says so when the prompt cannot be written from the place", async () => {
-    const wrapper = newLocation();
-    await flushPromises();
-    api.buildSheetPrompt.mockRejectedValueOnce(new Error("offline"));
-    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
-    await wrapper.find('[data-testid="la-write"]').trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".la-error").text()).toContain("Couldn't write the prompt.");
-  });
-
   it("leaves no draw behind a session change while wide pictures wait to be chosen", async () => {
     const wrapper = newLocation();
     await flushPromises();
@@ -1139,8 +1170,7 @@ describe("More angles", () => {
     answer({ prompt: "The last library's pub." });
     await flushPromises();
     expect(wrapper.text()).not.toContain("The last library's pub.");
-    const field = wrapper.find('[data-testid="la-prompt"] textarea');
-    if (field.exists()) expect(field.element.value).not.toBe("The last library's pub.");
+    expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe("");
   });
 
   it("clears a new location's form when the session changes", async () => {
