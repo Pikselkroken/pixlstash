@@ -3,7 +3,8 @@
 A composed picture often has its people rendered louder than the room they stand
 in. For each person whose face is more colourful than the room around them, this
 lowers that whole person's colour toward the room. It only ever lowers colour,
-and every pixel outside the people is returned byte for byte.
+and every pixel beyond a person's softened outline (a pixel or two wide) is
+returned byte for byte.
 
 The rule comes from the composed-images research (ideas 256, 263, 269, 275,
 284, 292, 298):

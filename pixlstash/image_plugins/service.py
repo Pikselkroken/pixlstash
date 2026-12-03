@@ -826,8 +826,20 @@ def apply_plugin_to_pictures(
         )
 
     output_entries: list[tuple[bytes, str]] = []
+    changed: list[int] = []
     for idx, output in enumerate(outputs):
-        pic, _, source_format, source_path = loaded[idx]
+        pic, pil_image, source_format, source_path = loaded[idx]
+        # A filter that found nothing to change hands back its input. Imported,
+        # the re-encoded file would never match the original's bytes and would
+        # become a second, pixel-identical picture; the source is the output.
+        if (
+            isinstance(output, Image.Image)
+            and output.mode == pil_image.mode
+            and output.size == pil_image.size
+            and output.tobytes() == pil_image.tobytes()
+        ):
+            continue
+        changed.append(idx)
         # The in-memory PIL image came from ``Image.fromarray`` and so has an
         # empty ``.info``; embedded metadata has to be re-read from the file.
         output_entries.append(
@@ -836,9 +848,20 @@ def apply_plugin_to_pictures(
             )
         )
 
-    new_ids, duplicate_ids, ordered_output_ids = import_derived_outputs(
-        server, [pic for pic, *_ in loaded], output_entries, stack=stack
+    new_ids, duplicate_ids, imported_ids = (
+        import_derived_outputs(
+            server, [loaded[i][0] for i in changed], output_entries, stack=stack
+        )
+        if changed
+        else ([], [], [])
     )
+    imported = dict(zip(changed, imported_ids))
+    ordered_output_ids = [
+        imported[i] if i in imported else loaded[i][0].id for i in range(len(loaded))
+    ]
+    duplicate_ids = duplicate_ids + [
+        loaded[i][0].id for i in range(len(loaded)) if i not in imported
+    ]
 
     return {
         "plugin": plugin.name,

@@ -215,7 +215,10 @@ than failing.
 
 ## 6. What happens to your output
 
-Outputs are imported as new pictures, not written over the source. Per output:
+Outputs are imported as new pictures, not written over the source. **An output whose
+pixels are identical to its input is not imported at all**: the run answers with the source
+picture's own id in `output_picture_ids` and lists it in `duplicate_picture_ids`, so a filter
+that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
   `(bytes, ".ext")`, which is taken as-is.

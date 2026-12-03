@@ -900,7 +900,8 @@ def create_router(server) -> APIRouter:
                         status_code=404,
                         detail="That picture is not one of this scene's takes.",
                     )
-                if session.get(Picture, finished.picture_id) is None:
+                picture = session.get(Picture, finished.picture_id)
+                if picture is None or picture.deleted:
                     raise HTTPException(
                         status_code=404, detail="No picture with that id."
                     )

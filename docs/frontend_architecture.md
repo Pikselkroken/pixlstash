@@ -9008,10 +9008,12 @@ inside its lightboxes, so the rail is empty on `/studio`.
   `GET /pictures/plugins` and drawn by `PluginParametersUI`, so the step and
   its settings are exactly what Filters offers on any picture. It runs through
   `POST /pictures/plugins/{name}` (outputs stacked on their sources) and files
-  each output beside its take with `POST /studio/scenes/{id}/takes`; an output
-  that is its own source (the plugin changed nothing, so the import handed
-  back the original) is not filed, and when none changed a notice says so.
-  The new takes are selected when the dialog closes.
+  each output beside its take with `POST /studio/scenes/{id}/takes`. An output
+  that is its own source is not filed: the server answers that way when the
+  plugin changed nothing, and when none changed a notice says so. A take the
+  plugin reported an error on comes back as itself too, so it is named in an
+  error notice instead, and the others are still filed. The new takes are
+  selected when the dialog closes.
 - **Scene clips are off for now** (`SCENE_CLIPS = false` in
   `utils/studioWorkflows.js`): no *Clips with*, Lightning or *Make a clip*
   control, no *Make a clip from this still* verb, and no clip pre-flights.

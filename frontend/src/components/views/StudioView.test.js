@@ -1617,6 +1617,32 @@ describe("a scene", () => {
     expect(store.selectedTakes).toEqual([950]);
   });
 
+  it("says a finishing step failed on a take, rather than that the take was fine", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.listPicturePlugins.mockResolvedValue({
+      plugins: [{ name: "saturation_match", display_name: "Saturation Match", parameters: [] }],
+    });
+    // Both come back as themselves; 900 because the filter failed on it.
+    api.runPicturePlugin.mockResolvedValue({
+      output_picture_ids: [900, 901],
+      errors: [{ index: 0, message: "Failed to match saturation", details: { error: "no model" } }],
+    });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const notices = useNoticeStore();
+    const error = vi.spyOn(notices, "error");
+    const info = vi.spyOn(notices, "info");
+
+    await select(900, 901);
+    await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="finish"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="studio-finish-run"]').trigger("click");
+    await flushPromises();
+
+    expect(error.mock.calls.at(-1)[0]).toBe("Couldn't finish one take. no model");
+    expect(info).not.toHaveBeenCalled();
+    expect(api.fileFinishedTakes).not.toHaveBeenCalled();
+  });
+
   it("takes the selected takes out of the scene, and deletes from the menu the sidebar asks for", async () => {
     api.confirm.mockResolvedValue(true);
     api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });

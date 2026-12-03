@@ -94,17 +94,33 @@ async function finish() {
       parameters: parameters.value,
       stack: true,
     });
-    // A take the step leaves as it was comes back as itself: nothing to file.
-    const takes = (answer?.output_picture_ids ?? [])
-      .map((pictureId, i) => ({ picture_id: pictureId, from_picture_id: ids[i] }))
-      .filter((t) => t.picture_id != null && t.picture_id !== t.from_picture_id);
-    if (!takes.length) {
-      noticeStore.info(
-        ids.length === 1
-          ? "Nobody in this take is more colourful than the room: it stays as it is."
-          : "Nobody in these takes is more colourful than the room: they stay as they are.",
-        { key: "studio-finish" },
+    // A take the filter failed on comes back as itself too, which says nothing
+    // about its colour: it is reported, and the others are filed.
+    const errors = answer?.errors ?? [];
+    const failed = new Set(errors.map((e) => e?.index));
+    const outputs = (answer?.output_picture_ids ?? []).map((pictureId, i) => ({
+      picture_id: failed.has(i) ? null : pictureId,
+      from_picture_id: ids[i],
+    }));
+    if (errors.length) {
+      const why = errors[0]?.details?.error || errors[0]?.message || "";
+      console.warn("The finishing step failed on some takes", props.sceneId, ids, errors);
+      noticeStore.error(
+        `Couldn't finish ${failed.size === 1 ? "one take" : `${failed.size} takes`}. ${why}`.trim(),
+        { key: "studio-finish-failed" },
       );
+    }
+    // A take the step leaves as it was comes back as itself: nothing to file.
+    const takes = outputs.filter((t) => t.picture_id != null && t.picture_id !== t.from_picture_id);
+    if (!takes.length) {
+      if (!errors.length) {
+        noticeStore.info(
+          ids.length === 1
+            ? "Nobody in this take is more colourful than the room: it stays as it is."
+            : "Nobody in these takes is more colourful than the room: they stay as they are.",
+          { key: "studio-finish" },
+        );
+      }
       emit("close");
       return;
     }
