@@ -170,7 +170,19 @@ const latestSmoothed = computed(() => {
   return values.length ? values[values.length - 1] : null;
 });
 
-defineExpose({ latestSmoothed });
+/**
+ * The step since which the newest loss has not been finite, or null. A caller
+ * shows it in place of `latestSmoothed`, which is the last finite loss.
+ */
+const nonFiniteSince = computed(() => {
+  const curve = props.curve || [];
+  const stretches = nonFinite.value;
+  return curve[curve.length - 1]?.non_finite
+    ? stretches[stretches.length - 1].from
+    : null;
+});
+
+defineExpose({ latestSmoothed, nonFiniteSince });
 
 function cssColor(canvas, name, fallback) {
   return getComputedStyle(canvas).getPropertyValue(name).trim() || fallback;

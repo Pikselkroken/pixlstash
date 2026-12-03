@@ -347,14 +347,12 @@ const loss = computed(() => {
   return value < 0.01 ? value.toExponential(2) : value.toFixed(3);
 });
 // Where the newest steps' loss stopped being finite: the run has diverged, and
-// the last finite loss above would read as if it had not.
+// the last finite loss above would read as if it had not. The chart's, as the
+// run page shows it; one point (no chart) is its own newest step.
 const nonFiniteSince = computed(() => {
-  let since = null;
-  for (let i = curve.value.length - 1; i >= 0; i -= 1) {
-    if (!curve.value[i].non_finite) break;
-    since = curve.value[i].step;
-  }
-  return since;
+  if (curve.value.length > 1) return chartRef.value?.nonFiniteSince ?? null;
+  const only = curve.value[0];
+  return only?.non_finite ? only.step : null;
 });
 
 const grid = computed(() =>

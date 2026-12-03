@@ -126,11 +126,11 @@ function payload(overrides = {}) {
 }
 
 const mounted = [];
-async function open(body) {
+async function open(body, overrides = {}) {
   getTrainingJobLive.mockResolvedValue(body);
   const wrapper = mount(TrainingRunLive, {
     props: { jobId: 7 },
-    global: { stubs },
+    global: { stubs: { ...stubs, ...overrides } },
   });
   mounted.push(wrapper);
   await flushPromises();
@@ -252,6 +252,23 @@ describe("TrainingRunLive", () => {
     expect(bar).toMatch(/RAM\s*Unknown\s*Not measured/);
     expect(bar).not.toMatch(/(^|[^\d.])0(\.0)? GB/);
     expect(wrapper.findAll(".trl-prov--estimated")).toHaveLength(1);
+  });
+
+  it("says the loss stopped being finite, as the rail does, once the newest steps' was not", async () => {
+    const wrapper = await open(
+      payload({
+        loss_curve: [
+          { step: 10, loss: 0.2 },
+          { step: 20, loss: null, non_finite: true },
+          { step: 30, loss: null, non_finite: true },
+        ],
+      }),
+      // The real chart: the headline says what the chart works out.
+      { LoraLossChart: false, Tooltip: true },
+    );
+    expect(wrapper.find(".trl-loss").text()).toMatch(
+      /^Not finite\s*since step 20\s*Measured$/,
+    );
   });
 
   it("makes a column the cover", async () => {

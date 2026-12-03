@@ -39,6 +39,17 @@ describe("the loss chart", () => {
     );
   });
 
+  it("tells its caller since which step the newest loss has not been finite", () => {
+    const since = (curve) =>
+      mount(LoraLossChart, { props: { curve }, global: { stubs } }).vm
+        .nonFiniteSince;
+    expect(since([{ step: 1, loss: 0.9 }, flagged(2), flagged(3)])).toBe(2);
+    // A run that came back to a finite loss has not diverged.
+    expect(
+      since([{ step: 1, loss: 0.9 }, flagged(2), { step: 3, loss: 0.6 }]),
+    ).toBe(null);
+  });
+
   it("lets a keyboard or screen reader reach a step whose loss was not finite", async () => {
     const wrapper = mount(LoraLossChart, {
       props: {
