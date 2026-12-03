@@ -5,10 +5,11 @@ settled strengths unchanged:
 
 - **Grain** about 2 pixels across, stronger in the mid-tones than in shadows and
   highlights. Its seed is the SHA-256 of the picture's own pixels, so the same
-  picture always gets the same grain. It is not weakened on skies or other
-  flat bright areas: idea 297 found that looks plasticky.
+  picture always gets the same grain. Skies and other flat bright areas get
+  no further weakening: idea 297 tried it and it looked plasticky.
 - **Chromatic aberration**: red drawn larger and blue smaller about the centre,
-  so they part by about 2 pixels at the corners, as a real lens does.
+  each moved about 2 pixels at the corners (so about 4 apart), as a real lens
+  does.
 - **Flare**: a soft glow and a few pale rings from the scene's main light. Its
   position must be given (from the scene, or by the person). It is never
   guessed from the brightest spot, which picked a wall or a shirt in 4 of 6
@@ -36,6 +37,9 @@ FLARE_GLOW = 0.05
 FLARE_VEIL = 0.012
 FLARE_GHOST = 0.014
 
+# How far off frame a light may be placed, in percent of the frame.
+MAX_LIGHT_PERCENT = 1000.0
+
 
 def grain_seed(rgb8: np.ndarray) -> int:
     """The grain seed: the first 8 bytes of the SHA-256 of the RGB pixels."""
@@ -51,11 +55,11 @@ def grain(f: np.ndarray, seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
     H, W = f.shape[:2]
     n = cv2.GaussianBlur(rng.standard_normal((H, W), np.float32), (0, 0), GRAIN_BLUR)
-    n /= n.std()
+    n /= n.std() or 1.0  # one pixel has no spread
     c = cv2.GaussianBlur(
         rng.standard_normal((H, W, 3), np.float32), (0, 0), GRAIN_BLUR * 1.6
     )
-    c = c[..., ::-1] / c.std()  # idea 207 drew the colour grain in BGR order
+    c = c[..., ::-1] / (c.std() or 1.0)  # idea 207 drew the colour grain in BGR order
     L = _luma(f)
     amp = GRAIN * (0.35 + 0.65 * 4.0 * L * (1.0 - L))
     return f + amp[..., None] * ((1 - CHROMA) * n[..., None] + CHROMA * c)
@@ -65,7 +69,8 @@ def chromatic(f: np.ndarray) -> np.ndarray:
     """Scale red up and blue down about the centre, CA_PX apart at the corners."""
     H, W = f.shape[:2]
     cx, cy = (W - 1) / 2, (H - 1) / 2
-    k = CA_PX / max(np.hypot(cx, cy), 1.0)
+    # The floor only touches pictures a few pixels across, where k would reach 1.
+    k = CA_PX / max(np.hypot(cx, cy), 4 * CA_PX)
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     out = f.copy()
     for ch, s in ((0, 1 + k), (2, 1 - k)):
@@ -153,6 +158,11 @@ def _percent(params: dict[str, Any], name: str) -> float | None:
         number = math.nan
     if not math.isfinite(number):
         raise ValueError(f"{name} must be a number of percent, got {value!r}")
+    if abs(number) > MAX_LIGHT_PERCENT:
+        raise ValueError(
+            f"{name} must be within {MAX_LIGHT_PERCENT:g} percent of the picture, "
+            f"got {value!r}"
+        )
     return number
 
 

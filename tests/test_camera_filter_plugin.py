@@ -41,11 +41,14 @@ def test_camera_filter_without_a_light_draws_no_flare():
     """Empty fields (as the form sends them) or none at all: grain and fringing
     only. A light brightens the picture around it."""
     plugin = _camera_filter()
-    grey = Image.new("RGB", (160, 90), (100, 100, 100))
+    pixels = np.full((90, 160, 3), 100, np.uint8)
+    pixels[60:80, 120:150] = 255  # a bright spot, which must not become a light
+    grey = Image.fromarray(pixels)
     bare = np.asarray(plugin.run([grey])[0]).astype(float)
+    beside_spot = bare[50:58, 110:150]
+    assert abs(beside_spot.mean() - 100) < 1
     blank = np.asarray(plugin.run([grey], {"light_x": "", "light_y": None})[0])
     assert np.array_equal(bare, blank)
-    assert abs(bare.mean() - 100) < 1
 
     lit = np.asarray(plugin.run([grey], {"light_x": 25, "light_y": 20})[0]).astype(
         float
@@ -61,6 +64,23 @@ def test_camera_filter_refuses_half_a_light_and_a_non_number():
             plugin.run([_noisy_picture()], params)
     with pytest.raises(ValueError, match="number of percent"):
         plugin.run([_noisy_picture()], {"light_x": "nan", "light_y": 5})
+    with pytest.raises(ValueError, match="within 1000 percent"):
+        plugin.run([_noisy_picture()], {"light_x": 1e300, "light_y": 5})
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_camera_filter_takes_a_light_off_frame_and_a_tiny_picture():
+    plugin = _camera_filter()
+    picture = _noisy_picture()
+    off = np.asarray(plugin.run([picture], {"light_x": -40, "light_y": -30})[0])
+    assert not np.array_equal(off, np.asarray(plugin.run([picture])[0]))
+    for size in ((1, 1), (5, 1), (1, 5), (3, 3)):
+        errors = []
+        flat = Image.new("RGB", size, (90, 90, 90))
+        out = np.asarray(plugin.run([flat], error_callback=errors.append)[0])
+        assert errors == [], (size, errors)
+        assert out.shape == (size[1], size[0], 3)
+        assert abs(out.astype(float).mean() - 90) < 20
 
 
 def test_camera_filter_grain_is_seeded_by_the_pixels_and_strongest_in_mid_tones():
