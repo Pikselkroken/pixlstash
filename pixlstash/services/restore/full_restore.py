@@ -273,8 +273,8 @@ class FullRestoreMixin:
         if missing_ids:
             logger.info(
                 "RestoreService: %d picture file(s) missing on disk; "
-                "those rows will be dropped after restore, except any a locked "
-                "set holds.",
+                "those rows will be dropped after restore, except any that a "
+                "locked set holds.",
                 len(missing_ids),
             )
 

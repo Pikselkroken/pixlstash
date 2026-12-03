@@ -766,8 +766,8 @@ class PreviewMixin:
         if missing_files:
             preview.warnings.append(
                 f"{missing_files} picture file(s) missing on disk; "
-                "those rows will be removed after restore, except any a locked "
-                "set holds."
+                "those rows will be removed after restore, except any that a "
+                "locked set holds."
             )
 
         # Permanent-deletion ledger: surface how many snapshot pictures will be
