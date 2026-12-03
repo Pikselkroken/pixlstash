@@ -105,7 +105,7 @@
         @pointerdown="onBackgroundPress"
         @click="onBackgroundClick"
       >
-        <div v-if="store.loaded && !tiles.length" class="studio-empty">
+        <div v-if="store.loaded && !tiles.length && section !== 'cast'" class="studio-empty">
           <v-icon size="32">{{ emptyIcon }}</v-icon>
           <span>{{ emptyText }}</span>
         </div>
@@ -216,8 +216,8 @@
                 :aria-label="`New name for ${card.name}`"
                 maxlength="200"
                 data-testid="studio-rename"
-                @keydown.enter.prevent="commitRename(card)"
-                @keydown.esc.prevent.stop="renaming = null"
+                @keydown.enter.prevent="!isImeKey($event) && commitRename(card)"
+                @keydown.esc.prevent.stop="!isImeKey($event) && (renaming = null)"
                 @blur="commitRename(card)"
               />
               <span
@@ -259,6 +259,26 @@
               </span>
             </div>
           </template>
+          <!-- A blank person after the people: the new-person wizard, their
+               fields and then their character sheets. -->
+          <div v-if="section === 'cast' && store.loaded" role="listitem" class="studio-cell">
+            <button
+              type="button"
+              class="studio-card"
+              data-testid="studio-generate-person"
+              @click="generatePerson($event)"
+            >
+              <span class="studio-card__ph studio-tile-media studio-card__blank">
+                <span class="studio-card__empty"
+                  ><v-icon size="28">mdi-account-plus-outline</v-icon></span
+                >
+              </span>
+              <span class="studio-card__name studio-card__line"
+                ><span class="studio-card__title">Generate new person</span
+                ><span class="studio-card__meta">Name, then a sheet</span></span
+              >
+            </button>
+          </div>
         </div>
       </div>
     </template>
@@ -441,6 +461,7 @@ import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -466,12 +487,14 @@ import {
   optionValue,
   studioQuery,
 } from "../../utils/studioKinds";
+import { isImeKey } from "../../utils/keyboard";
 
 const emit = defineEmits(["item-sheets", "new-person"]);
 
 const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
+const workbench = useWorkbenchStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
 const locationDraw = useLocationDrawStore();
@@ -732,6 +755,16 @@ const asCard = (kind) => (item) => ({
   meta: metaOf(kind, item),
 });
 
+/** The new-person wizard, the person made in the project in scope. */
+function generatePerson(event) {
+  emit("item-sheets", {
+    kind: "character",
+    newPerson: true,
+    projectId: typeof store.scope === "number" ? store.scope : null,
+    returnFocusTo: event?.currentTarget ?? null,
+  });
+}
+
 function drawSheet(card, event) {
   emit("item-sheets", {
     kind: "character",
@@ -973,6 +1006,14 @@ const menuEntries = computed(() => {
       { key: "open", label: "Open", icon: "mdi-open-in-app", run: () => openItem(one.kind, one.id) },
       { key: "rename", label: "Rename…", icon: "mdi-rename-outline", run: () => startRename(one) },
     );
+    if (one.kind === "cast") {
+      entries.push({
+        key: "character-sheet",
+        label: "New character sheet…",
+        icon: "mdi-draw",
+        run: () => drawSheet(one),
+      });
+    }
   }
   // Named for want of a name ("New prop"): the words its sheets were drawn
   // from name it, every one selected at once.
@@ -1256,7 +1297,8 @@ const setOptions = computed(() => {
   return [
     { label: "Pick a set", value: "", disabled: true },
     ...allSets.value
-      .filter((s) => !used.has(s.id))
+      // Not the Workbench: listed, it would stop being one.
+      .filter((s) => !used.has(s.id) && s.id !== workbench.setId)
       .map((s) => ({ label: s.name, value: String(s.id) })),
   ];
 });
@@ -1380,6 +1422,12 @@ async function addSet() {
   gap: var(--space-1);
   aspect-ratio: var(--tile-aspect, 5 / 3);
   background: rgb(var(--v-theme-background));
+}
+
+/* A slot, not a picture yet: DrawPlaceholder's dashed frame. */
+.studio-card__blank {
+  border: 1px dashed rgb(var(--v-theme-border));
+  background: rgb(var(--v-theme-surface));
 }
 
 .studio-tile-media--sheet {

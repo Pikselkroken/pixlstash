@@ -34,7 +34,7 @@ from typing import List, Optional, Sequence
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import and_, case, exists, func, not_, or_, text
+from sqlalchemy import and_, case, exists, false, func, not_, or_, text
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
 
@@ -566,13 +566,20 @@ class PredicateFilter(BaseModel):
             )
         return preds
 
-    def predicates(self) -> list[ColumnElement]:
+    def predicates(
+        self, stack_scope: ColumnElement | None = None
+    ) -> list[ColumnElement]:
         """Compile this filter to a list of SQLAlchemy WHERE clauses.
 
         The clauses are intended to be ANDed together (``stmt.where(*predicates)``).
         ComfyUI membership is emitted as one clause per model/LoRA (AND semantics);
         ``Picture.find`` deliberately keeps its own OR + stack-expansion variant and
         therefore leaves ``comfyui_*_filter`` unset here.
+
+        ``stack_scope`` is a share link's scope clause; ``stacked`` and
+        ``unstacked`` then count only the stack members inside it (see
+        ``in_a_live_stack``), and ``unresolved`` matches nothing. It is an
+        argument, not a field, because a clause does not serialise.
         """
         preds: list[ColumnElement] = []
 
@@ -742,8 +749,12 @@ class PredicateFilter(BaseModel):
             # `db_models.picture` sits between this module and that one.
             from pixlstash.services.stack_membership import in_a_live_stack
 
-            live_stack = in_a_live_stack()
+            live_stack = in_a_live_stack(stack_scope)
             preds.append(live_stack if self.stack_state == "stacked" else ~live_stack)
+        elif self.stack_state == "unresolved" and stack_scope is not None:
+            # The duplicate queue is the owner's, and a group can hold pictures
+            # outside a share link's grant, so under a link nothing is undecided.
+            preds.append(false())
         elif self.stack_state == "unresolved":
             # A picture the duplicate detector grouped with others and nobody has
             # ruled on yet. Deliberately keyed on ``DedupGroup.resolved`` alone and
@@ -796,9 +807,9 @@ class PredicateFilter(BaseModel):
 
         return preds
 
-    def apply(self, stmt):
+    def apply(self, stmt, stack_scope: ColumnElement | None = None):
         """Apply every compiled predicate to ``stmt`` and return the new statement."""
-        for clause in self.predicates():
+        for clause in self.predicates(stack_scope):
             stmt = stmt.where(clause)
         return stmt
 

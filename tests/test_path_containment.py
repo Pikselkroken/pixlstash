@@ -22,7 +22,10 @@ import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 
+import cv2
+import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import delete, select
 
@@ -746,3 +749,68 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         assert read_orientation(str(elsewhere / "beach.png")) == 1
     finally:
         _cleanup(linked_sub)
+
+
+def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
+    server, tmp_path
+):
+    """A video row stored with no format is served by its file's extension
+    until the quality task fills one in (the review cards ask for it so), and
+    is held to it: the same clip asked for as a PNG is not."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    clip = folder / "clip.mp4"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
+    if not writer.isOpened():
+        pytest.skip("no OpenCV video encoder available in this environment")
+    for _ in range(3):
+        writer.write(np.zeros((16, 16, 3), np.uint8))
+    writer.release()
+    pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+
+        served = owner.get(f"/pictures/{pic_id}.mp4")
+        as_png = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+
+    assert (served.status_code, served.content) == (200, clip.read_bytes())
+    assert as_png.status_code == 400
+
+
+def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
+    """The original is sent with the type its format maps to, and a format
+    the map does not name is sent as ``application/octet-stream``, not a type
+    guessed from the path; neither may be sniffed."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    tif = folder / "scan.tif"
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(tif, format="TIFF")
+    unknown = folder / "blob.xyz"
+    unknown.write_bytes(b"<html><script>alert(1)</script></html>")
+    rf_id = _add_reference_folder(server, str(folder))
+    tif_id = _add_picture(server, str(tif), rf_id)
+    unknown_id = _add_picture(server, str(unknown), rf_id)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+
+        served_tif = owner.get(f"/pictures/{tif_id}.tif")
+        served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
+    finally:
+        owner.close()
+
+    assert served_tif.status_code == 200
+    assert served_tif.headers["content-type"] == "image/tiff"
+    assert served_unknown.status_code == 200
+    assert served_unknown.headers["content-type"] == "application/octet-stream"
+    for served in (served_tif, served_unknown):
+        assert served.headers["x-content-type-options"] == "nosniff"

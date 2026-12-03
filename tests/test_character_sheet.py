@@ -37,6 +37,7 @@ from pixlstash.services.character_sheet import (
     ITEM_PHOTO_LOOK,
     PHOTO_LOOK,
     SHEET_HEIGHT,
+    STYLES,
     SHEET_WIDTH,
     agreement,
     agreement_words,
@@ -46,6 +47,7 @@ from pixlstash.services.character_sheet import (
     item_canvas,
     item_sheet_cells,
     item_sheet_prompt,
+    location_view_prompt,
     panel_of,
     panel_scores,
     sheet_cells,
@@ -1470,6 +1472,73 @@ def test_each_item_sheet_names_its_four_views_and_the_item_once():
         assert prompt.endswith(ITEM_PHOTO_LOOK) and "photorealistic" not in prompt
 
 
+def _every_sheet_prompt(style, custom_style=""):
+    """Every prompt a sheet is drawn with, in *style*: a character's in each
+    layout and framing, each item's, and a location's single view."""
+    for layout in ("moss", "prose", "regions"):
+        for framing in ("waist_up", "full_body"):
+            yield sheet_prompt(
+                description="x",
+                layout=layout,
+                framing=framing,
+                style=style,
+                custom_style=custom_style,
+            )
+    yield sheet_prompt(
+        description="x",
+        layout="prose",
+        reference=True,
+        style=style,
+        custom_style=custom_style,
+    )
+    for kind in ("outfit", "location", "prop"):
+        yield item_sheet_prompt(
+            kind=kind, description="x", style=style, custom_style=custom_style
+        )
+    yield location_view_prompt("x", style, custom_style)
+
+
+def test_only_a_photo_sheet_says_photo():
+    """Any other style names no photo anywhere, adds no photo look, and closes
+    the summary with its own sentence; a photo sheet is as it was."""
+    assert set(STYLES) == {"render_3d", "anime", "cartoon", "claymation"}
+    for style, sentence in STYLES.items():
+        assert "photo" not in sentence.lower(), style
+        for prompt in _every_sheet_prompt(style):
+            assert "photo" not in prompt.lower(), (style, prompt)
+            assert "passport" not in prompt.lower(), (style, prompt)
+            assert sentence in prompt, (style, prompt)
+            assert "digitals" not in prompt and "unedited" not in prompt
+        moss = json.loads(sheet_prompt(description="x", style=style))
+        assert moss["summary"]["caption"].endswith(sentence)
+        assert all(sentence not in item["caption"] for item in moss["items"])
+        # Whatever the photo look says.
+        assert sheet_prompt(
+            description="x", layout="prose", photo_look=True, style=style
+        ) == sheet_prompt(
+            description="x", layout="prose", photo_look=False, style=style
+        )
+    for photo in _every_sheet_prompt("photo"):
+        assert "photo" in photo.lower()
+        assert not any(sentence in photo for sentence in STYLES.values())
+    assert sheet_prompt(description="x", style="photo") == sheet_prompt(description="x")
+    assert item_sheet_prompt(kind="prop", description="x").endswith(ITEM_PHOTO_LOOK)
+
+
+def test_a_custom_style_closes_with_the_owners_words_and_needs_some():
+    words = "heraldic art: flat tinctures, bold black outlines."
+    said = "Every picture is drawn in this style: heraldic art: flat tinctures, bold black outlines."
+    for prompt in _every_sheet_prompt("custom", words):
+        assert said in prompt and "photo" not in prompt.lower(), prompt
+    # Only Custom reads the words.
+    assert words[:-1] not in sheet_prompt(
+        description="x", style="anime", custom_style=words
+    )
+    for blank in ("", "  "):
+        with pytest.raises(ValueError):
+            location_view_prompt("x", "custom", blank)
+
+
 def test_an_outfit_sheet_is_cut_two_by_two_on_its_4_5_canvas():
     width, height = item_canvas("outfit", "large")
     assert (width, height) == (1792, 2240) and width * 5 == height * 4
@@ -1619,6 +1688,39 @@ def test_prompt_route_hands_out_the_canvas(client):
         "wide establishing photograph of one place, a walled garden" in wide["prompt"]
     )
     assert "four photos" not in wide["prompt"]
+    # The style reaches every kind's prompt, the single view's included.
+    for body in (
+        {"description": "x", "layout": "prose"},
+        {"description": "x"},
+        {"kind": "prop", "description": "x"},
+        {"kind": "location", "description": "x", "single": True},
+    ):
+        styled = client.post(
+            f"{API_PREFIX}/character-sheets/prompt", json={**body, "style": "anime"}
+        )
+        assert styled.status_code == 200, styled.text
+        assert STYLES["anime"] in styled.json()["prompt"], body
+        assert "photo" not in styled.json()["prompt"].lower(), body
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={"description": "x", "style": "oil_painting"},
+        ).status_code
+        == 422
+    )
+    # Custom is the owner's words, and is refused without any.
+    for body in ({"description": "x"}, {"kind": "prop", "description": "x"}):
+        heraldic = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={**body, "style": "custom", "custom_style": "heraldic art"},
+        )
+        assert heraldic.status_code == 200, heraldic.text
+        assert "this style: heraldic art." in heraldic.json()["prompt"], body
+        bare = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={**body, "style": "custom", "custom_style": " "},
+        )
+        assert bare.status_code == 422, bare.text
     for kind in ("prop", "character"):
         refused = client.post(
             f"{API_PREFIX}/character-sheets/prompt",

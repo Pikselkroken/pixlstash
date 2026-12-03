@@ -574,8 +574,8 @@ def test_an_aspect_crop_is_the_largest_centred_crop_and_only_trims(size, aspect,
     [((4000, 3000), 1, (4000, 3000)), ((4000, 3000), 6, (3000, 4000))],
 )
 def test_a_stored_size_is_turned_by_its_exif_orientation(stored, orientation, shown):
-    assert shown_size(*stored, orientation) == shown
-    assert shown_size(None, 3000, 1) is None
+    assert shown_size(*stored, orientation, "JPEG") == shown
+    assert shown_size(None, 3000, 1, "JPEG") is None
 
 
 def test_an_inserted_crop_takes_the_image_links_and_not_the_mask():

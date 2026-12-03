@@ -19,6 +19,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from pixlstash import vault as vault_module
 from pixlstash.hub import training_runs
 from pixlstash.server import Server
 from pixlstash.services.training_service import TrainingService, handle_for_run
@@ -68,6 +69,9 @@ def env():
         vault.image_root,
         request_gpu=lease.request,
         import_run=vault._import_training_run,
+        settle_cover=lambda info, stack_id: vault_module._settle_trained_cover(
+            vault, info, stack_id
+        ),
         notify=lambda *args: None,
         config_provider=vault.training_config,
         dataset_builder=_dataset_builder,
@@ -320,6 +324,7 @@ def _service(tmp_path, monkeypatch, row: dict, backends: list) -> TrainingServic
         str(tmp_path),
         request_gpu=None,
         import_run=None,
+        settle_cover=None,
         notify=lambda *args: None,
         config_provider=lambda *_: {},
         dataset_builder=None,

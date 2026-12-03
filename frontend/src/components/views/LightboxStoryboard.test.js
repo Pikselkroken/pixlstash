@@ -13,6 +13,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 import Lightbox from "./Lightbox.vue";
 import { useSidebarStore } from "../../stores/useSidebarStore";
+import { isReadOnly } from "../../utils/apiClient";
 
 enableAutoUnmount(afterEach);
 
@@ -91,6 +92,12 @@ async function stepTo(wrapper, id) {
 
 const board = (w) => w.findComponent({ name: "VideoStoryboard" });
 const bandSwitch = (w) => w.find('[role="radiogroup"][aria-label="Band shows"]');
+// The switch's choices by their names, so a test reads which views it offers.
+const bandChoices = (w) =>
+  bandSwitch(w)
+    .findAll('[role="radio"]')
+    .map((r) => r.attributes("aria-label"));
+const shelf = (w) => w.findComponent({ name: "LightboxWorkbenchShelf" });
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -106,7 +113,7 @@ describe("the clip in the filmstrip band", () => {
 
   it("shows nothing of the kind on a picture", async () => {
     const w = await openOn(7);
-    expect(bandSwitch(w).exists()).toBe(false);
+    expect(bandChoices(w)).not.toContain("Frames of this clip");
     expect(board(w).exists()).toBe(false);
   });
 
@@ -125,7 +132,29 @@ describe("the clip in the filmstrip band", () => {
     board(w).vm.$emit("unavailable");
     await flush();
     expect(board(w).exists()).toBe(false);
-    expect(bandSwitch(w).exists()).toBe(false);
+    expect(bandChoices(w)).not.toContain("Frames of this clip");
+  });
+
+  it("offers the Workbench on a picture and a clip, and keeps it while stepping", async () => {
+    const w = await openOn(7);
+    expect(bandChoices(w)).toEqual(["Pictures in this view", "The Workbench"]);
+    expect(shelf(w).exists()).toBe(false);
+    await bandSwitch(w).findAll('[role="radio"]')[1].trigger("click");
+    expect(shelf(w).props("currentId")).toBe(7);
+    await stepTo(w, 9);
+    expect(shelf(w).props("currentId")).toBe(9);
+    expect(board(w).exists()).toBe(false);
+  });
+
+  it("offers no Workbench, nor any switch on a picture, to a share link", async () => {
+    isReadOnly.value = true;
+    try {
+      const w = await openOn(7);
+      expect(bandSwitch(w).exists()).toBe(false);
+      expect(shelf(w).exists()).toBe(false);
+    } finally {
+      isReadOnly.value = false;
+    }
   });
 
   it("hands the strip the lightbox's own video to follow and seek", async () => {

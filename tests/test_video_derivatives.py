@@ -955,7 +955,11 @@ def test_copy_and_waveform_routes_are_picture_scoped_both_ways(
     _make_copy(copier, pic)
     other = _still(server)
     anon = TestClient(server.api)
-    in_scope = _mint(copier, scope="READ", resource_type="picture", resource_id=pic)
+    # Unmarked on purpose: a watermark token is refused the copy outright, which
+    # is its own test below and would read here as a scope refusal.
+    in_scope = _mint(
+        copier, scope="READ", resource_type="picture", resource_id=pic, watermark=False
+    )
     out_of_scope = _mint(
         copier, scope="READ", resource_type="picture", resource_id=other
     )
@@ -984,6 +988,49 @@ def test_copy_and_waveform_routes_are_picture_scoped_both_ways(
     # A share token is read-only: it may watch a copy, not start one.
     for token in (in_scope, out_of_scope, comfyui):
         assert call("POST", post, token).status_code == 403
+
+
+def test_a_watermark_token_gets_no_unmarked_video(copier, server, tmp_path):
+    """A token that must see the watermark never gets a video's frames.
+
+    A video cannot carry the watermark, so both the playable copy and the
+    original are refused to such a token, and the copy's status says why
+    rather than "ready". The unmarked token and the owner are the positive
+    controls on the same picture and the same finished copy.
+    """
+    pic = _sound_clip(server, tmp_path)
+    _make_copy(copier, pic)
+    original = f"{API}/pictures/{pic}.mp4"
+    assert_real_route(server.api, "GET", COPY_FILE.format(id=pic), template=COPY_FILE)
+    assert_real_route(
+        server.api, "GET", original, template=API + "/pictures/{id}.{ext}"
+    )
+    anon = TestClient(server.api)
+    marked = _mint(
+        copier, scope="READ", resource_type="picture", resource_id=pic, watermark=True
+    )
+    unmarked = _mint(
+        copier, scope="READ", resource_type="picture", resource_id=pic, watermark=False
+    )
+
+    def get(path, token):
+        return anon.get(path, headers={"Authorization": f"Bearer {token}"})
+
+    r = get(COPY_FILE.format(id=pic), marked)
+    assert r.status_code == 403, (r.status_code, r.headers.get("content-type"))
+    r = get(original, marked)
+    assert r.status_code == 403, (r.status_code, r.headers.get("content-type"))
+    status = get(COPY_STATUS.format(id=pic), marked)
+    assert status.status_code == 200, status.text
+    assert status.json()["state"] == "unavailable"
+    assert "watermark" in status.json()["detail"]
+
+    for client_get in (lambda p: get(p, unmarked), copier.get):
+        r = client_get(COPY_FILE.format(id=pic))
+        assert r.status_code == 200 and r.headers["content-type"] == "video/mp4"
+        r = client_get(original)
+        assert r.status_code == 200 and r.headers["content-type"] == "video/mp4"
+        assert client_get(COPY_STATUS.format(id=pic)).json()["state"] == "ready"
 
 
 def test_the_copies_settings_are_owner_only(copier, server, tmp_path):

@@ -57,6 +57,8 @@ export function useGridScoring({
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
+  searchResultsActive,
+  gridLoadEpoch,
 }) {
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
@@ -494,11 +496,18 @@ export function useGridScoring({
     );
     const toFetch = wanted.filter((id) => !existing.has(id));
     if (!toFetch.length) return;
+    // Search results hold only the matches, in the search's order, and the id
+    // read can check neither: run the search again.
+    if (searchResultsActive.value) {
+      refetchOrDeferToLightboxClose();
+      return;
+    }
     if (toFetch.length > MAX_INSERT_IDS) {
       refetchOrDeferToLightboxClose();
       return;
     }
 
+    const loadEpoch = gridLoadEpoch.value;
     let fetched;
     try {
       const rows = await listPicturesByIds(toFetch, {
@@ -512,6 +521,9 @@ export function useGridScoring({
       });
       return;
     }
+    // A grid fetch started during the read (a search submitted, another view
+    // picked, a reload) owns the rows now; these were read for the view before.
+    if (gridLoadEpoch.value !== loadEpoch) return;
     if (!fetched.length) return;
 
     const descending = gridSortDescending.value;

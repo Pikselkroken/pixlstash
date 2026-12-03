@@ -1,4 +1,4 @@
-"""The Studio's routes (#2819): scenes, takes, items and favourites.
+"""The Studio's routes (#2819): scenes, takes, items, favourites and the Workbench.
 
 Owner only, every one: the Studio is where the owner makes pictures, and like
 the workflow library it is no part of a shared view. See
@@ -34,10 +34,13 @@ from pixlstash.db_models.studio import (
     SceneTake,
     StudioFavourite,
     StudioItem,
+    WORKBENCH_KIND,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import studio, studio_db
 from pixlstash.services.comfyui_service import run_outcome
+from pixlstash.services.project_membership_service import set_picture_set_projects
+from pixlstash.services.set_lock_service import enforce_set_not_locked
 from pixlstash.services.workflow_composition import CanvasAspect, CanvasMegapixels
 
 logger = get_logger(__name__)
@@ -171,6 +174,16 @@ class FavouriteToggle(BaseModel):
     kind: Literal["scene", "cast", "outfit", "location", "prop"]
     item_id: int
     favourite: bool
+
+
+class WorkbenchPictures(BaseModel):
+    picture_ids: list[int] = Field(max_length=10000)
+
+
+class WorkbenchSet(BaseModel):
+    # None until something is first put on it.
+    set_id: Optional[int] = None
+    picture_ids: list[int]
 
 
 class SceneDeleted(BaseModel):
@@ -336,6 +349,7 @@ def create_router(server) -> APIRouter:
         """
         still: list[dict] = []
         ended: list[dict] = []
+        arrived: list[int] = []
         # A picture is one take, however many runs or reads reach it.
         filed = set(
             session.exec(
@@ -364,6 +378,7 @@ def create_router(server) -> APIRouter:
                 for pid in dict.fromkeys(outcome.get("picture_ids") or [])
                 if pid not in filed and session.get(Picture, pid) is not None
             ]
+            arrived.extend(ids)
             for pid in ids:
                 filed.add(pid)
                 session.add(
@@ -382,6 +397,25 @@ def create_router(server) -> APIRouter:
                     "picture_count": len(ids),
                 }
             )
+        if arrived:
+            # A take lands on the Workbench of the scene's project too, for
+            # whatever is done to it next. Never in the way of the filing: a
+            # locked Workbench is passed over.
+            bench = _bench_set(
+                session,
+                scene.project_id if scene.project_id is not None else "none",
+                create=True,
+            )
+            if bench.locked:
+                logger.warning(
+                    "Scene %s's takes %s were not put on Workbench set %s: it "
+                    "is locked.",
+                    scene.id,
+                    arrived,
+                    bench.id,
+                )
+            else:
+                _put_on_bench(session, bench, arrived)
         if ended:
             scene.runs = still
             # New takes make it the scene shot last.
@@ -470,6 +504,7 @@ def create_router(server) -> APIRouter:
             item_rows = session.exec(
                 select(StudioItem, PictureSet)
                 .join(PictureSet, PictureSet.id == StudioItem.set_id)
+                .where(StudioItem.kind.in_(ITEM_KINDS))
                 .order_by(PictureSet.name)
             ).all()
             in_scope: Optional[set[int]] = None
@@ -856,7 +891,8 @@ def create_router(server) -> APIRouter:
         description=(
             "Makes the set an outfit, a location or a prop: the sheet "
             "dialog's sets, or any set of pictures of one. An outfit is worn "
-            "by its set's parent person. 404 for a set that is not there."
+            "by its set's parent person. 404 for a set that is not there, 409 "
+            "for a Workbench."
         ),
         response_model=ItemKindSet,
     )
@@ -869,6 +905,10 @@ def create_router(server) -> APIRouter:
             row = session.get(StudioItem, set_id) or StudioItem(
                 set_id=set_id, kind=payload.kind
             )
+            if row.kind == WORKBENCH_KIND:
+                # It would stop being the Workbench, and the next W would
+                # quietly start another.
+                raise HTTPException(status_code=409, detail="That set is a Workbench.")
             row.kind = payload.kind
             session.add(row)
             session.commit()
@@ -919,6 +959,169 @@ def create_router(server) -> APIRouter:
                 "kind": payload.kind,
                 "item_id": payload.item_id,
                 "favourite": payload.favourite,
+            }
+
+        return studio_db.run_write(server.vault, update)
+
+    # ── The Workbench ───────────────────────────────────────────────────────
+    # A picture set per project, and one of no project, marked as the
+    # Workbench by a `studio_item` row of kind `workbench`: Media shows it as
+    # a set, so the grid, the lightbox and every set action work on it.
+    # `project_id` reads as the overview's does; any project (absent) is the
+    # Workbench of no project, as an import with any project lands in none.
+
+    def _bench_set(session: Session, scope, create: bool = False):
+        project = scope if isinstance(scope, int) else None
+        if project is not None and session.get(Project, project) is None:
+            raise HTTPException(status_code=404, detail="No project with that id.")
+        found = session.exec(
+            select(PictureSet)
+            .join(StudioItem, StudioItem.set_id == PictureSet.id)
+            .where(
+                StudioItem.kind == WORKBENCH_KIND,
+                picture_set_in_project(project)
+                if project is not None
+                else picture_set_in_no_project(),
+            )
+            .order_by(PictureSet.id)
+        ).first()
+        if found is not None or not create:
+            return found
+        bench = PictureSet(
+            name="Workbench",
+            description="Pictures put aside to change (W).",
+            set_icon="mdi-wrench-outline",
+        )
+        session.add(bench)
+        session.flush()
+        if project is not None:
+            set_picture_set_projects(session, bench, [project])
+        session.add(StudioItem(set_id=bench.id, kind=WORKBENCH_KIND))
+        session.flush()
+        return bench
+
+    def _bench_picture_ids(session: Session, set_id: int) -> list[int]:
+        return list(
+            session.exec(
+                select(PictureSetMember.picture_id)
+                .join(Picture, Picture.id == PictureSetMember.picture_id)
+                .where(
+                    PictureSetMember.set_id == set_id,
+                    Picture.deleted.is_(False),
+                )
+                .order_by(PictureSetMember.picture_id)
+            ).all()
+        )
+
+    def _put_on_bench(session: Session, bench: PictureSet, picture_ids) -> list[int]:
+        """Add the pictures not on the bench yet; answers those, in order."""
+        there = set(_bench_picture_ids(session, bench.id))
+        added = [pid for pid in dict.fromkeys(picture_ids) if pid not in there]
+        for pid in added:
+            session.add(PictureSetMember(set_id=bench.id, picture_id=pid))
+        return added
+
+    @router.get(
+        "/studio/workbench",
+        summary="A project's Workbench",
+        description=(
+            "Its set and the pictures on it. `project_id` is a project's id, "
+            "or `none` or absent for the Workbench of no project. `set_id` is "
+            "null until something is first put on it. A picture in the "
+            "Scrapheap is left out."
+        ),
+        response_model=WorkbenchSet,
+    )
+    def get_workbench(project_id: Optional[str] = None):
+        scope = _parse_scope(project_id)
+
+        def fetch(session: Session):
+            bench = _bench_set(session, scope)
+            if bench is None:
+                return {"set_id": None, "picture_ids": []}
+            return {
+                "set_id": bench.id,
+                "picture_ids": _bench_picture_ids(session, bench.id),
+            }
+
+        return studio_db.run_read(server.vault, fetch)
+
+    @router.post(
+        "/studio/workbench",
+        summary="Put pictures on a Workbench",
+        description=(
+            "Onto the project's Workbench set, made on first use. With no "
+            "`picture_ids` it only makes the set. A picture already there "
+            "stays as it is; `picture_ids` answers the ones added. 404 for a "
+            "project or a picture that is not there, or is in the Scrapheap."
+        ),
+        response_model=WorkbenchSet,
+    )
+    def add_to_workbench(payload: WorkbenchPictures, project_id: Optional[str] = None):
+        scope = _parse_scope(project_id)
+        wanted = list(dict.fromkeys(payload.picture_ids))
+
+        def update(session: Session):
+            # A picture in the Scrapheap is as good as gone: the set never
+            # lists it, so adding it would only bring it back on a restore.
+            found = (
+                set(
+                    session.exec(
+                        select(Picture.id).where(
+                            Picture.id.in_(wanted), Picture.deleted.is_(False)
+                        )
+                    ).all()
+                )
+                if wanted
+                else set()
+            )
+            missing = [pid for pid in wanted if pid not in found]
+            if missing:
+                raise HTTPException(
+                    status_code=404, detail=f"No picture {missing[0]} to add."
+                )
+            bench = _bench_set(session, scope, create=True)
+            enforce_set_not_locked(session, bench, "put pictures on a locked Workbench")
+            added = _put_on_bench(session, bench, wanted)
+            session.commit()
+            return {"set_id": bench.id, "picture_ids": added}
+
+        return studio_db.run_write(server.vault, update)
+
+    @router.post(
+        "/studio/workbench/remove",
+        summary="Take pictures off a Workbench",
+        description=(
+            "Off the project's Workbench set. The pictures and what was made "
+            "from them stay in the library; `picture_ids` answers the ones "
+            "taken off."
+        ),
+        response_model=WorkbenchSet,
+    )
+    def remove_from_workbench(
+        payload: WorkbenchPictures, project_id: Optional[str] = None
+    ):
+        scope = _parse_scope(project_id)
+
+        def update(session: Session):
+            bench = _bench_set(session, scope)
+            if bench is None or not payload.picture_ids:
+                return {"set_id": bench.id if bench else None, "picture_ids": []}
+            enforce_set_not_locked(
+                session, bench, "take pictures off a locked Workbench"
+            )
+            rows = session.exec(
+                select(PictureSetMember).where(
+                    PictureSetMember.set_id == bench.id,
+                    PictureSetMember.picture_id.in_(payload.picture_ids),
+                )
+            ).all()
+            for row in rows:
+                session.delete(row)
+            session.commit()
+            return {
+                "set_id": bench.id,
+                "picture_ids": sorted(row.picture_id for row in rows),
             }
 
         return studio_db.run_write(server.vault, update)

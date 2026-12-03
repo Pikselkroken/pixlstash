@@ -254,6 +254,7 @@ import {
   useFilterCounts,
 } from "../../composables/useFilterCounts";
 import { colourEntry } from "../../utils/colourSwatches";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   // "No character" and "In no set" only exist in All Pictures.
@@ -742,7 +743,7 @@ function onPaste(event) {
 
 function onKeydown(event) {
   const field = event.target;
-  if (event.key === "Enter") {
+  if (event.key === "Enter" && !isImeKey(event)) {
     // Enter searches the words, whichever row is highlighted.
     event.preventDefault();
     runTextSearch();
@@ -777,7 +778,7 @@ function onKeydown(event) {
     removeSelectedOrLast();
     return;
   }
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !isImeKey(event)) {
     event.preventDefault();
     if (selectionSize.value) {
       selectionSize.value = 0;

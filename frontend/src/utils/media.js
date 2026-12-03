@@ -440,6 +440,9 @@ export function mediaVersion(image) {
 /** Orientations that put the picture on its side - 90° either way. */
 const QUARTER_TURNED_ORIENTATIONS = new Set([5, 6, 7, 8]);
 
+/** Formats Pillow turns on open, so their stored size is as shown. */
+const UPRIGHT_ON_OPEN_FORMATS = new Set(["tiff", "tif"]);
+
 /**
  * The aspect ratio a picture is DISPLAYED at, for justified packing.
  *
@@ -450,7 +453,8 @@ const QUARTER_TURNED_ORIENTATIONS = new Set([5, 6, 7, 8]);
  *     EXIF-transposed decode - already turned, never turn them again;
  *   * `width`/`height` are the RAW stored ones and do **not** move when a
  *     picture is rotated in place (that rewrites one tag and copies every pixel
- *     byte through), so the quarter turns have to be applied here.
+ *     byte through), so the quarter turns have to be applied here. A TIFF's
+ *     are already as shown: Pillow turns it on open, so it is never swapped.
  *
  * The fallback is not a rare path for a turned picture: `apply_orientation`
  * NULLs the thumbnail dimensions to re-queue the bitmap, so every card sits on
@@ -473,9 +477,10 @@ export function displayedAspectRatio(image) {
   const w = Number(image.width);
   const h = Number(image.height);
   if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
-    return QUARTER_TURNED_ORIENTATIONS.has(Number(image.orientation))
-      ? h / w
-      : w / h;
+    const turned =
+      QUARTER_TURNED_ORIENTATIONS.has(Number(image.orientation)) &&
+      !UPRIGHT_ON_OPEN_FORMATS.has(MediaFormat(image));
+    return turned ? h / w : w / h;
   }
   return 1;
 }

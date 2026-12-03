@@ -68,6 +68,7 @@ vi.mock("vue-router", () => ({
 
 
 import SideBar from "./SideBar.vue";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 
 const SCRAPHEAP_ID = "SCRAPHEAP";
 const ALL_ID = "ALL";
@@ -191,6 +192,126 @@ describe("the sibling category badges are unchanged", () => {
     expect(countTextFor(wrapper, "Scrapheap")).toBe(
       countTextFor(wrapper, "All media"),
     );
+
+    wrapper.unmount();
+  });
+});
+
+describe("the count passes", () => {
+  it("run one at a time, and calls during one owe a single pass after it", async () => {
+    // A pass reads its counts one after another, so one slow read holds a
+    // connection for the whole pass, and each pass beside it holds another.
+    const held = [];
+    apiGet.mockImplementation((url) => {
+      if (String(url).includes(`/characters/${ALL_ID}/summary`)) {
+        return new Promise((resolve) => held.push(resolve));
+      }
+      return Promise.resolve(respond(url));
+    });
+    const scrapheapReads = () =>
+      apiGet.mock.calls.filter(([url]) =>
+        String(url).includes(`/characters/${SCRAPHEAP_ID}/summary`),
+      ).length;
+    const wrapper = mountSidebar();
+    await flushPromises();
+
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    expect(held).toHaveLength(1);
+
+    held[0]({ data: { image_count: 10 } });
+    await flushPromises();
+    // The owed pass supersedes the running one, which therefore writes nothing
+    // and stops before its next read.
+    expect(countTextFor(wrapper, "All media")).not.toBe("10");
+    expect(scrapheapReads()).toBe(0);
+    expect(held).toHaveLength(2);
+
+    held[1]({ data: { image_count: 12 } });
+    await flushPromises();
+    expect(held).toHaveLength(2);
+    expect(countTextFor(wrapper, "All media")).toBe("12");
+    expect(scrapheapReads()).toBe(1);
+
+    wrapper.unmount();
+  });
+
+  it("do not start the owed pass once the sidebar has unmounted", async () => {
+    const held = [];
+    apiGet.mockImplementation((url) => {
+      if (String(url).includes(`/characters/${ALL_ID}/summary`)) {
+        return new Promise((resolve) => held.push(resolve));
+      }
+      return Promise.resolve(respond(url));
+    });
+    const wrapper = mountSidebar();
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+
+    wrapper.unmount();
+    held[0]({ data: { image_count: 10 } });
+    await flushPromises();
+    expect(held).toHaveLength(1);
+  });
+
+  it("still run the owed pass when the running one fails", async () => {
+    const wrapper = mountSidebar();
+    await flushPromises();
+    let failFirst;
+    vi.spyOn(useEntityListsStore(), "refresh").mockImplementationOnce(
+      () => new Promise((_, reject) => (failFirst = reject)),
+    );
+    apiGet.mockImplementation((url) =>
+      String(url).includes(`/characters/${ALL_ID}/summary`)
+        ? Promise.resolve({ data: { image_count: 7 } })
+        : Promise.resolve(respond(url)),
+    );
+
+    const first = wrapper.vm.fetchSidebarData();
+    const owed = wrapper.vm.fetchSidebarData();
+    failFirst(new Error("test-pass-failed"));
+
+    await expect(first).rejects.toThrow("test-pass-failed");
+    await expect(owed).resolves.toBeUndefined();
+    await flushPromises();
+    expect(countTextFor(wrapper, "All media")).toBe("7");
+
+    wrapper.unmount();
+  });
+
+  it("give the owed pass a flash asked for during the running pass", async () => {
+    let ada = { id: 7, name: "Ada", image_count: 3, project_image_count: 3 };
+    const held = [];
+    let holdNextAll = false;
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes(`/characters/${ALL_ID}/summary`) && holdNextAll) {
+        holdNextAll = false;
+        return new Promise((resolve) => held.push(resolve));
+      }
+      if (u.includes("/summary")) return Promise.resolve(respond(url));
+      if (u.includes("/characters")) return Promise.resolve({ data: [ada] });
+      return Promise.resolve(respond(url));
+    });
+    const wrapper = mountSidebar();
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+
+    holdNextAll = true;
+    wrapper.vm.refreshSidebar();
+    await flushPromises();
+    ada = { ...ada, image_count: 5, project_image_count: 5 };
+    wrapper.vm.refreshSidebar({ flashCounts: true });
+    held[0]({ data: { image_count: 0 } });
+    await flushPromises();
+
+    expect(wrapper.findAll(".sidebar-new-tag")).toHaveLength(1);
 
     wrapper.unmount();
   });

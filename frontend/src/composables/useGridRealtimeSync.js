@@ -135,7 +135,7 @@ function createSyncScheduler() {
 /**
  * @param {Object} deps
  * @param {() => string|null} deps.getMyClientId   Active tab's client id.
- * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshStackFacets, repositionImageByScore, repositionImageBySmartScore, removeImagesById, isImagesLoading.
+ * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshStackFacets, removeImagesById, isImagesLoading, isSearchResultsActive.
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
@@ -437,6 +437,12 @@ export function useGridRealtimeSync(deps) {
       // Streaming fetch owns allGridImages; defer to the pill.
       enqueueAddPill(pictureIds);
       return { action: PILL, reason: `${originLabel}-added-during-load` };
+    }
+    if (grid.isSearchResultsActive?.()) {
+      // Search results hold only the matches, in the search's order, which an
+      // insert cannot tell: the pill's click runs the search again.
+      enqueueAddPill(pictureIds);
+      return { action: PILL, reason: `${originLabel}-added-during-search` };
     }
     enqueueAdded(pictureIds);
     return { action: TARGETED, reason: `${originLabel}-added` };

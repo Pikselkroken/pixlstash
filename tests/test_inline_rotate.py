@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 from passlib.hash import bcrypt
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
 from sqlmodel import delete, select
 
@@ -796,6 +796,42 @@ def test_a_served_rotated_png_keeps_its_comfyui_provenance(client, server):
             "the transposing render dropped the PNG text chunks, so a saved "
             "copy of a rotated picture loses its ComfyUI graph"
         )
+
+
+def test_a_served_png_turned_by_its_xmp_carries_the_xmp_without_the_turn(
+    client, server
+):
+    _counter[0] += 1
+    image = Image.new("RGB", (64, 48), color=(_counter[0] * 7 % 256, 99, 21))
+    info = PngInfo()
+    info.add_itxt(
+        "XML:com.adobe.xmp",
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6">'
+        "<dc:description>a cat</dc:description></rdf:Description></rdf:RDF>"
+        "</x:xmpmeta>",
+        lang="x-default",
+        tkey="XMP",
+    )
+    buf = io.BytesIO()
+    image.save(buf, format="PNG", pnginfo=info)
+    result = upload_pictures_and_wait(
+        client, [("file", ("xmp-turned.png", buf.getvalue(), "image/png"))]
+    )
+    picture_id = result["results"][0]["picture_id"]
+
+    resp = client.get(f"{API}/pictures/{picture_id}.png")
+    assert resp.status_code == 200, resp.text
+    with Image.open(io.BytesIO(resp.content)) as served:
+        served.load()
+        assert served.size == (48, 64), "expected the turned render"
+        assert served.getexif().get(0x0112) is None
+        xmp = served.info["XML:com.adobe.xmp"]
+        assert "a cat" in xmp
+        assert isinstance(xmp, PngImagePlugin.iTXt), "expected an iTXt chunk"
+        assert (xmp.lang, xmp.tkey) == ("x-default", "XMP")
 
 
 def test_the_grid_projection_carries_the_orientation(client, server):

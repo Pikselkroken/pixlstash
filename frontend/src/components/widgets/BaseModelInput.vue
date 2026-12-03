@@ -184,6 +184,7 @@ import { VIcon } from "vuetify/components";
 
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import StackLayer from "./StackLayer.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 defineOptions({ inheritAttrs: false });
 
@@ -386,6 +387,7 @@ function onKeydown(event) {
   } else if (event.key === "Enter") {
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     if (menuShown.value && shown.value === list.length && footShown.value) {
       footAct();
       return;
@@ -403,10 +405,11 @@ function onKeydown(event) {
     if (menuShown.value) {
       event.preventDefault();
       event.stopPropagation();
+      if (isImeKey(event)) return;
       close();
       return;
     }
-    emit("cancel");
+    if (!isImeKey(event)) emit("cancel");
   }
 }
 

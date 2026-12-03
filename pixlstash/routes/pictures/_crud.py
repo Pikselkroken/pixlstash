@@ -54,6 +54,7 @@ from pixlstash.utils.image_processing.orientation import (
     supports_in_place_rotation,
 )
 from pixlstash.utils.service.caption_utils import (
+    read_in_outside_description,
     serialize_tag_objects,
     sync_picture_sidecar,
 )
@@ -67,6 +68,8 @@ from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
 )
 from pixlstash.utils.serialization_utils import safe_model_dict
+
+from ._helpers import _narrow_stack_fields
 
 
 logger = get_logger(__name__)
@@ -1091,6 +1094,7 @@ def register_routes(router, server):
         # `Picture.project_id` rides along; re-derive it from the narrowed
         # membership before it is serialised (issue #719, §16.6).
         narrow_picture_project_ids(server, request, [pic_dict])
+        _narrow_stack_fields(server, request, [pic_dict])
         pic_dict["tags"] = serialize_tag_objects(pic_tags)
         # Locked sets freezing this picture, so the overlay can show the reason
         # without a second request.
@@ -1237,12 +1241,23 @@ def register_routes(router, server):
             payload = {"id": int(pic.id), "project_id": pic.project_id}
             narrow_picture_project_ids(server, request, [payload])
             return {"project_id": payload["project_id"]}
+        if field in ("stack_id", "stack_position"):
+            payload = {"id": int(pic.id), field: getattr(pic, field)}
+            _narrow_stack_fields(server, request, [payload])
+            return {field: payload[field]}
         return {field: safe_model_dict(getattr(pic, field))}
 
     @router.patch(
         "/pictures/{id}",
         summary="Patch picture fields",
-        description="Updates mutable picture fields from query/body parameters, including tag replacement when provided.",
+        description=(
+            "Updates mutable picture fields from query/body parameters, including "
+            "tag replacement when provided. When the request sets `description` "
+            "and the picture's description file was changed outside PixlStash "
+            "since it was last read, the file's text is read in and stored, and "
+            "the whole request is refused with 409 before any field it carries "
+            "is changed: send it again to apply it."
+        ),
         response_model=PicturePatchResponse,
     )
     async def patch_picture(id: str, request: Request):
@@ -1274,10 +1289,31 @@ def register_routes(router, server):
         if json_body and isinstance(json_body, dict):
             params.update(json_body)
 
+        if "description" in params and read_in_outside_description(server, picture_id):
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": [picture_id],
+                    "origin_client_id": getattr(
+                        request.state, "origin_client_id", None
+                    ),
+                    "change_kind": "updated",
+                },
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The picture's description file was changed outside "
+                    "PixlStash and has been read in. Save again to replace it "
+                    "with your text."
+                ),
+            )
+
         logger.debug(
             f"Updating picture id={id} with params: {params} and json_body: {json_body}"
         )
         updated = False
+        edited_tags: set[str] = set()
         updated_fields = {}
         for key, value in params.items():
             # Validate the key against the mapped CLASS, not the instance:
@@ -1311,16 +1347,20 @@ def register_routes(router, server):
                         session: Session,
                         pid: int,
                         new_tags: list[str],
-                    ) -> None:
+                    ) -> list[str]:
                         # Tag replacement is label data - frozen on a locked pic.
                         enforce_pictures_not_locked(
                             session, [pid], "replace tags on a locked picture"
                         )
+                        old_tags = session.exec(
+                            select(Tag.tag).where(Tag.picture_id == pid)
+                        ).all()
                         session.exec(delete(Tag).where(Tag.picture_id == pid))
                         session.add_all([Tag(picture_id=pid, tag=t) for t in new_tags])
                         session.flush()
+                        return list(old_tags)
 
-                    operation_log_service.run_recorded_metadata_task(
+                    old_tags, _ = operation_log_service.run_recorded_metadata_task(
                         server.vault,
                         _replace_tags,
                         pic_id,
@@ -1331,6 +1371,7 @@ def register_routes(router, server):
                         **operation_log_service.request_context(request),
                     )
                     updated = True
+                    edited_tags = set(old_tags) ^ set(tag_values)
                 continue
             if key == "score":
                 try:
@@ -1396,7 +1437,7 @@ def register_routes(router, server):
             )
 
         # Write back description to caption sidecar when enabled.
-        sync_picture_sidecar(server, picture_id)
+        sync_picture_sidecar(server, picture_id, edited_tags=edited_tags)
 
         return {"status": "success", "picture": safe_model_dict(pic)}
 

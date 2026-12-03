@@ -1,16 +1,26 @@
+import builtins
+import logging
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.server import Server
+from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.tasks import TaskType, missing_watch_folder_import_finder
 from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
+from pixlstash.utils import reference_folder_validator
 from tests.utils import named_pipe
 
 API_PREFIX = "/api/v1"
@@ -379,14 +389,17 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         old_ts = time.time() - (7 * 24 * 60 * 60)
         os.utime(target_dst, (old_ts, old_ts))
 
-        target_normcase = os.path.normcase(os.path.abspath(target_dst))
+        # realpath on both sides: the scan walks the folder's resolved path,
+        # and on Windows the temp directory's short name resolves to its
+        # long one.
+        target_normcase = os.path.normcase(os.path.realpath(target_dst))
         real_calculate_hash = ImageUtils.calculate_hash_from_file_path
         failed_once = {"done": False}
 
         def flaky_calculate_hash(file_path):
             if (
                 not failed_once["done"]
-                and os.path.normcase(os.path.abspath(file_path)) == target_normcase
+                and os.path.normcase(os.path.realpath(file_path)) == target_normcase
             ):
                 failed_once["done"] = True
                 raise PermissionError(
@@ -701,8 +714,325 @@ def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
     read waits for a writer, which would hold the import task for good."""
     pipe = str(tmp_path / "pipe.png")
     with named_pipe(pipe) as freed:
-        task = WatchFolderImportTask(None, [{"file_path": pipe}], total_candidates=1)
+        task = WatchFolderImportTask(
+            None,
+            [{"file_path": pipe, "resolved_folder": str(tmp_path)}],
+            total_candidates=1,
+        )
         result = task.run()
 
     assert freed == [], "the import opened the named pipe"
     assert result["imported_picture_ids"] == []
+
+
+def _import_watch_folder(tmp_path, monkeypatch, watch):
+    """Scan *watch* twice, import what it offers and return the pictures."""
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        return server.vault.db.run_task(lambda session: Picture.find(session))
+
+
+def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
+    tmp_path, monkeypatch
+):
+    """A link is refused for where it leads, not for being a link. Wrong if a
+    picture the scan reaches only through a link to a file inside the folder,
+    or the sidecar linked beside it, is not imported."""
+    watch = tmp_path / "watch"
+    store = watch / "store"
+    store.mkdir(parents=True)
+    # Not a picture extension, so the scan finds it only through the link.
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(store / "kept.bin", "PNG")
+    (store / "notes.md").write_text("A calm lake at dawn.")
+    try:
+        (watch / "linked.png").symlink_to(store / "kept.bin")
+        (watch / "linked.txt").symlink_to(store / "notes.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    imported = {(pic.original_file_name, pic.description) for pic in pictures}
+    assert imported == {("linked.png", "A calm lake at dawn.")}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_a_junction_in_a_watch_folder_to_a_folder_outside_it_is_not_imported(
+    tmp_path, monkeypatch
+):
+    """A junction needs no symlink privilege, so anyone who can write to the
+    folder can make one. Wrong if a picture reached through a junction to a
+    folder outside is imported, or if the folder's own picture is not."""
+    outside = tmp_path / "outside"
+    watch = tmp_path / "watch"
+    outside.mkdir()
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(watch / "linked"), str(outside)],
+        check=True,
+        capture_output=True,
+    )
+    assert os.path.isfile(watch / "linked" / "secret.png")
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert {pic.original_file_name for pic in pictures} == {"own.png"}
+
+
+def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
+    tmp_path, monkeypatch, caplog
+):
+    """A saved row can lead somewhere the path rules refuse. Wrong if the
+    refused folder is walked, if the refusal is logged on every scan or not
+    again once the folder has been missing and is back, or if the other folder
+    stops being scanned."""
+    refused = tmp_path / "refused"
+    allowed = tmp_path / "allowed"
+    for folder in (refused, allowed):
+        folder.mkdir()
+        (folder / "picture.png").write_bytes(b"png")
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(refused)}),
+    )
+    # macOS keeps tmp_path under /private/var, which the aliases let through.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [
+        ImportFolder(id=1, folder=str(refused), label="refused"),
+        ImportFolder(id=2, folder=str(allowed), label="allowed"),
+    ]
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        assert finder._find_task_from_db(rows) is None
+        task = finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+        # The refused folder goes missing, as on an unplugged drive, then is back.
+        refused.rename(tmp_path / "away")
+        finder._find_task_from_db(rows)
+        (tmp_path / "away").rename(refused)
+        finder._find_task_from_db(rows)
+
+    scanned = [c["import_source_folder"] for c in task._candidate_files]
+    assert scanned == [str(allowed)]
+    refusals = [r for r in caplog.records if str(refused) in r.getMessage()]
+    assert len(refusals) == 2
+
+
+def test_a_finder_without_a_vault_says_its_scan_skips_the_overlap_check(
+    tmp_path, monkeypatch, caplog
+):
+    """A finder built without a vault cannot list the libraries and reference
+    folders, so it scans with the path rules alone. Wrong if it says nothing,
+    or says it again for each folder or each scan."""
+    rows = []
+    for index, name in enumerate(("one", "two"), 1):
+        (tmp_path / name).mkdir()
+        rows.append(ImportFolder(id=index, folder=str(tmp_path / name), label=name))
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    with caplog.at_level(logging.WARNING, logger=logger_name):
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows)
+
+    said = [r for r in caplog.records if "path rules only" in r.getMessage()]
+    assert len(said) == 1
+
+
+def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):
+    """The scan walks the folder's resolved path, the one the path rules
+    checked, not the saved link. Wrong if the files are found through the
+    link."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "picture.png").write_bytes(b"png")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [ImportFolder(id=1, folder=str(link), label="link")]
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(real), "picture.png")
+    ]
+
+
+def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
+    tmp_path, monkeypatch
+):
+    """A watch folder's saved path can be a link re-pointed after the folder
+    was added. Wrong if the scan walks a folder that now leads to, into or
+    above the data folder, a reference folder or another watch folder, where a
+    file without a picture row is imported and, with delete after import,
+    deleted; or if a folder that overlaps none of them is not scanned; or if a
+    pass reads the reference folders again for each watch folder."""
+    reference = tmp_path / "reference"
+    watched = tmp_path / "watched"
+    plain = tmp_path / "plain"
+    for folder in (reference, reference / "sub", watched, plain):
+        folder.mkdir()
+        Image.new("RGB", (8, 8), color=(0, 0, 200)).save(folder / "own.png")
+
+    # In its own folder, so a link to the folder above the data folder holds
+    # nothing else the test scans.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        image_root = server.vault.image_root
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(
+            os.path.join(image_root, "stray.png")
+        )
+        try:
+            (tmp_path / "to-data").symlink_to(image_root, target_is_directory=True)
+            (tmp_path / "above-data").symlink_to(
+                os.path.dirname(image_root), target_is_directory=True
+            )
+            (tmp_path / "to-reference").symlink_to(reference, target_is_directory=True)
+            (tmp_path / "in-reference").symlink_to(
+                reference / "sub", target_is_directory=True
+            )
+            (tmp_path / "to-watched").symlink_to(watched, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+
+        def add_reference_folder(session):
+            session.add(ReferenceFolder(folder=str(reference), label="reference"))
+            session.commit()
+
+        server.vault.db.run_task(add_reference_folder)
+        reads = []
+        read_roots = server.vault.reference_folder_roots
+
+        def count_reads():
+            reads.append(1)
+            return read_roots()
+
+        monkeypatch.setattr(server.vault, "reference_folder_roots", count_reads)
+        finder = server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+        rows = [
+            ImportFolder(id=index, folder=str(tmp_path / name), label=name)
+            for index, name in enumerate(
+                (
+                    "to-data",
+                    "above-data",
+                    "to-reference",
+                    "in-reference",
+                    "to-watched",
+                    "watched",
+                    "plain",
+                ),
+                1,
+            )
+        ]
+        scanned = []
+        for _ in range(2):
+            task = finder._find_task_from_db(rows)
+            if task is not None:
+                scanned += [c["file_path"] for c in task._candidate_files]
+
+    assert scanned == [os.path.join(os.path.realpath(plain), "own.png")]
+    assert len(reads) == 2
+
+
+def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
+    tmp_path, monkeypatch
+):
+    """Anyone who can write to the folder can link to any file the server may
+    read. Wrong if a picture whose file or sidecar leads outside the folder is
+    imported, whatever the file outside holds and even if nothing is there or
+    it is a folder; if anything outside is opened; or if the folder's own
+    picture and sidecar are not imported."""
+    outside = tmp_path / "outside"
+    watch = tmp_path / "watch"
+    outside.mkdir()
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
+    (outside / "notes.txt").write_text("Private notes kept outside the folder.")
+    (outside / "settings.json").write_text('{"theme": "dark"}')
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "captioned.png")
+    Image.new("RGB", (8, 8), color=(200, 200, 0)).save(watch / "configured.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "dangling.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 200)).save(watch / "foldered.png")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    (watch / "own.txt").write_text("A calm lake at dawn.")
+    try:
+        (watch / "linked.png").symlink_to(outside / "secret.png")
+        (watch / "captioned.txt").symlink_to(outside / "notes.txt")
+        (watch / "configured.txt").symlink_to(outside / "settings.json")
+        (watch / "dangling.txt").symlink_to(outside / "gone.txt")
+        (watch / "foldered.txt").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    real_outside = outside.resolve()
+    opened_outside = []
+    real_open = builtins.open
+
+    def recording_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            target = Path(os.path.realpath(file))
+            if target.is_relative_to(real_outside):
+                opened_outside.append(target)
+        return real_open(file, *args, **kwargs)
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        with monkeypatch.context() as patch:
+            patch.setattr(builtins, "open", recording_open)
+            task.run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    imported = {(pic.original_file_name, pic.description) for pic in pictures}
+    assert imported == {("own.png", "A calm lake at dawn.")}
+    assert opened_outside == []
+
+
+def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
+    """The link check needs the folder a file was found in, and only the
+    finder fills it in. Wrong if a file handed over without one is imported,
+    or stops the rest of its batch from importing."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "unchecked.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "checked.png")
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        WatchFolderImportTask(
+            server.vault.db,
+            [
+                {"file_path": str(watch / "unchecked.png")},
+                {
+                    "file_path": str(watch / "checked.png"),
+                    "resolved_folder": str(watch),
+                },
+            ],
+            total_candidates=2,
+        ).run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert [pic.original_file_name for pic in pictures] == ["checked.png"]

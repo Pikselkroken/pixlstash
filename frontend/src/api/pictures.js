@@ -354,22 +354,19 @@ export async function likenessSearch(
 }
 
 /**
- * Text-search the library.
+ * Text-search the library. The server decides which pictures answer the
+ * text, so no score floor is sent.
  *
  * @param {string} text
  * @param {Object} [options]
- * @param {number} [options.threshold=0.1]
  * @param {number} [options.topN=10000]
  * @param {string} [options.query=""] - pre-encoded filter query string to
  *   narrow the search to the current scope.
  * @returns {Promise<Array<Object>>} the matching pictures (the response body).
  */
-export async function searchPictures(
-  text,
-  { threshold = 0.1, topN = 10000, query = "" } = {},
-) {
+export async function searchPictures(text, { topN = 10000, query = "" } = {}) {
   return unwrap(apiClient.get(
-    `/pictures/search?query=${encodeURIComponent(text)}&threshold=${threshold}&top_n=${topN}${query ? `&${query}` : ""}`,
+    `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`,
   ));
 }
 

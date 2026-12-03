@@ -222,6 +222,29 @@ describe("the base-model completion list", () => {
     expect(wrapper.emitted("confirm")).toBeUndefined();
   });
 
+  it("leaves an input method's Enter and Escape to it, still kept from the dialog", async () => {
+    // The stop stays: the dialog under the menu closes on a window Escape.
+    const wrapper = await field();
+    const input = wrapper.find("input");
+    await input.setValue("s");
+    await wrapper.vm.$nextTick();
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await input.trigger("keydown", { key: "Enter", ...init });
+      await input.trigger("keydown", { key: "Escape", ...init });
+    }
+    window.removeEventListener("keydown", reached);
+    await wrapper.vm.$nextTick();
+    expect(menuItems().length).toBeGreaterThan(0);
+    expect(reached).not.toHaveBeenCalled();
+
+    await input.trigger("keydown", { key: "Escape" });
+    await input.trigger("keydown", { key: "Escape", keyCode: 229 });
+    expect(wrapper.emitted("confirm")).toBeUndefined();
+    expect(wrapper.emitted("cancel")).toBeUndefined();
+  });
+
   it("gives the first Escape to the menu and the second to the caller", async () => {
     // Otherwise one Escape aimed at a dropdown throws the whole edit away.
     const wrapper = await field();

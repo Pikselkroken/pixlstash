@@ -57,6 +57,7 @@ import { useOperationStore } from "./useOperationStore";
 import { useLibrariesStore } from "./useLibrariesStore";
 import { useModelShelfStore } from "./useModelShelfStore";
 import { useStudioStore } from "./useStudioStore";
+import { useWorkbenchStore } from "./useWorkbenchStore";
 import { useGuideStore } from "./useGuideStore";
 import { useModelFoldersStore } from "./useModelFoldersStore";
 import { useFolderMappingStore } from "./useFolderMappingStore";
@@ -124,6 +125,17 @@ const STORES = [
       s.loaded = true;
     },
     isEmpty: (s) => s.overview.scenes.length === 0 && !s.loaded,
+  },
+  {
+    // The pictures on the owner's Workbench: owner-only, like the Studio.
+    name: "useWorkbenchStore",
+    use: useWorkbenchStore,
+    seed: (s) => {
+      s.setId = 4;
+      s.pictureIds = [1];
+      s.loaded = true;
+    },
+    isEmpty: (s) => s.pictureIds.length === 0 && s.setId == null && !s.loaded,
   },
   {
     // The model rows are hub-side facts about this machine, but each one

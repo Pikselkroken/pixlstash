@@ -49,6 +49,7 @@ from pixlstash.utils.library_layout import (
     parse_layout,
 )
 from pixlstash.utils.reference_folder_validator import (
+    NUL_PATH_ERROR,
     validate_reference_folder_conflicts,
     resolve_and_validate_folder_path,
     validate_reference_folder_path,
@@ -351,6 +352,9 @@ def create_router(server) -> APIRouter:
         if not raw_scope:
             return root_real
         if os.path.isabs(raw_scope):
+            # Before realpath, which raises on a NUL byte.
+            if "\x00" in raw_scope:
+                raise HTTPException(status_code=400, detail=NUL_PATH_ERROR)
             # An absolute scope must already sit inside the root. Reduce it to
             # the relative remainder so the user-controlled value flows through
             # resolve_path_within - the traversal sanitizer the rest of this
@@ -554,10 +558,8 @@ def create_router(server) -> APIRouter:
                     moved_picture_ids.append(pic.id)
             if tags_rewritten:
                 pic.tags_file = new_tags
-                pic.tags_file_mtime = get_sidecar_mtime(new_tags)
             if description_rewritten:
                 pic.description_file = new_description
-                pic.description_file_mtime = get_sidecar_mtime(new_description)
             if path_rewritten or tags_rewritten or description_rewritten:
                 session.add(pic)
         return rewritten, moved_picture_ids, moved_paths
@@ -795,7 +797,9 @@ def create_router(server) -> APIRouter:
         # Repointing a row is a destination check like the create route's, and
         # for the same reason it runs before the DB task rather than inside it.
         if "folder" in payload.model_fields_set and payload.folder is not None:
-            candidate = os.path.realpath(os.path.normpath(payload.folder))
+            candidate, error = resolve_and_validate_folder_path(payload.folder)
+            if error:
+                raise HTTPException(status_code=400, detail=error)
             # This row is not a conflict with itself: a PATCH may repoint it, or
             # carry the folder unchanged beside another field, and `update`
             # below treats an unchanged path as a no-op. Read here rather than
@@ -895,12 +899,8 @@ def create_router(server) -> APIRouter:
                                 dropped_paths.append(old_path)
                         if tags_rewritten:
                             pic.tags_file = new_tags
-                            pic.tags_file_mtime = get_sidecar_mtime(new_tags)
                         if description_rewritten:
                             pic.description_file = new_description
-                            pic.description_file_mtime = get_sidecar_mtime(
-                                new_description
-                            )
                         if path_rewritten or tags_rewritten or description_rewritten:
                             session.add(pic)
 
@@ -1410,16 +1410,14 @@ def create_router(server) -> APIRouter:
                     pic.file_path = move["file_path"]
                     pic.reference_folder_id = folder_id
                     pic.original_file_name = os.path.basename(move["file_path"])
+                    # A move keeps a file's mtime, so the recorded one still
+                    # describes the content PixlStash read in.
                     pic.tags_file = move.get("tags_file")
-                    pic.tags_file_mtime = (
-                        get_sidecar_mtime(pic.tags_file) if pic.tags_file else None
-                    )
+                    if not pic.tags_file:
+                        pic.tags_file_mtime = None
                     pic.description_file = move.get("description_file")
-                    pic.description_file_mtime = (
-                        get_sidecar_mtime(pic.description_file)
-                        if pic.description_file
-                        else None
-                    )
+                    if not pic.description_file:
+                        pic.description_file_mtime = None
                     session.add(pic)
                     moved_ids.append(pic.id)
                 destination_rf.last_scanned = None
@@ -1832,6 +1830,9 @@ def create_router(server) -> APIRouter:
         if subpath:
             # Resolve and validate that subpath is inside the reference folder.
             resolved_root = os.path.realpath(root)
+            # Before realpath, which raises on a NUL byte.
+            if "\x00" in subpath:
+                raise HTTPException(status_code=400, detail=NUL_PATH_ERROR)
             resolved_sub = os.path.realpath(subpath)
             if not resolved_sub.startswith(resolved_root + os.sep):
                 raise HTTPException(

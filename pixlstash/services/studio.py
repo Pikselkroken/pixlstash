@@ -1202,11 +1202,14 @@ def tile_framing(
     width: int | None,
     height: int | None,
     orientation: int | None,
+    image_format: str | None,
 ) -> str | None:
     """The framing the training-set picker reads off the person's face box."""
     if box is None:
         return None
-    return framing_label(set(), face_room(box, width, height, orientation))
+    return framing_label(
+        set(), face_room(box, width, height, orientation, image_format)
+    )
 
 
 def sheet_tile(
@@ -1283,6 +1286,7 @@ def sheet_tiles(
             Picture.width,
             Picture.height,
             Picture.orientation,
+            Picture.format,
             Picture.source_picture_id,
             Picture.stack_id,
             Picture.score,
@@ -1295,7 +1299,7 @@ def sheet_tiles(
         )
     ).all()
     found: dict[int, dict[int, tuple[float, TilePicture]]] = {}
-    for cid, bbox, pid, w, h, orientation, source, stack, score, smart in rows:
+    for cid, bbox, pid, w, h, orientation, fmt, source, stack, score, smart in rows:
         box, area = None, -1.0
         try:
             x1, y1, x2, y2 = (
@@ -1320,7 +1324,7 @@ def sheet_tiles(
             area,
             TilePicture(
                 picture_id=pid,
-                framing=tile_framing(box, w, h, orientation),
+                framing=tile_framing(box, w, h, orientation, fmt),
                 source_picture_id=source,
                 stack_id=stack,
                 rating=score,

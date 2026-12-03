@@ -816,6 +816,7 @@ def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) ->
                 ).all()
             )
         pic_ids: set[int] = set()
+        tags: set[str] = set()
         skipped_locked: set[int] = set()
         count = 0
         for sid in target_ids:
@@ -836,6 +837,7 @@ def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) ->
                 skipped_locked.update(locked)
                 continue
             _reverse_review(session, suggestion)
+            tags.add(suggestion.tag)
             pic_ids.add(suggestion.picture_id)
             if suggestion.twin_picture_id:
                 pic_ids.add(suggestion.twin_picture_id)
@@ -844,6 +846,7 @@ def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) ->
         return {
             "count": count,
             "picture_ids": sorted(pic_ids),
+            "tags": sorted(tags),
             "skipped_locked": sorted(skipped_locked),
         }
 

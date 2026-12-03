@@ -288,23 +288,19 @@ export function useUpdatesSocket({
   // delegates to the ImageGrid template-ref's defineExpose'd methods (Tier-3
   // imperative API), no-oping safely if the grid isn't mounted yet.
   const gridApi = {
-    insertGridImagesById: (ids) =>
-      gridContainer.value?.insertGridImagesById?.(ids),
+    insertGridImagesById: (ids, options) =>
+      gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
-    refreshThumbnailUrls: (ids) =>
-      gridContainer.value?.refreshThumbnailUrls?.(ids),
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,
-    repositionImageByScore: (id, score) =>
-      gridContainer.value?.repositionImageByScore?.(id, score),
-    repositionImageBySmartScore: (id) =>
-      gridContainer.value?.repositionImageBySmartScore?.(id),
     refreshSmartScoreForImage: (id) =>
       gridContainer.value?.refreshSmartScoreForImage?.(id),
     removeImagesById: (ids) => gridContainer.value?.removeImagesById?.(ids),
     isImagesLoading: () => gridContainer.value?.isImagesLoading?.() ?? false,
+    isSearchResultsActive: () =>
+      gridContainer.value?.isSearchResultsActive?.() ?? false,
     isLightboxOpen: () => gridContainer.value?.isLightboxOpen?.() ?? false,
     markLightboxDeferredRefresh: () =>
       gridContainer.value?.markLightboxDeferredRefresh?.(),

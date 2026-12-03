@@ -4,6 +4,7 @@ import hashlib
 import inspect
 import itertools
 import json
+import logging
 import math
 import os
 import stat
@@ -28,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, Session
 from fastapi import HTTPException
+from rapidfuzz import process
 from rapidfuzz.distance import Levenshtein
 
 import numpy as np
@@ -551,6 +553,11 @@ class _EngineRWLock:
                 self._cond.notify_all()
 
 
+# A writer task that waited or ran this long is logged with its source, so a
+# request that times out behind the queue can be traced to what held it.
+SLOW_DB_TASK_S = 2.0
+
+
 # Priority enum for DB operations
 class DBPriority(IntEnum):
     LOW = 30
@@ -576,6 +583,8 @@ class DatabaseTask:
         # DB-file swap, which must serialise with normal writes but cannot
         # tolerate a session bound to the soon-to-be-disposed engine.
         self.is_control = is_control
+        # When it joined the queue, for the slow-task log.
+        self.submitted_at = time.monotonic()
         # Capture the current execution context so any context vars set by
         # the caller are visible inside the worker thread when the task runs.
         self._context = contextvars.copy_context()
@@ -617,16 +626,6 @@ LEVENSHTEIN_STOPWORDS = {
 }
 
 
-def levenshtein_function(a, b):
-    try:
-        if a is None or b is None:
-            return 100.0  # or some large default distance
-        return float(Levenshtein.distance(str(a), str(b)))
-    except Exception as e:
-        logger.error(f"Levenshtein error: {e} (a={a}, b={b})")
-        return 100.0  # fallback value
-
-
 def softmin(distances, beta=1.0):
     if not distances:
         return float("inf")
@@ -656,29 +655,16 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
 
     d_tags = [str(tag).lower() for tag in tags if tag is not None]
 
-    tag_dists = []
-    for tag_value in d_tags:
-        min_dist = 1.0
-        for query_word in d_query_words:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        tag_dists.append(min_dist)
-
-    query_dists = []
-    query_dist_map = {}
-    for query_word in d_query_words:
-        min_dist = 1.0
-        for tag_value in d_tags:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        query_dists.append(min_dist)
-        query_dist_map[query_word] = min_dist
+    # One tags x words matrix in a single C call; both minima below read it.
+    # Per-pair Python calls, twice over, were most of a search's cost (#3033).
+    matrix = process.cdist(
+        d_tags, d_query_words, scorer=Levenshtein.normalized_distance, dtype=np.float64
+    ).tolist()
+    tag_dists = [min([1.0, *row]) for row in matrix]
+    # One entry per query word, repeats included: a repeated word counts twice.
+    query_dists = [
+        min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
+    ]
 
     tag_dists = sorted(tag_dists)
     best_k = min(5, len(tag_dists))
@@ -691,25 +677,27 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     matched_words = sum(1 for dist in query_dists if dist <= good_match_threshold)
     exact_matches = sum(1 for dist in query_dists if dist <= exact_match_threshold)
     coverage = matched_words / len(query_dists) if query_dists else 0.0
-    logger.info(
-        "Best Levenshtein distances for tags '%s': %s (picture_id=%s, best_k=%d, total_tags=%d, mean_best=%.4f, mean_query=%.4f, softmin=%.4f, coverage=%.2f, exact=%d, query_words=%s)",
-        concatenated_tags,
-        best_dists,
-        picture_id,
-        best_k,
-        len(tags),
-        mean_best,
-        mean_query,
-        softmin_value,
-        coverage,
-        exact_matches,
-        d_query_words,
-    )
-    if query_dist_map:
-        logger.info(
+    # Runs once per picture in a search: DEBUG, and skipped whole when off,
+    # or a 36k-picture library writes ~80k lines per query (#3033).
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Best Levenshtein distances for tags '%s': %s (picture_id=%s, best_k=%d, total_tags=%d, mean_best=%.4f, mean_query=%.4f, softmin=%.4f, coverage=%.2f, exact=%d, query_words=%s)",
+            concatenated_tags,
+            best_dists,
+            picture_id,
+            best_k,
+            len(tags),
+            mean_best,
+            mean_query,
+            softmin_value,
+            coverage,
+            exact_matches,
+            d_query_words,
+        )
+        logger.debug(
             "Query word min distances (picture_id=%s): %s",
             picture_id,
-            {word: round(dist, 4) for word, dist in query_dist_map.items()},
+            {w: round(d, 4) for w, d in zip(d_query_words, query_dists)},
         )
 
     # Prioritize query-word matches over non-matching tags.
@@ -745,6 +733,14 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
 # worth about as much as a good caption match, never enough on its own to lift a
 # picture over one that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
+
+# The least each search signal reaches when a picture answers the query: the
+# CLIP cosine between query and image, the SBERT cosine between query and the
+# picture's text embedding, and the tag match (1 - tag distance). On the test
+# pictures, unrelated and nonsense words stay below every floor and each true
+# match clears at least one. The cosines are those of CLIP ViT-B-32
+# (laion2b_s34b_b79k) and all-MiniLM-L6-v2; another model needs new floors.
+SEARCH_MATCH_FLOORS = {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
 
 
 @functools.lru_cache(maxsize=64)
@@ -1454,6 +1450,7 @@ class VaultDatabase:
                     task.future.set_exception(RuntimeError("VaultDatabase is closed."))
                 continue
 
+            started = time.monotonic()
             if task.is_control:
                 # Control op: runs without a session so it can dispose and
                 # re-create the engine without leaving an open Session bound
@@ -1465,6 +1462,7 @@ class VaultDatabase:
                     task.future.set_result(result)
                 except Exception as e:
                     task.future.set_exception(e)
+                self._log_if_slow(task, started)
                 continue
 
             if self._engine is None:
@@ -1482,3 +1480,40 @@ class VaultDatabase:
                 except Exception as e:
                     session.rollback()
                     task.future.set_exception(e)
+            self._log_if_slow(task, started)
+
+    def _log_if_slow(self, task, started):
+        """Name a task that waited or ran past ``SLOW_DB_TASK_S``.
+
+        Every write is serialised on this one thread, so a slow task holds up
+        everything queued behind it, a request's create or delete included.
+        The task that *ran* long is the cause; the ones that *waited* long are
+        its victims, and the queue depth says how many more there are.
+        """
+        ran = time.monotonic() - started
+        waited = started - task.submitted_at
+        if ran < SLOW_DB_TASK_S and waited < SLOW_DB_TASK_S:
+            return
+        logger.warning(
+            "Slow DB task %s (priority %s): waited %.1fs, ran %.1fs, %d queued behind it",
+            _task_source(task.func),
+            getattr(task.priority, "name", task.priority),
+            waited,
+            ran,
+            self._task_queue.qsize(),
+        )
+
+
+def _task_source(func):
+    """Where a queued task's function is defined: module, name and line.
+
+    Module-relative rather than a file path, and a lambda or nested function
+    keeps its line so it can still be found.
+    """
+    while isinstance(func, functools.partial):
+        func = func.func
+    name = getattr(func, "__qualname__", None) or repr(func)
+    code = getattr(func, "__code__", None)
+    module = getattr(func, "__module__", None) or "?"
+    line = f":{code.co_firstlineno}" if code is not None else ""
+    return f"{module}.{name}{line}"

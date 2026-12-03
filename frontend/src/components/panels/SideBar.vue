@@ -144,6 +144,7 @@ import {
   UNASSIGNED_PICTURES_ID,
   useViewStore,
 } from "../../stores/useViewStore";
+import { isImeKey } from "../../utils/keyboard";
 
 // Publishes id → name maps for the ImageGrid breadcrumb. The sidebar is the
 // authoritative name source (it fetches these lists); see useEntityNamesStore.
@@ -3297,8 +3298,9 @@ function onFindKeydown(event) {
     if (!findQuery.value) return;
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     findQuery.value = "";
-  } else if (event.key === "Enter") {
+  } else if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     findMatches.value[0]?.();
   }
@@ -3714,7 +3716,7 @@ function sidebarCountRequestKey() {
   });
 }
 
-async function fetchSidebarData() {
+async function readSidebarCounts() {
   const requestEpoch = (sidebarCountEpoch += 1);
   // The per-character and per-project counts arrive ON the shared lists
   // (`include_counts`), so this pass has to hold those lists before it can read
@@ -3733,6 +3735,10 @@ async function fetchSidebarData() {
   const isCurrentRequest = () =>
     requestEpoch === sidebarCountEpoch &&
     requestKey === sidebarCountRequestKey();
+  // A newer pass is owed or running and reads all of this again, so a
+  // superseded pass stops at its next read rather than hold a connection for
+  // counts it would not write.
+  const isSuperseded = () => requestEpoch !== sidebarCountEpoch;
   const shouldFlash = flashCountsNextFetch.value;
   // Per-character counts come off the list rows fetched above: one read for
   // the whole tree instead of a `/characters/{id}/summary` per row (#651). Both
@@ -3758,6 +3764,7 @@ async function fetchSidebarData() {
       projectCounts.value[id] = count;
     }
   }
+  if (isSuperseded()) return;
   // Fetch total image count for END key logic
   try {
     // All images summary
@@ -3767,6 +3774,7 @@ async function fetchSidebarData() {
   } catch (e) {
     console.warn("Error fetching all images summary:", e);
   }
+  if (isSuperseded()) return;
   try {
     // The Folders tree's Unassigned: in no project, and no person or set
     // of the ones in no project either, so every picture in Global is under
@@ -3779,6 +3787,7 @@ async function fetchSidebarData() {
   } catch (e) {
     console.warn("Error fetching unassigned images summary:", e);
   }
+  if (isSuperseded()) return;
   try {
     const data = await getCharacterSummary(SCRAPHEAP_PICTURES_ID, undefined);
     if (isCurrentRequest())
@@ -3786,6 +3795,7 @@ async function fetchSidebarData() {
   } catch (e) {
     console.warn("Error fetching scrapheap images summary:", e);
   }
+  if (isSuperseded()) return;
   // Pictures in no project: the Not in a project and Global rows. Only where
   // a project tree renders, since for
   // a token scoped to a character / picture / set this is a project route that
@@ -3802,6 +3812,7 @@ async function fetchSidebarData() {
   // The Inbox row's number, inside the sidebar's project like the grid it
   // opens. Owner only, as the row is.
   if (!isReadOnly.value) void inboxStore.refreshCount();
+  if (isSuperseded()) return;
   // Favourites in the whole library, as the row means (#2448): the same
   // `/pictures/count` query the grid's filter makes. Owner only, as the row is.
   if (!isReadOnly.value) {
@@ -3813,6 +3824,40 @@ async function fetchSidebarData() {
     }
   }
   if (isCurrentRequest()) flashCountsNextFetch.value = false;
+}
+
+// One count pass at a time. A pass reads its counts one after another, so a
+// slow read holds a browser connection for as long as it takes, and passes run
+// side by side would each hold one. A call during a pass owes one pass after
+// it, shared by every call until it starts. Owing a pass supersedes the
+// running one: that pass writes no more counts and does not clear a flash the
+// owed pass was asked for. The last pass asked for runs to the end, so the
+// counts catch up with every change, but a caller's promise settles when the
+// pass it joined ends: for a superseded pass, before the newer one writes.
+let sidebarCountPass = null;
+let owedSidebarCountPass = null;
+let sidebarUnmounted = false;
+onBeforeUnmount(() => {
+  sidebarUnmounted = true;
+});
+
+function fetchSidebarData() {
+  if (!sidebarCountPass) {
+    sidebarCountPass = readSidebarCounts().finally(() => {
+      sidebarCountPass = null;
+    });
+    return sidebarCountPass;
+  }
+  sidebarCountEpoch += 1;
+  // Owed on either outcome: a pass that fails rejects only its own callers.
+  owedSidebarCountPass ??= sidebarCountPass.then(runOwedPass, runOwedPass);
+  return owedSidebarCountPass;
+}
+
+function runOwedPass() {
+  owedSidebarCountPass = null;
+  if (sidebarUnmounted) return;
+  return fetchSidebarData();
 }
 
 async function fetchCharacters() {

@@ -146,14 +146,18 @@ server may not report them, and ``GetNamedSecurityInfoW`` can fail on NTFS too
 (access denied, a sharing violation, a descriptor with no owner).
 ``_accept_unverifiable_windows_acl`` logs each with its true cause - the API and
 Windows error code, or the missing volume flag - and the open proceeds. That
-function is the single switch: making it raise turns these into refusals.
+function is the single switch for every open but the login import below:
+making it raise turns these into refusals.
 
 Importing a login out of a legacy vault is the one exception to "report, do
 not refuse": that read passes ``require_trusted_owner=True``, which refuses on
 Windows a legacy vault or sidecar owned by another account - inside the file
 validation, at open and again in ``verify_after_open``, on the same objects
 whose identity is checked before the first row - since a replacement is always
-the planter's. Write access is still only reported.
+the planter's. A file or sidecar owner that cannot be read refuses there too,
+since "could not tell who owns it" is no better than "someone else owns it" for
+a credential copy; that refuses a FAT32/exFAT legacy vault for this read only.
+Write access is still only reported.
 
 Every Windows notice is logged once per volume serial, path and text, so a
 different drive mounted at the same letter is reported again. What refuses on
@@ -657,8 +661,10 @@ def _accept_unverifiable_windows_acl(
     A FAT32/exFAT volume keeps no permissions at all, a network server may not
     report them, and ``GetNamedSecurityInfoW`` can fail on an NTFS volume
     (access denied, a sharing violation). None of these refuses the open; each
-    is logged once with its true cause. This is the one place that decides:
-    raising ``TrustedSQLiteLocationError`` here turns them into refusals.
+    is logged once with its true cause. This is the one place that decides
+    for every open but the login import, which ``_check_windows_acl`` refuses
+    before calling here: raising ``TrustedSQLiteLocationError`` here turns the
+    rest into refusals.
     """
     _log_notice_once(
         path,
@@ -840,12 +846,22 @@ def _check_windows_acl(
 
     With *require_trusted_owner* an owner outside this account, ``SYSTEM``,
     ``Administrators`` and ``TrustedInstaller`` refuses instead of warning -
-    for the one read that imports a login (``checked_read_connection``).
+    for the one read that imports a login (``checked_read_connection``) - and
+    so does a file or sidecar whose owner cannot be read at all (FAT32/exFAT,
+    or any failed Windows call): for a credential copy, not knowing is not
+    trusting. Directories never carry the flag.
     """
     try:
         security = _read_windows_security(path)
         user_sid = _windows_user_sid()
     except _UnverifiableWindowsAcl as exc:
+        if require_trusted_owner:
+            raise TrustedSQLiteLocationError(
+                f"Could not read who owns {path} ({exc.reason}). PixlStash does "
+                "not import a login from a database whose owner it cannot "
+                "confirm. If your old library is on a FAT32/exFAT drive, copy "
+                "it to a folder in your own profile and try again."
+            ) from exc
         _accept_unverifiable_windows_acl(path, exc.reason, exc.volume_serial)
         return
     verdict = classify_windows_acl(

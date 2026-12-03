@@ -34,6 +34,8 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import DrawProgress from "../widgets/DrawProgress.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { NOT_IN_PROJECT_QUERY } from "../../stores/useViewStore";
+import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -49,6 +51,8 @@ const emit = defineEmits(["item-sheets", "new-person"]);
 const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
+const workbench = useWorkbenchStore();
+if (!workbench.loaded) workbench.refresh();
 const locationDraw = useLocationDrawStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
@@ -87,6 +91,34 @@ function chooseScope(next) {
 
 function openSection(name) {
   go({ section: name, open: null, via: null });
+}
+
+/**
+ * The Workbench row: the bench's set in Media's grid, made on first use, so
+ * the lightbox and every set action work on it.
+ */
+async function openWorkbench() {
+  try {
+    const setId = await workbench.ensureSet();
+    if (setId == null) return;
+    const id = String(setId);
+    const scope = workbench.scope;
+    router.push(
+      typeof scope === "number"
+        ? { name: "project-set", params: { projectId: String(scope), id } }
+        : {
+            name: "set",
+            params: { id },
+            query: scope === "none" ? { project: NOT_IN_PROJECT_QUERY } : {},
+          },
+    );
+  } catch (e) {
+    console.error("Couldn't open the Workbench", workbench.scope, e);
+    noticeStore.error(
+      `Couldn't open the Workbench. ${errorMessage(e, "Please try again.")}`,
+      { key: "workbench-open" },
+    );
+  }
 }
 
 function openItem(kind, id) {
@@ -268,6 +300,19 @@ function sectionEntries(id) {
       },
     ];
   }
+  if (id === "cast") {
+    return [
+      show,
+      SEP,
+      {
+        key: "generate-person",
+        label: "Generate new person…",
+        icon: "mdi-account-plus-outline",
+        run: () =>
+          emit("item-sheets", { kind: "character", newPerson: true, projectId: projectId.value }),
+      },
+    ];
+  }
   return [show];
 }
 
@@ -303,6 +348,16 @@ function itemEntries(kind, id) {
     return entries;
   }
   if (kind === "cast") {
+    entries.push({
+      key: "character-sheet",
+      label: "New character sheet…",
+      icon: "mdi-draw",
+      run: () =>
+        emit("item-sheets", {
+          kind: "character",
+          character: { id: item.id, name: item.name, image_count: item.picture_count ?? 0 },
+        }),
+    });
     entries.push({
       key: "new-outfit",
       label: "New outfit…",
@@ -516,6 +571,22 @@ async function stopUsing(kind, item) {
       class="studio-sidebar__list sidebar-nav-list sidebar-scroll"
       aria-label="Studio navigation"
     >
+      <!-- The Workbench of the project on show, above everything: a set,
+           so it opens in Media's grid and lightbox. -->
+      <button
+        type="button"
+        class="sidebar-list-item"
+        data-testid="studio-row-workbench"
+        @click="openWorkbench"
+      >
+        <span class="sidebar-list-icon" aria-hidden="true"
+          ><v-icon size="16">mdi-wrench-outline</v-icon></span
+        >
+        <span class="sidebar-list-label sidebar-list-label-text">Workbench</span>
+        <span v-if="workbench.loaded" class="sidebar-list-count">{{
+          workbench.pictureIds.length
+        }}</span>
+      </button>
       <template v-if="!inProject">
         <template v-for="row in topRows" :key="row.id">
         <button

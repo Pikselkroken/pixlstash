@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import select
 from typing import Literal, Optional
 
-from pixlstash.database import OCR_TEXT_MATCH_WEIGHT
 from pixlstash.db_models import (
     Face,
     Picture,
@@ -20,12 +19,14 @@ from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
+    fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
     fetch_set_candidate_ids,
     narrow_picture_project_ids,
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    text_search_arguments,
 )
 from pixlstash.utils.query.predicate_filter import PredicateFilter
 
@@ -33,6 +34,8 @@ from ._helpers import (
     MAX_LISTING_PAGINATION,
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
+    _narrow_stack_fields,
+    _token_scope_clause,
 )
 
 
@@ -67,7 +70,7 @@ def register_routes(router, server):
         query: str,
         offset: int = Query(0, ge=0, le=MAX_LISTING_PAGINATION),
         limit: int = Query(sys.maxsize, ge=0, le=MAX_LISTING_PAGINATION),
-        threshold: float = Query(0.5),
+        threshold: float = Query(0.0),
         unassigned_by: Literal["character", "set"] | None = Query(None),
     ):
         query_params = {}
@@ -165,6 +168,7 @@ def register_routes(router, server):
                 raise HTTPException(status_code=400, detail=str(ve))
 
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        stack_scope = _token_scope_clause(request)
         if set_filter_ids:
             candidate_ids = server.vault.db.run_immediate_read_task(
                 fetch_set_candidate_ids,
@@ -174,6 +178,9 @@ def register_routes(router, server):
             )
         elif character_id is not None:
             if character_id == "UNASSIGNED":
+                assignment_scope = fetch_assignment_scope(
+                    server, request, scope_allowed
+                )
 
                 def fetch_unassigned_ids(session):
                     assignment_project_id = None
@@ -194,7 +201,7 @@ def register_routes(router, server):
                         assignment_unassigned_project=assignment_unassigned_project,
                         unassigned_by=unassigned_by,
                         session=session,
-                        stack_mate_ids=scope_allowed,
+                        assignment_scope=assignment_scope,
                     )
                     query_stmt = select(Picture.id).where(
                         *unassigned_conditions,
@@ -389,8 +396,7 @@ def register_routes(router, server):
         # Encoded here, never inside the database task: the DB writer is one
         # thread, and an encode there holds every write for a model call.
         try:
-            query_embedding = server.vault.generate_text_embedding(query)
-            clip_query_embedding = server.vault.generate_clip_text_embedding(query)
+            search_arguments = text_search_arguments(server.vault, query)
         except CpuQueryEncodersNotReadyError as exc:
             # 503 rather than a 500: nothing is wrong with the request; the
             # CPU query encoders failed to load at start-up.
@@ -445,9 +451,7 @@ def register_routes(router, server):
                 session,
                 query,
                 words,
-                query_embedding=query_embedding,
-                clip_query_embedding=clip_query_embedding,
-                text_match_weight=OCR_TEXT_MATCH_WEIGHT,
+                **search_arguments,
                 offset=semantic_offset,
                 limit=semantic_limit,
                 threshold=threshold,
@@ -466,6 +470,7 @@ def register_routes(router, server):
                 tags_filter=tags_filter or None,
                 tags_rejected_filter=tags_rejected_filter or None,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
             )
 
             log_semantic_results("base", results)
@@ -504,6 +509,7 @@ def register_routes(router, server):
                 tags_filter=tags_filter or None,
                 tags_rejected_filter=tags_rejected_filter or None,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
             )
             sorted_results = [(pic, score_map.get(pic.id, 0.0)) for pic in sorted_pics]
             log_semantic_results(f"sorted_{sort_mech.key.name}", sorted_results)
@@ -544,4 +550,5 @@ def register_routes(router, server):
         # `extra="allow"` so the response model filters nothing (issue #719,
         # §16.6).
         narrow_picture_project_ids(server, request, rows)
+        _narrow_stack_fields(server, request, rows)
         return rows

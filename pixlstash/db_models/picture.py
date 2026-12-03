@@ -3,11 +3,13 @@ import json
 import sys
 import numpy as np
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
 from sqlalchemy import Float, Index, String, desc, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import LargeBinary
 from sqlmodel import (
     Boolean,
@@ -19,7 +21,7 @@ from sqlmodel import (
     Session,
     UTCDateTime,
 )
-from typing import ClassVar, Iterable, Optional, List, Union, TYPE_CHECKING
+from typing import ClassVar, Optional, List, Union, TYPE_CHECKING
 
 from .character import Character
 from .entity_project import (
@@ -216,6 +218,31 @@ def _scope_predicates_for_leaders(
         created_from=created_from, created_before=created_before
     ).created_predicates()
     return predicates
+
+
+@dataclass(frozen=True)
+class AssignmentScope:
+    """What a scoped token can see of the assignments behind "unassigned".
+
+    Whether a picture is in No character, In no set or the Inbox is decided by
+    its named faces, its set memberships and those of its stack mates. For a
+    resource-scoped token each of those counts only when the token can see it,
+    so the views cannot tell the token about a person, a set or a picture
+    outside its scope. ``None`` in place of a scope (the owner, a whole-library
+    token) keeps the unrestricted rule.
+
+    Attributes:
+        picture_ids: The token's pictures. Only these stack members can make a
+            stack assigned.
+        set_ids: The sets the token can see. Membership of any other set does
+            not count; empty means the token sees no set at all.
+        character_ids: The characters the token can see. A face named as any
+            other character does not count.
+    """
+
+    picture_ids: frozenset[int]
+    set_ids: frozenset[int]
+    character_ids: frozenset[int]
 
 
 class Picture(LibraryScoped, table=True):
@@ -801,6 +828,7 @@ class Picture(LibraryScoped, table=True):
         fuzzy_weight: float = 0.5,
         embedding_weight: float = 0.5,
         text_match_weight: float = 0.0,
+        match_floors: Optional[dict[str, float]] = None,
         threshold: float = 0.0,
         offset: int = 0,
         limit: int = sys.maxsize,
@@ -824,6 +852,7 @@ class Picture(LibraryScoped, table=True):
         tags_filter: Optional[List[str]] = None,
         tags_rejected_filter: Optional[List[str]] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
     ) -> List["Picture"]:
         """
         Hybrid semantic search: combines fuzzy tag search (levenshtein SQL function) and embedding similarity (cosine_similarity SQL function).
@@ -833,6 +862,13 @@ class Picture(LibraryScoped, table=True):
         word appears in it (``ocr_text_match``), and nothing otherwise, so a
         picture full of words gains nothing on searches its words do not answer.
         The search route passes ``database.OCR_TEXT_MATCH_WEIGHT``.
+
+        ``match_floors`` keeps only the pictures that answer the query: a row
+        stays when its CLIP cosine, SBERT cosine or tag match reaches that
+        signal's floor, or its text matches. No floor on the combined score
+        can do this, because a tagged or captioned picture scores more for
+        nonsense than an untagged one does for a true visual match. The search
+        route passes ``database.SEARCH_MATCH_FLOORS``.
 
         The query embeddings come in as values, not as encoder callables,
         because this runs inside a database task: an encode here would hold the
@@ -880,13 +916,11 @@ class Picture(LibraryScoped, table=True):
 
         # Calculate cosine similarity for both text (tags) and image (visuals) embeddings
         if query_embedding_bytes:
-            text_sim = (
-                func.coalesce(
-                    func.cosine_similarity(cls.text_embedding, query_embedding_bytes),
-                    0.0,
-                )
-                * 2.0
+            text_cos = func.coalesce(
+                func.cosine_similarity(cls.text_embedding, query_embedding_bytes),
+                0.0,
             )
+            text_sim = text_cos * 2.0
         else:
             text_sim = 0.0
 
@@ -896,15 +930,11 @@ class Picture(LibraryScoped, table=True):
             # Fuzzy match is 0.0 to 1.0 (usually 1.0 for matches).
             # To make CLIP comparable and impactful, we multiply by a factor (e.g., 2.5).
             # This brings 0.3 -> 0.75, which can rival a messy tag match.
-            image_sim = (
-                func.coalesce(
-                    func.cosine_similarity(
-                        cls.image_embedding, clip_query_embedding_bytes
-                    ),
-                    0.0,
-                )
-                * 2.5
+            image_cos = func.coalesce(
+                func.cosine_similarity(cls.image_embedding, clip_query_embedding_bytes),
+                0.0,
             )
+            image_sim = image_cos * 2.5
         else:
             image_sim = 0.0
 
@@ -941,6 +971,15 @@ class Picture(LibraryScoped, table=True):
             .offset(offset)
             .limit(limit)
         )
+        if match_floors:
+            answers = [raw_fuzzy_score >= match_floors["tags"]]
+            if clip_query_embedding_bytes:
+                answers.append(image_cos >= match_floors["clip"])
+            if query_embedding_bytes:
+                answers.append(text_cos >= match_floors["sbert"])
+            if text_match_weight:
+                answers.append(text_match_score > 0)
+            stmt = stmt.where(or_(*answers))
 
         # The deleted / unimported lifecycle predicates are applied exactly once,
         # by the PredicateFilter compiler below (it receives only_deleted /
@@ -993,7 +1032,7 @@ class Picture(LibraryScoped, table=True):
             only_deleted=only_deleted,
             include_deleted=include_deleted,
             include_unimported=include_unimported,
-        ).apply(stmt)
+        ).apply(stmt, stack_scope)
 
         results = session.exec(stmt).all()
 
@@ -1122,6 +1161,7 @@ class Picture(LibraryScoped, table=True):
         hidden_tags_filter: Optional[List[str]] = None,
         face_filter: Optional[str] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
         impossible_sources: Optional[List[str]] = None,
         min_score: Optional[int] = None,
         max_score: Optional[int] = None,
@@ -1235,7 +1275,7 @@ class Picture(LibraryScoped, table=True):
             include_deleted=include_deleted,
             include_unimported=include_unimported,
         )
-        query = predicate_filter.apply(query)
+        query = predicate_filter.apply(query, stack_scope)
 
         # A stack leader is either an unstacked picture or the picture with
         # stack_position == 0 in its stack.  This inline condition replaces the
@@ -1336,9 +1376,18 @@ class Picture(LibraryScoped, table=True):
                 # loose pictures after real stacks if a client deep-links this
                 # mechanism outside the stacked-only view where the UI offers
                 # it. The PK join is one-to-one and cannot duplicate pictures.
-                query = query.outerjoin(PictureStack, PictureStack.id == cls.stack_id)
+                stack_join = PictureStack.id == cls.stack_id
+                loose = cls.stack_id.is_(None)
+                if stack_scope is not None:
+                    # For a link, only a stack it sees ranks as one. Imported
+                    # here because stack_membership imports this module.
+                    from pixlstash.services.stack_membership import in_a_live_stack
+
+                    stack_join &= in_a_live_stack(stack_scope)
+                    loose = PictureStack.id.is_(None)
+                query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
-                    cls.stack_id.is_(None).asc(),
+                    loose.asc(),
                     PictureStack.updated_at.desc()
                     if sort_mech.descending
                     else PictureStack.updated_at.asc(),
@@ -1512,6 +1561,7 @@ class Picture(LibraryScoped, table=True):
         hidden_tags_filter: Optional[List[str]] = None,
         face_filter: Optional[str] = None,
         stack_state: Optional[str] = None,
+        stack_scope: Optional[ColumnElement] = None,
         impossible_sources: Optional[List[str]] = None,
         file_path_prefix: Optional[str] = None,
         import_source_folder: Optional[str] = None,
@@ -1520,7 +1570,7 @@ class Picture(LibraryScoped, table=True):
         comfyui_loras_filter: Optional[List[str]] = None,
         workflow_structural_hashes: Optional[List[str]] = None,
         picture_ids: Optional[List[int]] = None,
-        stack_mate_ids: Optional[Iterable[int]] = None,
+        assignment_scope: Optional[AssignmentScope] = None,
         guest_session_id: Optional[str] = None,
         guest_token_public_id: Optional[str] = None,
         count_only: bool = False,
@@ -1535,7 +1585,7 @@ class Picture(LibraryScoped, table=True):
             assignment_unassigned_project=only_unassigned_project,
             unassigned_by=unassigned_by,
             session=session,
-            stack_mate_ids=stack_mate_ids,
+            assignment_scope=assignment_scope,
         )
         query = query.where(
             *unassigned_conditions,
@@ -1596,7 +1646,7 @@ class Picture(LibraryScoped, table=True):
             imported_since=imported_since,
             workflow_structural_hashes=workflow_structural_hashes,
             apply_deleted_filter=False,
-        ).apply(query)
+        ).apply(query, stack_scope)
 
         leader_scope: list = []
         if stack_leaders_only:
@@ -1683,11 +1733,16 @@ class Picture(LibraryScoped, table=True):
                     Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
                 )
             elif sort_mech.key == SortMechanism.Keys.STACK_UPDATED_AT:
-                query = query.outerjoin(
-                    PictureStack, PictureStack.id == Picture.stack_id
-                )
+                stack_join = PictureStack.id == Picture.stack_id
+                loose = Picture.stack_id.is_(None)
+                if stack_scope is not None:
+                    from pixlstash.services.stack_membership import in_a_live_stack
+
+                    stack_join &= in_a_live_stack(stack_scope)
+                    loose = PictureStack.id.is_(None)
+                query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
-                    Picture.stack_id.is_(None).asc(),
+                    loose.asc(),
                     PictureStack.updated_at.desc()
                     if sort_mech.descending
                     else PictureStack.updated_at.asc(),
@@ -1882,7 +1937,7 @@ class Picture(LibraryScoped, table=True):
         assignment_unassigned_project: bool = False,
         unassigned_by: Optional[str] = None,
         session: Optional[Session] = None,
-        stack_mate_ids: Optional[Iterable[int]] = None,
+        assignment_scope: Optional[AssignmentScope] = None,
     ) -> list:
         """Build SQL predicates for pictures that should count as unassigned.
 
@@ -1895,17 +1950,45 @@ class Picture(LibraryScoped, table=True):
         assigned, so all pictures in that stack are excluded from unassigned
         queries.
 
-        ``stack_mate_ids`` is a scoped token's pictures (``None`` for the
-        owner): only those stack members can make a stack assigned, so a
-        token cannot learn that a picture outside its scope is named or in a
-        set. The ids go into a temp table on ``session`` rather than bound
-        parameters, so a scope of any size stays under SQLite's limit.
+        ``assignment_scope`` is what a scoped token can see (``None`` for the
+        owner and a whole-library token, which keeps the rule unrestricted):
+        only a face named as one of its characters, a membership of one of
+        its sets and, for the stack rule, one of its pictures can make a
+        picture assigned. A token therefore cannot learn that its picture is
+        in a set it cannot see, or that a picture outside its scope is named
+        or in a set. The ids go into temp tables on ``session`` rather than
+        bound parameters, so a scope of any size stays under SQLite's limit.
 
         When assignment project scope is provided, assignment is evaluated only
         against characters/sets in that same project scope. Since issue #125 a
         character or set may belong to several projects, so the scope predicates
         read the membership join tables rather than the primary-project FK.
         """
+        if assignment_scope is not None and session is None:
+            raise ValueError(
+                "build_unassigned_conditions needs a session to apply an "
+                "assignment_scope"
+            )
+        check_faces = unassigned_by != "set"
+        check_sets = unassigned_by != "character"
+        visible_characters = visible_sets = None
+        if assignment_scope is not None:
+            # Imported lazily: the service package imports db_models.
+            from pixlstash.utils.service.scope_table import scope_id_subquery
+
+            if check_faces:
+                visible_characters = scope_id_subquery(
+                    session,
+                    assignment_scope.character_ids,
+                    name="_pixlstash_visible_character_ids",
+                )
+            if check_sets:
+                visible_sets = scope_id_subquery(
+                    session,
+                    assignment_scope.set_ids,
+                    name="_pixlstash_visible_set_ids",
+                )
+
         if assignment_unassigned_project:
             project_scope = character_in_no_project()
             set_scope = picture_set_in_no_project()
@@ -1924,6 +2007,10 @@ class Picture(LibraryScoped, table=True):
             assigned_face_query = assigned_face_query.join(
                 Character, Character.id == Face.character_id
             ).where(project_scope)
+        if visible_characters is not None:
+            assigned_face_query = assigned_face_query.where(
+                Face.character_id.in_(visible_characters)
+            )
 
         assigned_set_query = select(PictureSetMember.picture_id).where(
             PictureSetMember.picture_id == cls.id
@@ -1933,9 +2020,11 @@ class Picture(LibraryScoped, table=True):
                 PictureSet,
                 PictureSet.id == PictureSetMember.set_id,
             ).where(set_scope)
+        if visible_sets is not None:
+            assigned_set_query = assigned_set_query.where(
+                PictureSetMember.set_id.in_(visible_sets)
+            )
 
-        check_faces = unassigned_by != "set"
-        check_sets = unassigned_by != "character"
         conditions = []
         if check_faces:
             conditions.append(~exists(assigned_face_query))
@@ -1962,6 +2051,10 @@ class Picture(LibraryScoped, table=True):
             stack_assigned_face_query = stack_assigned_face_query.join(
                 Character, Character.id == Face.character_id
             ).where(project_scope)
+        if visible_characters is not None:
+            stack_assigned_face_query = stack_assigned_face_query.where(
+                Face.character_id.in_(visible_characters)
+            )
 
         stack_assigned_set_query = (
             select(PictureSetMember.picture_id)
@@ -1980,12 +2073,15 @@ class Picture(LibraryScoped, table=True):
                 PictureSet,
                 PictureSet.id == PictureSetMember.set_id,
             ).where(set_scope)
-        if stack_mate_ids is not None:
-            # Imported lazily: the service package imports db_models.
-            from pixlstash.utils.service.scope_table import scope_id_subquery
-
+        if visible_sets is not None:
+            stack_assigned_set_query = stack_assigned_set_query.where(
+                PictureSetMember.set_id.in_(visible_sets)
+            )
+        if assignment_scope is not None:
             mates = scope_id_subquery(
-                session, stack_mate_ids, name="_pixlstash_stack_mate_ids"
+                session,
+                assignment_scope.picture_ids,
+                name="_pixlstash_stack_mate_ids",
             )
             stack_assigned_face_query = stack_assigned_face_query.where(
                 stack_picture.id.in_(mates)

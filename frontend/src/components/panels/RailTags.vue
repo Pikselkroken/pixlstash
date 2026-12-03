@@ -599,7 +599,7 @@
                   placeholder="Group name"
                   autocomplete="off"
                   spellcheck="false"
-                  @keydown.esc.stop.prevent="cancelNaming"
+                  @keydown.esc.stop.prevent="!isImeKey($event) && cancelNaming()"
                 />
               </form>
             </div>
@@ -671,6 +671,7 @@ import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { vSubmenuFit } from "../../utils/submenuFit";
 import KeyCap from "../widgets/KeyCap.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   /** The pictures being tagged, in selection order. */
@@ -1531,7 +1532,7 @@ async function commit() {
 
 function onKey(event) {
   const list = suggestions.value;
-  if (event.key === "Enter") {
+  if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     void commit();
   } else if (event.key === "ArrowDown") {
@@ -1558,6 +1559,7 @@ function onKey(event) {
     // Esc (clear the selection) waits for the next press.
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     if (suggestionsOpen.value) {
       dismissedFor.value = draft.value;
       suggestionIndex.value = -1;
