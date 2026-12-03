@@ -186,7 +186,8 @@ describe("the New pictures pill", () => {
 describe("the View changed externally pill", () => {
   it("does not flash a picture it brings back as new", async () => {
     // A picture restored from the Scrapheap in another tab raises this pill;
-    // one that is new to the results (an import) still flashes.
+    // one that is new to the results (an import) still flashes, including an
+    // import that is in both pills.
     let rows = [{ id: 1 }, { id: 2 }];
     apiGet.mockImplementation((url) =>
       Promise.resolve(
@@ -200,8 +201,9 @@ describe("the View changed externally pill", () => {
     });
     useSearchStore().searchQuery = "beach";
     await settle(wrapper);
-    rows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
-    useWsStore().addSortChangedExternalIds([3]);
+    rows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
+    useWsStore().addPendingExternalImportIds([5]);
+    useWsStore().addSortChangedExternalIds([3, 5]);
     await settle(wrapper);
 
     vi.useFakeTimers();
@@ -222,7 +224,7 @@ describe("the View changed externally pill", () => {
     const flashing = wrapper
       .findAll(".thumbnail-card")
       .map((card) => card.classes().includes("thumbnail-card-new"));
-    expect(flashing).toEqual([false, false, false, true]);
+    expect(flashing).toEqual([false, false, false, true, true]);
     wrapper.unmount();
   });
 });

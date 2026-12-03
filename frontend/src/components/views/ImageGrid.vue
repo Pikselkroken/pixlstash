@@ -2777,11 +2777,14 @@ watch(
   },
 );
 
-// The pill names pictures already in the library, back from the Scrapheap or
-// changed elsewhere, never imports: count them as seen so the reload its click
-// asks for does not flash them as new.
+// Count the pill's pictures as seen so the reload its click asks for does not
+// flash them as new. An id the New pictures pill also holds is a real import
+// (a scan's bare change or a smart-score recompute can put it in both), so it
+// keeps its flash.
 function handleSortChangedPillClick() {
+  const imports = new Set(wsStore.pendingExternalImportIds);
   for (const id of wsStore.sortChangedExternalIds) {
+    if (imports.has(id)) continue;
     previousImageIds.add(getPictureId(id));
   }
   emit("load-sort-changed");
