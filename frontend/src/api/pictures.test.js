@@ -304,6 +304,19 @@ describe("api/pictures", () => {
     expect(result).toEqual({ blob, filename: "trip.zip" });
   });
 
+  it("downloadExport decodes a name the server percent-encoded", async () => {
+    const blob = new Blob(["zip"]);
+    apiClient.get.mockResolvedValue({
+      data: blob,
+      headers: {
+        "content-disposition":
+          "attachment; filename*=utf-8''Caf%C3%A9_3_images.zip",
+      },
+    });
+    const result = await downloadExport("/dl");
+    expect(result.filename).toBe("Café_3_images.zip");
+  });
+
   it("downloadExport falls back to a default name without the header", async () => {
     const blob = new Blob(["zip"]);
     apiClient.get.mockResolvedValue({ data: blob, headers: {} });

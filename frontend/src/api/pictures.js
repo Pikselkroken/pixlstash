@@ -979,8 +979,12 @@ export async function downloadExport(downloadUrl) {
   let filename = "pixlstash_export.zip";
   const disposition = res.headers["content-disposition"];
   if (disposition) {
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    if (match) filename = match[1];
+    // A name that URL quoting changes (a space, an accent) comes only as
+    // filename*=utf-8''<percent-encoded>.
+    const encoded = disposition.match(/filename\*=utf-8''([^;]+)/i);
+    const plain = disposition.match(/filename="?([^";]+)"?/);
+    if (encoded) filename = decodeURIComponent(encoded[1]);
+    else if (plain) filename = plain[1];
   }
   return { blob: res.data, filename };
 }
