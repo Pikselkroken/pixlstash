@@ -1213,6 +1213,62 @@ def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
     assert server.vault is vault_b
 
 
+def test_a_plugin_run_cancelled_while_waiting_for_a_thread_never_starts(
+    monkeypatch,
+):
+    """A cancel cannot stop a worker thread that runs, but one still queued
+    behind busy threads has done nothing yet: it stops there, and its lease
+    ends with it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    applied = []
+    events = []
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(
+        plugin_service, "apply_plugin_to_pictures", lambda *a, **k: applied.append(a)
+    )
+    server = _leased_server(lambda event, data: events.append(data["status"]))
+    library_b, vault_b = _library_runtime("library-b", lambda event, data: None)
+    busy = threading.Event()
+    switched = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        acquire_read = server.library_coordinator.acquire_read
+        leased = asyncio.Event()
+
+        def acquire_and_fill_the_pool():
+            loop.run_in_executor(None, busy.wait, 10)
+            leased.set()
+            return acquire_read()
+
+        server.library_coordinator.acquire_read = acquire_and_fill_the_pool
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        await leased.wait()
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        busy.set()
+        # Queued behind the worker: it runs once the worker has ended.
+        switched.append(
+            await loop.run_in_executor(
+                None, _switch_library, server, library_b, vault_b, 5
+            )
+        )
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        busy.set()
+
+    assert applied == [], "the cancelled run went ahead"
+    assert events == []
+    assert switched == [True]
+
+
 def test_a_plugin_run_is_refused_while_the_library_switches(monkeypatch):
     """No lease, no run: the run would otherwise read the outgoing library."""
     from fastapi import HTTPException

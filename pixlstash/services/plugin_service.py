@@ -5,6 +5,7 @@ Provides the async orchestration for running image plugins with progress trackin
 """
 
 import asyncio
+import threading
 import uuid
 from typing import TYPE_CHECKING
 
@@ -214,8 +215,13 @@ async def run_plugin_on_pictures(
             )
         return result
 
-    def _leased_run() -> dict:
+    cancelled = threading.Event()
+
+    def _leased_run() -> dict | None:
         try:
+            # A run cancelled while it waited for a thread has done nothing yet.
+            if cancelled.is_set():
+                return None
             return _run()
         finally:
             server.library_coordinator.release_read(lease)
@@ -226,6 +232,9 @@ async def run_plugin_on_pictures(
     worker.add_done_callback(lambda done: done.cancelled() or done.exception())
     try:
         result = await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
     except ValueError:
         raise
     except Exception as exc:
