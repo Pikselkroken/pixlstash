@@ -102,6 +102,7 @@ from pixlstash.services.model_shelf_service import (
 )
 from pixlstash.services.model_workflow_sets import create_set, delete_set, set_declines
 from pixlstash.services.workflow_library_service import (
+    picture_shapes,
     read_card_picture_ids,
     recipe_picture_counts,
 )
@@ -1614,6 +1615,25 @@ def test_ingest_files_the_workflow_and_stamps_the_picture(store):
     assert picture.workflow_instance_hash == instance_hash(api_graph(TXT2IMG))
     # The hub holds the graph the vault is now pointing at.
     assert get_document(store.hub, picture.workflow_structural_hash) is not None
+
+
+def test_a_turned_tiff_is_shaped_at_its_stored_size(store):
+    """Pillow opens a TIFF already turned, so the size stored from it is as shown."""
+    picture_id = add_picture(store, "turned.tif")
+
+    def write(session):
+        picture = session.get(Picture, picture_id)
+        picture.width, picture.height = 3000, 4000
+        picture.orientation = 6
+        # The quality stage names a backfilled format after the extension.
+        picture.format = "TIF"
+        session.add(picture)
+        session.commit()
+
+    store.vault.run_task(write)
+
+    shapes = store.vault.run_immediate_read_task(picture_shapes, [picture_id])
+    assert shapes == {picture_id: (3000, 4000)}
 
 
 def _box(kind, *payload):

@@ -216,6 +216,19 @@ def read_orientation(file_path: str) -> int:
     return value
 
 
+def opens_upright(image_format: str | None) -> bool:
+    """Whether Pillow applies the EXIF orientation of *image_format* itself.
+
+    Its TIFF reader reports the shown size on open and turns the pixels as it
+    loads them, while the tag still reads 5-8 until then. A TIFF's ``size``,
+    and the ``Picture.width``/``height`` stored from it, are already as shown,
+    so turning it by the tag again turns it twice. A stored ``format`` of
+    ``TIF`` is a TIFF too: the quality stage takes a missing format from the
+    file's extension.
+    """
+    return image_format in ("TIFF", "TIF")
+
+
 def write_orientation(file_path: str, orientation: int) -> None:
     """Write *orientation* into *file_path*, leaving its pixel data untouched.
 

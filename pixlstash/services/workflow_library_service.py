@@ -713,12 +713,16 @@ def picture_shapes(
     if not picture_ids:
         return {}
     shapes: dict[int, tuple[int, int]] = {}
-    for picture_id, width, height, orientation in session.exec(
-        select(Picture.id, Picture.width, Picture.height, Picture.orientation).where(
-            Picture.id.in_(picture_ids)
-        )
+    for picture_id, width, height, orientation, image_format in session.exec(
+        select(
+            Picture.id,
+            Picture.width,
+            Picture.height,
+            Picture.orientation,
+            Picture.format,
+        ).where(Picture.id.in_(picture_ids))
     ).all():
-        shown = shown_size(width, height, orientation)
+        shown = shown_size(width, height, orientation, image_format)
         if shown is not None:
             shapes[picture_id] = shown
     return shapes

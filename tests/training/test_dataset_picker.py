@@ -256,6 +256,8 @@ def test_face_room_measures_the_picture_as_shown():
     for turned in (5, 6, 7, 8):
         assert dp.face_room(box, 200, 100, turned) == 4.5, turned
     assert dp.face_room(box, 200, 100, 3) == 2.0
+    # A TIFF's stored size is already as shown: Pillow turns it on open.
+    assert dp.face_room(box, 100, 200, 6, "TIFF") == 4.5
     # A box above the frame's top counts from the top.
     assert dp.face_room((10, -20, 50, 20), 200, 100) == 2.5
     assert dp.face_room(box, 200, None) is None
