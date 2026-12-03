@@ -83,7 +83,9 @@ _STAGING_MAX_ZIP_DECOMPRESSED_BYTES = 50 * 1024**3  # 50 GB total decompressed
 # and memory; a finished session is never popped otherwise. The reaper (run
 # opportunistically from the staging routes) evicts both.
 _STAGING_SESSION_TTL_S = 3600  # evict a session with no activity for this long
-_STAGING_TERMINAL_GRACE_S = 300  # keep a finished session briefly for a last poll
+# Keep a finished session, or a finished one-shot import's task, briefly for a
+# last poll.
+_STAGING_TERMINAL_GRACE_S = 300
 
 
 def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
@@ -529,6 +531,15 @@ def register_routes(router, server):
 
         task_id = str(uuid.uuid4())
         now_ms = int(time.time() * 1000)
+        # This route is the only one that adds tasks, so it drops the finished
+        # ones once their client has had the grace to poll a last time.
+        for old_id, old_task in list(server.import_tasks.items()):
+            if (
+                old_task["status"] != "in_progress"
+                and now_ms - old_task["last_update_epoch_ms"]
+                > _STAGING_TERMINAL_GRACE_S * 1000
+            ):
+                del server.import_tasks[old_id]
         server.import_tasks[task_id] = {
             "status": "in_progress",
             "stage": "queued",
@@ -923,11 +934,13 @@ def register_routes(router, server):
                         all_imported_ids,
                         project_id,
                     )
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
+                    # The timestamp goes first: the next import drops a task
+                    # that is no longer in progress once it is past the grace.
                     server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                         time.time() * 1000
                     )
+                    server.import_tasks[task_id]["status"] = "completed"
+                    server.import_tasks[task_id]["stage"] = "completed"
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -956,11 +969,11 @@ def register_routes(router, server):
                             },
                         )
                 else:
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
                     server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                         time.time() * 1000
                     )
+                    server.import_tasks[task_id]["status"] = "completed"
+                    server.import_tasks[task_id]["stage"] = "completed"
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -971,12 +984,12 @@ def register_routes(router, server):
                     )
                 logger.info("Import task completed: task_id=%s", task_id)
             except Exception as exc:
-                server.import_tasks[task_id]["status"] = "failed"
-                server.import_tasks[task_id]["stage"] = "failed"
-                server.import_tasks[task_id]["error"] = str(exc)
                 server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                     time.time() * 1000
                 )
+                server.import_tasks[task_id]["status"] = "failed"
+                server.import_tasks[task_id]["stage"] = "failed"
+                server.import_tasks[task_id]["error"] = str(exc)
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
                 if planner is not None:
