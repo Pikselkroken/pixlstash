@@ -180,4 +180,55 @@ describe("Project Files across a scope switch", () => {
       api.uploadProjectAttachment.mock.calls.map(([projectId]) => projectId),
     ).toEqual([3, 3, 3]);
   });
+
+  it("a list read for one project never shows under the next", async () => {
+    let answerForThree;
+    api.listProjectAttachments
+      .mockReset()
+      .mockImplementation((projectId) =>
+        projectId === 3
+          ? new Promise((resolve) => (answerForThree = resolve))
+          : Promise.resolve([]),
+      );
+    const wrapper = renderPanel(3);
+    await wrapper.setProps({ projectId: 4 });
+    answerForThree([{ id: 1, original_filename: "only-in-three.pdf" }]);
+    await flushPromises();
+    await wrapper.find(".pf-header").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("only-in-three.pdf");
+    expect(api.listProjectAttachments).toHaveBeenCalledWith(4);
+  });
+
+  it("a link added to one project never shows under the next", async () => {
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    let answerAdd;
+    api.addProjectAttachmentUrl
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve) => (answerAdd = resolve)),
+      );
+    const wrapper = renderPanel(3);
+    await flushPromises();
+    await wrapper.find(".pf-header").trigger("click");
+    await wrapper.find(".pf-add-url-btn--empty").trigger("click");
+    const input = wrapper.find(".pf-url-input");
+    await input.setValue("https://example.com/brief");
+    await input.trigger("keydown", { key: "Enter" });
+    await wrapper.setProps({ projectId: 4 });
+    answerAdd({
+      id: 9,
+      url: "https://example.com/brief",
+      original_filename: "https://example.com/brief",
+    });
+    await flushPromises();
+
+    expect(api.addProjectAttachmentUrl).toHaveBeenCalledWith(
+      3,
+      "https://example.com/brief",
+      "https://example.com/brief",
+    );
+    expect(wrapper.text()).not.toContain("example.com/brief");
+  });
 });

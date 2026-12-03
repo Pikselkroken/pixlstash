@@ -176,13 +176,15 @@ const urlInputEl = ref(null);
 let dragLeaveTimer = null;
 
 async function fetchFiles() {
+  const projectId = props.projectId;
   try {
-    files.value = await listProjectAttachments(props.projectId);
+    const list = await listProjectAttachments(projectId);
+    if (projectId === props.projectId) files.value = list;
   } catch (e) {
     // The panel renders empty rather than broken; log so a failing fetch is
     // not indistinguishable from a project with no files.
     console.warn("Failed to load the project's attachments", e);
-    files.value = [];
+    if (projectId === props.projectId) files.value = [];
   }
 }
 
@@ -231,7 +233,7 @@ async function onDrop(e) {
     try {
       for (const url of droppedUrls) {
         const created = await addProjectAttachmentUrl(projectId, url, url);
-        files.value.push(created);
+        if (projectId === props.projectId) files.value.push(created);
       }
     } catch (err) {
       uploadError.value = errorDetail(err) ?? "Could not save URL.";
@@ -301,9 +303,10 @@ async function submitUrl() {
   if (!url) return;
   const title = urlTitle.value.trim() || url;
   uploadError.value = null;
+  const projectId = props.projectId;
   try {
-    const created = await addProjectAttachmentUrl(props.projectId, url, title);
-    files.value.push(created);
+    const created = await addProjectAttachmentUrl(projectId, url, title);
+    if (projectId === props.projectId) files.value.push(created);
     urlInput.value = "";
     urlTitle.value = "";
     showUrlForm.value = false;
