@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 
 const { getWorkbench, addToWorkbench, removeFromWorkbench } = vi.hoisted(() => ({
@@ -12,33 +12,34 @@ vi.mock("../api/studio", () => ({
   removeFromWorkbench,
 }));
 
-import { DRAIN_MS, useWorkbenchStore } from "./useWorkbenchStore";
+import { useWorkbenchStore } from "./useWorkbenchStore";
 import { useProjectStore } from "./useProjectStore";
 
-// A fake server: one bench, the ids on it.
+// A fake server: one bench (set 40), the ids on it.
 let bench;
-const row = (id) => ({ picture_id: id, project_id: 7, added_at: "2026-12-03" });
+let setId;
 
 beforeEach(() => {
   setActivePinia(createPinia());
   bench = [];
+  setId = null;
   getWorkbench.mockReset().mockImplementation(async () => ({
-    items: bench.map(row),
+    set_id: setId,
+    picture_ids: [...bench],
   }));
   addToWorkbench.mockReset().mockImplementation(async (_scope, ids) => {
+    setId = 40;
     bench.push(...ids);
-    return { picture_ids: ids };
+    return { set_id: setId, picture_ids: ids };
   });
   removeFromWorkbench.mockReset().mockImplementation(async (_scope, ids) => {
     bench = bench.filter((id) => !ids.includes(id));
-    return { picture_ids: ids };
+    return { set_id: setId, picture_ids: ids };
   });
   const projects = useProjectStore();
   projects.projectViewMode = "project";
   projects.selectedProjectId = 7;
 });
-
-afterEach(() => vi.useRealTimers());
 
 describe("useWorkbenchStore", () => {
   it("adds to the project Media shows, and W again takes them off", async () => {
@@ -46,12 +47,11 @@ describe("useWorkbenchStore", () => {
     expect(await store.toggle([1, 2])).toEqual({ added: [1, 2] });
     expect(addToWorkbench).toHaveBeenCalledWith(7, [1, 2]);
     expect(store.has(1) && store.has(2)).toBe(true);
-    expect(store.landing).toEqual([1, 2]);
+    expect(store.setId).toBe(40);
 
     expect(await store.toggle([1, 2])).toEqual({ removed: [1, 2] });
     expect(removeFromWorkbench).toHaveBeenCalledWith(7, [1, 2]);
     expect(store.has(1)).toBe(false);
-    expect(store.leaving).toEqual([1, 2]);
   });
 
   it("a second W before the first answer takes off what the first put on", async () => {
@@ -79,40 +79,13 @@ describe("useWorkbenchStore", () => {
     expect(addToWorkbench).toHaveBeenCalledWith("any", [3]);
   });
 
-  it("sinks the tray after the drain, but not while pinned or held", async () => {
-    vi.useFakeTimers();
+  it("makes the bench's set on first use and only once", async () => {
     const store = useWorkbenchStore();
-    await store.add([1]);
-    expect(store.trayOpen).toBe(true);
-    vi.advanceTimersByTime(DRAIN_MS - 1);
-    expect(store.trayOpen).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(store.trayOpen).toBe(false);
-
-    await store.add([2]);
-    store.holdTray(true);
-    vi.advanceTimersByTime(DRAIN_MS * 2);
-    expect(store.trayOpen).toBe(true);
-    // Leaving starts the drain again from full.
-    store.holdTray(false);
-    vi.advanceTimersByTime(DRAIN_MS);
-    expect(store.trayOpen).toBe(false);
-
-    await store.add([3]);
-    store.togglePin();
-    vi.advanceTimersByTime(DRAIN_MS * 2);
-    expect(store.trayOpen).toBe(true);
-    store.closeTray();
-    expect(store.trayOpen).toBe(false);
-    expect(store.trayPinned).toBe(false);
-  });
-
-  it("clears the bench without raising the tray", async () => {
-    const store = useWorkbenchStore();
-    await store.add([1, 2], { tray: false });
-    await store.clear();
-    expect(removeFromWorkbench).toHaveBeenCalledWith(7, [1, 2]);
-    expect(store.pictureIds).toEqual([]);
-    expect(store.trayOpen).toBe(false);
+    await store.refresh();
+    expect(store.setId).toBe(null);
+    expect(await store.ensureSet()).toBe(40);
+    expect(addToWorkbench).toHaveBeenCalledWith(7, []);
+    expect(await store.ensureSet()).toBe(40);
+    expect(addToWorkbench).toHaveBeenCalledTimes(1);
   });
 });

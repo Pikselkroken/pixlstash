@@ -76,21 +76,25 @@ export async function setStudioFavourite(kind, itemId, favourite) {
   );
 }
 
-/** `project_id` for a Workbench call: nothing for any project. */
+/** `project_id` for a Workbench call: any project is no project's bench. */
 const benchParams = (project) =>
   project === "any" ? undefined : { params: { project_id: project } };
 
 /**
- * The pictures on a Workbench, oldest first.
+ * A project's Workbench: its picture set (null until first used) and the
+ * pictures on it.
  *
- * @param {"any"|"none"|number} project any project lists every Workbench.
- * @returns {Promise<{items: Array<{picture_id: number, project_id: number|null, added_at: string}>}>}
+ * @param {"any"|"none"|number} project
+ * @returns {Promise<{set_id: number|null, picture_ids: number[]}>}
  */
 export async function getWorkbench(project = "any") {
   return unwrap(apiClient.get("/studio/workbench", benchParams(project)));
 }
 
-/** Put pictures on a project's Workbench (any or none: no project's). */
+/**
+ * Put pictures on a project's Workbench, making its set on first use (with
+ * no pictures, only that). Answers the set and the pictures added.
+ */
 export async function addToWorkbench(project, pictureIds) {
   return unwrap(
     apiClient.post(
@@ -101,7 +105,7 @@ export async function addToWorkbench(project, pictureIds) {
   );
 }
 
-/** Take pictures off a project's Workbench (any project: off every one). */
+/** Take pictures off a project's Workbench; they stay in the library. */
 export async function removeFromWorkbench(project, pictureIds) {
   return unwrap(
     apiClient.post(

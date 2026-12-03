@@ -1641,7 +1641,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("GET", "/api/v1/studio/workbench"): RoutePolicy(
         _OWNER,
-        justification="The pictures on a Workbench; owner only. Under READ_BLOCKED_GET_PATHS too",
+        justification="A project's Workbench set and its pictures; owner only. Under READ_BLOCKED_GET_PATHS too",
     ),
     ("POST", "/api/v1/studio/workbench"): RoutePolicy(
         _OWNER,

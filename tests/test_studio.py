@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import uuid
+import zlib
 from types import SimpleNamespace
 
 import cv2
@@ -1334,7 +1335,11 @@ def _pictures(env, count, stem):
     files = []
     for n in range(count):
         path = os.path.join(env.temp_dir, f"{stem}-{n}.png")
-        Image.new("RGB", (64, 48), (20 * n, 90, 200 - 20 * n)).save(path)
+        # Pixels unique to the stem and the number: the import dedups, so a
+        # colour another test used would hand back that test's picture.
+        seed = zlib.crc32(f"{stem}-{n}".encode())
+        colour = (seed & 0xFF, (seed >> 8) & 0xFF, (seed >> 16) & 0xFF)
+        Image.new("RGB", (64, 48), colour).save(path)
         with open(path, "rb") as f:
             files.append(("file", (f"{stem}-{n}.png", f.read(), "image/png")))
     status = upload_pictures_and_wait(env.client, files)
@@ -1345,43 +1350,79 @@ def _bench(client, scope=None):
     params = {} if scope is None else {"project_id": scope}
     resp = client.get(f"{API_PREFIX}/studio/workbench", params=params)
     assert resp.status_code == 200, resp.text
-    return [(i["picture_id"], i["project_id"]) for i in resp.json()["items"]]
+    return resp.json()
 
 
-def test_each_project_has_its_own_workbench_and_any_project_lists_them_all(env):
+def _set_members(client, set_id):
+    resp = client.get(f"{API_PREFIX}/pictures", params={"set_id": set_id})
+    assert resp.status_code == 200, resp.text
+    return sorted(row["id"] for row in resp.json())
+
+
+def test_each_project_s_workbench_is_its_own_set_and_media_lists_it(env):
     client = env.client
     a, b, c = _pictures(env, 3, "bench")
     lake, harbour = _project(client), _project(client)
     url = f"{API_PREFIX}/studio/workbench"
+    # No set until something is put on it.
+    assert _bench(client, lake) == {"set_id": None, "picture_ids": []}
 
     resp = client.post(url, params={"project_id": lake}, json={"picture_ids": [a, b]})
-    assert resp.json() == {"picture_ids": [a, b]}
+    lake_set = resp.json()["set_id"]
+    assert resp.json() == {"set_id": lake_set, "picture_ids": [a, b]}
     # A picture already there is not added twice; another project's bench and
-    # no project's are their own.
+    # no project's are their own sets.
     resp = client.post(url, params={"project_id": lake}, json={"picture_ids": [b, c]})
-    assert resp.json() == {"picture_ids": [c]}
-    client.post(url, params={"project_id": harbour}, json={"picture_ids": [a]})
-    client.post(url, json={"picture_ids": [b]})
+    assert resp.json() == {"set_id": lake_set, "picture_ids": [c]}
+    harbour_set = client.post(
+        url, params={"project_id": harbour}, json={"picture_ids": [a]}
+    ).json()["set_id"]
+    none_set = client.post(url, json={"picture_ids": [b]}).json()["set_id"]
+    assert len({lake_set, harbour_set, none_set}) == 3
+    # Any project and none are the same bench, shared by the whole module (a
+    # scene of no project files its takes there), so only b is asserted.
+    assert _bench(client, "none") == _bench(client)
+    assert _bench(client)["set_id"] == none_set
+    assert b in _bench(client)["picture_ids"]
+    assert _bench(client, lake)["picture_ids"] == [a, b, c]
 
-    assert _bench(client, lake) == [(a, lake), (b, lake), (c, lake)]
-    assert _bench(client, harbour) == [(a, harbour)]
-    assert _bench(client, "none") == [(b, None)]
-    everything = _bench(client)
-    for row in [(a, lake), (b, lake), (c, lake), (a, harbour), (b, None)]:
-        assert row in everything
+    # Media's grid shows the bench as the set it is, in its project.
+    assert _set_members(client, lake_set) == [a, b, c]
+    lake_sets = client.get(
+        f"{API_PREFIX}/picture_sets", params={"project_id": lake}
+    ).json()
+    assert lake_set in [row["id"] for row in lake_sets]
+    # Putting a picture on a project's bench does not put it in the project.
+    in_lake = client.get(f"{API_PREFIX}/pictures", params={"project_id": lake})
+    assert a not in [row["id"] for row in in_lake.json()]
+    # And it is no outfit, location or prop: the overview leaves it out.
+    overview = client.get(f"{API_PREFIX}/studio/overview")
+    assert overview.status_code == 200, overview.text
+    shown = [
+        i["id"] for k in ("outfits", "locations", "props") for i in overview.json()[k]
+    ]
+    assert lake_set not in shown
 
-    # Off one project's bench leaves the others; off with any project takes a
-    # picture off every one, and the picture stays in the library.
+    # Nor can it be made one: it would stop being the Workbench.
+    taken = client.put(
+        f"{API_PREFIX}/studio/items/{lake_set}", json={"kind": "location"}
+    )
+    assert taken.status_code == 409
+    assert _bench(client, lake)["set_id"] == lake_set
+
+    # Off one project's bench leaves the others; the picture stays.
     remove = f"{url}/remove"
     resp = client.post(remove, params={"project_id": lake}, json={"picture_ids": [a]})
-    assert resp.json() == {"picture_ids": [a]}
-    assert _bench(client, lake) == [(b, lake), (c, lake)]
-    assert _bench(client, harbour) == [(a, harbour)]
-    resp = client.post(remove, json={"picture_ids": [b]})
-    assert resp.json() == {"picture_ids": [b]}
-    assert _bench(client, lake) == [(c, lake)]
-    assert _bench(client, "none") == []
-    assert client.get(f"{API_PREFIX}/pictures/{b}/metadata").status_code == 200
+    assert resp.json() == {"set_id": lake_set, "picture_ids": [a]}
+    assert _bench(client, lake)["picture_ids"] == [b, c]
+    assert _bench(client, harbour)["picture_ids"] == [a]
+    assert client.get(f"{API_PREFIX}/pictures/{a}/metadata").status_code == 200
+
+    # Deleting the set in Media empties the bench; the next W makes another.
+    assert client.delete(f"{API_PREFIX}/picture_sets/{harbour_set}").status_code == 200
+    assert _bench(client, harbour) == {"set_id": None, "picture_ids": []}
+    again = client.post(url, params={"project_id": harbour}, json={"picture_ids": []})
+    assert again.json()["set_id"] not in (None, harbour_set)
 
 
 def test_the_workbench_refuses_what_is_not_there_and_drops_the_scrapheap(env):
@@ -1397,14 +1438,14 @@ def test_the_workbench_refuses_what_is_not_there_and_drops_the_scrapheap(env):
         url, params={"project_id": project}, json={"picture_ids": [a, 99999999]}
     )
     assert missing_picture.status_code == 404
-    # Nothing of a refused request lands.
-    assert _bench(client, project) == []
+    # Nothing of a refused request lands, not even the set.
+    assert _bench(client, project) == {"set_id": None, "picture_ids": []}
 
     client.post(url, params={"project_id": project}, json={"picture_ids": [a]})
-    assert _bench(client, project) == [(a, project)]
+    assert _bench(client, project)["picture_ids"] == [a]
     resp = client.request("DELETE", f"{API_PREFIX}/pictures", json={"picture_ids": [a]})
     assert resp.status_code == 200, resp.text
-    assert _bench(client, project) == []
+    assert _bench(client, project)["picture_ids"] == []
     # Nor can one in the Scrapheap be put on: it would only reappear on a
     # restore.
     resp = client.post(url, params={"project_id": project}, json={"picture_ids": [a]})
@@ -1422,7 +1463,44 @@ def test_a_read_token_reaches_no_workbench(env):
     assert reader.get(url).status_code == 403
     assert reader.post(url, json={"picture_ids": [a]}).status_code == 403
     assert reader.post(f"{url}/remove", json={"picture_ids": [a]}).status_code == 403
-    assert (a, None) in _bench(client, "none")
+    assert a in _bench(client, "none")["picture_ids"]
+
+
+def test_a_scene_s_takes_arrive_on_its_project_s_workbench(env):
+    client = env.client
+    a, b = _pictures(env, 2, "bench-take")
+    project = _project(client)
+    scene = client.post(
+        f"{API_PREFIX}/studio/scenes", json={"name": "Arrival", "project_id": project}
+    ).json()
+    assert scene["project_id"] == project
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    key = f"run-{uuid.uuid4().hex}"
+    client.post(f"{url}/runs", json={"runs": [{"key": key}]})
+    comfyui_service.record_run_outcome(key, "completed", picture_ids=[a])
+    assert [t["picture_id"] for t in client.get(url).json()["takes"]] == [a]
+    bench = _bench(client, project)
+    assert bench["picture_ids"] == [a]
+    # Not on no project's bench: it went to the scene's.
+    assert a not in _bench(client, "none")["picture_ids"]
+
+    # A locked Workbench is passed over, and the take is still filed.
+    lock = client.patch(
+        f"{API_PREFIX}/picture_sets/{bench['set_id']}", json={"locked": True}
+    )
+    assert lock.status_code == 200, lock.text
+    try:
+        later = f"run-{uuid.uuid4().hex}"
+        client.post(f"{url}/runs", json={"runs": [{"key": later}]})
+        comfyui_service.record_run_outcome(later, "completed", picture_ids=[b])
+        resp = client.get(url)
+        assert resp.status_code == 200, resp.text
+        assert sorted(t["picture_id"] for t in resp.json()["takes"]) == [a, b]
+        assert _bench(client, project)["picture_ids"] == [a]
+    finally:
+        client.patch(
+            f"{API_PREFIX}/picture_sets/{bench['set_id']}", json={"locked": False}
+        )
 
 
 # ── More angles of one location ─────────────────────────────────────────────

@@ -9160,22 +9160,19 @@ inside its lightboxes, so the rail is empty on `/studio`.
   Short of pictures, a card shows what there is without holes and a person's
   offers *Draw a character sheet…*, a sibling of the card's button laid over
   the empty half. The kind badge shows only on Favourites, which mixes kinds.
-- **The Workbench** (`?section=workbench`, `StudioWorkbench.vue`, store
-  `useWorkbenchStore`): pictures put aside to change, one Workbench per
-  project and one of no project, in the project scope Media and the Studio
-  share. Its sidebar row heads the list in every scope and lists no
-  pictures; the screen is a stage with the picked picture as the plate, a
-  strip of 72px tiles at its foot (the plate ringed olive, a bar on one whose edit is
-  drawing, a check once one finished, *Add pictures…*, *Done, clear it*,
-  Delete or × takes one off) and `AppInspector` with **Change** (the
-  lightbox's `LightboxEditPanel` and `PaintLayer` over the plate, so the
-  marks, words and edit workflow are the Edit tab's own; Extend is dragged
-  in the lightbox only), **Adjust** (turn, Upscale…) and **Info**. **W**
-  puts the selection, else the hovered picture, on the Workbench, and takes
-  them off when all are there, as H favourites (`useGridKeyboardNav`); the
-  selection pill carries the same verb, grid tiles on it wear a wrench, and
-  the lightbox's top bar has an *On the Workbench* toggle (W, except on the
-  Edit tab, where W stays the Colour wand). Every change raises
-  `WorkbenchTray` (App.vue, outside the Studio) over the grid or the
-  lightbox: it drains for `DRAIN_MS` (4s) after the last change, pointing
-  or focus holds it, the pin keeps it, Esc or × puts it away.
+- **The Workbench** (store `useWorkbenchStore`): pictures put aside to
+  change, one per project and one of no project, each a picture set, in the
+  project scope Media and the Studio share. The Studio sidebar's Workbench
+  row (top, every scope) opens that set in Media's grid, making it on first
+  use, so the lightbox and every set action work on it; a picture taken off
+  leaves that grid as an unhearted one leaves Favourites. **W** puts the
+  selection, else the hovered picture, on the Workbench, and takes them off
+  when all are there, as H favourites (`useGridKeyboardNav`); the selection
+  pill carries the same verb, grid tiles on it wear a wrench, and the
+  lightbox's top bar has an *On the Workbench* toggle (W, except on the Edit
+  tab, where W stays the Colour wand). In the lightbox the Workbench is the
+  band's third view (`LightboxWorkbenchShelf`, after the pictures and a
+  clip's frames, owner only): its pictures at the filmstrip's height, the
+  one on screen ringed olive, a press showing one (`showEditResult`), × or
+  Delete taking one off; empty, *Add pictures…* opens `PicturePicker` on
+  the project in scope (its `project` prop).

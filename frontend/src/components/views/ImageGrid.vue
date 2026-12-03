@@ -1201,7 +1201,6 @@
          that could both be up at once, and only the pill registered a bottom
          anchor - so notice cards landed on top of the search bar. -->
     <GridActionPill
-      :over-tray="workbench.trayOpen"
       :search-active="searchResultsActive"
       :selection-active="showSelectionBar"
       @focus-escaped="restoreGridFocus"
@@ -3444,6 +3443,21 @@ const lockedSetsStore = useLockedSetsStore();
 // (useGridKeyboardNav) or the selection pill puts them on or takes them off.
 const workbench = useWorkbenchStore();
 if (!isReadOnly.value && !workbench.loaded) workbench.refresh();
+// Showing the Workbench's own set, a picture taken off leaves the grid, as an
+// unhearted one leaves Favourites.
+watch(
+  () => workbench.pictureIds,
+  (now, before) => {
+    if (
+      workbench.setId == null ||
+      Number(selectionStore.selectedSet) !== workbench.setId
+    ) {
+      return;
+    }
+    const kept = new Set(now);
+    removeImagesById((before || []).filter((id) => !kept.has(id)));
+  },
+);
 const scrapheapRetentionStore = useScrapheapRetentionStore();
 const operationStore = useOperationStore();
 // Every failure path in this component reports through the notice surface. A

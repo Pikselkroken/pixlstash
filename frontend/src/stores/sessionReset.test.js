@@ -127,16 +127,15 @@ const STORES = [
     isEmpty: (s) => s.overview.scenes.length === 0 && !s.loaded,
   },
   {
-    // The pictures on the owner's Workbenches: owner-only, like the Studio,
-    // and the tray must not stay up over another session.
+    // The pictures on the owner's Workbench: owner-only, like the Studio.
     name: "useWorkbenchStore",
     use: useWorkbenchStore,
     seed: (s) => {
-      s.items = [{ picture_id: 1, project_id: null, added_at: "" }];
+      s.setId = 4;
+      s.pictureIds = [1];
       s.loaded = true;
-      s.trayOpen = true;
     },
-    isEmpty: (s) => s.items.length === 0 && !s.loaded && !s.trayOpen,
+    isEmpty: (s) => s.pictureIds.length === 0 && s.setId == null && !s.loaded,
   },
   {
     // The model rows are hub-side facts about this machine, but each one

@@ -41,7 +41,7 @@ export const STUDIO_KINDS = {
 };
 
 /** The sidebar's sections, in order: each opens a grid of its kind. */
-export const STUDIO_SECTIONS = ["workbench", "scenes", "favourites", "cast", "wardrobe", "locations", "props"];
+export const STUDIO_SECTIONS = ["scenes", "favourites", "cast", "wardrobe", "locations", "props"];
 
 /** A section's kind, and back. */
 export const SECTION_KIND = {

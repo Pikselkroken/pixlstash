@@ -76,9 +76,6 @@ body {
   flex-direction: row;
   position: relative;
   isolation: isolate;
-  /* The Workbench tray's height (WorkbenchTray.vue): its 76px tiles and
-     their margin. The selection pill rises by it while the tray is up. */
-  --workbench-tray-h: calc(76px + 2 * var(--space-5));
 }
 /* Holds no box of its own: the teleported lightbox is placed against
    `.workspace-body`. */
