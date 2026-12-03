@@ -102,7 +102,7 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
                 except Exception as exc:
                     # The loader's turn failed on this EXIF too, so the pixels
                     # kept their orientation and the text keeps it as well.
-                    logger.debug(
+                    logger.warning(
                         "Kept the PNG text chunks of %s unturned: %s", source_path, exc
                     )
                 else:
