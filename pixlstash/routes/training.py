@@ -1594,10 +1594,11 @@ def create_router(server) -> APIRouter:
 
         On the shelf, the run's own models decide: a stepped model is its step
         and the bare final the run's last step, and the cover is the stack's
-        position 0. Where two of them are, the step the owner chose last is
-        the cover, and otherwise the newer. Before that, a stepped checkpoint
-        still on disk can be chosen (the trainer prunes old ones), and so can
-        the last step, which is the final file once it is written.
+        position 0. When the run's models are at position 0 in two stacks, the
+        step the owner chose last is the cover, and otherwise the newer. Before
+        that, a stepped checkpoint still on disk can be chosen (the trainer
+        prunes old ones), and so can the last step, which is the final file
+        once it is written.
         """
         total = job["total_steps"]
         chosen = job.get("cover_step")
