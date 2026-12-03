@@ -393,7 +393,7 @@ watch(
   position: absolute;
   top: 0;
   bottom: 0;
-  background: rgba(var(--v-theme-error), 0.5);
+  background: rgb(var(--v-theme-surface-error));
 }
 
 .lora-loss-empty {
