@@ -454,7 +454,12 @@ describe("More angles", () => {
     await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
     await vi.advanceTimersByTimeAsync(500);
     vi.useRealTimers();
-    expect(api.buildSheetPrompt).toHaveBeenCalledWith({ kind: "location", description: "a pub", single: true });
+    expect(api.buildSheetPrompt).toHaveBeenCalledWith({
+      kind: "location",
+      description: "a pub",
+      single: true,
+      style: "photo",
+    });
     const shown = wrapper.find('[data-testid="la-prompt"]');
     expect(shown.text()).toBe("WIDE");
     // One field to write in: the prompt is shown, not edited.
