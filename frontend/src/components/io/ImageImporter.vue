@@ -13,6 +13,7 @@ import {
   stageFiles,
 } from "../../api/pictureImport";
 import { errorDetail, errorMessage } from "../../utils/apiError";
+import { isSupportedCaptionFile } from "../../utils/media";
 
 // ── Async streaming-staging import (#459) ────────────────────────────────────
 // This component owns the two-phase import over the finalised streaming-staging
@@ -355,7 +356,8 @@ async function startImport(files, options = {}) {
       projectId: options.projectId ?? null,
       setId: options.setId ?? null,
       characterId: options.characterId ?? null,
-      totalFiles: files.length,
+      // The server's file cap counts pictures and archives, not captions.
+      totalFiles: files.filter((f) => !isSupportedCaptionFile(f)).length,
     });
     if (!session.stagingId) {
       finalizeError("Could not open an import staging session.");

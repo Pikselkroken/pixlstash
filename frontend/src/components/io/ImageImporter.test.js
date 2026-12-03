@@ -120,6 +120,23 @@ describe("ImageImporter staging", () => {
     expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(false);
   });
 
+  it("counts its pictures and archives toward the file cap, not their captions", async () => {
+    api.stageFiles.mockImplementation(({ signal }) => hanging(signal));
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([
+      new File(["a"], "a.png"),
+      new File(["b"], "b.png"),
+      new File(["x"], "album.zip"),
+      new File(["a beach"], "a.txt"),
+      new File(["a dog"], "b.txt"),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.openStagingSession).toHaveBeenCalledWith(
+      expect.objectContaining({ totalFiles: 3 }),
+    );
+  });
+
   it("waits out a server import that runs past ten minutes", async () => {
     api.stageFiles.mockImplementation(({ onUploadProgress }) => {
       onUploadProgress({ loaded: 100, total: 100 });

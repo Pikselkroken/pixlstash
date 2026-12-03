@@ -45,6 +45,7 @@ import { apiClient } from "../utils/apiClient";
  *
  * ENDPOINTS (final, all under /api/v1, mutating routes OWNER_ONLY):
  *   POST   {backendUrl}/pictures/import/staging                   → { staging_id, safe_threshold }
+ *                                                                   413 over the file cap
  *   POST   {backendUrl}/pictures/import/staging/{id}/files         multipart `file` (repeatable), with an
  *                                                                 optional `key` per file, in the same order
  *                                                                 → { staging_id, staged, received[], skipped[] }
@@ -107,7 +108,9 @@ export const IMPORT_ENDPOINTS = {
  * @param {number|null} [args.projectId]    Project every imported picture joins on commit.
  * @param {number|null} [args.setId]        Picture set to add every imported picture to.
  * @param {number|null} [args.characterId]  Character to associate every imported picture with.
- * @param {number} [args.totalFiles]        Declared total (progress/safe-threshold hint).
+ * @param {number} [args.totalFiles]        Pictures and archives the import will send, captions
+ *                                          left out; the server refuses the open (413) above
+ *                                          its file cap.
  * @returns {Promise<StagingSession>}
  */
 export async function openStagingSession({

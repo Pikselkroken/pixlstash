@@ -152,7 +152,7 @@ function isImportableMediaFile(file) {
   return IMPORT_MEDIA_EXTENSIONS.includes(ext);
 }
 
-function isSupportedCaptionFile(file) {
+export function isSupportedCaptionFile(file) {
   const filename = typeof file === "string" ? file : file?.name || "";
   const lastDot = filename.lastIndexOf(".");
   const ext =
