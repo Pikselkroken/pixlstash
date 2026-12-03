@@ -257,6 +257,10 @@ async function next() {
 }
 
 function backToPerson() {
+  // The step unmounts: what was typed as the sheet's description comes back
+  // as the person's own, which Next saves and the step reads again.
+  const typed = step.value?.snapshot?.form?.description;
+  if (typeof typed === "string") draft.value.description = typed;
   stage.value = "person";
   focusName();
 }

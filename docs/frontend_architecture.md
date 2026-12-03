@@ -2046,7 +2046,8 @@ is the New person dialog's own fields (`editors/CharacterFields.vue`, shared
 with `CharacterEditor`), and *Next* makes the person (`made`, so App refreshes
 Media's sidebar and the Studio) before the sheet step opens on them. *Back*
 returns to the fields only while the step is in `describe` with nothing drawn,
-so it never drops a draw; *Next* again patches the same person. Cancelling
+so it never drops a draw, and carries the description typed in the step back
+as the person's; *Next* again patches the same person. Cancelling
 after *Next* keeps the person.
 
 A step with nothing saved, here or on a training set's build screen, starts

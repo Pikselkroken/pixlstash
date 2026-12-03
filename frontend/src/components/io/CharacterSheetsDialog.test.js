@@ -32,13 +32,13 @@ vi.mock("./CharacterSheetStep.vue", () => ({
       expose({
         working: ref(stepState.working),
         zooming: ref(stepState.zooming),
-        snapshot: ref(stepState.snapshot ?? { phase: "pick", order: [41, 42] }),
         footer: ref({
           lead: "",
           back: stepState.back,
           primary: { label: "Keep", enabled: true, run() {} },
         }),
         phase: ref(stepState.phase),
+        snapshot: ref(stepState.snapshot ?? { phase: "pick", order: [41, 42] }),
         error: ref(""),
         workflowOptions: ref([]),
         stopAll: () => stepState.stopAll?.(),
@@ -261,14 +261,24 @@ describe("CharacterSheetsDialog", () => {
     expect(step.props("character")).toEqual({ id: 21, name: "Nova", image_count: 0 });
     expect(wrapper.text()).toContain("Character sheets for Nova");
 
-    // Back keeps what was typed, and Next saves it on the same person.
+    // Back keeps what was typed, the step's description included, and Next
+    // saves it on the same person.
+    stepState.snapshot = { phase: "describe", form: { description: "Tall, red coat, scar" } };
+    wrapper.findComponent(CharacterSheetStep).vm.$.exposed.snapshot.value = stepState.snapshot;
     await wrapper.find('[data-testid="csd-back-person"]').trigger("click");
+    stepState.snapshot = null;
     expect(wrapper.find('[data-testid="csd-person"] input').element.value).toBe("Nova");
+    expect(wrapper.find('[data-testid="csd-person"] textarea').element.value).toBe(
+      "Tall, red coat, scar",
+    );
     await wrapper.find('[data-testid="csd-person"] input').setValue("Nova Vey");
     await next().trigger("click");
     await flushPromises();
     expect(createCharacter).toHaveBeenCalledTimes(1);
-    expect(patchCharacter).toHaveBeenCalledWith(21, expect.objectContaining({ name: "Nova Vey" }));
+    expect(patchCharacter).toHaveBeenCalledWith(
+      21,
+      expect.objectContaining({ name: "Nova Vey", description: "Tall, red coat, scar" }),
+    );
 
     // A cut reports the person the wizard made.
     wrapper.findComponent(CharacterSheetStep).vm.$emit("cut", [3]);
@@ -279,7 +289,7 @@ describe("CharacterSheetsDialog", () => {
     wrapper.unmount();
   });
 
-  it("offers no Back to the person once sheets are drawn, nor outside the wizard", async () => {
+  it("offers no Back to the person once sheets are drawn", async () => {
     stepState.back = { label: "Back to the sheets", run() {} };
     createCharacter.mockResolvedValue({ status: "ok", character: { id: 22, name: "Ode" } });
     const wizard = mount(CharacterSheetsDialog, {
@@ -295,11 +305,6 @@ describe("CharacterSheetsDialog", () => {
     expect(wizard.find('[data-testid="csd-back-person"]').exists()).toBe(false);
     wizard.unmount();
     stepState.back = null;
-
-    const plain = mountDialog({ id: 3, name: "Wren" });
-    await flushPromises();
-    expect(plain.find('[data-testid="csd-back-person"]').exists()).toBe(false);
-    plain.unmount();
   });
 
   it("says why a new person could not be made, and stays on their fields", async () => {

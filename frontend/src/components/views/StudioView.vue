@@ -261,7 +261,7 @@
           </template>
           <!-- A blank person after the people: the new-person wizard, their
                fields and then their character sheets. -->
-          <div v-if="section === 'cast'" role="listitem" class="studio-cell">
+          <div v-if="section === 'cast' && store.loaded" role="listitem" class="studio-cell">
             <button
               type="button"
               class="studio-card"
