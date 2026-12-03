@@ -422,7 +422,7 @@ def _seed_person_pair(server, *, second_has_face=True, stacked=False):
 
     The second has an unnamed face (extraction already ran on it) unless
     *second_has_face* is False. With *stacked* the pair is already one stack,
-    the first its cover.
+    the second its cover.
     """
 
     def insert(session):
@@ -442,7 +442,7 @@ def _seed_person_pair(server, *, second_has_face=True, stacked=False):
                 size_bytes=500,
                 pixel_sha="aaa",
                 stack_id=int(stack.id) if stack else None,
-                stack_position=index if stack else None,
+                stack_position=1 - index if stack else None,
             )
             session.add(picture)
             session.flush()
@@ -501,6 +501,7 @@ def test_keep_cover_only_gives_its_person_to_the_face_already_found_undoably(ser
     ids = _seed_person_pair(server, stacked=True)
 
     keep_cover_only_service.keep_cover_only(server.vault, stack_ids=[ids["stack"]])
+    assert not _run(server, lambda session: session.get(Picture, ids["other"]).deleted)
     assert _person_state(server, ids) == (None, ids["alice"])
 
     operation_log_service.undo(server.vault)
