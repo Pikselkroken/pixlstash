@@ -18,6 +18,25 @@ import { useProjectStore } from "./useProjectStore";
 /** The one shortcut that puts a picture on the Workbench or takes it off. */
 export const WORKBENCH_KEY = "w";
 
+// The Studio's dock (StudioWorkbenchDock): open or not and its height, kept
+// on this machine as the sidebar's width is kept per user.
+const DOCK_KEY = "pixlstash.studio.workbench-dock";
+export const DOCK_HEIGHT_DEFAULT = 240;
+export const DOCK_HEIGHT_MIN = 140;
+export const DOCK_HEIGHT_MAX = 560;
+
+export const clampDockHeight = (value) =>
+  Math.min(DOCK_HEIGHT_MAX, Math.max(DOCK_HEIGHT_MIN, Math.round(value)));
+
+function readDock() {
+  try {
+    return JSON.parse(window.localStorage.getItem(DOCK_KEY) || "{}") || {};
+  } catch (e) {
+    console.warn("Couldn't read the Workbench dock's place; it starts closed", e);
+    return {};
+  }
+}
+
 export const useWorkbenchStore = defineStore("workbench", () => {
   const projectStore = useProjectStore();
   const noticeStore = useNoticeStore();
@@ -26,6 +45,29 @@ export const useWorkbenchStore = defineStore("workbench", () => {
   const pictureIds = ref([]);
   const loaded = ref(false);
   let epoch = 0;
+  // Whether a read has been asked for since the store began (or was reset).
+  let asked = false;
+  // Pictures that arrived on their own (a scene's take), not by a W here,
+  // until they are looked at: the dock gives them the amber "new" dot. With
+  // them, the line saying what changed last.
+  const fresh = ref(new Set());
+  const news = ref("");
+  let readScope = null;
+
+  const dock = readDock();
+  const docked = ref(dock.open === true);
+  const dockHeight = ref(
+    Number.isFinite(Number(dock.height))
+      ? clampDockHeight(Number(dock.height))
+      : DOCK_HEIGHT_DEFAULT,
+  );
+  watch([docked, dockHeight], ([open, height]) => {
+    try {
+      window.localStorage.setItem(DOCK_KEY, JSON.stringify({ open, height }));
+    } catch (e) {
+      console.warn("Couldn't keep the Workbench dock's place", e);
+    }
+  });
 
   /** `any`, `none` or a project id, as the Studio's overview reads it. */
   const scope = computed(() =>
@@ -40,23 +82,48 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     return ids.value.has(Number(pictureId));
   }
 
-  async function refresh() {
-    const asked = (epoch += 1);
+  /**
+   * Read the bench again. What arrived since the last read of the same bench
+   * is new, unless `quiet` (this window put it there); `from` names the scene
+   * whose takes it is, for the news line.
+   */
+  async function refresh({ quiet = false, from = "" } = {}) {
+    asked = true;
+    const ticket = (epoch += 1);
     const of = scope.value;
     try {
       const read = await getWorkbench(of);
-      if (asked !== epoch) return;
+      if (ticket !== epoch) return;
+      const next = read?.picture_ids ?? [];
+      const sameBench = loaded.value && readScope === of;
+      const arrived = sameBench ? next.filter((id) => !ids.value.has(id)) : [];
+      const kept = new Set(next);
+      const stillFresh = sameBench
+        ? [...fresh.value].filter((id) => kept.has(id))
+        : [];
+      if (!sameBench) news.value = "";
+      if (arrived.length && !quiet) {
+        stillFresh.push(...arrived);
+        const many = arrived.length > 1;
+        news.value = from
+          ? `${from}'s new take${many ? "s" : ""} landed here`
+          : `${arrived.length} new picture${many ? "s" : ""} landed here`;
+      }
+      fresh.value = new Set(stillFresh);
+      readScope = of;
       setId.value = read?.set_id ?? null;
-      pictureIds.value = read?.picture_ids ?? [];
+      pictureIds.value = next;
       loaded.value = true;
     } catch (e) {
-      if (asked !== epoch) return;
+      if (ticket !== epoch) return;
       console.warn("Couldn't read the Workbench", of, e);
     }
   }
 
+  // A read already asked for (even one still on its way) follows the scope,
+  // so a first read answered after a switch is not taken for the new bench.
   watch(scope, () => {
-    if (loaded.value) refresh();
+    if (loaded.value || asked) refresh();
   });
 
   async function add(list) {
@@ -65,7 +132,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     const of = scope.value;
     try {
       const done = await addToWorkbench(of, wanted);
-      await refresh();
+      await refresh({ quiet: true });
       return done?.picture_ids ?? [];
     } catch (e) {
       console.error("Couldn't put pictures on the Workbench", of, wanted, e);
@@ -83,7 +150,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     const of = scope.value;
     try {
       const done = await removeFromWorkbench(of, wanted);
-      await refresh();
+      await refresh({ quiet: true });
       return done?.picture_ids ?? [];
     } catch (e) {
       console.error("Couldn't take pictures off the Workbench", of, wanted, e);
@@ -113,6 +180,15 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     return queue;
   }
 
+  /** The picture has been looked at: it loses its "new" dot. */
+  function seen(pictureId) {
+    const id = Number(pictureId);
+    if (!fresh.value.has(id)) return;
+    const next = new Set(fresh.value);
+    next.delete(id);
+    fresh.value = next;
+  }
+
   /** The bench's set id, making the set if there is none yet. */
   async function ensureSet() {
     if (setId.value != null) return setId.value;
@@ -126,6 +202,10 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     setId.value = null;
     pictureIds.value = [];
     loaded.value = false;
+    asked = false;
+    fresh.value = new Set();
+    news.value = "";
+    readScope = null;
   }
 
   const unsubscribe = onSessionReset(reset);
@@ -144,5 +224,10 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     toggle,
     ensureSet,
     reset,
+    fresh,
+    news,
+    seen,
+    docked,
+    dockHeight,
   };
 });
