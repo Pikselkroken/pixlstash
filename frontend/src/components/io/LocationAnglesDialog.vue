@@ -228,6 +228,7 @@
         <div class="la-progress" aria-hidden="true">
           <span :style="{ width: `${Math.round(fraction * 100)}%` }"></span>
         </div>
+        <p v-if="heldUp" class="la-hint" data-testid="la-held-up">{{ heldUp }}</p>
         <p class="la-hint">
           Close this and it goes on in the background: the Studio shows how far
           it has got under the location, and it is in Tasks. Stop ends it.
@@ -240,10 +241,11 @@
           restored at full size; a view that drifted or turned back into the
           picture you started from is marked.
         </p>
-        <p v-if="views.length !== shots.length" class="la-hint" data-testid="la-count">
-          The video made {{ views.length }} of the {{ shots.length }} views asked for: the
+        <p v-if="views.length + unrestored.length !== shots.length" class="la-hint" data-testid="la-count">
+          The video made {{ views.length + unrestored.length }} of the {{ shots.length }} views asked for: the
           video model sometimes runs two shots together. Draw again for more.
         </p>
+        <p v-if="unrestored.length" class="la-hint" data-testid="la-unrestored">{{ unrestoredText }}</p>
         <!-- The picture they were filmed from leads the row, so each view is
              judged against it; the zoom steps from it through the views. -->
         <div class="la-views">
@@ -477,7 +479,7 @@ import { errorMessage } from "../../utils/apiError";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
-import { runKey } from "../../utils/gpuMemory";
+import { runKey, runMatches } from "../../utils/gpuMemory";
 import { readCustomStyles, rememberCustomStyle } from "../../utils/recentValues";
 import { CUSTOM_STYLE_EXAMPLE, SHEET_STYLES } from "../../utils/sheetKinds";
 
@@ -586,6 +588,18 @@ const error = ref("");
 const nameTaken = ref(false);
 const working = ref(false);
 const views = ref([]);
+// Why each view the video made but no restore did is left out of `views`.
+const unrestored = ref([]);
+// What the pick step says of them: how many, and the first one's reason.
+const unrestoredText = computed(() => {
+  const n = unrestored.value.length;
+  const why = unrestored.value[0]?.replace(/\.?\s*$/, ".");
+  return n === 1
+    ? `One view couldn't be restored, so it is left out: ${why} Draw again for it.`
+    : `${n} views couldn't be restored, so they are left out: ${why} Draw again for them.`;
+});
+// Why the runs being followed are not drawing yet, as Tasks says it, or "".
+const heldUp = ref("");
 const kept = ref([]);
 // The wide pictures' prompt: written from the place, shown read-only.
 const widePrompt = ref("");
@@ -1038,6 +1052,7 @@ async function drawWide() {
   error.value = "";
   phase.value = "working";
   try {
+    heldUp.value = "";
     report("Getting the workflow ready…", 0, { count: WIDE_COUNT, making: "wide" });
     const { cards } = await listWorkflowCards();
     ifStopped(mine);
@@ -1068,9 +1083,8 @@ async function drawWide() {
       label: `New location · ${placeName.value}`,
     });
     ifStopped(mine);
-    const drawn = (await finished(keys, (f) => report(drawingWide, 0.02 + 0.98 * f)))
-      .map((ids) => ids.at(-1))
-      .filter((id) => id != null);
+    const { pictures: wides } = await finished(keys, (f) => report(drawingWide, 0.02 + 0.98 * f));
+    const drawn = wides.map((ids) => ids?.at(-1)).filter((id) => id != null);
     if (!drawn.length) throw new Error("The runs made no picture.");
     // The four shown before stay in the Scrapheap; one drawn from goes back.
     sendBack([...broughtBack]);
@@ -1109,11 +1123,29 @@ function runsFraction(keys, done) {
   return keys.length ? sum / keys.length : 1;
 }
 
-/** Wait for every run in *keys* to end; their pictures, in run order.
- * *onProgress* hears how far they have got, 0-1, at every poll. */
+/** Why none of *keys* is drawing yet, as Tasks says it: queued in ComfyUI
+ * behind work that is not theirs, or held for the GPU and why. "" while one
+ * of them draws, or when Tasks does not list them. */
+function holdUp(keys) {
+  const runs = keys
+    .map((key) => tasks.comfyuiRuns.find((run) => runMatches(run, key)))
+    .filter(Boolean);
+  if (!runs.length || runs.some((run) => run.status === "running")) return "";
+  if (runs.some((run) => run.status === "queued")) return "Queued in ComfyUI behind other work.";
+  const wait = tasks.waitingEntries.find((entry) =>
+    keys.some((key) => runMatches({ run_id: entry.runId }, key)),
+  );
+  return wait?.text ? `Waiting for the GPU: ${wait.text}` : "Waiting for the GPU.";
+}
+
+/** Wait for every run in *keys* to end. `pictures`, in run order, holds null
+ * for a run that failed; `failures` says why each failed. A failed run costs
+ * only its own pictures, unless every run failed: that throws. *onProgress*
+ * hears how far they have got, 0-1, at every poll. */
 async function finished(keys, onProgress = null) {
   const mine = drawing;
   const done = new Map();
+  const failures = [];
   // Lost answers in a row, per run: one blip costs each run one miss.
   const misses = new Map();
   while (alive && mine === drawing && done.size < keys.length) {
@@ -1131,17 +1163,25 @@ async function finished(keys, onProgress = null) {
         continue;
       }
       if (outcome.status === "failed") {
-        throw new Error(outcome.message || "A run failed.");
+        const why = outcome.message || "A run failed.";
+        console.warn("A location run failed; the others go on", key, why);
+        failures.push(why);
+        done.set(key, null);
       }
       if (outcome.status === "completed") done.set(key, outcome.picture_ids || []);
     }
     // A stop while this poll was out must not hear one report more.
-    if (mine === drawing) onProgress?.(runsFraction(keys, done));
+    if (mine === drawing) {
+      heldUp.value = holdUp(keys.filter((key) => !done.has(key)));
+      onProgress?.(runsFraction(keys, done));
+    }
     if (done.size < keys.length) await sleep(POLL_MS);
   }
   if (!alive || mine !== drawing) throw new Error("Stopped.");
+  heldUp.value = "";
   liveKeys = liveKeys.filter((key) => !keys.includes(key));
-  return keys.map((key) => done.get(key));
+  if (failures.length === keys.length) throw new Error(failures[0]);
+  return { pictures: keys.map((key) => done.get(key)), failures };
 }
 
 async function draw() {
@@ -1151,6 +1191,7 @@ async function draw() {
   error.value = "";
   phase.value = "working";
   try {
+    heldUp.value = "";
     report("Getting the workflows ready…", 0, { count: shots.value.length, making: "views" });
     const { cards } = await listWorkflowCards();
     ifStopped(mine);
@@ -1189,9 +1230,9 @@ async function draw() {
       count: 1,
       label: `More angles · ${placeName.value}`,
     });
-    const [videoPictures] = await finished([videoKey], (f) =>
-      report("Filming the place…", 0.02 + 0.58 * f),
-    );
+    const {
+      pictures: [videoPictures],
+    } = await finished([videoKey], (f) => report("Filming the place…", 0.02 + 0.58 * f));
     videoId = videoPictures.at(-1);
     videoInSet = false;
     if (videoId == null) throw new Error("The video run made nothing.");
@@ -1222,24 +1263,30 @@ async function draw() {
       );
       ifStopped(mine);
     }
-    const restored = (
-      await finished(restoreKeys, (f) => report(restoring, 0.62 + 0.36 * f))
-    ).map((ids) => ids.at(-1));
-    if (restored.some((id) => id == null)) throw new Error("A restore run made nothing.");
+    const { pictures, failures } = await finished(restoreKeys, (f) =>
+      report(restoring, 0.62 + 0.36 * f),
+    );
+    // A restore that failed or made nothing costs its own view, not the draw.
+    const pairs = frameIds
+      .map((frameId, i) => ({ frame_id: frameId, restored_id: pictures[i]?.at(-1) ?? null }))
+      .filter((pair) => pair.restored_id != null);
+    if (!pairs.length) throw new Error(failures[0] || "A restore run made nothing.");
+    const lost = frameIds.length - pairs.length;
+    const whyLost = [...failures, ...Array(lost - failures.length).fill("A restore run made nothing.")];
 
     report("Checking each view…", 0.98);
-    const { views: checked } = await checkLocationShots(
-      source.value,
-      frameIds.map((frameId, i) => ({ frame_id: frameId, restored_id: restored[i] })),
-    );
+    const { views: checked } = await checkLocationShots(source.value, pairs);
     ifStopped(mine);
     // A shot short or extra and the names no longer line up with the rows:
-    // which one the model ran together is not known, so number them.
-    const named = checked.length === shots.value.length;
-    views.value = checked.map((view, i) => ({
-      ...view,
-      name: (named && PRESET_NAMES[shots.value[i]?.preset]) || `View ${i + 1}`,
-    }));
+    // which one the model ran together is not known, so number them. A view
+    // left out unrestored keeps the others' names and numbers where they were.
+    const named = frameIds.length === shots.value.length;
+    views.value = checked.map((view, i) => {
+      const at = frameIds.indexOf(view.frame_id);
+      const row = at >= 0 ? at : i;
+      return { ...view, name: (named && PRESET_NAMES[shots.value[row]?.preset]) || `View ${row + 1}` };
+    });
+    unrestored.value = whyLost;
     kept.value = checked.filter((v) => v.ok).map((v) => v.restored_id);
     phase.value = "pick";
     report(`${views.value.length} new views to pick`, 1, { ready: true, making: null, count: null });
