@@ -815,26 +815,34 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     tmp_path, monkeypatch
 ):
     """A watch folder's saved path can be a link re-pointed after the folder
-    was added. Wrong if the scan walks a folder that now leads into the data
-    folder, a reference folder or another watch folder, where a file without a
-    picture row is imported and, with delete after import, deleted; or if a
-    folder that overlaps none of them is not scanned; or if a pass reads the
-    reference folders again for each watch folder."""
+    was added. Wrong if the scan walks a folder that now leads to, into or
+    above the data folder, a reference folder or another watch folder, where a
+    file without a picture row is imported and, with delete after import,
+    deleted; or if a folder that overlaps none of them is not scanned; or if a
+    pass reads the reference folders again for each watch folder."""
     reference = tmp_path / "reference"
     watched = tmp_path / "watched"
     plain = tmp_path / "plain"
-    for folder in (reference, watched, plain):
+    for folder in (reference, reference / "sub", watched, plain):
         folder.mkdir()
         Image.new("RGB", (8, 8), color=(0, 0, 200)).save(folder / "own.png")
 
-    with Server(str(tmp_path / "server-config.json")) as server:
+    # In its own folder, so a link to the folder above the data folder holds
+    # nothing else the test scans.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
         image_root = server.vault.image_root
         Image.new("RGB", (8, 8), color=(200, 0, 0)).save(
             os.path.join(image_root, "stray.png")
         )
         try:
             (tmp_path / "to-data").symlink_to(image_root, target_is_directory=True)
+            (tmp_path / "above-data").symlink_to(
+                os.path.dirname(image_root), target_is_directory=True
+            )
             (tmp_path / "to-reference").symlink_to(reference, target_is_directory=True)
+            (tmp_path / "in-reference").symlink_to(
+                reference / "sub", target_is_directory=True
+            )
             (tmp_path / "to-watched").symlink_to(watched, target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("symlinks are not available here")
@@ -858,7 +866,16 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
         rows = [
             ImportFolder(id=index, folder=str(tmp_path / name), label=name)
             for index, name in enumerate(
-                ("to-data", "to-reference", "to-watched", "watched", "plain"), 1
+                (
+                    "to-data",
+                    "above-data",
+                    "to-reference",
+                    "in-reference",
+                    "to-watched",
+                    "watched",
+                    "plain",
+                ),
+                1,
             )
         ]
         scanned = []
