@@ -25,8 +25,10 @@ touches CLIP) and the real suppression path (``_filter_and_claim`` /
 import errno
 import os
 import shutil
+import sqlite3
 from datetime import datetime, timezone
 
+from sqlalchemy import event
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture
@@ -491,3 +493,21 @@ def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
         MissingPixelShaFinder(db).find_task()
 
         assert built_while_reading == [False]
+
+
+def test_a_held_set_past_the_variable_limit_is_still_left_out(tmp_path):
+    """The registry holds up to 100 000 pictures, more than SQLite allows as
+    variables in one statement, so the held set is not bound one id each."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        free = _seed_picture(vault, str(tmp_path / "free.jpg"))
+
+        def _lower_limit(dbapi_conn, _record):
+            dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+        event.listen(vault.db._engine, "connect", _lower_limit)
+        vault.db._engine.dispose()
+        suppressed = {held, *range(free + 1, free + 1000)}
+
+        assert _fetch_work_ids(vault, suppressed) == {free}
+        assert _count_remaining(vault, suppressed) == 1
