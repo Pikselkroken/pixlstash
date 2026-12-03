@@ -139,6 +139,77 @@ def _move_trained_attachment(
         replace_attachments(vault, new_sha, kept + [entity])
 
 
+def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
+    """Make the step chosen while the run trained its stack's cover, and attach
+    the cover to the job's character or set.
+
+    What a trained run's import does once its files are on the shelf. Running it
+    again changes nothing: a chosen step already the cover is not moved, and an
+    attachment already made is kept.
+
+    Args:
+        vault: The vault whose hub holds the stack.
+        info: The run's fields (``uuid``, ``name``, ``set_id``,
+            ``character_id``).
+        stack_id: The ``adapter_stack`` the run's import made.
+
+    Returns:
+        The cover's ``sha256``, or None when the stack has no cover to attach.
+    """
+    hub = vault._hub
+    members = hub.fetchall(
+        "SELECT id, training_step, stack_position FROM model WHERE stack_id = ? "
+        "ORDER BY stack_position",
+        (stack_id,),
+    )
+    cover = next((m for m in members if m["stack_position"] == 0), None)
+    # The row is read again: the one the worker claimed predates a step chosen
+    # in the live view.
+    run = training_runs.get_run_by_uuid(hub, info["uuid"]) if info.get("uuid") else None
+    chosen = run.get("cover_step") if run else None
+    if chosen is not None:
+        final_step = run.get("total_steps")
+        picked = next(
+            (
+                m
+                for m in members
+                if m["training_step"] == chosen
+                or (m["training_step"] is None and chosen == final_step)
+            ),
+            None,
+        )
+        if picked is None:
+            logger.warning(
+                "Step %s chosen as the cover of %s has no imported checkpoint "
+                "(pruned by the trainer?); the final stays the cover.",
+                chosen,
+                info.get("name"),
+            )
+        elif cover is None or picked["id"] != cover["id"]:
+            set_cover(hub, stack_id, picked["id"])
+            cover = picked
+    if cover is None:
+        logger.warning(
+            "The cover of %s did not import; no LoRA is attached to the job's "
+            "character or set.",
+            info.get("name"),
+        )
+        return None
+    cover_row = hub.fetchone("SELECT sha256 FROM model WHERE id = ?", (cover["id"],))
+    if cover_row is None:
+        # The files have landed, so do not fail the run for a row that vanished
+        # after the import: the cover just has no hash to attach.
+        logger.warning(
+            "Cover model %s of %s landed but its row is gone; its hash is not "
+            "attached to the job's character or set.",
+            cover["id"],
+            info.get("name"),
+        )
+        return None
+    _move_trained_attachment(vault, info, None, cover_row["sha256"])
+    return cover_row["sha256"]
+
+
 class Vault:
     AGGRESSIVE_UNLOAD_INTERVAL = 180
 
@@ -1199,6 +1270,9 @@ class Vault:
             self.image_root,
             request_gpu=self._request_training_gpu,
             import_run=self._import_training_run,
+            settle_cover=lambda info, stack_id: _settle_trained_cover(
+                self, info, stack_id
+            ),
             notify=self.notify,
             config_provider=self.training_config,
             dataset_builder=dataset_builder,
@@ -1314,70 +1388,10 @@ class Vault:
         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
         if not landed:
             raise RuntimeError(f"No checkpoint of {report.run_name} could be imported.")
-
-        # Nothing is cancelled here, so outcomes[0] is the cover (position 0),
-        # unless the owner chose a step in the live view while it trained. The
-        # row is read again: the one the worker claimed predates that choice.
-        cover = report.outcomes[0]
-        run = (
-            training_runs.get_run_by_uuid(hub, info["uuid"])
-            if info.get("uuid")
-            else None
-        )
-        chosen = run.get("cover_step") if run else None
-        if chosen is not None:
-            final_step = run.get("total_steps")
-            picked = next(
-                (
-                    o
-                    for o in report.outcomes
-                    if o.status == STATUS_IMPORTED
-                    and o.model_id is not None
-                    and (o.step == chosen or (o.step is None and chosen == final_step))
-                ),
-                None,
-            )
-            if picked is None:
-                logger.warning(
-                    "Step %s chosen as the cover of %s has no imported checkpoint "
-                    "(pruned by the trainer?); the final stays the cover.",
-                    chosen,
-                    report.run_name,
-                )
-            elif picked is not cover:
-                set_cover(hub, report.stack_id, picked.model_id)
-                cover = picked
-        cover_sha = None
-        if cover.status == STATUS_IMPORTED and cover.model_id is not None:
-            cover_row = hub.fetchone(
-                "SELECT sha256 FROM model WHERE id = ?", (cover.model_id,)
-            )
-            if cover_row is None:
-                # The files have landed, so do not fail the run for a row that
-                # vanished after the import: the cover just has no hash to attach.
-                logger.warning(
-                    "Cover model %s of %s landed but its row is gone; its hash is "
-                    "not attached to the job's character or set.",
-                    cover.model_id,
-                    report.run_name,
-                )
-            else:
-                cover_sha = cover_row["sha256"]
-        else:
-            logger.warning(
-                "The cover of %s (%s) did not import; no LoRA is attached to %s.",
-                report.run_name,
-                cover.filename,
-                info.get("name"),
-            )
-
-        if cover_sha is not None:
-            _move_trained_attachment(self, info, None, cover_sha)
-
         return {
             "stack_id": report.stack_id,
             "imported": len(landed),
-            "cover_sha256": cover_sha,
+            "cover_sha256": _settle_trained_cover(self, info, report.stack_id),
         }
 
     def _import_trained_longer(

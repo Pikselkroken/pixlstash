@@ -30,11 +30,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from pixlstash import vault as vault_module
 from pixlstash.event_types import EventType
 from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.hub.db import now_iso
 from pixlstash.resources.aitoolkit_tenant import AiToolkitProbe
 from pixlstash.services import training_service as training_service_module
+from pixlstash.services.model_mover import MoveRefused
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training import measurements, presets
 from pixlstash.training.backend import TrainingProgress
@@ -150,6 +152,10 @@ class _RecordingImport:
         return {"stack_id": 7, "imported": 1, "cover_sha256": "a" * 64}
 
 
+def _no_settle(info: dict, stack_id: int) -> None:
+    """Stands in for the vault's cover step on a run completed from the shelf."""
+
+
 class _CapturingNotify:
     """Capture emitted (event_type, data) tuples."""
 
@@ -244,6 +250,7 @@ def _make_service(
         os.path.dirname(hub.path),
         request_gpu=lease.request,
         import_run=importer or _RecordingImport(),
+        settle_cover=_no_settle,
         notify=notify,
         config_provider=lambda *_: {
             "repo_path": repo_dir,
@@ -2096,6 +2103,7 @@ def test_memory_a_dead_trainer_kept_is_named_not_released(hub, repo_dir, monkeyp
         os.path.dirname(hub.path),
         request_gpu=_StubLease().request,
         import_run=_RecordingImport(),
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
         config_provider=lambda *_: {},
         dataset_builder=_make_dataset_builder(),
@@ -2152,6 +2160,7 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
         request_gpu=asked.request,
         adopt_gpu=adopted.request,
         import_run=_RecordingImport(),
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
         config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
         dataset_builder=_make_dataset_builder(),
@@ -2213,6 +2222,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         os.path.dirname(hub.path),
         request_gpu=_StubLease().request,
         import_run=importer,
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
         config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
         dataset_builder=_make_dataset_builder(),
@@ -2887,3 +2897,324 @@ def test_a_set_aside_that_fails_midway_leaves_the_folder_as_it_was(
     monkeypatch.setattr(os, "rename", real_rename)
 
     assert sorted(os.listdir(handle.save_root)) == before
+
+
+def _a_finished_run_left_running(hub, repo_dir, tmp_path, settle_cover=_no_settle):
+    """A run left ``running`` whose trainer finished, saving two checkpoints.
+
+    Its importer is refused, as the shelf refuses a file it already holds.
+    Returns the service, the run, its checkpoints in the order the importer
+    takes them (the final first) and the importer.
+    """
+    importer = _RecordingImport(
+        error=MoveRefused("run.safetensors already exists in the destination folder.")
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    final = run_dir / "run.safetensors"
+    final.write_bytes(b"the final")
+    stepped = run_dir / "run_000000002.safetensors"
+    stepped.write_bytes(b"step 2")
+
+    class _Backend:
+        def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
+            handle = AiToolkitPlugin.handle_for(
+                work_dir, job_id, name, pid, training_folder=training_folder
+            )
+            return dataclasses.replace(handle, save_root=str(run_dir))
+
+        def is_alive(self, handle):
+            return False
+
+        def reconcile(self, handle):
+            return TrainingProgress(
+                status="completed",
+                info="Training completed",
+                step=4,
+                total_steps=4,
+                speed="",
+                final_checkpoint=str(final) if final.exists() else None,
+            )
+
+    service = TrainingService(
+        hub,
+        _LIBRARY_UUID,
+        os.path.dirname(hub.path),
+        request_gpu=_StubLease().request,
+        import_run=importer,
+        settle_cover=settle_cover,
+        notify=_CapturingNotify(),
+        config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
+        dataset_builder=_make_dataset_builder(),
+        backend_factory=lambda repo_path, python: _Backend(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="landed",
+        base_model="m",
+        trigger_word="t",
+        template_path="unused.json",
+        resolution=_RESOLUTION,
+    )
+    training_runs.update_run(
+        hub, job["uuid"], status="running", training_folder=str(tmp_path)
+    )
+    return service, job, [final, stepped], importer
+
+
+def _shelve(hub, run_id, *files):
+    """Register each file as a model the run made, as the vault's importer does."""
+    with hub.transaction() as conn:
+        for path in files:
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id) VALUES ('adapter', 'lora', ?, 'trained', ?)",
+                (hashlib.sha256(path.read_bytes()).hexdigest(), run_id),
+            )
+
+
+def test_a_run_imported_before_its_end_was_written_is_not_imported_again(
+    hub, repo_dir, tmp_path
+):
+    """The import landed, then ``completed`` was lost (a busy hub, a crash),
+    so the next start-up finalizes the run again. Imported again, the shelf
+    would refuse its files and the run would end ``error``."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], *checkpoints)
+
+    service.reconcile_on_startup()
+
+    final = _job_status(hub, job["uuid"])
+    assert (final.status, final.error) == ("completed", None)
+    assert importer.calls == []
+
+
+def test_a_run_whose_import_stopped_after_its_first_file_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """The importer registers one file at a time, so a crash can leave only the
+    first file it takes on the shelf. The run has not landed: it is imported
+    again, which the shelf refuses, rather than reported completed with its
+    other files never imported."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], checkpoints[0])
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+    assert len(importer.calls) == 1
+
+
+def test_a_run_whose_import_took_its_files_off_is_completed_from_the_shelf(
+    hub, repo_dir, tmp_path
+):
+    """With ``delete_after_import`` the import takes each file off the run
+    folder once it is on the shelf. When ``completed`` was then lost, the next
+    start-up finds no final in the folder, which is not a failed run."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], *checkpoints)
+    for path in checkpoints:
+        path.unlink()
+
+    service.reconcile_on_startup()
+
+    final = _job_status(hub, job["uuid"])
+    assert (final.status, final.error) == ("completed", None)
+    assert importer.calls == []
+
+
+def _stack_the_run(hub, run_id, *files):
+    """Register *files* as one stack the run made, the first as its cover, as
+    the vault's importer does. Each is ``(path, step)``; returns the stack id."""
+    now = now_iso()
+    with hub.transaction() as conn:
+        stack_id = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('landed', ?, ?)",
+            (now, now),
+        ).lastrowid
+        for position, (path, step) in enumerate(files):
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id, training_step, stack_id, stack_position, "
+                "created_at) VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?, ?)",
+                (
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                    run_id,
+                    step,
+                    stack_id,
+                    position,
+                    now,
+                ),
+            )
+    return stack_id
+
+
+def test_a_run_completed_from_the_shelf_gets_its_chosen_cover_and_attachment(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """The import's last steps make the step chosen while the run trained its
+    cover and attach that cover to the job's set, so a crash can land the files
+    without them. The run completed from the shelf gets both."""
+    held: dict[str, list] = {}
+
+    def fetch(vault, *, sha256=None):
+        return {
+            sha256: [
+                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
+            ]
+        }
+
+    def replace(vault, sha256, wanted):
+        held[sha256] = list(wanted)
+        return []
+
+    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
+    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: vault_module._settle_trained_cover(
+            SimpleNamespace(_hub=hub), info, stack_id
+        ),
+    )
+    final, stepped = checkpoints
+    stack_id = _stack_the_run(hub, job["id"], (final, None), (stepped, 2))
+    training_runs.update_run(hub, job["uuid"], cover_step=2)
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "completed"
+    cover = hub.fetchone(
+        "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+        (stack_id,),
+    )
+    stepped_sha = hashlib.sha256(stepped.read_bytes()).hexdigest()
+    assert cover["sha256"] == stepped_sha
+    assert held == {stepped_sha: [("set", _SET_ID)]}
+
+
+def test_a_run_trained_longer_completed_from_the_shelf_keeps_its_cover(
+    hub, repo_dir, tmp_path
+):
+    """The import of a run trained longer leaves the cover and its attachment
+    where the owner put them and counts this stretch's files, and so does
+    completing it from the shelf."""
+    settled = []
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: settled.append(stack_id),
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (stepped, 2), (final, None))
+    # Step 2 is the earlier stretch's final, shelved before the run went on.
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET created_at = '2026-01-01T00:00:00+00:00' "
+            "WHERE training_step = 2"
+        )
+    training_runs.update_run(
+        hub,
+        job["uuid"],
+        continued_from_step=2,
+        continued_at="2026-01-02T00:00:00+00:00",
+    )
+
+    service.reconcile_on_startup()
+
+    run = _job_status(hub, job["uuid"])
+    assert run.status == "completed"
+    assert "; 1 file(s) on the shelf" in run.report
+    assert settled == []
+
+
+def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """Train longer gives the earlier stretch's models their steps. A new
+    stretch that ends with no final has not landed, though every file left in
+    its folder is on the shelf."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    final.unlink()
+    _shelve(hub, job["id"], stepped)
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET training_step = 2 WHERE training_run_id = ?",
+            (job["id"],),
+        )
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+
+
+def test_a_run_whose_folder_cannot_be_listed_is_not_counted_as_landed(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """A run trained longer has models from its earlier stretch. A folder that
+    cannot be listed at its end shows no checkpoint missing from the shelf, but
+    that does not mean the new stretch landed: it is imported, not reported
+    completed with its new files never imported."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    earlier = tmp_path / "earlier_stretch.safetensors"
+    earlier.write_bytes(b"the earlier stretch")
+    _shelve(hub, job["id"], earlier)
+    run_dir = str(checkpoints[0].parent)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path) == run_dir:
+            raise PermissionError(13, "Permission denied", run_dir)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    service.reconcile_on_startup()
+
+    assert len(importer.calls) == 1
+    assert _job_status(hub, job["uuid"]).status == "error"
+
+
+def test_a_run_whose_final_was_taken_off_is_not_completed_from_an_unlistable_folder(
+    hub, repo_dir, tmp_path, monkeypatch, caplog
+):
+    """The import takes the final first, and ``delete_after_import`` takes it off
+    the folder, so a crash can leave the other files neither on the shelf nor
+    gone. A folder that cannot be listed then shows none of them: that is not
+    the folder the import emptied, and the log names the folder rather than a
+    failed import."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    _shelve(hub, job["id"], final)
+    final.unlink()
+    run_dir = str(stepped.parent)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path) == run_dir:
+            raise PermissionError(13, "Permission denied", run_dir)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+    assert f"run folder {run_dir} could not be listed" in caplog.text
+    assert "importing the run to the shelf failed" not in caplog.text

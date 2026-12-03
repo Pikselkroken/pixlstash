@@ -3307,6 +3307,7 @@ def test_a_stopped_run_is_offered_its_kept_steps_and_trained_longer():
             server.vault.image_root,
             request_gpu=None,
             import_run=None,
+            settle_cover=None,
             notify=lambda *args: None,
             config_provider=lambda *_: {},
             dataset_builder=None,
