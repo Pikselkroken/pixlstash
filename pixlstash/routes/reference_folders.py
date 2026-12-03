@@ -558,10 +558,8 @@ def create_router(server) -> APIRouter:
                     moved_picture_ids.append(pic.id)
             if tags_rewritten:
                 pic.tags_file = new_tags
-                pic.tags_file_mtime = get_sidecar_mtime(new_tags)
             if description_rewritten:
                 pic.description_file = new_description
-                pic.description_file_mtime = get_sidecar_mtime(new_description)
             if path_rewritten or tags_rewritten or description_rewritten:
                 session.add(pic)
         return rewritten, moved_picture_ids, moved_paths
@@ -901,12 +899,8 @@ def create_router(server) -> APIRouter:
                                 dropped_paths.append(old_path)
                         if tags_rewritten:
                             pic.tags_file = new_tags
-                            pic.tags_file_mtime = get_sidecar_mtime(new_tags)
                         if description_rewritten:
                             pic.description_file = new_description
-                            pic.description_file_mtime = get_sidecar_mtime(
-                                new_description
-                            )
                         if path_rewritten or tags_rewritten or description_rewritten:
                             session.add(pic)
 
@@ -1416,16 +1410,14 @@ def create_router(server) -> APIRouter:
                     pic.file_path = move["file_path"]
                     pic.reference_folder_id = folder_id
                     pic.original_file_name = os.path.basename(move["file_path"])
+                    # A move keeps a file's mtime, so the recorded one still
+                    # describes the content PixlStash read in.
                     pic.tags_file = move.get("tags_file")
-                    pic.tags_file_mtime = (
-                        get_sidecar_mtime(pic.tags_file) if pic.tags_file else None
-                    )
+                    if not pic.tags_file:
+                        pic.tags_file_mtime = None
                     pic.description_file = move.get("description_file")
-                    pic.description_file_mtime = (
-                        get_sidecar_mtime(pic.description_file)
-                        if pic.description_file
-                        else None
-                    )
+                    if not pic.description_file:
+                        pic.description_file_mtime = None
                     session.add(pic)
                     moved_ids.append(pic.id)
                 destination_rf.last_scanned = None

@@ -116,6 +116,14 @@ def get_sidecar_mtime(path: str) -> float | None:
         return None
 
 
+def changed_since_recorded(path: str, stored_mtime: float | None) -> bool:
+    """Whether *path* was edited since PixlStash recorded *stored_mtime* for it."""
+    if stored_mtime is None:
+        return False
+    mtime = get_sidecar_mtime(path)
+    return mtime is None or mtime != stored_mtime
+
+
 def sidecar_path(image_path: str, suffix: str) -> str:
     """Return the sidecar path for *image_path* using *suffix*.
 
@@ -257,18 +265,30 @@ def writeback_target(
     sidecar_type: str,
     configured_suffix: str | None,
     stored_path: str | None,
+    stored_mtime: float | None,
     has_content: bool,
 ) -> str | None:
     """The file an edit may write *sidecar_type* back to, or ``None`` to skip.
 
-    The picture's recorded file is the one an edit replaces. A file that exists
-    beside the picture but is *not* recorded is one nothing has read in yet
-    (sync was just turned on and the scan that reads files in has not run), and
-    replacing it would destroy a caption; it is skipped and logged. A new file
-    is created from *configured_suffix* or the default only when *has_content*.
+    The picture's recorded file is the one an edit replaces, unless it was
+    edited outside PixlStash since it was last read or written
+    (`changed_since_recorded`), and the folder scan imports that edit. A file
+    that exists beside the picture but is *not* recorded is one nothing has
+    read in yet (sync was just turned on and the scan that reads files in has
+    not run), and replacing it would destroy a caption; it is skipped and
+    logged. A new file is created from *configured_suffix* or the default only
+    when *has_content*.
     """
     recorded = recorded_sidecar(image_path, stored_path)
     if recorded:
+        if changed_since_recorded(recorded, stored_mtime):
+            logger.info(
+                "Skipping the %s write-back to %s: it changed on disk since it "
+                "was read in; the folder scan imports it.",
+                sidecar_type,
+                recorded,
+            )
+            return None
         return recorded
     if not has_content:
         return None
