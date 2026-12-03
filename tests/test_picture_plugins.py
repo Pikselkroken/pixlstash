@@ -461,6 +461,9 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
             )
             assert out.getexif().get(0x0110) == "PixlCam 9000"
             assert 'xmp:Rating="4"' in out.text["XML:com.adobe.xmp"]
+            assert isinstance(out.text["XML:com.adobe.xmp"], PngImagePlugin.iTXt), (
+                "expected an iTXt chunk"
+            )
 
 
 def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable():
