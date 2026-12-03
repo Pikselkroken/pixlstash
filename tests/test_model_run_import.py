@@ -1052,8 +1052,9 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
 
 def test_a_final_already_in_another_stack_is_still_the_sets_lora(shelf, monkeypatch):
     """The final's bytes were on the shelf before the run landed, and its row
-    keeps the stack it was in, so the run's own stack has no cover. The final
-    is still the LoRA the run made for its set, until a step is chosen."""
+    keeps the stack it was in, behind that stack's own cover, so the run's own
+    stack has no cover. The final is still the LoRA the run made for its set
+    until a step is chosen, and is again once the owner chooses it back."""
     run_id = _a_training_run(shelf["hub"])
     _download_target(shelf)
     final_sha = file_digest(str(shelf["run_dir"] / "Clementine.safetensors"))
@@ -1063,11 +1064,12 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(shelf, monkeypa
             "VALUES ('elsewhere', '2026-08-09T00:00:00+00:00', "
             "'2026-08-09T00:00:00+00:00')"
         ).lastrowid
-        conn.execute(
-            "INSERT INTO model (file_kind, kind, sha256, provenance, stack_id, "
-            "stack_position) VALUES ('adapter', 'lora', ?, 'downloaded', ?, 0)",
-            (final_sha, elsewhere),
-        )
+        for sha, position in (("feed" * 16, 0), (final_sha, 1)):
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, stack_id, "
+                "stack_position) VALUES ('adapter', 'lora', ?, 'downloaded', ?, ?)",
+                (sha, elsewhere, position),
+            )
     held: dict[str, list] = {}
 
     def fetch(vault, *, sha256=None):
@@ -1095,6 +1097,10 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(shelf, monkeypa
 
     step_sha = file_digest(str(shelf["run_dir"] / "Clementine_000000500.safetensors"))
     assert held == {final_sha: [], step_sha: [("set", 7)]}
+
+    assert Vault.choose_training_cover(stand_in, {**run, "total_steps": 750}, 750)
+
+    assert held == {final_sha: [("set", 7)], step_sha: []}
 
 
 def _train_longer_stand_in(hub):

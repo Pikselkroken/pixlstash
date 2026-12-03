@@ -115,11 +115,11 @@ CUDA_SUSPEND_TASK = "SuspendCuda"
 
 
 def _move_trained_attachment(
-    vault, run: dict, old_sha: Optional[str], new_sha: str
+    vault, run: dict, old_shas: Collection[str], new_sha: str
 ) -> None:
-    """Attach *new_sha* to the run's set or character, and *old_sha* no more.
+    """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
-    Every other attachment either model carries is kept: each write is a full
+    Every other attachment each model carries is kept: each write is a full
     replacement, so it is built from what the model holds now. A run of neither
     a set nor a character attaches nothing.
     """
@@ -129,7 +129,7 @@ def _move_trained_attachment(
         entity = (ENTITY_SET, run["set_id"])
     else:
         return
-    if old_sha:
+    for old_sha in old_shas:
         held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
         kept = [(a["entity_type"], a["entity_id"]) for a in held]
         if entity in kept:
@@ -223,7 +223,7 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
             info.get("name"),
         )
         return None
-    _move_trained_attachment(vault, info, None, cover_row["sha256"])
+    _move_trained_attachment(vault, info, (), cover_row["sha256"])
     return cover_row["sha256"]
 
 
@@ -1589,20 +1589,12 @@ class Vault:
         )
         if target is None or target["stack_id"] is None:
             raise LookupError(f"No checkpoint of this run was kept at step {step}.")
-        current = next(
-            (
-                row
-                for row in rows
-                if row["stack_id"] == target["stack_id"] and row["stack_position"] == 0
-            ),
-            None,
-        )
-        if current is None:
-            current = _uncovered_run_lora(hub, run["id"])
         set_cover(hub, target["stack_id"], target["id"])
-        old_sha = current["sha256"] if current is not None else None
-        if target["sha256"] and target["sha256"] != old_sha:
-            _move_trained_attachment(self, run, old_sha, target["sha256"])
+        if target["sha256"]:
+            # Every other model of the run, not the cover of the target's
+            # stack: a final already on the shelf keeps the stack it was in.
+            others = {row["sha256"] for row in rows} - {target["sha256"], None}
+            _move_trained_attachment(self, run, others, target["sha256"])
         return True
 
     def _request_training_gpu(
