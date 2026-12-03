@@ -796,7 +796,8 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     was added. Wrong if the scan walks a folder that now leads into the data
     folder, a reference folder or another watch folder, where a file without a
     picture row is imported and, with delete after import, deleted; or if a
-    folder that overlaps none of them is not scanned."""
+    folder that overlaps none of them is not scanned; or if a pass reads the
+    reference folders again for each watch folder."""
     reference = tmp_path / "reference"
     watched = tmp_path / "watched"
     plain = tmp_path / "plain"
@@ -821,6 +822,14 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
             session.commit()
 
         server.vault.db.run_task(add_reference_folder)
+        reads = []
+        read_roots = server.vault.reference_folder_roots
+
+        def count_reads():
+            reads.append(1)
+            return read_roots()
+
+        monkeypatch.setattr(server.vault, "reference_folder_roots", count_reads)
         finder = server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
@@ -837,6 +846,7 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
                 scanned += [c["file_path"] for c in task._candidate_files]
 
     assert scanned == [os.path.join(os.path.realpath(plain), "own.png")]
+    assert len(reads) == 2
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
