@@ -40,10 +40,12 @@ const BACKEND_URL = API_BASE_URL;
 const GRID_WS_COALESCE_MS = 200;
 
 // The close reasons the server gives code 1012 (Service Restart): a library
-// switch and the full-restore barrier. uvicorn sends a bare 1012 on every
-// graceful shutdown, so a 1012 without one of these is a server going away.
+// switch, the full-restore barrier, and a socket that fell behind and was not
+// sent an event. uvicorn sends a bare 1012 on every graceful shutdown, so a
+// 1012 without one of these is a server going away.
 const LIBRARY_SWITCH_CLOSE_REASON = "Library switched";
 const FULL_RESTORE_CLOSE_REASON = "Database restore in progress";
+const MISSED_UPDATES_CLOSE_REASON = "Missed updates";
 
 /** The reasons the server gives when it closes a socket for its credential. */
 const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
@@ -52,9 +54,10 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * Apply the server's WebSocket close contract.
  *
  * Code 1012 with the switch reason is not a transient disconnect: every id and
- * store value in this SPA belongs to the retired library, or the tab has missed
- * an event a reconnect would not replay. Reload the document instead of
- * reconnecting the socket underneath stale client state.
+ * store value in this SPA belongs to the retired library. With the
+ * missed-updates reason the tab has missed an event a reconnect would not
+ * replay. Either way, reload the document instead of reconnecting the socket
+ * underneath stale client state.
  *
  * Code 1008 with one of the credential reasons means the session or token
  * that opened the socket no longer admits it. The session check decides what
@@ -63,7 +66,11 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * reconnects, since the cookie may be a newer sign-in from another tab.
  */
 export function handleUpdatesSocketClose(event, { reload, reconnect }) {
-  if (event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON) {
+  if (
+    event?.code === 1012 &&
+    (event?.reason === LIBRARY_SWITCH_CLOSE_REASON ||
+      event?.reason === MISSED_UPDATES_CLOSE_REASON)
+  ) {
     reload();
     return;
   }
@@ -725,6 +732,17 @@ export function useUpdatesSocket({
             return;
           }
           transitionAfterFullRestore();
+          return;
+        }
+        if (
+          event?.code === 1012 &&
+          event?.reason === MISSED_UPDATES_CLOSE_REASON &&
+          isFullRestoreRequestInFlight()
+        ) {
+          // A socket that fell behind can be dropped while this tab's own
+          // restore runs. Its request reloads it when it settles; reloading
+          // now would abandon that request, as with the restore close above.
+          reconnectEnabled = false;
           return;
         }
         if (fullRestorePending) {

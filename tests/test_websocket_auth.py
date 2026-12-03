@@ -352,7 +352,7 @@ def test_a_close_past_the_bound_goes_out_when_the_peer_reads_again(server, monke
 
     async def close_then_read_again():
         paused = _PausedWS()
-        await server._close_websocket_clients([{"ws": paused}])
+        await server._close_websocket_clients([{"ws": paused}], "Library switched")
         paused.reading.set()
         await asyncio.sleep(0.05)
         return paused.closed
@@ -451,7 +451,7 @@ def test_broadcast_closes_a_peer_that_stopped_reading_without_holding_the_rest(
         "tags_changed",
         "descriptions_changed",
     ]
-    assert stalled.closed == (1012, "Library switched")
+    assert stalled.closed == (1012, "Missed updates")
     assert stalled_client not in remaining
 
 

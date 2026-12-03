@@ -96,6 +96,19 @@ describe("updates socket close lifecycle", () => {
     expect(reconnect).not.toHaveBeenCalled();
   });
 
+  it("reloads a client the server stopped sending to", () => {
+    const reload = vi.fn();
+    const reconnect = vi.fn();
+
+    handleUpdatesSocketClose(
+      { code: 1012, reason: "Missed updates" },
+      { reload, reconnect },
+    );
+
+    expect(reload).toHaveBeenCalledOnce();
+    expect(reconnect).not.toHaveBeenCalled();
+  });
+
   it("reconnects after an ordinary transport close", () => {
     const reload = vi.fn();
     const reconnect = vi.fn();
@@ -412,6 +425,34 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reloadAfterFullRestore).not.toHaveBeenCalled();
     expect(socketCount).toBe(1);
     vi.useRealTimers();
+  });
+
+  it("leaves the initiating tab to its request-driven reload when it misses updates", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      isFullRestoreRequestInFlight.mockReturnValue(true);
+      connect();
+
+      receive({ type: "restore_started", resource_type: "full" });
+      socket.onclose({ code: 1012, reason: "Missed updates" });
+      await vi.advanceTimersByTimeAsync(2500);
+
+      expect(reload).not.toHaveBeenCalled();
+      expect(reloadAfterFullRestore).not.toHaveBeenCalled();
+      expect(socketCount).toBe(1);
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      vi.useRealTimers();
+    }
   });
 
   it("hard reloads a full restore without incremental store reads", () => {
