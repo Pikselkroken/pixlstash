@@ -269,6 +269,11 @@ describe("TrainingRunLive", () => {
     expect(wrapper.find(".trl-loss").text()).toMatch(
       /^Not finite\s*since step 20\s*Measured$/,
     );
+    // The whole "Not finite since step N" is in the error colour, as on the rail.
+    const since = wrapper
+      .findAll(".trl-loss span")
+      .find((span) => span.text() === "since step 20");
+    expect(since.classes()).toContain("trl-nonfinite");
   });
 
   it("makes a column the cover", async () => {

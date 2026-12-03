@@ -304,7 +304,9 @@
                   :class="{ 'trl-nonfinite': nonFiniteSince !== null }"
                   >{{ lossValue }}</span
                 >
-                <span v-if="nonFiniteSince !== null" class="trl-muted"
+                <span
+                  v-if="nonFiniteSince !== null"
+                  class="trl-muted trl-nonfinite"
                   >since step {{ nonFiniteSince }}</span
                 >
                 <span v-else-if="lossValue !== 'Unknown'" class="trl-muted"
@@ -2230,7 +2232,8 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.trl-nonfinite {
+/* Outranks `.trl-muted`, whose colour comes later, on "since step N". */
+.trl-loss .trl-nonfinite {
   color: rgb(var(--v-theme-surface-error));
 }
 
