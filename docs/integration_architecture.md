@@ -3925,7 +3925,8 @@ The result, once `status` is `completed`:
   "projects_created": 12, "projects_matched": 1,
   "people_created": 114, "people_matched": 4,
   "sets_created": 31, "sets_matched": 0,
-  "tags_created": 4
+  "tags_created": 4,
+  "skipped_locked_set_ids": []  // matched sets that are locked: nothing filed into them
 }
 ```
 
@@ -4189,7 +4190,8 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    implies the row is still in the queue.** Every `review_id` the caller sent
    is cleared once acted on, whether or not anything changed. A `review_id`
    lands in `skipped_review_ids` when it had a genuine removal or addition to
-   make but the entity name it needed could not be resolved uniquely (backend §24.5) —
+   make but the entity name it needed could not be resolved uniquely, or the
+   set it changes is locked (backend §24.5) —
    the client must not read an empty `applied_picture_ids` as "nothing was
    asked for" without also checking whether anything was skipped.
 

@@ -6715,7 +6715,7 @@ Recorded content (`op_type` / `target_ids` / `before_state` / `after_state` / `a
 
 ### Locked sets are not bypassed
 
-A locked picture set is a hard freeze on its members' label data. `apply_state_in_session` — the single sink every restore goes through — calls `enforce_pictures_not_locked` over the whole recorded state before dispatching, so undo/redo cannot become the one write path around the freeze; a frozen target yields `423` and the operation stays `applied`.
+A locked picture set is a hard freeze on its members' label data and on its membership. `apply_state_in_session` — the single sink every restore goes through — calls `enforce_pictures_not_locked` over the whole recorded state before dispatching, so undo/redo cannot become the one write path around the freeze; a frozen target yields `423` and the operation stays `applied`. The picture guard sees only the sets a target is in now, so the sink also refuses (`423`) a state that would add a picture to, or take one out of, a locked set (`locked_set_ids` over the sets the state changes): a picture taken out of a set before the set was locked cannot be put back by undo.
 
 ### Endpoints and authorization
 
@@ -9525,6 +9525,9 @@ happened to return last — the same safe direction as an unparseable
 component, not a coin flip between two real entities. A name refused at
 either layer is logged and the one change it belonged to is skipped; the rest
 of the review's changes (and every other review in the batch) still apply.
+A change into or out of a locked set is skipped the same way
+(`set_lock_service.drop_locked_set_ids`, logged): a locked set's membership
+cannot change.
 **A review whose only change was refused is still cleared from the queue**
 (it was explicitly acted on by id) but is reported back as
 `skipped_review_ids`, distinct from `applied_picture_ids`, so an apply that
