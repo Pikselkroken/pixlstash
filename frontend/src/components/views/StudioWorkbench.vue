@@ -441,9 +441,10 @@ function onPaintCancel(event) {
 const PAINT_KEYS = new Map(PAINT_TOOLS.map((t) => [t.key.toLowerCase(), t.id]));
 
 // The mark tools' keys, Esc to put a tool down and Ctrl+Z to undo, while the
-// Change tab is up and nothing is being typed.
+// Change tab is up, nothing is being typed and no menu or dialog is open.
 function onKey(event) {
   if (!picked.value || tab.value !== "change" || isTypingTarget(event.target)) return;
+  if (document.querySelector(".v-overlay--active")) return;
   if (event.ctrlKey || event.metaKey) {
     if (event.key.toLowerCase() === "z" && paint.hasSelection.value) {
       event.preventDefault();
@@ -586,7 +587,6 @@ async function rotate(direction) {
 }
 
 .wb-strip-label {
-  width: 86px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -701,7 +701,7 @@ async function rotate(direction) {
   align-items: center;
   justify-content: center;
   gap: var(--space-1);
-  border: 1.5px dashed rgb(var(--v-theme-border));
+  border: 1px dashed rgb(var(--v-theme-border));
   border-radius: var(--radius-md);
   background: none;
   color: rgba(var(--v-theme-on-surface), 0.7);

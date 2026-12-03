@@ -54,6 +54,15 @@ describe("useWorkbenchStore", () => {
     expect(store.leaving).toEqual([1, 2]);
   });
 
+  it("a second W before the first answer takes off what the first put on", async () => {
+    const store = useWorkbenchStore();
+    const first = store.toggle([5]);
+    const second = store.toggle([5]);
+    expect(await first).toEqual({ added: [5] });
+    expect(await second).toEqual({ removed: [5] });
+    expect(store.has(5)).toBe(false);
+  });
+
   it("puts on only the ones not there when some are", async () => {
     const store = useWorkbenchStore();
     await store.add([1]);

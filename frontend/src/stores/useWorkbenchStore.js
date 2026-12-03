@@ -170,11 +170,18 @@ export const useWorkbenchStore = defineStore("workbench", () => {
    * W: on when any of them is off, else off, as H favourites. Answers what
    * happened, `{added}` or `{removed}`.
    */
-  async function toggle(pictureIds, options) {
+  // One at a time: a second W pressed before the first one's answer decides
+  // on the bench as the first left it, so it takes off what was just put on.
+  let queue = Promise.resolve();
+  function toggle(pictureIds, options) {
     const list = pictureIds.map(Number).filter(Boolean);
-    if (!list.length) return {};
-    if (list.every((id) => has(id))) return { removed: await remove(list, options) };
-    return { added: await add(list, options) };
+    if (!list.length) return Promise.resolve({});
+    const run = async () =>
+      list.every((id) => has(id))
+        ? { removed: await remove(list, options) }
+        : { added: await add(list, options) };
+    queue = queue.then(run, run);
+    return queue;
   }
 
   /** Done, clear it: every picture off this Workbench, none deleted. */

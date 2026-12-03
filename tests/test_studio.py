@@ -1405,6 +1405,10 @@ def test_the_workbench_refuses_what_is_not_there_and_drops_the_scrapheap(env):
     resp = client.request("DELETE", f"{API_PREFIX}/pictures", json={"picture_ids": [a]})
     assert resp.status_code == 200, resp.text
     assert _bench(client, project) == []
+    # Nor can one in the Scrapheap be put on: it would only reappear on a
+    # restore.
+    resp = client.post(url, params={"project_id": project}, json={"picture_ids": [a]})
+    assert resp.status_code == 404
 
 
 def test_a_read_token_reaches_no_workbench(env):

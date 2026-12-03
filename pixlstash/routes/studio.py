@@ -1004,7 +1004,7 @@ def create_router(server) -> APIRouter:
             "On the project's Workbench, or on no project's with `none` or "
             "no `project_id`. A picture already there stays as it is; "
             "`picture_ids` answers the ones added. 404 for a project or a "
-            "picture that is not there."
+            "picture that is not there, or is in the Scrapheap."
         ),
         response_model=WorkbenchChanged,
     )
@@ -1016,8 +1016,14 @@ def create_router(server) -> APIRouter:
         def update(session: Session):
             if project is not None and session.get(Project, project) is None:
                 raise HTTPException(status_code=404, detail="No project with that id.")
+            # A picture in the Scrapheap is as good as gone: it is never
+            # listed, so a row for it would only come back on a restore.
             found = set(
-                session.exec(select(Picture.id).where(Picture.id.in_(wanted))).all()
+                session.exec(
+                    select(Picture.id).where(
+                        Picture.id.in_(wanted), Picture.deleted.is_(False)
+                    )
+                ).all()
             )
             missing = [pid for pid in wanted if pid not in found]
             if missing:

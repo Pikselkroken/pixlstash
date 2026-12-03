@@ -9165,7 +9165,7 @@ inside its lightboxes, so the rail is empty on `/studio`.
   project and one of no project, in the project scope Media and the Studio
   share. Its sidebar row heads the list in every scope and lists no
   pictures; the screen is a stage with the picked picture as the plate, a
-  72px strip at its foot (the plate ringed olive, a bar on one whose edit is
+  strip of 72px tiles at its foot (the plate ringed olive, a bar on one whose edit is
   drawing, a check once one finished, *Add pictures…*, *Done, clear it*,
   Delete or × takes one off) and `AppInspector` with **Change** (the
   lightbox's `LightboxEditPanel` and `PaintLayer` over the plate, so the

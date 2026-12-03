@@ -14373,7 +14373,7 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   /studio/workbench/remove` take `project_id` as the overview does (an id,
   `none`, or absent for any project). Adding with any project or none puts
   pictures on no project's Workbench; taking off with any project takes them
-  off every one. A picture in the Scrapheap is not listed, and the row goes
+  off every one. A picture in the Scrapheap is neither listed nor added, and the row goes
   with its picture or its project. Nothing is drawn or stored on the plate
   here: an edit run from the Workbench is an ordinary edit run.
 - **Not built yet.** Multi-pass engines (one masked pass per person, as the

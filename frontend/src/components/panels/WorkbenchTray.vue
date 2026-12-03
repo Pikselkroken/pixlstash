@@ -84,6 +84,7 @@ import AppButton from "../widgets/AppButton.vue";
 import { listProjects } from "../../api/projects";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { DRAIN_MS, useWorkbenchStore } from "../../stores/useWorkbenchStore";
+import { isTypingTarget } from "../../utils/dom";
 
 const store = useWorkbenchStore();
 const router = useRouter();
@@ -162,8 +163,13 @@ function openInStudio() {
 }
 
 // Esc puts the tray away before anything under it (the lightbox) hears it.
+// Not while a menu or dialog is open, or a field is being typed in: their Esc
+// is theirs.
 function onKey(event) {
   if (event.key !== "Escape" || !store.trayOpen) return;
+  if (isTypingTarget(event.target) || document.querySelector(".v-overlay--active")) {
+    return;
+  }
   event.stopImmediatePropagation();
   event.preventDefault();
   store.closeTray();
