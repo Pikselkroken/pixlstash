@@ -393,6 +393,7 @@ listing to suppress.
 | DELETE | `/api/v1/studio/scenes/{scene_id}` | owner_only |  | Delete a scene; DELETE blocked for READ tokens; owner only |
 | POST | `/api/v1/studio/scenes/{scene_id}/shot` | owner_only |  | Write a scene's shot prompt; POST blocked for READ tokens; owner only |
 | POST | `/api/v1/studio/scenes/{scene_id}/runs` | owner_only |  | Follow a scene's shoots; POST blocked for READ tokens; owner only |
+| POST | `/api/v1/studio/scenes/{scene_id}/takes` | owner_only |  | File finished pictures as a scene's takes; POST blocked for READ tokens; owner only |
 | DELETE | `/api/v1/studio/scenes/{scene_id}/takes/{picture_id}` | owner_only |  | Take a picture out of a scene's takes; DELETE blocked for READ tokens; owner only |
 | PUT | `/api/v1/studio/items/{set_id}` | owner_only |  | Use a set as an outfit, location or prop; PUT blocked for READ tokens; owner only |
 | DELETE | `/api/v1/studio/items/{set_id}` | owner_only |  | Stop using a set in the Studio; DELETE blocked for READ tokens; owner only |

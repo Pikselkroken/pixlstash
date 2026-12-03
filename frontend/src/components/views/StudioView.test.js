@@ -34,7 +34,10 @@ const api = vi.hoisted(() => ({
   patchCharacter: vi.fn(),
   removePictureFromSet: vi.fn(),
   removeTake: vi.fn(),
+  fileFinishedTakes: vi.fn(),
   deletePictures: vi.fn(),
+  listPicturePlugins: vi.fn(),
+  runPicturePlugin: vi.fn(),
   getReferencePictures: vi.fn(),
 }));
 vi.mock("../../composables/useConfirm", () => ({
@@ -50,6 +53,7 @@ vi.mock("../../api/studio", () => ({
   setStudioFavourite: api.setStudioFavourite,
   deleteScene: api.deleteScene,
   removeTake: api.removeTake,
+  fileFinishedTakes: api.fileFinishedTakes,
   listSetInStudio: api.listSetInStudio,
   stopUsingSetInStudio: vi.fn(),
 }));
@@ -60,6 +64,8 @@ vi.mock("../../api/workflows", () => ({
 }));
 vi.mock("../../api/pictures", () => ({
   deletePictures: api.deletePictures,
+  listPicturePlugins: api.listPicturePlugins,
+  runPicturePlugin: api.runPicturePlugin,
   pictureThumbnailUrl: (id) => `/thumb/${id}.webp`,
   pictureMediaUrl: (id, format) => `/media/${id}.${format}`,
 }));
@@ -1564,8 +1570,77 @@ describe("a scene", () => {
     expect(wrapper.find('[data-testid="scene-clip-workflow"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="scene-clip"]').exists()).toBe(false);
     const bar = wrapper.findComponent({ name: "StudioSelectionBar" });
-    expect(bar.props("verbs").map((v) => v.key)).toEqual(["drop", "delete"]);
+    expect(bar.props("verbs").map((v) => v.key)).toEqual(["finish", "drop", "delete"]);
     expect(api.preflightWorkflowRun.mock.calls.some(([body]) => body.workflow_id === "manual:i2v")).toBe(false);
+  });
+
+  it("finishes the selected stills with the filter's own settings, each filed beside its take", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.listPicturePlugins.mockResolvedValue({
+      plugins: [
+        {
+          name: "saturation_match",
+          display_name: "Saturation Match",
+          parameters: [
+            { name: "strength", label: "Strength", type: "integer", default: 80, enum: [25, 50, 80, 100], unit: "%" },
+          ],
+        },
+      ],
+    });
+    // 901 had nobody louder than the room: it comes back as itself.
+    api.runPicturePlugin.mockResolvedValue({ output_picture_ids: [950, 901] });
+    const filed = [{ picture_id: 950, kind: "still", from_picture_id: 900, format: "png" }, ...TAKES];
+    api.fileFinishedTakes.mockResolvedValue({ takes: filed });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const store = useStudioStore();
+
+    await select(900, 902);
+    const bar = wrapper.findComponent({ name: "StudioSelectionBar" });
+    expect(bar.props("verbs").find((v) => v.key === "finish").reason).toBe("Finish: select stills only");
+
+    await select(900, 901);
+    await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="finish"]').trigger("click");
+    await flushPromises();
+    const range = wrapper.find('[data-testid="studio-finish-parameters"] input[type="range"]');
+    expect(range.attributes("aria-valuetext")).toBe("80%");
+    await range.setValue("3");
+    await wrapper.find('[data-testid="studio-finish-run"]').trigger("click");
+    await flushPromises();
+
+    expect(api.runPicturePlugin).toHaveBeenCalledWith("saturation_match", {
+      picture_ids: [900, 901],
+      parameters: { strength: 100 },
+      stack: true,
+    });
+    expect(api.fileFinishedTakes).toHaveBeenCalledWith(1, [{ picture_id: 950, from_picture_id: 900 }]);
+    expect(store.sceneTakes.takes).toEqual(filed);
+    expect(store.selectedTakes).toEqual([950]);
+  });
+
+  it("says a finishing step failed on a take, rather than that the take was fine", async () => {
+    api.getScene.mockResolvedValue({ ...SCENE, takes: TAKES });
+    api.listPicturePlugins.mockResolvedValue({
+      plugins: [{ name: "saturation_match", display_name: "Saturation Match", parameters: [] }],
+    });
+    // Both come back as themselves; 900 because the filter failed on it.
+    api.runPicturePlugin.mockResolvedValue({
+      output_picture_ids: [900, 901],
+      errors: [{ index: 0, message: "Failed to match saturation", details: { error: "no model" } }],
+    });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    const notices = useNoticeStore();
+    const error = vi.spyOn(notices, "error");
+    const info = vi.spyOn(notices, "info");
+
+    await select(900, 901);
+    await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="finish"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="studio-finish-run"]').trigger("click");
+    await flushPromises();
+
+    expect(error.mock.calls.at(-1)[0]).toBe("Couldn't finish one take. no model");
+    expect(info).not.toHaveBeenCalled();
+    expect(api.fileFinishedTakes).not.toHaveBeenCalled();
   });
 
   it("takes the selected takes out of the scene, and deletes from the menu the sidebar asks for", async () => {

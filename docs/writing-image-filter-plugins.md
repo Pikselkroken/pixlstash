@@ -107,7 +107,7 @@ Required keys: `name` (snake_case), `label`, `type`, `default`. Optional: `descr
 
 | `type` | Control |
 |--------|---------|
-| `number` / `integer` | Numeric input |
+| `number` / `integer` | Numeric input — **or a slider over fixed stops, when `enum` is present** |
 | `boolean` | Checkbox |
 | `string` | Single-line text field — **or a dropdown, when `enum` is present** |
 
@@ -124,6 +124,15 @@ map from value to display text:
     "enumLabels": {"nearest_neighbour": "Nearest neighbour"},
     "description": "Interpolation algorithm used during scaling.",
 }
+```
+
+**A slider over fixed stops is `type: "number"` or `"integer"` plus an `enum` of the
+values**, in order; the slider steps through them and sends the value itself. An optional
+`unit` is written after each stop (`enumLabels` still wins), as Saturation Match does:
+
+```python
+{"name": "strength", "label": "Strength", "type": "integer", "default": 80,
+ "enum": [25, 50, 80, 100], "unit": "%"}
 ```
 
 `ImagePlugin.parameter_schema`'s own docstring and the shipped template both describe a
@@ -206,7 +215,10 @@ than failing.
 
 ## 6. What happens to your output
 
-Outputs are imported as new pictures, not written over the source. Per output:
+Outputs are imported as new pictures, not written over the source. **An output whose
+pixels are identical to its input is not imported at all**: the run answers with the source
+picture's own id in `output_picture_ids` and lists it in `duplicate_picture_ids`, so a filter
+that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
   `(bytes, ".ext")`, which is taken as-is.

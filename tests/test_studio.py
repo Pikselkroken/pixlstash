@@ -1284,6 +1284,74 @@ def test_a_finished_run_becomes_takes_and_a_lost_one_is_said(env):
     assert still_there is not None
 
 
+def test_a_finished_picture_is_filed_beside_the_take_it_came_from(env):
+    client = env.client
+    source, finished, stranger, binned = _pictures(env, 4, "finished-take")
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Finish"}).json()
+    url = f"{API_PREFIX}/studio/scenes/{scene['id']}"
+    run = f"run-{uuid.uuid4().hex}"
+    client.post(f"{url}/runs", json={"runs": [{"key": run}]})
+    comfyui_service.record_run_outcome(run, "completed", picture_ids=[source])
+    assert [t["picture_id"] for t in client.get(url).json()["takes"]] == [source]
+
+    body = {"takes": [{"picture_id": finished, "from_picture_id": source}]}
+    filed = client.post(f"{url}/takes", json=body)
+    assert filed.status_code == 200, filed.text
+    takes = {t["picture_id"]: t for t in filed.json()["takes"]}
+    assert set(takes) == {source, finished}
+    assert takes[finished]["from_picture_id"] == source
+    assert takes[finished]["kind"] == "still"
+    # Filed again, it stays one take.
+    client.post(f"{url}/takes", json=body)
+    assert len(client.get(url).json()["takes"]) == 2
+
+    # Only from one of this scene's takes, and only a picture that is there.
+    not_a_take = {"takes": [{"picture_id": stranger, "from_picture_id": stranger}]}
+    assert client.post(f"{url}/takes", json=not_a_take).status_code == 404
+    missing = {"takes": [{"picture_id": 9_999_999, "from_picture_id": source}]}
+    assert client.post(f"{url}/takes", json=missing).status_code == 404
+    client.request("DELETE", f"{API_PREFIX}/pictures", json={"picture_ids": [binned]})
+    in_scrapheap = {"takes": [{"picture_id": binned, "from_picture_id": source}]}
+    assert client.post(f"{url}/takes", json=in_scrapheap).status_code == 404
+    assert {t["picture_id"] for t in client.get(url).json()["takes"]} == {
+        source,
+        finished,
+    }
+
+    reader = bearer_client(env.server, mint_read_token(client, "finish check"))
+    assert reader.post(f"{url}/takes", json=body).status_code == 403
+
+
+def test_a_filter_that_changes_nothing_answers_with_the_picture_itself(env):
+    """What Finish reads to say a take stays as it is, and files nothing."""
+    client = env.client
+    # Saved as another encoder would: PIL's own re-encode then differs in bytes,
+    # so only the pixels can say the filter changed nothing.
+    path = os.path.join(env.temp_dir, "unchanged-by-filter.png")
+    Image.new("RGB", (64, 48), (17, 171, 93)).save(path, compress_level=0)
+    with open(path, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", ("unchanged-by-filter.png", f.read(), "image/png"))]
+        )
+    source = status["results"][0]["picture_id"]
+    url = f"{API_PREFIX}/pictures/plugins/brightness_contrast"
+
+    def run(brightness):
+        body = {"picture_ids": [source], "parameters": {"brightness": brightness}}
+        resp = client.post(url, json=body)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    same = run(1.0)
+    assert same["output_picture_ids"] == [source]
+    assert same["created_picture_ids"] == []
+    assert same["duplicate_picture_ids"] == [source]
+    # A filter that does change the picture still makes a new one.
+    brighter = run(1.5)
+    assert brighter["created_picture_ids"] == brighter["output_picture_ids"]
+    assert brighter["output_picture_ids"] != [source]
+
+
 def test_a_shoot_puts_its_scene_first_in_the_overview(env):
     client = env.client
     older = client.post(f"{API_PREFIX}/studio/scenes", json={"name": "Older"}).json()
