@@ -762,6 +762,65 @@ describe("LibraryLayoutDialog", () => {
     );
   });
 
+  it("keeps saying counting when the sweep is toggled inside an edit's debounce", async () => {
+    // The server counts the stored layout, and the edit is not stored yet.
+    vi.useFakeTimers();
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    editLevel(wrapper, 0, ["tag"]);
+    await flushPromises();
+    await wrapper.find(".layout-unfiled input[type=checkbox]").setValue(true);
+    await flushPromises();
+
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(getLayoutMigrationPreview).toHaveBeenLastCalledWith({
+      sweepUnfiled: true,
+    });
+    expect(
+      getLayoutMigrationPreview.mock.invocationCallOrder.at(-1),
+    ).toBeGreaterThan(setLayoutSettings.mock.invocationCallOrder.at(-1));
+    expect(
+      buttonWith(wrapper, "Move them now").attributes("disabled"),
+    ).toBeUndefined();
+  });
+
+  it("keeps saying counting when an Undo finishes inside an edit's debounce", async () => {
+    vi.useFakeTimers();
+    runLayoutMigrationPass.mockResolvedValue(PASS_DONE);
+    undoBatchById.mockResolvedValue({ operations: [] });
+    const wrapper = mountDialog();
+    await flushPromises();
+    await buttonWith(wrapper, "Move them now").trigger("click");
+    await flushPromises();
+
+    editLevel(wrapper, 0, ["tag"]);
+    await flushPromises();
+    await buttonWith(wrapper, "Undo").trigger("click");
+    await flushPromises();
+
+    expect(undoBatchById).toHaveBeenCalled();
+    expect(setLayoutSettings).not.toHaveBeenCalled();
+    expect(wrapper.find(".layout-consequence__num").text()).toBe("counting…");
+    expect(buttonWith(wrapper, "Move them now").attributes("disabled")).toBe(
+      "",
+    );
+
+    vi.advanceTimersByTime(1000);
+    await flushPromises();
+
+    expect(
+      buttonWith(wrapper, "Move them now").attributes("disabled"),
+    ).toBeUndefined();
+  });
+
   it("says counting, then counts again, when reopened after a count read failed", async () => {
     getLayoutMigrationPreview.mockRejectedValueOnce(new Error("test-network"));
     const wrapper = mountDialog();
