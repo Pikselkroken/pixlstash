@@ -3349,6 +3349,8 @@ when one was sent, a server-minted `srv-…` otherwise — and is the
 `metadata_union` is what the action receipt should say. Stacking **unions** tags,
 project membership and set membership onto every member and lifts every member to
 the highest score; nothing is overwritten and nothing is deleted.
+`characters_pending` counts the members given the group's one person: on their
+largest unnamed face, or pending until their faces are read.
 
 > **The union is also a visibility change.** Adding an out-of-scope duplicate to a
 > *shared* set means every live share token for that set now reaches it. That is
