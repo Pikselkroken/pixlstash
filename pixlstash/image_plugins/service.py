@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
 
-from PIL import ExifTags, Image, PngImagePlugin
+from PIL import ExifTags, Image, ImageOps, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -91,6 +91,26 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
     try:
         with Image.open(source_path) as src:
             text = dict(getattr(src, "text", None) or {})
+            if text:
+                # The output's pixels are upright (the loader turned them). The
+                # same turn here takes the orientation out of the XMP and a
+                # ``Raw profile type exif`` chunk, either of which would turn
+                # the output again.
+                try:
+                    ImageOps.exif_transpose(src, in_place=True)
+                except Exception as exc:
+                    # The loader's turn failed on this EXIF too, so the pixels
+                    # kept their orientation and the text keeps it as well.
+                    logger.debug(
+                        "Kept the PNG text chunks of %s unturned: %s", source_path, exc
+                    )
+                else:
+                    # A text chunk after an animated PNG's frames is not in
+                    # ``info`` once Pillow is back on the first frame, so the
+                    # turn did not touch it either.
+                    text = {
+                        key: src.info.get(key, value) for key, value in text.items()
+                    }
     except Exception as exc:
         logger.warning(
             "Could not read PNG text chunks from %s; plugin output will carry no "

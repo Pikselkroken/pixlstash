@@ -70,7 +70,7 @@ import zlib
 from io import BytesIO
 
 import piexif
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
 
@@ -307,6 +307,24 @@ def write_orientation(file_path: str, orientation: int) -> None:
                 cleanup_exc,
             )
         raise
+
+
+def png_text_after_turn(before: dict, after: dict) -> dict:
+    """The str values of *after*, the info of a PNG ``exif_transpose`` turned.
+
+    The turn hands back the text it edits (the XMP) as a plain ``str``, which
+    ``PngInfo.add_text`` writes as ``tEXt``; a value that was an ``iTXt`` in
+    *before* is wrapped again with its language tag and translated keyword.
+    """
+    text = {}
+    for key, value in after.items():
+        if not isinstance(value, str):
+            continue
+        was = before.get(key)
+        if isinstance(was, PngImagePlugin.iTXt):
+            value = PngImagePlugin.iTXt(value, was.lang, was.tkey)
+        text[key] = value
+    return text
 
 
 def _carry_file_identity(
