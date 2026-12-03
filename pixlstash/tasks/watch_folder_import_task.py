@@ -17,7 +17,7 @@ from pixlstash.utils.caption_file_utils import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.path_utils import real_path, resolve_path_within
+from pixlstash.utils.path_utils import real_path
 from pixlstash.stacking import (
     assign_picture_to_stack,
     get_or_create_stack_for_picture,
@@ -29,6 +29,18 @@ from pixlstash.tasks.base_task import BaseTask
 
 
 logger = get_logger(__name__)
+
+
+def _resolves_within(path: str, folder: str) -> bool:
+    """Whether *path* resolves inside *folder*, the path the scan resolved.
+
+    *folder* is not resolved again: a folder replaced by a link since the scan
+    would then contain everything the link leads to.
+    """
+    try:
+        return os.path.commonpath([folder, real_path(path)]) == folder
+    except ValueError:  # on another drive
+        return False
 
 
 class WatchFolderImportTask(BaseTask):
@@ -77,19 +89,11 @@ class WatchFolderImportTask(BaseTask):
         what a file outside holds cannot decide the refusal. A refused file is
         not retried: the finder offers it again only once it changes.
         """
-
-        def is_inside(path: str) -> bool:
-            try:
-                resolve_path_within(folder, path)
-            except ValueError:
-                return False
-            return True
-
-        if not is_inside(file_path):
+        if not _resolves_within(file_path, folder):
             return file_path
         for sidecar_type in (SIDECAR_TYPE_TAGS, SIDECAR_TYPE_DESCRIPTION):
             for sidecar in known_sidecar_paths(file_path, sidecar_type):
-                if not is_inside(sidecar):
+                if not _resolves_within(sidecar, folder):
                     return sidecar
         return None
 
@@ -122,8 +126,8 @@ class WatchFolderImportTask(BaseTask):
                 )
                 self._processed_count += 1
                 continue
-            # The check below resolves the folder again, so a folder replaced
-            # by a link since the scan would pass every file the link leads to.
+            # A swapped folder's files would fail the file check below as
+            # well, but that refusal is not retried; this one is.
             leads_to = real_path(folder)
             if leads_to != folder:
                 logger.warning(
@@ -279,17 +283,13 @@ class WatchFolderImportTask(BaseTask):
                 for file_path, folder in delete_paths:
                     # The batch's files are removed once all of it is in, and
                     # by then the watch folder or a folder in it can be a link.
-                    leads_to = real_path(os.path.dirname(file_path))
-                    try:
-                        inside = os.path.commonpath([folder, leads_to]) == folder
-                    except ValueError:  # on another drive
-                        inside = False
-                    if not inside:
+                    file_folder = os.path.dirname(file_path)
+                    if not _resolves_within(file_folder, folder):
                         logger.warning(
                             "Not deleting watched file %s: its folder leads to "
                             "%s, outside the watch folder %s, since the scan",
                             file_path,
-                            leads_to,
+                            real_path(file_folder),
                             folder,
                         )
                         continue
