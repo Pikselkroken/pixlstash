@@ -6688,14 +6688,14 @@ A locked picture set is a hard freeze on its members' label data. `apply_state_i
 
 ### 21.1 The Scrapheap is undoable; a permanent delete is not
 
-A move to the Scrapheap is a *metadata* change — the file is untouched — so it goes through the same state-capture machinery as everything else rather than getting bespoke inverse logic. The soft-delete flag and its retention stamp are one facet, `deleted`, recorded as `{"deleted": bool, "deleted_at": "<naive-UTC ISO>" | null}`. They travel together deliberately: restoring the flag without the stamp would either lose the purge deadline or leave a live picture carrying a stale one. An undo or redo that puts a picture **into** the Scrapheap stamps `deleted_at` with the current time, as every other way in does, and never writes the recorded stamp back: `deleted_at` is also a delete-forever's consent bound (`scrapheap_service.binned_by`: a confirmation destroys only pictures binned by the time its preview read the heap), and an old stamp would put the picture under the bound of a preview that never showed it. The cost is a fresh retention window, which only moves a deadline later. A picture already in the Scrapheap keeps its stamp; one leaving it loses the stamp.
+A move to the Scrapheap is a *metadata* change — the file is untouched — so it goes through the same state-capture machinery as everything else rather than getting bespoke inverse logic. The soft-delete flag and its retention stamp are one facet, `deleted`, recorded as `{"deleted": bool, "deleted_at": "<naive-UTC ISO>" | null}`. They travel together deliberately: restoring the flag without the stamp would either lose the purge deadline or leave a live picture carrying a stale one. `deleted_at` is written back **verbatim**, never re-stamped to "now", so an undo cannot silently extend (or invent) a retention window.
 
 **Op types** (`OP_SCRAPHEAP_MOVE` / `OP_SCRAPHEAP_RESTORE` — stable, part of the API contract the frontend keys its affordances off):
 
 | `op_type` | Recorded by | Undo | Redo | `summary` |
 |---|---|---|---|---|
-| `pictures.scrapheap.move` | `DELETE /pictures/{id}` (single) and `DELETE /pictures` (bulk, one row + a `batch_id`) | restores the pictures | moves them back, stamped now | "Moved 5 pictures to the Scrapheap" |
-| `pictures.scrapheap.restore` | `POST /pictures/scrapheap/restore` (one row + a `batch_id`) | returns them to the Scrapheap, stamped now | restores them again | "Restored 5 pictures from the Scrapheap" |
+| `pictures.scrapheap.move` | `DELETE /pictures/{id}` (single) and `DELETE /pictures` (bulk, one row + a `batch_id`) | restores the pictures | moves them back, same `deleted_at` | "Moved 5 pictures to the Scrapheap" |
+| `pictures.scrapheap.restore` | `POST /pictures/scrapheap/restore` (one row + a `batch_id`) | returns them to the Scrapheap with the stamp they had | restores them again | "Restored 5 pictures from the Scrapheap" |
 
 The two are symmetric on purpose: without the restore side, undoing a restore would be impossible and the history stack would have a hole in it.
 

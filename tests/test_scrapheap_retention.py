@@ -1484,7 +1484,8 @@ def test_delete_forever_destroys_a_picture_binned_as_the_preview_began(
 def test_an_undo_that_bins_a_picture_after_the_preview_leaves_it_alone(
     server, tmp_path
 ):
-    """Undoing a restore bins the picture now, so the earlier preview misses it."""
+    """Undoing a restore bins the picture with its old stamp, but the earlier
+    preview never read it, so the delete leaves it."""
     client = _client(server)
     (kept_id, _kept_path), (rescued_id, rescued_path) = _scrapheap_two(
         server, tmp_path, client
