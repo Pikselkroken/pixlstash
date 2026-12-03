@@ -3,11 +3,14 @@
 The desktop shell runs the backend as a private loopback service on an ephemeral
 HTTP port, and can *optionally* expose a second, external listener (fixed port,
 optional HTTPS) for remote devices. These tests cover the config defaulting and
-the listener-config construction without binding any sockets.
+the listener-config construction without binding any sockets, except one that
+runs a loopback listener in a child process to see it stop with the shell.
 """
 
 import json
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -315,3 +318,46 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     assert closed == ["vault", "hub"], (
         "an interrupted server must still close the vault and the hub"
     )
+
+
+_DESKTOP_LISTENER = """
+import uvicorn
+from types import SimpleNamespace
+from pixlstash.listeners import ListenersMixin
+
+async def app(scope, receive, send):
+    pass
+
+stand_in = SimpleNamespace(
+    _build_electron_configs=lambda host, port: (
+        [uvicorn.Config(app, host=host, port=port, lifespan="off")],
+        [("Window", "test")],
+    ),
+    _print_banner=lambda *args: None,
+)
+ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
+def test_the_desktop_backend_stops_when_the_shell_is_gone(tmp_path):
+    """A shell killed outright runs no quit handler; its pipe closing is the signal."""
+    script = tmp_path / "desktop_listener.py"
+    script.write_text(_DESKTOP_LISTENER)
+    read_end, write_end = os.pipe()
+    backend = subprocess.Popen(
+        [sys.executable, str(script)],
+        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_FD": str(read_end)},
+        pass_fds=(read_end,),
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    os.close(read_end)
+    os.close(write_end)
+    try:
+        _, stderr = backend.communicate(timeout=60)
+    finally:
+        backend.kill()
+        backend.wait()
+    assert "Uvicorn running on" in stderr
+    assert backend.returncode == 0, stderr

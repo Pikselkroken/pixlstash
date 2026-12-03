@@ -8,14 +8,35 @@ external listener). ``Server`` inherits ``ListenersMixin`` so the original
 """
 
 import asyncio
+import os
 import signal
 import socket
+import threading
 
 import uvicorn
 
 from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 
 logger = get_logger(__name__)
+
+# The file descriptor of a pipe the desktop shell holds the other end of, set by
+# the shell on macOS and Linux.
+DESKTOP_SHELL_FD_ENV = "PIXLSTASH_DESKTOP_SHELL_FD"
+
+
+def _stop_when_the_shell_is_gone(fd, loop, stop):
+    """Read *fd* until the shell's end closes, then run *stop* on *loop*.
+
+    The kernel closes the shell's end however the shell ends, a crash or SIGKILL
+    included, which skip its quit handlers. The shell never writes to it.
+    """
+    while os.read(fd, 4096):
+        pass
+    logger.warning("The desktop shell has gone; stopping the backend.")
+    try:
+        loop.call_soon_threadsafe(stop)
+    except RuntimeError:
+        logger.info("The desktop shell went after the backend stopped serving.")
 
 
 def _get_lan_ip() -> str | None:
@@ -149,7 +170,8 @@ class ListenersMixin:
 
         See :meth:`_build_electron_configs` for the listener layout. The two
         servers run in one event loop; a single combined signal handler stops
-        both on SIGTERM/SIGINT.
+        both on SIGTERM/SIGINT, and so does the shell's pipe closing (see
+        ``DESKTOP_SHELL_FD_ENV``).
         """
         configs, banner = self._build_electron_configs(loop_host, loop_port)
         self._print_banner(version, banner)
@@ -190,6 +212,14 @@ class ListenersMixin:
                         "shell force-kills the process tree).",
                         sig,
                     )
+            shell_fd = os.environ.get(DESKTOP_SHELL_FD_ENV)
+            if shell_fd:
+                threading.Thread(
+                    target=_stop_when_the_shell_is_gone,
+                    args=(int(shell_fd), running_loop, _stop),
+                    name="desktop-shell-watch",
+                    daemon=True,
+                ).start()
 
             async def _serve_one(server, label):
                 # Wrap each listener so a bind failure (e.g. the external
