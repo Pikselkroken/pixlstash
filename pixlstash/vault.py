@@ -61,6 +61,7 @@ from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
 from pixlstash.event_types import EventType
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from pixlstash.tagger_plugins.registry import (
     get_tagger_plugin_manager,
@@ -2819,7 +2820,7 @@ class Vault:
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
         if suppressed:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -2837,7 +2838,7 @@ class Vault:
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
         if suppressed:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed)))
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -2861,7 +2862,9 @@ class Vault:
             .where(Picture.file_path.is_not(None))
         )
         if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]

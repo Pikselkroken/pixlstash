@@ -3213,7 +3213,10 @@ deletable by its old routes, and read once by data step 7.
 with `manual=True` and **the id as its topology**, so nothing keyed per
 topology (a core hash, a slot mark, a model fix) reaches it from an automatic
 workflow or the other way; `workflow_index` files it as a `Workflow` with no
-topologies, no variants and itself as `base_card`. Identical copies are
+topologies, no variants and itself as `base_card`. `find_card` reads its one card's rows,
+and `find_workflow` a manual id's own row or, for an automatic id, the automatic
+cards alone, never every manual document: the Edit tab pre-flights every edit
+card, and each pre-flight read every workflow in the hub twice. Identical copies are
 allowed and stay apart. It is always `imported`, so no manual workflow
 is ever a one-off: those are workflows known
 from their pictures alone. A model fix is refused on it (409); its graph changes
@@ -6226,6 +6229,8 @@ Whether such a legacy file needs upgrading is decided by **schema currency, not 
 | `preview_full(snapshot_id)` | Dry-run diff. Classifies every picture across the whole vault via `metadata_hash` (revert / recreate / delete / missing-file / unchanged) and lists **only the changed** resources (capped at 200), so the preview spends its budget on what actually changes rather than the first 200 rows. Scans only id/path/hash columns — the retained embeddings are never loaded for the full set. |
 
 Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPlanner`, **decompresses** the archive to a scratch file and alembic-upgrades it (`_upgrade_snapshot_schema` → `materialize_snapshot`), disposes the current SQLAlchemy engine, swaps the upgraded snapshot over the live DB path, re-creates the engine, clears API tokens, resets the in-memory auth state, drops `Picture` rows whose files are missing, and resumes the planner. `RESTORE_STARTED` / `RESTORE_COMPLETED` events are broadcast. `RESTORE_STARTED` goes out only after the safety snapshot, the schema upgrade and the missing-file check (`_restore_full_checks`), so a restore those refuse, or a dry run, tells no other tab. Until then other tabs stay live: an edit made in one after the safety snapshot is in neither that snapshot nor the restored database. The server stops admitting requests only at the swap. The swap can still refuse after `RESTORE_STARTED` when another handle holds the database open (see below), and that emits `RESTORE_FAILED`. Derived columns (`smart_score`, `text_score`, `text_embedding`, `image_embedding`) are **no longer** NULL-reset — snapshots now carry these blobs, so the swapped-in DB is already populated and the WorkPlanner has nothing to regenerate (only genuinely-NULL rows get picked up). The snapshot index itself is re-inserted after the swap so newer snapshots aren't hidden by restoring an older one. A non-blocking `_restore_lock` rejects concurrent restores with `RestoreInProgressError`.
+
+**A locked set's picture keeps its row though its file is missing.** A locked set's membership cannot change, so `_post_restore_cleanup` leaves out of that drop every picture `locked_picture_ids` reports, read in the restored database. A picture the permanent-deletion ledger drops is still dropped.
 
 **The swap closes every handle on the live file before it touches one, or refuses.** `engine.dispose()` closes only connections checked *in* to the pool; one still checked out, or another connection on the file (another process), keeps `vault.db`, `-wal` and `-shm` open across the swap. POSIX would let the swap unlink them under that connection (its writes then go to files nobody reads again); Windows refuses the delete with WinError 32. So `_swap_database`, under `exclusive_engine_access()`:
 

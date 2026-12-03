@@ -519,6 +519,37 @@ def test_full_restore_drops_row_for_missing_file(server):
     )
 
 
+def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
+    """A locked set's membership cannot change, so restore keeps the row of a
+    picture it holds though the file is missing; a loose one is still dropped."""
+    held = _add_picture(server, filename="held.jpg")
+    loose = _add_picture(server, filename="loose.jpg")
+
+    def _lock(session):
+        locked = PictureSet(name="locked", locked=True)
+        session.add(locked)
+        session.commit()
+        session.refresh(locked)
+        session.add(PictureSetMember(set_id=locked.id, picture_id=held.id))
+        session.commit()
+        return locked.id
+
+    set_id = server.vault.db.run_task(_lock)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    report = server.vault.restore_service.restore_full(cp.id)
+
+    assert report.missing_files_count == 2
+    assert _get_picture(server, held.id) is not None
+    assert _get_picture(server, loose.id) is None
+    members = server.vault.db.run_immediate_read_task(
+        lambda s: s.exec(
+            select(PictureSetMember.picture_id).where(PictureSetMember.set_id == set_id)
+        ).all()
+    )
+    assert members == [held.id]
+
+
 def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_path):
     """A picture whose folder is gone, or behind a link into such a folder, is
     on an unplugged drive: restore keeps its row, and its preview says so."""
