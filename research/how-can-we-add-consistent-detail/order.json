@@ -1,0 +1,75 @@
+{
+  "at": "2026-12-03T18:00:15.357Z",
+  "cause": "after the question was approved and the first ideas filed",
+  "order": [
+    "7-show-that-adding-detail-picture-by-pictu",
+    "8-invent-the-detail-once-on-a-master-face",
+    "9-generate-the-detail-from-stored-settings",
+    "10-let-the-model-render-the-projected-marks",
+    "11-retrain-the-person-s-lora-on-pictures-th"
+  ],
+  "notes": {
+    "7-show-that-adding-detail-picture-by-pictu": {
+      "impact": 2,
+      "odds": 3,
+      "time": 2,
+      "line": "The baseline and the mark-placement measure every later idea is judged by.",
+      "why": {
+        "impact": "It proves the problem and builds the measure, but finds no fix itself.",
+        "odds": "Independent detail passes almost certainly scatter marks differently, so the expected result is very likely.",
+        "time": "Six detail redraws plus fitting a face mesh, which is already in ComfyUI.",
+        "path": "Ideas 8 to 11 all reuse its face-map placement measure."
+      }
+    },
+    "8-invent-the-detail-once-on-a-master-face": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "The main route to the answer: invent once, store on the face map, project everywhere.",
+      "why": {
+        "impact": "If marks land in place and look natural, it answers the question directly.",
+        "odds": "Mesh projection is well understood, but a plain overlay may look printed on at turned angles.",
+        "time": "One master redraw, then mesh unwrap and projection on CPU.",
+        "path": "Idea 10 shades its projected layer and idea 11 trains on its output."
+      }
+    },
+    "9-generate-the-detail-from-stored-settings": {
+      "impact": 2,
+      "odds": 2,
+      "time": 1,
+      "line": "A cheap alternative to the master face; worth comparing once the measure exists.",
+      "why": {
+        "impact": "A few stored numbers would be simple to keep, but it only matters if it looks as natural as a model-made master.",
+        "odds": "Drawn freckles and lines risk reading as a printed pattern rather than skin.",
+        "time": "Procedural drawing and projection, no image model.",
+        "path": "Nothing waits on it; it competes with idea 8."
+      }
+    },
+    "10-let-the-model-render-the-projected-marks": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "Fixes the likely printed-on look of a plain overlay, so it follows idea 8.",
+      "why": {
+        "impact": "It is probably what makes projected detail look photographic.",
+        "odds": "A marks-only guide avoids idea 12's frozen face, but a light redraw may still drop or move small marks, and the bilinear shrink erases fine detail unless fixed.",
+        "time": "Guided redraws on a handful of pictures.",
+        "path": "Needs idea 8's projected layer; idea 11 trains on its output."
+      }
+    },
+    "11-retrain-the-person-s-lora-on-pictures-th": {
+      "impact": 3,
+      "odds": 1,
+      "time": 3,
+      "line": "Last: needs a few dozen consistently detailed pictures and a full training run.",
+      "why": {
+        "impact": "A LoRA that draws the marks itself would remove the projection step entirely.",
+        "odds": "LoRAs tend to learn texture but not exact small-mark positions.",
+        "time": "Building a training set and training a LoRA.",
+        "path": "Needs ideas 8 and 10 to have produced the training pictures."
+      }
+    }
+  },
+  "pinned": {},
+  "moved": {}
+}
