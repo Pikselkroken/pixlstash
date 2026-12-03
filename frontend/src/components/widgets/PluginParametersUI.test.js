@@ -92,3 +92,42 @@ describe("PluginParametersUI accessibility hardening", () => {
     expect(new Set(selectIds).size).toBe(2);
   });
 });
+
+describe("PluginParametersUI stops", () => {
+  const stops = {
+    name: "stops",
+    parameters: [
+      {
+        name: "strength",
+        label: "Strength",
+        type: "integer",
+        default: 80,
+        enum: [25, 50, 80, 100],
+        unit: "%",
+        description: "How far.",
+      },
+    ],
+  };
+
+  it("draws a number with stops as a slider over them, from its default", () => {
+    const wrapper = mount(PluginParametersUI, { props: { plugin: stops } });
+    const range = wrapper.get('input[type="range"]');
+
+    expect(range.attributes()).toMatchObject({ min: "0", max: "3", step: "1" });
+    expect(range.element.value).toBe("2");
+    expect(range.attributes("aria-valuetext")).toBe("80%");
+    expect(wrapper.get(".plugin-ui-stops__on").text()).toBe("80%");
+    expect(wrapper.get(".plugin-ui-label").attributes("for")).toBe(
+      range.attributes("id"),
+    );
+  });
+
+  it("answers the stop's value, not its position", async () => {
+    const wrapper = mount(PluginParametersUI, { props: { plugin: stops } });
+    await wrapper.get('input[type="range"]').setValue("0");
+
+    expect(wrapper.emitted("update:modelValue").at(-1)).toEqual([
+      { strength: 25 },
+    ]);
+  });
+});

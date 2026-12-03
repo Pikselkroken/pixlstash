@@ -49,6 +49,34 @@
           </option>
         </select>
 
+        <!-- A number with fixed stops (`enum`) is a slider over them. -->
+        <div v-else-if="isStops(field)" class="plugin-ui-stops">
+          <input
+            :id="fieldControlId(index)"
+            type="range"
+            class="plugin-ui-range"
+            min="0"
+            :max="field.enum.length - 1"
+            step="1"
+            :value="stopIndex(field)"
+            :aria-valuetext="stopLabel(field, formValues[field.name])"
+            :aria-describedby="fieldDescriptionId(field, index)"
+            @input="
+              formValues[field.name] = field.enum[Number($event.target.value)]
+            "
+          />
+          <div class="plugin-ui-stops__scale" aria-hidden="true">
+            <span
+              v-for="stop in field.enum"
+              :key="stop"
+              :class="{
+                'plugin-ui-stops__on': stop === formValues[field.name],
+              }"
+              >{{ stopLabel(field, stop) }}</span
+            >
+          </div>
+        </div>
+
         <input
           v-else-if="field.type === 'number' || field.type === 'integer'"
           :id="fieldControlId(index)"
@@ -124,6 +152,22 @@ function fieldHelpId(index) {
 
 function fieldDescriptionId(field, index) {
   return field.description ? fieldHelpId(index) : undefined;
+}
+
+function isStops(field) {
+  return (
+    (field.type === "number" || field.type === "integer") &&
+    Array.isArray(field.enum) &&
+    field.enum.length > 1
+  );
+}
+
+function stopIndex(field) {
+  return Math.max(0, field.enum.indexOf(formValues[field.name]));
+}
+
+function stopLabel(field, stop) {
+  return field.enumLabels?.[stop] ?? `${stop}${field.unit ?? ""}`;
 }
 
 const parameterFields = computed(() => {
@@ -242,6 +286,33 @@ function emitValue() {
 </script>
 
 <style scoped>
+.plugin-ui-stops {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.plugin-ui-range {
+  width: 100%;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
+  cursor: pointer;
+}
+
+.plugin-ui-stops__scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--text-xs);
+}
+
+.plugin-ui-stops__scale span {
+  opacity: var(--opacity-text-secondary);
+}
+
+.plugin-ui-stops__scale .plugin-ui-stops__on {
+  font-weight: var(--weight-semibold);
+  opacity: 1;
+}
+
 .plugin-ui-root {
   display: grid;
   gap: var(--space-3);

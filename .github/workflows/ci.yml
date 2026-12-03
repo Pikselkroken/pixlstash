@@ -658,6 +658,7 @@ jobs:
           tests/test_reviews_api.py
           tests/test_rocm_device_check.py
           tests/test_root_scan_first_import.py
+          tests/test_saturation_match_plugin.py
           tests/test_saved_recipes.py
           tests/test_scope_table.py
           tests/test_score_agreement_stats.py
