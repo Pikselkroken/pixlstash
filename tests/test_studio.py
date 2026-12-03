@@ -1676,18 +1676,22 @@ def test_a_stacked_sheet_panel_still_marks_its_sheet():
 def test_tiles_read_the_largest_face_and_survive_a_bad_box():
     person = SimpleNamespace(id=5, thumbnail_picture_id=None)
     face = [100, 100, 300, 400]
+    small, far, bad = [10, 10, 20, 20], [100, 10, 130, 40], [None, "a", 1, 2]
     rows = [
         # Picture 1: a big face high in a tall frame reads as a close-up; a
         # second, smaller face of the same person on it does not change that.
-        (5, json.dumps(face), 1, 600, 400, None, None, None, 3, None),
-        (5, json.dumps([10, 10, 20, 20]), 1, 600, 400, None, None, None, 3, None),
+        (5, json.dumps(face), 1, 600, 400, None, None, None, None, 3, None),
+        (5, json.dumps(small), 1, 600, 400, None, None, None, None, 3, None),
         # Picture 2: a small face over a tall frame reads as full body.
-        (5, json.dumps([100, 10, 130, 40]), 2, 600, 2000, None, None, None, 1, None),
+        (5, json.dumps(far), 2, 600, 2000, None, None, None, None, 1, None),
         # Picture 3: an unreadable box costs its framing, not the overview.
-        (5, json.dumps([None, "a", 1, 2]), 3, 600, 400, None, None, None, 0, None),
+        (5, json.dumps(bad), 3, 600, 400, None, None, None, None, 0, None),
+        # Picture 4: a turned TIFF is stored as shown, 1300 tall, so the face
+        # leaves room for the body.
+        (5, json.dumps(face), 4, 400, 1300, 6, "TIFF", None, None, 2, None),
     ]
     session = SimpleNamespace(exec=lambda _query: SimpleNamespace(all=lambda: rows))
-    assert sheet_tiles(session, [person]) == {5: ([1, 3], [2], 3)}
+    assert sheet_tiles(session, [person]) == {5: ([1, 3], [4, 2], 4)}
 
 
 def test_a_person_s_card_carries_their_slots_in_the_overview(env):
