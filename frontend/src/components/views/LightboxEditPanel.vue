@@ -245,6 +245,7 @@
           location="bottom start"
           :offset="4"
           :min-width="10000"
+          @after-enter="onPickerAfterEnter"
           @after-leave="onPickerAfterLeave"
         >
           <template #activator="{ props: menuProps }">
@@ -265,44 +266,75 @@
               >
             </button>
           </template>
-          <div
-            class="ctx-menu ctx-menu--on-dark"
-            role="menu"
-            aria-label="Workflow"
-            tabindex="-1"
-            @keydown="onMenuKeydown"
-          >
-            <button
-              v-for="card in menuCards"
-              :key="card.id"
-              class="ctx-item edit-option"
-              type="button"
-              role="menuitemradio"
-              :aria-checked="card.id === workflowId ? 'true' : 'false'"
-              @click="choose(card.id)"
-            >
-              <!-- The ellipsis: this one opens the Run popup. -->
-              <span class="ctx-label-text"
-                >{{ card.name || "Untitled workflow"
-                }}{{ fillInPopup.has(card.id) ? "…" : "" }}</span
-              >
-              <!-- Listed though it cannot run yet: a model download away. -->
-              <span v-if="missing.has(card.id)" class="edit-missing">
-                <Tooltip
-                  :text="missingTip(card.id)"
-                  activator="parent"
-                  :describe="false"
+          <!-- A list long enough to scroll gets a find field over it, which
+               makes the popup a panel (a menu holds no control): the rows
+               below are the same menu. -->
+          <div :class="{ 'tbm edit-picker': findable }">
+            <div v-if="findable" class="tbm-section">
+              <div class="tbm-input-wrap">
+                <v-icon size="16" class="tbm-input-icon" aria-hidden="true"
+                  >mdi-magnify</v-icon
+                >
+                <!-- Space and Enter stop here: the menu closes on either. -->
+                <input
+                  ref="findRef"
+                  v-model="pickerQuery"
+                  class="tbm-input tbm-input--with-icon"
+                  placeholder="Find a workflow…"
+                  aria-label="Find a workflow"
+                  autocomplete="off"
+                  @keydown.space.stop
+                  @keydown.enter.stop.prevent="chooseFirstFound"
+                  @keydown.down.prevent="focusRow(0)"
                 />
-                <v-icon size="14" aria-hidden="true">mdi-alert-outline</v-icon>
-                <span class="visually-hidden">, {{ missingTip(card.id) }}</span>
-              </span>
-              <span class="visually-hidden">, </span>
-              <span class="edit-kind">{{ card.type_label }}</span>
-            </button>
-            <div class="ctx-sep" role="separator"></div>
-            <p class="edit-menu-note">
-              Upscalers are not listed here. Use More settings… for those.
-            </p>
+              </div>
+            </div>
+            <div
+              ref="menuRef"
+              class="ctx-menu ctx-menu--on-dark"
+              :class="{ 'edit-menu--in-panel': findable }"
+              role="menu"
+              aria-label="Workflow"
+              tabindex="-1"
+              @keydown="onMenuKeydown"
+            >
+              <p v-if="!foundCards.length" class="edit-menu-note" role="status">
+                No workflow matches.
+              </p>
+              <div class="edit-menu-rows">
+                <button
+                  v-for="card in foundCards"
+                  :key="card.id"
+                  class="ctx-item edit-option"
+                  type="button"
+                  role="menuitemradio"
+                  :aria-checked="card.id === workflowId ? 'true' : 'false'"
+                  @click="choose(card.id)"
+                >
+                  <!-- The ellipsis: this one opens the Run popup. -->
+                  <span class="ctx-label-text"
+                    >{{ card.name || "Untitled workflow"
+                    }}{{ fillInPopup.has(card.id) ? "…" : "" }}</span
+                  >
+                  <!-- Listed though it cannot run yet: a model download away. -->
+                  <span v-if="missing.has(card.id)" class="edit-missing">
+                    <Tooltip
+                      :text="missingTip(card.id)"
+                      activator="parent"
+                      :describe="false"
+                    />
+                    <v-icon size="14" aria-hidden="true">mdi-alert-outline</v-icon>
+                    <span class="visually-hidden">, {{ missingTip(card.id) }}</span>
+                  </span>
+                  <span class="visually-hidden">, </span>
+                  <span class="edit-kind">{{ card.type_label }}</span>
+                </button>
+              </div>
+              <div class="ctx-sep" role="separator"></div>
+              <p class="edit-menu-note">
+                Upscalers are not listed here. Use More settings… for those.
+              </p>
+            </div>
           </div>
         </v-menu>
         <!-- The Run popup's notice: each missing file, with its download
@@ -890,7 +922,40 @@ function choose(key) {
   workflowId.value = key;
 }
 
+// The list shows this many rows before it scrolls; past it, a find field.
+const FIND_FROM = 10;
+const pickerQuery = ref("");
+const findRef = ref(null);
+const menuRef = ref(null);
+const findable = computed(() => menuCards.value.length > FIND_FROM);
+const foundCards = computed(() => {
+  const query = pickerQuery.value.trim().toLowerCase();
+  if (!findable.value || !query) return menuCards.value;
+  return menuCards.value.filter((card) =>
+    (card.name || "Untitled workflow").toLowerCase().includes(query),
+  );
+});
+
+function focusRow(index) {
+  menuRef.value?.querySelectorAll(".ctx-item")[index]?.focus();
+}
+
+/** Enter in the find field takes the first workflow it found. */
+function chooseFirstFound() {
+  if (foundCards.value.length) choose(foundCards.value[0].id);
+}
+
+// The chosen row in view, however far down a long list it is, and the find
+// field ready to type in.
+function onPickerAfterEnter() {
+  menuRef.value
+    ?.querySelector('[aria-checked="true"]')
+    ?.scrollIntoView({ block: "nearest" });
+  findRef.value?.focus();
+}
+
 function onPickerAfterLeave() {
+  pickerQuery.value = "";
   if (!refocusPicker) return;
   refocusPicker = false;
   pickerTriggerRef.value?.focus?.();
@@ -1599,6 +1664,46 @@ defineExpose({ submit });
 
 .edit-option[aria-checked="true"] {
   background: rgba(var(--v-theme-on-dark-surface), 0.1);
+}
+
+/* Ten rows (FIND_FROM), then the list scrolls, with the bar a dark panel's
+   bounded list draws (visual-language.md, Scrollbars). */
+.edit-menu-rows {
+  max-height: calc(var(--control-h-bar) * 10);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.4) transparent;
+  scrollbar-gutter: stable;
+}
+
+.edit-menu-rows:hover {
+  scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.55) transparent;
+}
+
+/* The find field's panel on the lightbox's dark ground, as the Faces panel
+   there takes it. */
+.edit-picker {
+  --v-theme-panel: var(--v-theme-dark-surface);
+  --v-theme-on-panel: var(--v-theme-on-dark-surface);
+  border-color: rgba(var(--v-theme-on-dark-surface), 0.14);
+  overflow: hidden;
+}
+
+.edit-picker .tbm-section {
+  border-color: rgba(var(--v-theme-on-dark-surface), 0.1);
+}
+
+.edit-picker .tbm-input {
+  background: rgba(var(--v-theme-shadow), 0.35);
+  border-color: rgba(var(--v-theme-on-dark-surface), 0.2);
+}
+
+/* The rows under the find field: the panel is the surface. */
+.edit-menu--in-panel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .edit-menu-note {
