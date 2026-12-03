@@ -571,6 +571,15 @@ class Vault:
                     vault=self,
                 )
             )
+            # Replaces the hubless one too: the scan checks each watch folder
+            # against the libraries, which only the hub lists.
+            from pixlstash.tasks.missing_watch_folder_import_finder import (
+                MissingWatchFolderImportFinder,
+            )
+
+            self._planner_work_finders[TaskType.WATCH_FOLDERS] = (
+                MissingWatchFolderImportFinder(database=self.db, vault=self)
+            )
             # A training run's previews are files in its folder, so nothing
             # else finds their faces; the live view scores them against the
             # run's character (#2522).

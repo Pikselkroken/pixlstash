@@ -13,7 +13,8 @@ from PIL import Image
 from pixlstash.server import Server
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
-from pixlstash.tasks import missing_watch_folder_import_finder
+from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.tasks import TaskType, missing_watch_folder_import_finder
 from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
 from pixlstash.utils import reference_folder_validator
 from tests.utils import named_pipe
@@ -786,6 +787,56 @@ def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeyp
     assert [c["file_path"] for c in task._candidate_files] == [
         os.path.join(os.path.realpath(real), "picture.png")
     ]
+
+
+def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
+    tmp_path, monkeypatch
+):
+    """A watch folder's saved path can be a link re-pointed after the folder
+    was added. Wrong if the scan walks a folder that now leads into the data
+    folder, a reference folder or another watch folder, where a file without a
+    picture row is imported and, with delete after import, deleted; or if a
+    folder that overlaps none of them is not scanned."""
+    reference = tmp_path / "reference"
+    watched = tmp_path / "watched"
+    plain = tmp_path / "plain"
+    for folder in (reference, watched, plain):
+        folder.mkdir()
+        Image.new("RGB", (8, 8), color=(0, 0, 200)).save(folder / "own.png")
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        image_root = server.vault.image_root
+        Image.new("RGB", (8, 8), color=(200, 0, 0)).save(
+            os.path.join(image_root, "stray.png")
+        )
+        try:
+            (tmp_path / "to-data").symlink_to(image_root, target_is_directory=True)
+            (tmp_path / "to-reference").symlink_to(reference, target_is_directory=True)
+            (tmp_path / "to-watched").symlink_to(watched, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+
+        def add_reference_folder(session):
+            session.add(ReferenceFolder(folder=str(reference), label="reference"))
+            session.commit()
+
+        server.vault.db.run_task(add_reference_folder)
+        finder = server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+        rows = [
+            ImportFolder(id=index, folder=str(tmp_path / name), label=name)
+            for index, name in enumerate(
+                ("to-data", "to-reference", "to-watched", "watched", "plain"), 1
+            )
+        ]
+        scanned = []
+        for _ in range(2):
+            task = finder._find_task_from_db(rows)
+            if task is not None:
+                scanned += [c["file_path"] for c in task._candidate_files]
+
+    assert scanned == [os.path.join(os.path.realpath(plain), "own.png")]
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(

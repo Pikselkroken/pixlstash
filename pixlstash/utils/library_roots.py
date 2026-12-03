@@ -99,11 +99,11 @@ def folder_overlaps_folder_detail(other: str) -> str:
     )
 
 
-def library_folders(server, vault) -> list[str]:
+def library_folders(registry, vault) -> list[str]:
     """The active library's own folder and every registered library's folder.
 
     Args:
-        server: The running server, for the hub's library registry.
+        registry: The hub's library registry.
         vault: The vault holding the active lease.
 
     Returns:
@@ -122,7 +122,7 @@ def library_folders(server, vault) -> list[str]:
         # `include_detached=True`: a detached library is not being read *today*,
         # but re-attaching it is one click and everything written into it then
         # imports as new pictures. One keyword, no extra read.
-        libraries = server.library_registry.list_libraries(include_detached=True)
+        libraries = registry.list_libraries(include_detached=True)
     except Exception as exc:
         logger.warning("Could not list the registered libraries: %s", exc)
         raise LibraryRootsUnavailable(
@@ -161,7 +161,7 @@ def library_content_roots(server, vault) -> list[str]:
         LibraryRootsUnavailable: A list could not be read, so the answer is
             "we do not know" rather than "there are none".
     """
-    roots = library_folders(server, vault)
+    roots = library_folders(server.library_registry, vault)
     try:
         roots.extend(watch_and_reference_folders(vault))
     except Exception as exc:
@@ -228,6 +228,24 @@ def _overlaps(path: str, root: str) -> bool:
     return path_is_within(path, root) or path_is_within(root, path)
 
 
+def folder_overlap_detail(
+    path: str, libraries: list[str], folders: list[str]
+) -> str | None:
+    """Why the watch or reference folder *path* may not be used, or None.
+
+    The rule :func:`refuse_overlapping_folder` applies: *path* may not equal,
+    sit inside or contain one of *libraries* (:func:`library_folders`) or of
+    *folders*, the other watch and reference folders.
+    """
+    for root in libraries:
+        if _overlaps(path, root):
+            return folder_overlaps_library_detail(root)
+    for root in folders:
+        if _overlaps(path, root):
+            return folder_overlaps_folder_detail(root)
+    return None
+
+
 def refuse_overlapping_folder(
     path: str,
     server,
@@ -262,19 +280,18 @@ def refuse_overlapping_folder(
         HTTPException: 503 when a list could not be read, 409 when *path*
             overlaps a library, a watch folder or a reference folder.
     """
-    for root in _roots_or_503(lambda: library_folders(server, vault), path):
-        if _overlaps(path, root):
-            raise HTTPException(
-                status_code=409, detail=folder_overlaps_library_detail(root)
-            )
+    libraries = _roots_or_503(
+        lambda: library_folders(server.library_registry, vault), path
+    )
     excluded = canonical_path(exclude) if exclude else None
-    for root in _roots_or_503(lambda: watch_and_reference_folders(vault), path):
-        if excluded is not None and canonical_path(root) == excluded:
-            continue
-        if _overlaps(path, root):
-            raise HTTPException(
-                status_code=409, detail=folder_overlaps_folder_detail(root)
-            )
+    folders = [
+        root
+        for root in _roots_or_503(lambda: watch_and_reference_folders(vault), path)
+        if excluded is None or canonical_path(root) != excluded
+    ]
+    detail = folder_overlap_detail(path, libraries, folders)
+    if detail is not None:
+        raise HTTPException(status_code=409, detail=detail)
 
 
 def holding_folder_overlap_lock(func):
