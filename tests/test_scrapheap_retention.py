@@ -1443,6 +1443,44 @@ def test_delete_forever_spares_a_picture_binned_while_the_preview_read(
     assert os.path.isfile(late_path)
 
 
+def test_delete_forever_destroys_a_picture_binned_as_the_preview_began(
+    server, tmp_path, monkeypatch
+):
+    """Wrong if a picture binned after the preview starts but before it reads
+    is counted by the dialog yet left in place by the delete it confirms."""
+    client = _client(server)
+    made = _scrapheap_two(server, tmp_path, client)
+    late_id = made[1][0]
+    restored = client.post(
+        "/pictures/scrapheap/restore", json={"picture_ids": [late_id]}
+    )
+    assert restored.status_code == 200, restored.text
+    read_rows = scrapheap_service.fetch_scrapheap_rows
+
+    def bin_then_read(vault, ids):
+        def bin_late(session):
+            picture = session.get(Picture, late_id)
+            picture.deleted = True
+            picture.deleted_at = datetime.now(timezone.utc)
+            session.add(picture)
+            session.commit()
+
+        vault.db.run_task(bin_late)
+        return read_rows(vault, ids)
+
+    monkeypatch.setattr(scrapheap_service, "fetch_scrapheap_rows", bin_then_read)
+    resp = client.post("/pictures/scrapheap/delete-preview", json={"ids": None})
+    assert resp.status_code == 200, resp.text
+    monkeypatch.setattr(scrapheap_service, "fetch_scrapheap_rows", read_rows)
+    assert resp.json()["unprotected_count"] == 2
+
+    outcome = _delete_forever(client, False, confirm_token=resp.json()["confirm_token"])
+
+    assert outcome["deleted_count"] == 2, outcome
+    for pic_id, _path in made:
+        assert _get_picture(server, pic_id) is None
+
+
 def test_an_undo_that_bins_a_picture_after_the_preview_leaves_it_alone(
     server, tmp_path
 ):

@@ -1464,9 +1464,9 @@ def register_routes(router, server):
     def preview_scrapheap_delete(request: Request, payload: dict | None = Body(None)):
         lease = request.state.library_lease
         ids = _parse_scrapheap_ids(payload)
-        # Stamped before the read: whatever the read sees was binned by now.
-        as_of = datetime.now(timezone.utc)
         rows = scrapheap_service.fetch_scrapheap_rows(server.vault, ids)
+        # Stamped after the read, so every row it saw was binned by then.
+        as_of = datetime.now(timezone.utc)
         if not rows:
             return {
                 "total_count": 0,
