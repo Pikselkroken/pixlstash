@@ -69,6 +69,7 @@ import LocationAnglesDialog from "./LocationAnglesDialog.vue";
 import BaseModelInput from "../widgets/BaseModelInput.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useTasksStore } from "../../stores/useTasksStore";
 import ZoomPopout from "../widgets/ZoomPopout.vue";
 
 const LOCATION = {
@@ -853,7 +854,7 @@ describe("More angles", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
-  it("stops with a reason when a restore run makes nothing", async () => {
+  it("leaves out a view whose restore makes nothing, and stops when none makes anything", async () => {
     api.getRunOutcome.mockImplementation(async (key) => ({
       status: "completed",
       picture_ids: key === "run-r2" ? [] : OUTPUTS[key],
@@ -861,8 +862,23 @@ describe("More angles", () => {
     const wrapper = mountDialog();
     await wrapper.find('[data-testid="la-draw"]').trigger("click");
     await flushPromises();
+    expect(api.checkLocationShots).toHaveBeenCalledWith(31, [
+      { frame_id: 701, restored_id: 601 },
+      { frame_id: 703, restored_id: 603 },
+    ]);
+    expect(wrapper.find('[data-testid="la-unrestored"]').text()).toContain("A restore run made nothing.");
+    wrapper.unmount();
+
+    api.checkLocationShots.mockClear();
+    api.getRunOutcome.mockImplementation(async (key) => ({
+      status: "completed",
+      picture_ids: key === "run-video" ? OUTPUTS[key] : [],
+    }));
+    const again = mountDialog();
+    await again.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
     expect(api.checkLocationShots).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("A restore run made nothing");
+    expect(again.text()).toContain("A restore run made nothing");
   });
 
   it("rides out one lost answer while following its runs", async () => {
@@ -897,21 +913,94 @@ describe("More angles", () => {
     expect(api.checkLocationShots).toHaveBeenCalled();
   });
 
-  it("stops the other restores when one fails", async () => {
+  it("keeps the other views when one restore fails, named as they were asked for", async () => {
     api.getRunOutcome.mockImplementation(async (key) =>
-      key === "run-r1"
-        ? { status: "failed", message: "Out of memory." }
-        : { status: key === "run-video" ? "completed" : "running", picture_ids: OUTPUTS[key] },
+      key === "run-r2"
+        ? { status: "failed", message: "SamplerCustomAdvanced failed: RuntimeError Fault failed: 2" }
+        : { status: "completed", picture_ids: OUTPUTS[key] },
+    );
+    api.checkLocationShots.mockResolvedValue({
+      views: [
+        { frame_id: 701, restored_id: 601, ok: true, reason: "" },
+        { frame_id: 703, restored_id: 603, ok: true, reason: "" },
+      ],
+    });
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    expect(api.stopRun).not.toHaveBeenCalled();
+    expect(api.checkLocationShots).toHaveBeenCalledWith(31, [
+      { frame_id: 701, restored_id: 601 },
+      { frame_id: 703, restored_id: 603 },
+    ]);
+    expect(wrapper.find('[data-testid="la-unrestored"]').text()).toBe(
+      "One view couldn't be restored, so it is left out: SamplerCustomAdvanced failed: RuntimeError Fault failed: 2. Draw again for it.",
+    );
+    // The video made all three: the count line does not blame it.
+    expect(wrapper.find('[data-testid="la-count"]').exists()).toBe(false);
+    const names = wrapper.findAll(".la-view:not(.la-view--original) .la-view__foot").map((foot) => foot.text());
+    expect(names).toEqual(["Closer", "Reverse"]);
+    await wrapper.find('[data-testid="la-use"]').trigger("click");
+    await flushPromises();
+    // The frame of the view left out goes to the Scrapheap with the others.
+    expect(api.deletePictures).toHaveBeenCalledWith([701, 702, 703]);
+  });
+
+  it("stops with the reason when every restore fails", async () => {
+    api.getRunOutcome.mockImplementation(async (key) =>
+      key === "run-video"
+        ? { status: "completed", picture_ids: OUTPUTS[key] }
+        : { status: "failed", message: "Out of memory." },
     );
     const wrapper = mountDialog();
     await wrapper.find('[data-testid="la-draw"]').trigger("click");
     await flushPromises();
-    expect(wrapper.text()).toContain("Out of memory.");
-    expect(api.stopRun.mock.calls.map(([key]) => key).sort()).toEqual([
-      "run-r1",
-      "run-r2",
-      "run-r3",
-    ]);
+    expect(api.checkLocationShots).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("Couldn't draw more angles. Out of memory.");
+  });
+
+  it("says why the restores wait while none of them draws", async () => {
+    const tasks = useTasksStore();
+    api.getRunOutcome.mockImplementation(async (key) =>
+      key === "run-video" ? { status: "completed", picture_ids: OUTPUTS[key] } : { status: "waiting", picture_ids: [] },
+    );
+    tasks.comfyuiRuns = ["run-r1", "run-r2", "run-r3"].map((run_id) => ({ run_id, status: "waiting" }));
+    tasks.resources = {
+      leases: [
+        {
+          id: "lease-1",
+          state: "waiting",
+          tenant: "comfyui",
+          run_id: "run-r1",
+          waiting_reason: { text: "ComfyUI is busy with work started outside PixlStash." },
+        },
+      ],
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const wrapper = mountDialog();
+    try {
+      await wrapper.find('[data-testid="la-draw"]').trigger("click");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(wrapper.find('[data-testid="la-held-up"]').text()).toBe(
+        "Waiting for the GPU: ComfyUI is busy with work started outside PixlStash.",
+      );
+      // Granted, but behind work in ComfyUI that is not the draw's.
+      tasks.resources = { leases: [] };
+      tasks.comfyuiRuns = ["run-r1", "run-r2", "run-r3"].map((run_id) => ({ run_id, status: "queued" }));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(wrapper.find('[data-testid="la-held-up"]').text()).toBe("Queued in ComfyUI behind other work.");
+      // One of them draws: nothing to explain.
+      tasks.comfyuiRuns = [{ run_id: "run-r1", status: "running" }, ...tasks.comfyuiRuns.slice(1)];
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(wrapper.find('[data-testid="la-held-up"]').exists()).toBe(false);
+      // A run Tasks does not list may be the one drawing: nothing is claimed.
+      tasks.comfyuiRuns = tasks.comfyuiRuns.slice(1).map((run) => ({ ...run, status: "queued" }));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(wrapper.find('[data-testid="la-held-up"]').exists()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      wrapper.unmount();
+    }
   });
 
   it("says so when a built-in it draws with is gone, and runs nothing", async () => {
