@@ -884,7 +884,8 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
 ):
     """Anyone who can write to a watch folder's parent can replace the folder
     with a link between the scan and the import. Wrong if a file where the
-    link leads is imported or, with delete after import, deleted."""
+    link leads is imported or, with delete after import, deleted, or if the
+    folder's own file is not imported once the folder is put back."""
     watch = tmp_path / "watch"
     elsewhere = tmp_path / "elsewhere"
     for folder, colour in ((watch, (0, 0, 200)), (elsewhere, (200, 0, 0))):
@@ -908,8 +909,19 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
             pytest.skip("symlinks are not available here")
         task.run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+        assert pictures == []
+        assert (elsewhere / "picture.png").exists()
 
-    assert pictures == []
+        watch.unlink()
+        (tmp_path / "scanned").rename(watch)
+        finder._find_task_from_db(rows)
+        retry = finder._find_task_from_db(rows)
+        assert retry is not None
+        retry.run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert len(pictures) == 1
+    assert not (watch / "picture.png").exists()
     assert (elsewhere / "picture.png").exists()
 
 

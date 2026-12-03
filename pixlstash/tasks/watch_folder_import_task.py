@@ -133,6 +133,9 @@ class WatchFolderImportTask(BaseTask):
                     folder,
                     leads_to,
                 )
+                # Retried on a later scan, so the file is imported once the
+                # folder is put back.
+                failed_paths.append(file_path)
                 self._processed_count += 1
                 continue
             outside = self._input_outside_folder(file_path, folder)
