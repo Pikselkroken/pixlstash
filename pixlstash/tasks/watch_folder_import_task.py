@@ -154,6 +154,8 @@ class WatchFolderImportTask(BaseTask):
                 self._processed_count += 1
                 continue
 
+            # The checks above and the reads below each resolve the path anew,
+            # so a swap landing between them is still read through (#3040).
             try:
                 pixel_sha = ImageUtils.calculate_hash_from_file_path(file_path)
             except Exception as exc:
@@ -293,6 +295,8 @@ class WatchFolderImportTask(BaseTask):
                             folder,
                         )
                         continue
+                    # A swap landing between this check and the removal still
+                    # deletes where the link leads (#3040).
                     try:
                         os.remove(file_path)
                     except Exception as exc:
