@@ -173,6 +173,8 @@ describe('main.js status tokens', () => {
     const body = source
       .slice(source.indexOf('.lora-loss-nonfinite {'))
       .split('}')[0]
-    expect(body).toContain('background: rgb(var(--v-theme-surface-error));')
+    expect(body, '.lora-loss-nonfinite in LoraLossChart.vue').toContain(
+      'background: rgb(var(--v-theme-surface-error));',
+    )
   })
 })
