@@ -1,6 +1,8 @@
+import functools
 import os
 import shutil
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -234,8 +236,6 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
     64 large photos, three batches preloading at once. An image CLIP would
     enlarge is held as it is, never upscaled.
     """
-    from types import SimpleNamespace
-
     import open_clip
     import torch
     from PIL import Image as PILImage
@@ -304,9 +304,6 @@ def clip_hub(tmp_path, monkeypatch):
     local lookup raises ``lookup_error`` when one is set; anything else
     answers with a checkpoint file that is never read.
     """
-    import functools
-    from types import SimpleNamespace
-
     import huggingface_hub
     import open_clip
 
