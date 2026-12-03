@@ -902,7 +902,8 @@ def test_live_view_draws_a_run_from_its_folder_and_its_logs():
 def test_live_view_shows_the_cover_of_the_stack_its_run_made():
     """A final already on the shelf keeps the stack it was in, so once a step
     is chosen the run's models are the cover of two stacks. The live view
-    shows the step chosen, the cover of the stack the run's import made."""
+    shows the cover of the stack the run's import made, unless the owner last
+    chose the other one."""
     temp_dir, owner, server, read_token = _setup()
     try:
         job_id, _, _, _ = _live_run(server, temp_dir)
@@ -929,6 +930,11 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
 
         assert body["imported"] is True
         assert body["cover_step"] == 750
+        for step in (1500, 750):
+            r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": step})
+            assert r.status_code == 200, r.text
+            live = owner.get(f"/training/jobs/{job_id}/live").json()
+            assert live["cover_step"] == step
     finally:
         _teardown(temp_dir, server)
 
