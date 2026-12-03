@@ -5,6 +5,7 @@ the log as well: ``docker logs`` and the desktop app's server log read stdout.
 """
 
 import logging
+import threading
 
 import pytest
 import uvicorn
@@ -19,7 +20,9 @@ async def _no_app(scope, receive, send):
 
 @pytest.fixture
 def root_logging():
-    """Restore the root logger and the loggers uvicorn's config replaces."""
+    """Restore the root logger, the loggers uvicorn's config replaces, and the
+    process-wide thread hook ``setup_logging`` installs."""
+    saved_thread_hook = threading.excepthook
     saved = [
         (logger, list(logger.handlers), logger.level, logger.propagate)
         for logger in [logging.getLogger()]
@@ -36,6 +39,7 @@ def root_logging():
             logger.handlers = handlers
             logger.setLevel(level)
             logger.propagate = propagate
+        threading.excepthook = saved_thread_hook
 
 
 @pytest.mark.parametrize("level", ["info", "debug"])
@@ -118,3 +122,23 @@ def test_a_log_file_that_cannot_open_leaves_the_console_and_a_warning(
     assert not any(
         isinstance(handler, logging.FileHandler) for handler in root_logging.handlers
     )
+
+
+def test_an_exception_escaping_a_thread_reaches_the_log_file(tmp_path, root_logging):
+    """A worker thread can die during boot, before ``Server.run``, so the hook
+    that logs it is installed with the log file itself."""
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": "info", "log_file": str(log_file)})
+
+    def crash():
+        raise RuntimeError("test-thread-failure")
+
+    worker = threading.Thread(target=crash, name="test-crashing-worker")
+    worker.start()
+    worker.join()
+    for handler in root_logging.handlers:
+        handler.flush()
+
+    logged = log_file.read_text(encoding="utf-8")
+    assert "Unhandled exception in thread test-crashing-worker" in logged
+    assert "RuntimeError: test-thread-failure" in logged
