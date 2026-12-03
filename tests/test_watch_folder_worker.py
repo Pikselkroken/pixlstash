@@ -1,6 +1,8 @@
 import logging
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -718,6 +720,68 @@ def test_a_named_pipe_in_a_watch_folder_is_not_opened(tmp_path):
 
     assert freed == [], "the import opened the named pipe"
     assert result["imported_picture_ids"] == []
+
+
+def _import_watch_folder(tmp_path, monkeypatch, watch):
+    """Scan *watch* twice, import what it offers and return the pictures."""
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        return server.vault.db.run_task(lambda session: Picture.find(session))
+
+
+def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
+    tmp_path, monkeypatch
+):
+    """A link is refused for where it leads, not for being a link. Wrong if a
+    picture the scan reaches only through a link to a file inside the folder,
+    or the sidecar linked beside it, is not imported."""
+    watch = tmp_path / "watch"
+    store = watch / "store"
+    store.mkdir(parents=True)
+    # Not a picture extension, so the scan finds it only through the link.
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(store / "kept.bin", "PNG")
+    (store / "notes.md").write_text("A calm lake at dawn.")
+    try:
+        (watch / "linked.png").symlink_to(store / "kept.bin")
+        (watch / "linked.txt").symlink_to(store / "notes.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    imported = {(pic.original_file_name, pic.description) for pic in pictures}
+    assert imported == {("linked.png", "A calm lake at dawn.")}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+def test_a_junction_in_a_watch_folder_to_a_folder_outside_it_is_not_imported(
+    tmp_path, monkeypatch
+):
+    """A junction needs no symlink privilege, so anyone who can write to the
+    folder can make one. Wrong if a picture reached through a junction to a
+    folder outside is imported, or if the folder's own picture is not."""
+    outside = tmp_path / "outside"
+    watch = tmp_path / "watch"
+    outside.mkdir()
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(watch / "linked"), str(outside)],
+        check=True,
+        capture_output=True,
+    )
+    assert os.path.isfile(watch / "linked" / "secret.png")
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert {pic.original_file_name for pic in pictures} == {"own.png"}
 
 
 def test_a_watch_folder_the_path_rules_refuse_is_not_scanned(
