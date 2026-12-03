@@ -228,7 +228,7 @@ def process_session(server, session_dir: str) -> list[int]:
                 continue
             data, ext, sha = found
             created += _import_edit(
-                _PinnedVaultServer(server, vault), session, data, ext, name
+                PinnedVaultServer(server, vault), session, data, ext, name
             )
             session["seen"][name] = sha
             write_session(session_dir, session)
@@ -276,7 +276,7 @@ def sweep_edit_sessions(
     return removed
 
 
-class _PinnedVaultServer:
+class PinnedVaultServer:
     """The server, with ``vault`` fixed to one vault across a library switch."""
 
     def __init__(self, server, vault):

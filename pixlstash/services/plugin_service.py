@@ -14,7 +14,7 @@ from pixlstash.event_types import EventType
 from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.image_plugins.service import apply_plugin_to_pictures
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.edit_copies import _PinnedVaultServer
+from pixlstash.services.edit_copies import PinnedVaultServer
 
 if TYPE_CHECKING:
     from pixlstash.image_plugins.base import ImagePlugin
@@ -103,7 +103,7 @@ async def run_plugin_on_pictures(
             detail="Library is switching or unavailable. Try again.",
         )
     vault: "Vault" = lease.vault
-    pinned = _PinnedVaultServer(server, vault)
+    pinned = PinnedVaultServer(server, vault)
     plugin_run_id = str(uuid.uuid4())
 
     def _emit_progress(progress_payload: dict) -> None:
