@@ -28,7 +28,10 @@ except Exception:  # pragma: no cover - optional import
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
-from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
+from pixlstash.utils.image_processing.orientation import (
+    ORIENTATION_TAG,
+    opens_upright,
+)
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import require_regular_file
 
@@ -890,9 +893,10 @@ class ImageUtils:
                 pil_img = img
                 # The same tag ``ImageOps.exif_transpose`` reads; applied to the
                 # small bitmap at the end instead of to the full frame up front.
-                transpose = _EXIF_TRANSPOSE.get(
-                    pil_img.getexif().get(ORIENTATION_TAG, 1)
-                )
+                if not opens_upright(pil_img.format):
+                    transpose = _EXIF_TRANSPOSE.get(
+                        pil_img.getexif().get(ORIENTATION_TAG, 1)
+                    )
             else:
                 pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 

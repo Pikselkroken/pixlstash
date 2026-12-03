@@ -13,7 +13,7 @@ from sqlmodel import Session, delete
 from pixlstash.db_models import Picture
 from pixlstash.image_plugins.registry import get_image_plugin_manager
 from pixlstash.server import Server
-from pixlstash.services.edit_selection import Selection, render_mask
+from pixlstash.services.edit_selection import Selection, render_mask, upright_size
 
 # Left half red, right half blue, 40 x 20.
 PICTURE = np.zeros((20, 40, 3), dtype=np.uint8)
@@ -115,6 +115,17 @@ def test_a_coordinate_far_off_the_picture_is_refused():
         with pytest.raises(ValidationError):
             Selection(steps=[{"tool": "wand", "point": [far, 0.5]}])
     Selection(steps=[{"tool": "lasso", "points": [[-0.1, 0], [1.1, 0], [1, 1]]}])
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "TIFF"])
+def test_upright_size_is_the_size_shown(tmp_path, fmt):
+    """Pillow reports a TIFF with orientation 5-8 already turned; a JPEG it does not."""
+    path = tmp_path / f"picture.{fmt.lower()}"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 60)).save(path, fmt, exif=exif.tobytes())
+
+    assert upright_size(str(path)) == (60, 80)
 
 
 def test_the_crop_plugin_cuts_the_box_given_as_fractions():
