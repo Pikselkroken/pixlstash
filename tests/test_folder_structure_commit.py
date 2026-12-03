@@ -993,6 +993,69 @@ def test_a_person_lands_on_faces_extracted_before_the_mapping(owner_env):
     assert late_pending == character_id, "a picture not yet extracted stays pending"
 
 
+def test_a_mapped_person_never_takes_a_face_that_names_someone(owner_env):
+    """A picture the library already had may have its faces named. The mapped
+    person goes to its largest unnamed face, and a picture with a face already
+    naming the person is left as it is."""
+    from pixlstash.db_models.character import Character
+    from pixlstash.db_models.face import Face
+    from pixlstash.db_models.picture import Picture
+    from pixlstash.services.folder_structure_commit_service import (
+        Assignment,
+        apply_local_mapping,
+    )
+    from sqlmodel import select
+
+    server = owner_env["server"]
+    root = os.path.join(server.vault.image_root, "named-faces")
+
+    def seed(session):
+        bob = Character(name="Bob")
+        mira = Character(name="Mira")
+        group = Picture(file_path="named-faces/mira/group.jpg")
+        already = Picture(file_path="named-faces/mira/already.jpg")
+        session.add_all([bob, mira, group, already])
+        session.flush()
+        session.add_all(
+            [
+                Face(
+                    picture_id=group.id,
+                    face_index=0,
+                    character_id=bob.id,
+                    bbox=[0, 0, 60, 60],
+                ),
+                Face(picture_id=group.id, face_index=1, bbox=[0, 0, 20, 20]),
+                Face(picture_id=already.id, face_index=0, bbox=[0, 0, 60, 60]),
+                Face(
+                    picture_id=already.id,
+                    face_index=1,
+                    character_id=mira.id,
+                    bbox=[0, 0, 20, 20],
+                ),
+            ]
+        )
+        session.commit()
+        return bob.id, mira.id, group.id, already.id
+
+    bob_id, mira_id, group_id, already_id = server.vault.db.run_task(seed)
+
+    apply_local_mapping(
+        server,
+        [group_id, already_id],
+        [Assignment(relative_path="mira", kind="person", match_id=mira_id)],
+        root,
+    )
+
+    def names(session, picture_id):
+        faces = session.exec(
+            select(Face).where(Face.picture_id == picture_id).order_by(Face.face_index)
+        ).all()
+        return [face.character_id for face in faces]
+
+    assert server.vault.db.run_task(names, group_id) == [bob_id, mira_id]
+    assert server.vault.db.run_task(names, already_id) == [None, mira_id]
+
+
 # ===========================================================================
 # The durable record: a commit that is interrupted is finished, not lost
 # ===========================================================================

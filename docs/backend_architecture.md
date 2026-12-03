@@ -8789,11 +8789,13 @@ pictures it has just extracted. `resolve_pending_people_with_faces(vault,
 picture_ids, *, origin)` hands those of one write's pictures that hold a
 `pending_character_id` and at least one face row to
 `Vault._process_pending_character_assignments`, after `run_task` returns; a
-picture with no face row is left for extraction. Its callers: the folder
-structure commit's two passes, and the undo, redo and batch undo wrappers
-(`operation_log_service._finish`) when the restore wrote the pending person. A
-duplicate merge's metadata union names the face itself, inside the verdict's
-transaction, so that the operation records it.
+picture with no face row is left for extraction. The resolver gives the person
+the largest face that names nobody: a face naming someone else is never taken,
+and a picture with a face already naming the person is left as it is. Its
+callers: the folder structure commit's two passes, and the undo, redo and batch
+undo wrappers (`operation_log_service._finish`) when the restore wrote the
+pending person. A duplicate merge's metadata union names the face itself, inside
+the verdict's transaction, so that the operation records it.
 
 #### Nearest-ancestor-wins, tags are not exclusive
 
