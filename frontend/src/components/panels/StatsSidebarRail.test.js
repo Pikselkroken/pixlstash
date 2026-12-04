@@ -503,6 +503,39 @@ describe("a chosen confidence tag", () => {
     confSection().value = true;
   });
 
+  it("charts the tag picked last when an earlier tag's read answers after it", async () => {
+    const tagAnswers = {};
+    getPictureStats.mockImplementation((qs, options) => {
+      if (!options) return statsRead();
+      if (options.confidence_tag) {
+        return new Promise((resolve) => {
+          tagAnswers[options.confidence_tag] = resolve;
+        });
+      }
+      if (options.include === "conf") {
+        return Promise.resolve({
+          confidence_histogram: [],
+          regular_tags: ["cat", "dog"],
+        });
+      }
+      return Promise.resolve({});
+    });
+    const wrapper = mountRail(
+      {},
+      { global: { stubs: { ...STUBS, Tooltip: TOOLTIP_WITH_ACTIVATOR } } },
+    );
+    await flush();
+    const picker = wrapper.find(".conf-tag-select");
+    await picker.setValue("dog");
+    await picker.setValue("cat");
+    const CAT = [{ label: "80%", count: 4 }];
+    tagAnswers.cat({ confidence_histogram: CAT });
+    await flush();
+    tagAnswers.dog({ confidence_histogram: [{ label: "80%", count: 9 }] });
+    await flush();
+    expect(confHistogram(wrapper)).toEqual(CAT);
+  });
+
   it("is read again by Look again after the view's read failed", async () => {
     const wrapper = await mountWithHatChosen();
     getPictureStats.mockRejectedValueOnce(
