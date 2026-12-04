@@ -154,14 +154,32 @@ class RestoreResult:
     had_previous_config: bool
 
 
+class _WholeArchiveTarInfo(tarfile.TarInfo):
+    """A member header that only the end-of-archive marker may end the archive at.
+
+    Past the first member, tarfile ends the member list quietly at a header
+    that is damaged, cut short or missing, so a damaged or truncated archive
+    would read as a shorter one and restore part of a library.
+    """
+
+    @classmethod
+    def fromtarfile(cls, tar):
+        try:
+            return super().fromtarfile(tar)
+        except tarfile.EOFHeaderError:
+            raise
+        except tarfile.HeaderError as exc:
+            raise tarfile.ReadError(f"it is damaged or cut short ({exc})") from exc
+
+
 def _open_archive_stream(handle):
     """Return a tar stream over *handle*, transparently zstd-decompressing."""
     prefix = handle.read(len(_ZSTD_MAGIC))
     handle.seek(0)
     if prefix == _ZSTD_MAGIC:
         reader = zstandard.ZstdDecompressor().stream_reader(handle)
-        return tarfile.open(fileobj=reader, mode="r|")
-    return tarfile.open(fileobj=handle, mode="r|")
+        return tarfile.open(fileobj=reader, mode="r|", tarinfo=_WholeArchiveTarInfo)
+    return tarfile.open(fileobj=handle, mode="r|", tarinfo=_WholeArchiveTarInfo)
 
 
 def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:

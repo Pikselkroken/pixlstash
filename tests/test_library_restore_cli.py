@@ -514,6 +514,38 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("damage", ["bad-header", "cut-short"])
+def test_a_damaged_archive_is_refused_rather_than_partly_restored(
+    temp_root, capsys, damage
+):
+    """Past the first member, tarfile ends the member list quietly at a damaged
+    header, or where a file cut short between members ends. Taken for the end
+    of the archive, that restored the pictures before it and exited 0."""
+    source = _install(temp_root, f"damaged-{damage}")
+    archive = os.path.join(temp_root, f"damaged-{damage}.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, archive, "--no-compress"]) == 0
+    with tarfile.open(archive) as tar:
+        pictures = [m for m in tar.getmembers() if m.name.startswith("images/")]
+    offset = pictures[-1].offset  # where the last picture's header starts
+    with open(archive, "r+b") as handle:
+        if damage == "bad-header":
+            handle.seek(offset + 148)  # the header's checksum field
+            digit = handle.read(1)[0]
+            handle.seek(offset + 148)
+            handle.write(bytes([digit ^ 1]))
+        else:
+            handle.truncate(offset)
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, f"damaged-{damage}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
 def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
     """A foreign tar is refused whole rather than partially unpacked."""
     source = _install(temp_root, "foreign")
