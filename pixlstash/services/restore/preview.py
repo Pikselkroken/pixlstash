@@ -775,10 +775,11 @@ class PreviewMixin:
         if missing_files:
             kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
             if kept:
+                held = "a locked set holds" if kept == 1 else "locked sets hold"
                 preview.warnings.append(
                     f"{missing_files} picture file(s) missing on disk; "
                     f"{missing_files - kept} of those rows will be removed after "
-                    f"restore, and the {kept} that a locked set holds will be kept."
+                    f"restore, and the {kept} that {held} will be kept."
                 )
             else:
                 preview.warnings.append(

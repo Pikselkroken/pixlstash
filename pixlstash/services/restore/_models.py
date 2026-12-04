@@ -114,8 +114,9 @@ class RestoreReport:
             ``'project'``, or ``'character'``.
         resource_id: Primary key of the specific resource (None for full
             restore).
-        missing_files_count: Number of Picture rows skipped because their
-            files were absent on disk.
+        missing_files_count: Number of the snapshot's Picture rows whose
+            files were absent on disk. A full restore drops those rows except
+            the ones a locked set holds; a per-resource restore skips them.
         permanently_deleted_count: Number of Picture rows skipped because
             their file/content was recorded in ``deleted_file_log`` (a
             permanent deletion that restore must never resurrect).
