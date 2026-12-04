@@ -681,6 +681,22 @@ describe("DuplicateQueue - one toolbar", () => {
     wrapper.unmount();
   });
 
+  it("counts a scoped queue's own groups, not the whole vault's", async () => {
+    routeMock.query = { scope: "set", scope_id: "12" };
+    const { wrapper, store } = await mountQueue([group("g1"), group("g2")]);
+    getCounts.mockResolvedValue({
+      unresolved_groups: 5000,
+      by_tier: { exact: 4800 },
+      scopes: [{ key: "set:12", unresolved_groups: 2, by_tier: { exact: 2 } }],
+      scan: { status: "complete" },
+    });
+    await store.refreshCounts();
+    await flushPromises();
+    expect(store.scopeType).toBe("set");
+    expect(wrapper.find(".qtitle").text()).toContain("2 groups to review");
+    wrapper.unmount();
+  });
+
   // The one thing that stayed on a second row, and it is state rather than
   // explanation: it appears with the selection and leaves with it.
   it("raises the bulk bar only while a selection is live", async () => {
