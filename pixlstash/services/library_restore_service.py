@@ -311,7 +311,8 @@ def _read_manifest(scratch: str, archive: str) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             manifest = json.load(handle)
-    except (OSError, ValueError) as exc:
+    # RecursionError, not ValueError, is what a deeply nested document raises.
+    except (OSError, ValueError, RecursionError) as exc:
         raise RestoreError(
             f"{archive} has an unreadable {_MANIFEST_NAME}: {exc}"
         ) from exc
