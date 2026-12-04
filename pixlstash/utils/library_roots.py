@@ -99,6 +99,26 @@ def folder_overlaps_folder_detail(other: str) -> str:
     )
 
 
+#: Said of an added watch folder, on its row, when it overlaps a library. Every
+#: owner can read the row, and ``GET /libraries`` keeps a library's path from a
+#: remote owner, so the library is not named.
+ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL = (
+    "This folder overlaps a library's folder. A watch folder must not "
+    "be inside a library or contain one."
+)
+
+
+def added_folder_overlaps_folder_detail(other: str) -> str:
+    """Said of an added watch folder, on its row, when it overlaps *other*.
+
+    Watch and reference folders are listed to every owner, so *other* is named.
+    """
+    return (
+        f"This folder overlaps another watch or reference folder ({other}). "
+        "Two of them must not cover the same files."
+    )
+
+
 def library_folders(registry, vault) -> list[str]:
     """The active library's own folder and every registered library's folder.
 
