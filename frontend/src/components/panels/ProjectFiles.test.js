@@ -253,4 +253,29 @@ describe("Project Files across a scope switch", () => {
 
     expect(wrapper.find(".pf-error").exists()).toBe(false);
   });
+
+  it("an older read never lands after a switch away and back", async () => {
+    let answerFirstForThree;
+    let readsForThree = 0;
+    api.listProjectAttachments.mockReset().mockImplementation((projectId) => {
+      if (projectId !== 3) return Promise.resolve([]);
+      readsForThree += 1;
+      return readsForThree === 1
+        ? new Promise((resolve) => (answerFirstForThree = resolve))
+        : Promise.resolve([{ id: 2, original_filename: "current.pdf" }]);
+    });
+    const wrapper = renderPanel(4);
+    await flushPromises();
+    await wrapper.find(".pf-header").trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ projectId: 3 });
+    await wrapper.setProps({ projectId: 4 });
+    await wrapper.setProps({ projectId: 3 });
+    await flushPromises();
+    answerFirstForThree([{ id: 1, original_filename: "older.pdf" }]);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("current.pdf");
+    expect(wrapper.text()).not.toContain("older.pdf");
+  });
 });

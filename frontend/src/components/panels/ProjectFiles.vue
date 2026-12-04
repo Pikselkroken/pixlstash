@@ -175,16 +175,21 @@ const urlInputEl = ref(null);
 
 let dragLeaveTimer = null;
 
+// Each read, and each scope switch, takes the next number, and only the read
+// holding the latest one writes. Comparing project ids is not enough: after a
+// switch away and back, an older read for the same project could land last.
+let filesRead = 0;
+
 async function fetchFiles() {
-  const projectId = props.projectId;
+  const read = (filesRead += 1);
   try {
-    const list = await listProjectAttachments(projectId);
-    if (projectId === props.projectId) files.value = list;
+    const list = await listProjectAttachments(props.projectId);
+    if (read === filesRead) files.value = list;
   } catch (e) {
     // The panel renders empty rather than broken; log so a failing fetch is
     // not indistinguishable from a project with no files.
     console.warn("Failed to load the project's attachments", e);
-    if (projectId === props.projectId) files.value = [];
+    if (read === filesRead) files.value = [];
   }
 }
 
@@ -398,6 +403,7 @@ watch(
 watch(
   () => props.projectId,
   () => {
+    filesRead += 1;
     files.value = [];
     uploadError.value = null;
     if (expanded.value) fetchFiles();
