@@ -705,7 +705,8 @@ def test_a_plugin_import_stores_the_full_hashes_it_knows():
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     """With no captions in the request each picture's stored description is
     its caption, and a description that is only pending holds PixlStash's
-    marker, which is not the picture's text."""
+    marker, which is not the picture's text. Nor is it when a caller supplies
+    the marker as a caption."""
     from pixlstash.image_plugins.base import ImagePlugin
     from pixlstash.image_plugins.service import apply_plugin_to_pictures
 
@@ -756,8 +757,16 @@ def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
             apply_plugin_to_pictures(
                 server, RecordsCaptions(), source_ids, {}, stack=False
             )
+            apply_plugin_to_pictures(
+                server,
+                RecordsCaptions(),
+                source_ids,
+                {},
+                [make_description_sentinel("test-describer"), "a blue square"],
+                stack=False,
+            )
 
-    assert seen == [["", "a red square"]]
+    assert seen == [["", "a red square"], ["", "a blue square"]]
 
 
 def test_encoded_plugin_output_is_returned_untouched():

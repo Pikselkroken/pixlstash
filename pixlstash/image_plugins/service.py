@@ -17,6 +17,7 @@ from pixlstash.db_models import (
     Tag,
     TAG_PENDING_SENTINEL,
     description_caption_content,
+    is_description_sentinel,
 )
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
@@ -776,8 +777,12 @@ def apply_plugin_to_pictures(
 
     # Build per-image captions: use caller-supplied list when provided,
     # otherwise fall back to each picture's stored description (or "").
+    # A caller may supply a description it read while it was pending, which
+    # holds PixlStash's marker rather than the picture's text.
     if captions and len(captions) == len(loaded):
-        resolved_captions: list[str] = [str(c or "") for c in captions]
+        resolved_captions: list[str] = [
+            "" if is_description_sentinel(c) else str(c or "") for c in captions
+        ]
     else:
         resolved_captions = [
             description_caption_content(pic.description) for pic, *_ in loaded
