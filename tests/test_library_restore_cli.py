@@ -570,7 +570,7 @@ def test_a_compressed_archive_with_a_changed_byte_is_refused(temp_root, capsys):
         data = bytearray(fh.read())
     # Random bytes do not compress, so zstd stores them as they are.
     at = data.find(picture[32768:32832])
-    assert at > 0
+    assert at > 0, "zstd no longer stores incompressible bytes as they are"
     data[at] ^= 1
     with open(archive, "wb") as fh:
         fh.write(data)

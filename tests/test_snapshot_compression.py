@@ -52,7 +52,7 @@ def test_a_changed_byte_in_an_archive_is_refused(tmp_path):
     stored = bytearray(archive.read_bytes())
     # Random bytes do not compress, so zstd stores them as they are.
     at = stored.find(data[32768:32832])
-    assert at > 0
+    assert at > 0, "zstd no longer stores incompressible bytes as they are"
     stored[at] ^= 1
     archive.write_bytes(stored)
 
