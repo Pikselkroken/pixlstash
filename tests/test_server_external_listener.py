@@ -355,7 +355,8 @@ def test_the_desktop_backend_stops_when_the_shell_is_gone(tmp_path):
     os.close(read_end)
     os.close(write_end)
     try:
-        _, stderr = backend.communicate(timeout=60)
+        # It stops in under a second here; the rest is margin for a slow runner.
+        _, stderr = backend.communicate(timeout=15)
     finally:
         backend.kill()
         backend.wait()
