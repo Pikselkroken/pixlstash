@@ -26,6 +26,56 @@ from .watch_folder_import_task import WatchFolderImportTask
 logger = get_logger(__name__)
 
 
+def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | None:
+    """The library folders and the reference folder roots, or None when they
+    cannot be listed."""
+    try:
+        libraries = library_folders(LibraryRegistry(vault.hub), vault)
+        return libraries, vault.reference_folder_roots()
+    except LibraryRootsUnavailable:
+        return None
+
+
+def watch_folder_refusal(
+    entry: ImportFolder,
+    watch_folders: list[ImportFolder],
+    overlap_roots: Callable[[], tuple[list[str], tuple[str, ...]] | None] | None,
+) -> tuple[str, str | None]:
+    """Where the watch folder *entry* leads now, and why the scan may not walk
+    it, or None.
+
+    The rules ``POST /import-folders`` applies when the folder is added. A link
+    or mount in the saved path can be re-pointed later, into a system directory
+    or into the data folder or another library, watch or reference folder,
+    where files the scan imports (and deletes, with ``delete_after_import``)
+    belong to someone else. ``GET /import-folders`` shows the same answer on
+    the folder's row, so the list says why a folder imports nothing.
+
+    Args:
+        entry: The watch folder's row.
+        watch_folders: Every watch folder's row; *entry* may not overlap the
+            others.
+        overlap_roots: Gives :func:`watch_folder_overlap_roots` for this pass,
+            read once by the caller; None checks the path rules only.
+
+    Returns:
+        ``(resolved, refusal)``, as
+        :func:`~pixlstash.utils.reference_folder_validator.resolve_and_validate_folder_path`
+        gives them for the path rules.
+    """
+    resolved, refusal = resolve_and_validate_folder_path(entry.folder)
+    if refusal is not None or overlap_roots is None:
+        return resolved, refusal
+    roots = overlap_roots()
+    if roots is None:
+        return resolved, ROOTS_UNAVAILABLE_DETAIL
+    libraries, reference_roots = roots
+    others = [row.folder for row in watch_folders if row.id != entry.id]
+    return resolved, folder_overlap_detail(
+        resolved, libraries, [*others, *reference_roots]
+    )
+
+
 class MissingWatchFolderImportFinder(BaseTaskFinder):
     """Find newly modified files in watch folders and create import tasks.
 
@@ -130,7 +180,18 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         refused_before = self._refused_by_folder
         self._refused_by_folder = {}
         # Read when the first folder needs them, then kept for the pass.
-        overlap_roots = functools.cache(self._overlap_roots)
+        overlap_roots = None
+        if self._vault is not None:
+            overlap_roots = functools.cache(
+                functools.partial(watch_folder_overlap_roots, self._vault)
+            )
+        elif not self._said_no_vault:
+            logger.warning(
+                "Watch folders are scanned with the path rules only: this "
+                "finder has no vault, so it cannot check them against the "
+                "libraries and reference folders."
+            )
+            self._said_no_vault = True
 
         for entry in watch_folders:
             if entry.id is None:
@@ -144,11 +205,9 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             # row can lead somewhere the rules refuse. Walk ``resolved``, the
             # path that was checked, so a link in the saved path that is
             # re-pointed after the check is not followed.
-            resolved, refusal = resolve_and_validate_folder_path(folder)
-            if refusal is None:
-                refusal = self._overlap_refusal(
-                    entry, resolved, watch_folders, overlap_roots
-                )
+            resolved, refusal = watch_folder_refusal(
+                entry, watch_folders, overlap_roots
+            )
             if refusal is not None:
                 if refused_before.get(int(entry.id)) != refusal:
                     logger.warning(
@@ -201,46 +260,6 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             last_checked_updates=last_checked_updates,
             finder=self,
         )
-
-    def _overlap_roots(self) -> tuple[list[str], tuple[str, ...]] | None:
-        """The library folders and the reference folder roots, or None when
-        they cannot be listed."""
-        try:
-            libraries = library_folders(LibraryRegistry(self._vault.hub), self._vault)
-            return libraries, self._vault.reference_folder_roots()
-        except LibraryRootsUnavailable:
-            return None
-
-    def _overlap_refusal(
-        self,
-        entry: ImportFolder,
-        resolved: str,
-        watch_folders: list[ImportFolder],
-        overlap_roots: Callable[[], tuple[list[str], tuple[str, ...]] | None],
-    ) -> str | None:
-        """Why *resolved*, where *entry* leads now, may not be scanned, or None.
-
-        The rule ``POST /import-folders`` applies when the folder is added. A
-        link or mount in the saved path can be re-pointed later, into the data
-        folder or another library, watch or reference folder, where files the
-        scan imports (and deletes, with ``delete_after_import``) belong to
-        someone else. *overlap_roots* gives ``_overlap_roots()`` for this pass.
-        """
-        if self._vault is None:
-            if not self._said_no_vault:
-                logger.warning(
-                    "Watch folders are scanned with the path rules only: this "
-                    "finder has no vault, so it cannot check them against the "
-                    "libraries and reference folders."
-                )
-                self._said_no_vault = True
-            return None
-        roots = overlap_roots()
-        if roots is None:
-            return ROOTS_UNAVAILABLE_DETAIL
-        libraries, reference_roots = roots
-        others = [row.folder for row in watch_folders if row.id != entry.id]
-        return folder_overlap_detail(resolved, libraries, [*others, *reference_roots])
 
     def discard_seen_paths(self, file_paths: list[str]) -> None:
         """Forget paths so a later scan re-discovers them as new.

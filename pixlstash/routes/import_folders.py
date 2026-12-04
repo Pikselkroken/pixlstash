@@ -1,5 +1,6 @@
 """Import folder CRUD API for automatic watch-folder imports."""
 
+import functools
 import os
 from datetime import datetime
 from typing import Optional
@@ -14,6 +15,10 @@ from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.tasks.missing_watch_folder_import_finder import (
+    watch_folder_overlap_roots,
+    watch_folder_refusal,
+)
 from pixlstash.utils.host_path_utils import is_absolute_host_path, normalize_host_path
 from pixlstash.utils.library_roots import (
     holding_folder_overlap_lock,
@@ -54,6 +59,9 @@ class ImportFolderResponse(BaseModel):
     last_imported_at: Optional[datetime] = None
     # The folder is not on disk (unplugged drive, renamed, deleted).
     missing: bool = False
+    # Set by the list only: why the scan skips this folder although it is on
+    # disk, or None.
+    refused: Optional[str] = None
 
 
 class ImportFoldersListResponse(BaseModel):
@@ -97,6 +105,7 @@ def create_router(server) -> APIRouter:
         folder: ImportFolder,
         picture_count: int = 0,
         last_imported_at: Optional[datetime] = None,
+        refused: Optional[str] = None,
     ) -> ImportFolderResponse:
         return ImportFolderResponse(
             id=folder.id,
@@ -108,6 +117,7 @@ def create_router(server) -> APIRouter:
             picture_count=picture_count,
             last_imported_at=last_imported_at,
             missing=not os.path.isdir(folder.folder),
+            refused=refused,
         )
 
     def _notify_changed(request: Request) -> None:
@@ -155,14 +165,21 @@ def create_router(server) -> APIRouter:
             fetch,
             priority=DBPriority.IMMEDIATE,
         )
+        overlap_roots = functools.cache(
+            functools.partial(watch_folder_overlap_roots, server.vault)
+        )
         responses = []
         for folder in folders:
             count, latest = stats_by_folder.get(folder.folder, (0, None))
+            refused = None
+            if os.path.isdir(folder.folder):
+                _, refused = watch_folder_refusal(folder, folders, overlap_roots)
             responses.append(
                 _to_response(
                     folder,
                     picture_count=count,
                     last_imported_at=latest,
+                    refused=refused,
                 )
             )
         return ImportFoldersListResponse(folders=responses)
