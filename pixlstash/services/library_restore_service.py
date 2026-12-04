@@ -296,7 +296,9 @@ def _extract(archive: str, scratch: str) -> int:
                     count += 1
     except RestoreError:
         raise
-    except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:
+    # ValueError: tarfile raises it, not a TarError, on a malformed pax sparse
+    # header.
+    except (OSError, tarfile.TarError, ValueError, zstandard.ZstdError) as exc:
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
     return count
 
@@ -461,7 +463,7 @@ def _peek(archive: str) -> tuple[dict, str, str]:
                         # Everything needed is at the front; stop rather than
                         # stream past every picture in the archive.
                         break
-    except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:
+    except (OSError, tarfile.TarError, ValueError, zstandard.ZstdError) as exc:
         remove_scratch(peek_dir)
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
     except BaseException:

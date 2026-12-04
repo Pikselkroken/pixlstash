@@ -592,6 +592,47 @@ def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(
     assert os.listdir(system_tmp) == []
 
 
+@pytest.mark.parametrize("case", ["peek", "unpack"])
+def test_an_archive_with_a_malformed_header_is_refused(
+    temp_root, capsys, monkeypatch, case
+):
+    """tarfile raises ValueError, not a TarError, on a malformed pax sparse
+    header, which escaped as a traceback whether met while peeking or while
+    unpacking."""
+    source = _install(temp_root, f"sparse-{case}")
+    system_tmp = os.path.join(temp_root, f"sparse-{case}-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    backup = os.path.join(temp_root, f"sparse-{case}-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+
+    bad = tarfile.TarInfo("images/bad.png")
+    bad.pax_headers = {"GNU.sparse.size": "x"}
+    archive = os.path.join(temp_root, f"sparse-{case}.tar")
+    with (
+        tarfile.open(backup) as good,
+        tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar,
+    ):
+        members = good.getmembers()
+        if case == "peek":
+            members.sort(key=lambda member: member.name != "hub.db")
+            members.insert(1, bad)
+        else:
+            members.append(bad)
+        for member in members:
+            tar.addfile(member, None if member is bad else good.extractfile(member))
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, f"sparse-{case}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert os.listdir(system_tmp) == []
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
 @pytest.mark.parametrize(
     "member_name",
     [
