@@ -91,6 +91,28 @@ def _is_supported_file(file_path: str) -> bool:
     return is_supported_media_file(file_path)
 
 
+def _changed_since_read(session: Session, update: dict) -> bool:
+    """Whether the picture's recorded sidecars or compared tags differ from
+    what the scan read for *update*."""
+    pic = session.get(Picture, update["pic_id"])
+    if pic is None:
+        return False
+    recorded = (
+        pic.tags_file,
+        pic.tags_file_mtime,
+        pic.description_file,
+        pic.description_file_mtime,
+    )
+    if recorded != update["read"]:
+        return True
+    if "read_tags" not in update:
+        return False
+    tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
+    return (
+        sorted(t for t in tags if t and not is_tag_sentinel(t)) != update["read_tags"]
+    )
+
+
 class ReferenceFolderScanTask(BaseTask):
     """Task that scans a single reference folder and indexes new image files in place.
 
@@ -865,6 +887,18 @@ class ReferenceFolderScanTask(BaseTask):
                 export_content=description_caption_content(pic.description),
             )
             if len(update) > 1:
+                # What this read was made against, for the apply to compare.
+                # With sync off a changed tags file replaces the tags, edits
+                # made in PixlStash included, so only a synced folder's tags
+                # are compared.
+                update["read"] = (
+                    pic.tags_file,
+                    pic.tags_file_mtime,
+                    pic.description_file,
+                    pic.description_file_mtime,
+                )
+                if sync_tags and "new_tags" in update:
+                    update["read_tags"] = sorted(tags_by_pic.get(pic.id, []))
                 caption_updates.append(update)
 
         caption_updated_picture_ids: list[int] = []
@@ -884,19 +918,35 @@ class ReferenceFolderScanTask(BaseTask):
                         len(locked),
                         sorted(locked),
                     )
+                # Another scan, a write-back or a tag edit may have changed a
+                # picture since this scan read it; applying the read would undo
+                # that. The next scan reads such a picture again.
+                changed = {
+                    u["pic_id"]
+                    for u in updates
+                    if u["pic_id"] not in locked and _changed_since_read(session, u)
+                }
+                if changed:
+                    logger.info(
+                        "Reference-folder sync: leaving %d picture(s) changed "
+                        "since this scan read them for the next scan %s",
+                        len(changed),
+                        sorted(changed),
+                    )
+                skipped = locked | changed
                 # A Tag row feeds the scorer's anomaly penalty and a cached
                 # smart score is never recomputed on its own, so a sidecar
                 # edit is wrapped like every other tag mutation.
                 retagged = [
                     u["pic_id"]
                     for u in updates
-                    if "new_tags" in u and u["pic_id"] not in locked
+                    if "new_tags" in u and u["pic_id"] not in skipped
                 ]
                 with invalidate_on_anomaly_change(
                     session, retagged, context="sidecar tag sync"
                 ):
                     for u in updates:
-                        if u["pic_id"] in locked:
+                        if u["pic_id"] in skipped:
                             continue
                         pic_db = session.get(Picture, u["pic_id"])
                         if pic_db is None:
