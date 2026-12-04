@@ -463,6 +463,9 @@ def _peek(archive: str) -> tuple[dict, str, str]:
     except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:
         remove_scratch(peek_dir)
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
+    except BaseException:
+        remove_scratch(peek_dir)
+        raise
 
     missing = wanted - found
     if missing:
@@ -471,7 +474,11 @@ def _peek(archive: str) -> tuple[dict, str, str]:
             f"{archive} is missing {', '.join(sorted(missing))}; it is not a "
             "PixlStash backup this can restore."
         )
-    manifest = _read_manifest(peek_dir, archive)
+    try:
+        manifest = _read_manifest(peek_dir, archive)
+    except BaseException:
+        remove_scratch(peek_dir)
+        raise
     return manifest, os.path.join(peek_dir, _HUB_NAME), peek_dir
 
 
