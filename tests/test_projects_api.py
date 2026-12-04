@@ -176,6 +176,14 @@ def test_project_export_is_valid_zip():
         with zipfile.ZipFile(buf) as zf:
             names = zf.namelist()
         assert any("project.json" in n for n in names)
+
+        # Header values are Latin-1: a name outside it is sent percent-encoded.
+        other = client.post("/projects", json={"name": "写真"}).json()["id"]
+        resp = client.get(f"/projects/{other}/export")
+        assert resp.status_code == 200
+        assert resp.headers["content-disposition"] == (
+            "attachment; filename*=utf-8''%E5%86%99%E7%9C%9F.zip"
+        )
     finally:
         server.close()
         temp_dir.cleanup()

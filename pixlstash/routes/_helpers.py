@@ -1,5 +1,7 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
+from urllib.parse import quote
+
 from fastapi import HTTPException, Request
 from sqlmodel import Session, select
 
@@ -107,3 +109,15 @@ async def read_json_object(request: Request) -> dict:
             status_code=422, detail="The request body must be a JSON object."
         )
     return body
+
+
+def content_disposition(disposition: str, filename: str) -> str:
+    """A Content-Disposition value suggesting *filename* for a download.
+
+    Header values are sent as Latin-1, so a name that URL quoting would change
+    goes out percent-encoded as ``filename*``, as ``FileResponse`` does it.
+    """
+    quoted = quote(filename)
+    if quoted != filename:
+        return f"{disposition}; filename*=utf-8''{quoted}"
+    return f'{disposition}; filename="{filename}"'
