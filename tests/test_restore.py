@@ -557,6 +557,29 @@ def test_full_restore_keeps_a_missing_file_picture_a_locked_set_holds(server):
     assert sorted(members) == [held.id, held_too.id]
 
 
+def test_the_restore_preview_words_one_kept_picture_in_the_singular(server):
+    """Wrong if the warning says "locked sets hold" of one kept picture."""
+    held = _add_picture(server, filename="held.jpg")
+    _add_picture(server, filename="loose.jpg")
+
+    def _lock(session):
+        locked = PictureSet(name="locked", locked=True)
+        session.add(locked)
+        session.flush()
+        session.add(PictureSetMember(set_id=locked.id, picture_id=held.id))
+        session.commit()
+
+    server.vault.db.run_task(_lock)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+
+    assert [w for w in preview.warnings if "missing on disk" in w] == [
+        "2 picture file(s) missing on disk; 1 of those rows will be removed "
+        "after restore, and the 1 that a locked set holds will be kept."
+    ]
+
+
 def test_full_restore_keeps_rows_of_pictures_on_an_unplugged_drive(server, tmp_path):
     """A picture whose folder is gone, or behind a link into such a folder, is
     on an unplugged drive: restore keeps its row, and its preview says so."""
