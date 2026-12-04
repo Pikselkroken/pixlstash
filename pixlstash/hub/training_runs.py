@@ -230,8 +230,8 @@ def update_run(
         **fields: Column names to set. Names outside the mutable set raise.
 
     Returns:
-        True when a row was updated, False when no run has that uuid or its
-        status is not in *only_if_status*.
+        True when a row was updated. False when no field is given, no run has
+        that uuid, or its status is not in *only_if_status*.
 
     Raises:
         ValueError: A field is not a mutable column.
