@@ -1,6 +1,8 @@
+import functools
 import os
 import shutil
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -234,8 +236,6 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
     64 large photos, three batches preloading at once. An image CLIP would
     enlarge is held as it is, never upscaled.
     """
-    from types import SimpleNamespace
-
     import open_clip
     import torch
     from PIL import Image as PILImage
@@ -304,9 +304,6 @@ def clip_hub(tmp_path, monkeypatch):
     local lookup raises ``lookup_error`` when one is set; anything else
     answers with a checkpoint file that is never read.
     """
-    import functools
-    from types import SimpleNamespace
-
     import huggingface_hub
     import open_clip
 
@@ -358,6 +355,24 @@ def test_a_clip_checkpoint_not_yet_cached_is_downloaded(clip_hub):
         (_CLIP_REPO, "open_clip_pytorch_model.bin", True),
         (_CLIP_REPO, "open_clip_model.safetensors", False),
     ]
+
+
+def test_a_clip_tag_that_names_its_checkpoint_is_looked_up_in_its_repo(
+    clip_hub, monkeypatch
+):
+    """Some open_clip tags name their checkpoint: ``"org/repo/file"``."""
+    import open_clip
+
+    tag = open_clip.get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS)
+    monkeypatch.setattr(
+        open_clip,
+        "get_pretrained_cfg",
+        lambda *_args: {**tag, "hf_hub": "example/repo/model.safetensors"},
+    )
+
+    ClipService(device="cpu")._load()
+
+    assert clip_hub.asked == [("example/repo", "model.safetensors", True)]
 
 
 def test_a_clip_cache_that_cannot_be_read_fails_the_load_without_a_download(

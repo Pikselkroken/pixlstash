@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import threading
 from dataclasses import asdict
 from typing import Optional
@@ -58,8 +59,8 @@ def _unloaded_first_resize():
     return image_transform_v2(PreprocessCfg(**cfg), is_train=False).transforms[0]
 
 
-# The names open_clip downloads a tag's checkpoint under, in the order it
-# tries them.
+# The names open_clip downloads a checkpoint under when the tag names no file,
+# in the order it tries them.
 _HF_WEIGHT_FILES = ("open_clip_model.safetensors", "open_clip_pytorch_model.bin")
 
 
@@ -70,15 +71,18 @@ def _cached_weights(hf_hub: str) -> Optional[str]:
     the hub for the checkpoint's metadata on every load, cached or not.
 
     Args:
-        hf_hub: The tag's ``hf_hub`` entry, ``"org/repo/"``.
+        hf_hub: The tag's ``hf_hub`` entry: ``"org/repo/"``, or
+            ``"org/repo/file"`` for a tag that names its checkpoint.
     """
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    for filename in _HF_WEIGHT_FILES:
+    # Split as open_clip's download_pretrained does.
+    repo_id, named = os.path.split(hf_hub)
+    for filename in (named,) if named else _HF_WEIGHT_FILES:
         try:
             return hf_hub_download(
-                repo_id=hf_hub.rstrip("/"), filename=filename, local_files_only=True
+                repo_id=repo_id, filename=filename, local_files_only=True
             )
         except LocalEntryNotFoundError:
             continue
