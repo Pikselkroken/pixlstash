@@ -105,7 +105,6 @@ def create_router(server) -> APIRouter:
         folder: ImportFolder,
         picture_count: int = 0,
         last_imported_at: Optional[datetime] = None,
-        refused: Optional[str] = None,
     ) -> ImportFolderResponse:
         return ImportFolderResponse(
             id=folder.id,
@@ -117,7 +116,6 @@ def create_router(server) -> APIRouter:
             picture_count=picture_count,
             last_imported_at=last_imported_at,
             missing=not os.path.isdir(folder.folder),
-            refused=refused,
         )
 
     def _notify_changed(request: Request) -> None:
@@ -171,17 +169,14 @@ def create_router(server) -> APIRouter:
         responses = []
         for folder in folders:
             count, latest = stats_by_folder.get(folder.folder, (0, None))
-            refused = None
-            if os.path.isdir(folder.folder):
-                _, refused = watch_folder_refusal(folder, folders, overlap_roots)
-            responses.append(
-                _to_response(
-                    folder,
-                    picture_count=count,
-                    last_imported_at=latest,
-                    refused=refused,
-                )
+            response = _to_response(
+                folder, picture_count=count, last_imported_at=latest
             )
+            if not response.missing:
+                _, response.refused = watch_folder_refusal(
+                    folder, folders, overlap_roots
+                )
+            responses.append(response)
         return ImportFoldersListResponse(folders=responses)
 
     @router.post(
