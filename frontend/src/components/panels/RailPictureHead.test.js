@@ -132,7 +132,7 @@ describe("the lightbox head", () => {
 
 // The rail outlives a step to the next picture, and a face's save can still
 // be out when the reader steps: the grid card to refresh is the one the face
-// is on.
+// is on, and the next picture's faces are left alone.
 describe.each([
   ["assign", "addCharacterFacesByFaceId", { characterId: 3 }],
   ["unassign", "removeCharacterFacesByFaceId", undefined],
@@ -151,5 +151,6 @@ describe.each([
     expect(w.emitted("lightbox-change")).toEqual([
       [{ imageId: 7, fields: { faces: true } }],
     ]);
+    expect(w.emitted("update:faces")).toBeUndefined();
   });
 });
