@@ -956,11 +956,15 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     tmp_path, monkeypatch
 ):
     """A saved watch folder the scan refuses imports nothing (#3040). Wrong if
-    the list gives no reason for a folder on a blocked path or one inside the
-    data folder, or gives one for a folder the scan walks."""
+    the list gives no reason for a folder on a blocked path, one inside the
+    data folder or one inside another watch folder, or gives one for a folder
+    the scan walks; or if a reason names a library's path, which a remote
+    owner is not shown, or asks the owner to choose another folder."""
     blocked = tmp_path / "blocked"
     plain = tmp_path / "plain"
-    for folder in (blocked, plain):
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    for folder in (blocked, plain, outer, inner):
         folder.mkdir()
     monkeypatch.setattr(
         reference_folder_validator,
@@ -974,7 +978,13 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     with Server(str(tmp_path / "server" / "server-config.json")) as server:
         in_data = os.path.join(server.vault.image_root, "inbox")
         os.mkdir(in_data)
-        rows = {"blocked": str(blocked), "in-data": in_data, "plain": str(plain)}
+        rows = {
+            "blocked": str(blocked),
+            "in-data": in_data,
+            "plain": str(plain),
+            "outer": str(outer),
+            "inner": str(inner),
+        }
 
         def add_rows(session):
             for label, folder in rows.items():
@@ -995,7 +1005,14 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     assert refused["blocked"] == (
         f"Path is in a restricted system directory: {os.path.realpath(blocked)}"
     )
-    assert "overlaps a library's folder" in refused["in-data"]
+    assert refused["in-data"] == (
+        "This folder overlaps a library's folder. A watch folder must not be "
+        "inside a library or contain one."
+    )
+    assert refused["inner"] == (
+        f"This folder overlaps another watch or reference folder ({outer}). "
+        "Two of them must not cover the same files."
+    )
     assert refused["plain"] is None
 
 

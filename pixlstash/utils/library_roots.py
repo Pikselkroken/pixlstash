@@ -228,10 +228,11 @@ def _overlaps(path: str, root: str) -> bool:
     return path_is_within(path, root) or path_is_within(root, path)
 
 
-def folder_overlap_detail(
+def overlapping_folder(
     path: str, libraries: list[str], folders: list[str]
-) -> str | None:
-    """Why the watch or reference folder *path* may not be used, or None.
+) -> tuple[str, bool] | None:
+    """The first of *libraries* or *folders* that *path* overlaps, and whether
+    it is a library, or None.
 
     The rule :func:`refuse_overlapping_folder` applies: *path* may not equal,
     sit inside or contain one of *libraries* (:func:`library_folders`) or of
@@ -239,11 +240,25 @@ def folder_overlap_detail(
     """
     for root in libraries:
         if _overlaps(path, root):
-            return folder_overlaps_library_detail(root)
+            return root, True
     for root in folders:
         if _overlaps(path, root):
-            return folder_overlaps_folder_detail(root)
+            return root, False
     return None
+
+
+def folder_overlap_detail(
+    path: str, libraries: list[str], folders: list[str]
+) -> str | None:
+    """Why the watch or reference folder *path* may not be used, or None
+    (:func:`overlapping_folder`)."""
+    found = overlapping_folder(path, libraries, folders)
+    if found is None:
+        return None
+    root, is_library = found
+    if is_library:
+        return folder_overlaps_library_detail(root)
+    return folder_overlaps_folder_detail(root)
 
 
 def refuse_overlapping_folder(
