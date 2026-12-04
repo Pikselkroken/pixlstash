@@ -231,4 +231,26 @@ describe("Project Files across a scope switch", () => {
     );
     expect(wrapper.text()).not.toContain("example.com/brief");
   });
+
+  it("a link that fails for one project shows no error under the next", async () => {
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    let failAdd;
+    api.addProjectAttachmentUrl
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve, reject) => (failAdd = reject)),
+      );
+    const wrapper = renderPanel(3);
+    await flushPromises();
+    await wrapper.find(".pf-header").trigger("click");
+    await wrapper.find(".pf-add-url-btn--empty").trigger("click");
+    const input = wrapper.find(".pf-url-input");
+    await input.setValue("https://example.com/brief");
+    await input.trigger("keydown", { key: "Enter" });
+    await wrapper.setProps({ projectId: 4 });
+    failAdd({ response: { data: { detail: "Project not found" } } });
+    await flushPromises();
+
+    expect(wrapper.find(".pf-error").exists()).toBe(false);
+  });
 });

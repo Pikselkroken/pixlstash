@@ -236,7 +236,9 @@ async function onDrop(e) {
         if (projectId === props.projectId) files.value.push(created);
       }
     } catch (err) {
-      uploadError.value = errorDetail(err) ?? "Could not save URL.";
+      if (projectId === props.projectId) {
+        uploadError.value = errorDetail(err) ?? "Could not save URL.";
+      }
     }
     return;
   }
@@ -259,7 +261,10 @@ async function onDrop(e) {
     }
     await fetchFiles();
   } catch (err) {
-    uploadError.value = errorDetail(err) ?? "Upload failed. Please try again.";
+    if (projectId === props.projectId) {
+      uploadError.value =
+        errorDetail(err) ?? "Upload failed. Please try again.";
+    }
   } finally {
     uploading.value = false;
   }
@@ -289,12 +294,15 @@ function downloadFile(file) {
 
 async function deleteFile(file) {
   if (!window.confirm(`Remove "${file.original_filename}"?`)) return;
+  const projectId = props.projectId;
   try {
-    await deleteProjectAttachment(props.projectId, file.id);
+    await deleteProjectAttachment(projectId, file.id);
     files.value = files.value.filter((f) => f.id !== file.id);
   } catch (e) {
     console.error("Failed to delete the project attachment", e);
-    uploadError.value = "Could not delete file. Please try again.";
+    if (projectId === props.projectId) {
+      uploadError.value = "Could not delete file. Please try again.";
+    }
   }
 }
 
@@ -311,7 +319,9 @@ async function submitUrl() {
     urlTitle.value = "";
     showUrlForm.value = false;
   } catch (err) {
-    uploadError.value = errorDetail(err) ?? "Could not save URL.";
+    if (projectId === props.projectId) {
+      uploadError.value = errorDetail(err) ?? "Could not save URL.";
+    }
   }
 }
 
