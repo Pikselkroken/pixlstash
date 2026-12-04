@@ -130,12 +130,16 @@ def _copy_answer(
 
 def register_routes(router, server):
     # Weak values: a picture's lock lives only while a request holds or awaits
-    # it, so the map does not keep one per picture ever built.
+    # it, so the maps do not keep one per picture ever built.
     thumbnail_generation_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
         weakref.WeakValueDictionary()
     )
-    storyboard_generation_locks: dict[int, asyncio.Lock] = {}
-    waveform_generation_locks: dict[int, asyncio.Lock] = {}
+    storyboard_generation_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
+        weakref.WeakValueDictionary()
+    )
+    waveform_generation_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
+        weakref.WeakValueDictionary()
+    )
     # (library root, picture id) -> the copy queued or being made for it.
     copy_jobs: dict[tuple[str, int], _CopyJob] = {}
     # Makes "is one running? if not, start one" one step for concurrent POSTs.
@@ -184,11 +188,13 @@ def register_routes(router, server):
             raise HTTPException(status_code=404, detail="Picture is not a video")
         return file_path
 
-    def get_thumbnail_lock(picture_id: int) -> asyncio.Lock:
-        lock = thumbnail_generation_locks.get(picture_id)
+    def generation_lock(
+        locks: weakref.WeakValueDictionary[int, asyncio.Lock], picture_id: int
+    ) -> asyncio.Lock:
+        lock = locks.get(picture_id)
         if lock is None:
             lock = asyncio.Lock()
-            thumbnail_generation_locks[picture_id] = lock
+            locks[picture_id] = lock
         return lock
 
     def discard_stale_thumbnail(picture_id: int, file_path: str, thumb_path: str):
@@ -285,7 +291,7 @@ def register_routes(router, server):
                     headers=_THUMBNAIL_CACHE_HEADERS,
                 )
 
-        lock = get_thumbnail_lock(id)
+        lock = generation_lock(thumbnail_generation_locks, id)
         async with lock:
             if thumb_path and os.path.exists(thumb_path):
                 # Re-check staleness inside the lock: another request may have
@@ -438,7 +444,7 @@ def register_routes(router, server):
                 cached, media_type="image/webp", headers=_THUMBNAIL_CACHE_HEADERS
             )
 
-        lock = storyboard_generation_locks.setdefault(id, asyncio.Lock())
+        lock = generation_lock(storyboard_generation_locks, id)
         async with lock:
             # Another request may have made it while this one waited.
             if fresh_cache():
@@ -516,7 +522,7 @@ def register_routes(router, server):
         body = read_cached()
         if body is not None:
             return body
-        lock = waveform_generation_locks.setdefault(id, asyncio.Lock())
+        lock = generation_lock(waveform_generation_locks, id)
         async with lock:
             body = read_cached()
             if body is not None:
