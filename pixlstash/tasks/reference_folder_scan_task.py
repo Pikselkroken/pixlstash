@@ -907,7 +907,7 @@ class ReferenceFolderScanTask(BaseTask):
             def apply_caption_updates(
                 session: Session,
                 updates: list[dict],
-            ) -> None:
+            ) -> list[int]:
                 # A sidecar re-sync writes confirmed tags/description onto EXISTING
                 # pictures; a picture frozen by a locked set is read-only, so skip
                 # it (background task - skip-and-log rather than raising 423).
@@ -942,6 +942,7 @@ class ReferenceFolderScanTask(BaseTask):
                     for u in updates
                     if "new_tags" in u and u["pic_id"] not in skipped
                 ]
+                applied: list[int] = []
                 with invalidate_on_anomaly_change(
                     session, retagged, context="sidecar tag sync"
                 ):
@@ -979,18 +980,19 @@ class ReferenceFolderScanTask(BaseTask):
                                         picture_id=u["pic_id"], tag=TAG_PENDING_SENTINEL
                                     )
                                 )
+                        applied.append(u["pic_id"])
                     session.flush()
                 session.commit()
                 self._db.tag_resets.mark_reset(retagged)
+                return applied
 
-            self._db.run_task(
+            caption_updated_picture_ids = self._db.run_task(
                 apply_caption_updates, caption_updates, priority=DBPriority.LOW
             )
-            caption_updated_picture_ids = [u["pic_id"] for u in caption_updates]
             logger.info(
                 "Reference folder %s: reconciled sidecar data for %d existing pictures.",
                 self._folder_path,
-                len(caption_updates),
+                len(caption_updated_picture_ids),
             )
 
         # Clear the one-shot explicit-re-import flag now that a scan has
@@ -1009,7 +1011,7 @@ class ReferenceFolderScanTask(BaseTask):
             # What was actually deleted, not what merely vanished from the
             # listing: a repaired or deferred row is neither.
             "removed_count": len(removed_ids),
-            "caption_updated_count": len(caption_updates),
+            "caption_updated_count": len(caption_updated_picture_ids),
             "caption_updated_picture_ids": caption_updated_picture_ids,
             "imported_picture_ids": imported_picture_ids,
             "moved_picture_ids": moved_picture_ids,
