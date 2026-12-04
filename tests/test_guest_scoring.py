@@ -792,3 +792,19 @@ class TestAuthServiceGuestTracking:
         resumed_at = time.time() + 2 * 3600
         monkeypatch.setattr(time, "time", lambda: resumed_at)
         assert auth.count_active_guest_sessions() == 0
+
+    def test_a_guest_seen_59_minutes_ago_still_counts(self, monkeypatch):
+        auth = self._make_auth()
+        auth.record_guest_activity("sid-1")
+        later = time.time() + 59 * 60
+        monkeypatch.setattr(time, "time", lambda: later)
+        assert auth.count_active_guest_sessions() == 1
+
+    def test_a_guest_seen_before_the_clock_steps_back_still_counts(self, monkeypatch):
+        """A wall clock set back two hours leaves the guest's stamp ahead of
+        now. The guest was just active, so it still counts."""
+        auth = self._make_auth()
+        auth.record_guest_activity("sid-1")
+        stepped_back = time.time() - 2 * 3600
+        monkeypatch.setattr(time, "time", lambda: stepped_back)
+        assert auth.count_active_guest_sessions() == 1
