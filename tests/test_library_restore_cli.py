@@ -514,13 +514,16 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("damage", ["bad-header", "cut-short"])
+@pytest.mark.parametrize(
+    "damage", ["bad-header", "cut-short", "zeroed-header", "zeroed-tail"]
+)
 def test_a_damaged_archive_is_refused_rather_than_partly_restored(
     temp_root, capsys, damage
 ):
     """Past the first member, tarfile ends the member list quietly at a damaged
-    header, or where a file cut short between members ends. Taken for the end
-    of the archive, that restored the pictures before it and exited 0."""
+    header, where a file cut short between members ends, or at an all-zero
+    block, which it reads as the end-of-archive marker. Taken for the end of
+    the archive, that restored the pictures before it and exited 0."""
     source = _install(temp_root, f"damaged-{damage}")
     archive = os.path.join(temp_root, f"damaged-{damage}.tar")
     argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
@@ -534,8 +537,16 @@ def test_a_damaged_archive_is_refused_rather_than_partly_restored(
             digit = handle.read(1)[0]
             handle.seek(offset + 148)
             handle.write(bytes([digit ^ 1]))
-        else:
+        elif damage == "cut-short":
             handle.truncate(offset)
+        elif damage == "zeroed-header":
+            handle.seek(offset)
+            handle.write(bytes(tarfile.BLOCKSIZE))
+        else:
+            # Longer than any end-of-archive padding, as when a file was
+            # allocated in full and the end of it never written.
+            handle.seek(offset)
+            handle.write(bytes(2 * tarfile.RECORDSIZE))
     capsys.readouterr()
     scratch_before = _scratch_dirs(temp_root)
 

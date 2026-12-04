@@ -159,7 +159,10 @@ class _WholeArchiveTarInfo(tarfile.TarInfo):
 
     Past the first member, tarfile ends the member list quietly at a header
     that is damaged, cut short or missing, so a damaged or truncated archive
-    would read as a shorter one and restore part of a library.
+    would read as a shorter one and restore part of a library. It also takes
+    any all-zero block for the marker, which is what a zeroed header or a
+    zero-filled tail holds, so the marker counts only where the stream ends
+    with it.
     """
 
     @classmethod
@@ -167,6 +170,14 @@ class _WholeArchiveTarInfo(tarfile.TarInfo):
         try:
             return super().fromtarfile(tar)
         except tarfile.EOFHeaderError:
+            # tarfile writes the marker as two zero blocks, then pads with
+            # zeros to a whole record: at most one record after the block just
+            # read.
+            rest = tar.fileobj.read(tarfile.RECORDSIZE + 1)
+            if len(rest) > tarfile.RECORDSIZE or any(rest):
+                raise tarfile.ReadError(
+                    "it is damaged (more follows its end-of-archive marker)"
+                ) from None
             raise
         except tarfile.HeaderError as exc:
             raise tarfile.ReadError(f"it is damaged or cut short ({exc})") from exc
