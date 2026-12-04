@@ -9,7 +9,6 @@ function makeHarness(overrides = {}) {
     insertGridImagesById: vi.fn(),
     refreshGridImage: vi.fn(),
     refreshStackFacets: vi.fn(),
-    refreshThumbnailUrls: vi.fn(),
     applyRotatedCards: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
@@ -809,7 +808,6 @@ function makeCoalescingHarness(overrides = {}) {
     insertGridImagesById: vi.fn(),
     refreshGridImage: vi.fn(),
     refreshStackFacets: vi.fn(),
-    refreshThumbnailUrls: vi.fn(),
     applyRotatedCards: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
@@ -1132,7 +1130,6 @@ describe("useGridRealtimeSync - a rotate's pixels changed", () => {
     // turns twice on screen. Asserting the old pair is asserting the bug.
     expect(h.grid.applyRotatedCards).toHaveBeenCalledWith([11, 12]);
     expect(h.grid.refreshGridImage).not.toHaveBeenCalled();
-    expect(h.grid.refreshThumbnailUrls).not.toHaveBeenCalled();
   });
 
   it("a foreign tab's rotate also repaints here", () => {
