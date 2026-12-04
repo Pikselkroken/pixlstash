@@ -394,12 +394,16 @@ def test_stats_scrapheap_view_reads_deleted_only():
 
         for params in ({"only_deleted": "true"}, {"character_id": "SCRAPHEAP"}):
             clear_stats_cache()
-            data = client.get("/pictures/stats", params=params).json()
+            response = client.get("/pictures/stats", params=params)
+            assert response.status_code == 200, (params, response.text)
+            data = response.json()
             assert data["total"] == 1, params
             assert [t["tag"] for t in data["top_tags"]] == ["gone_tag"], params
 
         clear_stats_cache()
-        data = client.get("/pictures/stats").json()
+        response = client.get("/pictures/stats")
+        assert response.status_code == 200, response.text
+        data = response.json()
         assert data["total"] == 1
         assert [t["tag"] for t in data["top_tags"]] == ["live_tag"]
     finally:
