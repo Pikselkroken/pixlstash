@@ -13,6 +13,7 @@ the owner would be its own regression.
 
 import asyncio
 import io
+import logging
 import os
 import tempfile
 import threading
@@ -840,6 +841,27 @@ def test_direct_import_of_only_unreadable_files_fails_and_says_why(owner_server)
 
     assert status["status"] == "failed", status
     assert f"broken.png: {import_routes.FILE_UNREADABLE_REASON}" in status["error"]
+
+
+def test_direct_import_counts_a_repeated_unreadable_file_once(owner_server, caplog):
+    """Two copies of one unreadable file are two failures, not one and a duplicate."""
+    caplog.set_level(logging.INFO, logger=import_routes.__name__)
+    _srv, client = owner_server
+    _direct_import(
+        client,
+        {
+            "a.png": _png_bytes(),
+            "broken-1.png": b"not a picture",
+            "broken-2.png": b"not a picture",
+        },
+    )
+
+    [deduplicated] = [
+        record.getMessage()
+        for record in caplog.records
+        if "stage=deduplicated" in record.getMessage()
+    ]
+    assert deduplicated.endswith("processed=3/3"), deduplicated
 
 
 def test_reaper_evicts_stale_session_and_dir(owner_server):

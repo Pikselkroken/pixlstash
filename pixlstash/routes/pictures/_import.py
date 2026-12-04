@@ -658,7 +658,9 @@ def register_routes(router, server):
                 # by subtracting from the total.
                 fresh_seen = set()
                 duplicate_count_initial = 0
-                for fingerprint in fingerprints:
+                for index, fingerprint in enumerate(fingerprints):
+                    if index in failed_errors:
+                        continue
                     if fingerprint in existing_map or fingerprint in fresh_seen:
                         duplicate_count_initial += 1
                     elif fingerprint not in scrapheaped_map:
