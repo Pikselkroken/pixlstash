@@ -1,4 +1,4 @@
-import { ref, watch } from "vue";
+import { onScopeDispose, ref, watch } from "vue";
 import { getPictureMetadata, listPictureFaces } from "../api/pictures";
 import { isDescriptionSentinel } from "../utils/descriptions";
 import { dedupeDetections } from "../utils/media.js";
@@ -113,6 +113,7 @@ export function useRailPicture(pictureId) {
   }
 
   watch(pictureId, (id) => load(id), { immediate: true });
+  onScopeDispose(() => request?.abort());
 
   return { image, faces, refresh: () => load(pictureId(), { keep: true }) };
 }

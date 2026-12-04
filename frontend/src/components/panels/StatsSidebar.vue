@@ -302,6 +302,7 @@ watch(
   },
   { immediate: true },
 );
+onUnmounted(() => recipeRead?.abort());
 
 const shownPictureTab = computed(() =>
   recipeTabShown.value ? pictureTab.value : "info",
