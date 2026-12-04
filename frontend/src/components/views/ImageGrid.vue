@@ -2094,40 +2094,25 @@ function handlePluginRunRequest(payload) {
   const stack = payload?.stack !== false;
   // The lightbox's filter menu: its result opens as a before / after.
   const compare = payload?.compare === true && pictureIds.length === 1;
-  // Build per-image captions from stored descriptions in the grid.
-  const idSet = new Set(pictureIds);
-  const idToDesc = new Map();
-  for (const img of allGridImages.value) {
-    const id = Number(img?.id);
-    if (idSet.has(id)) idToDesc.set(id, img.description || "");
-  }
-  const captions = pictureIds.map((id) => idToDesc.get(id) ?? "");
-  runPluginWithParameters(
-    pluginName,
-    pictureIds,
-    parameters,
-    captions,
-    stack,
-    compare,
-  );
+  runPluginWithParameters(pluginName, pictureIds, parameters, stack, compare);
 }
 
 async function runPluginWithParameters(
   pluginName,
   pictureIds,
   parameters,
-  captions,
   stack = true,
   compare = false,
 ) {
   if (!pluginName || !Array.isArray(pictureIds) || !pictureIds.length) return;
   try {
+    // No `captions`: grid rows carry no description, and the server reads each
+    // picture's stored one when the request names none.
     const res = await runPicturePlugin(
       pluginName,
       {
         picture_ids: pictureIds,
         parameters: parameters || {},
-        captions: Array.isArray(captions) ? captions : undefined,
         stack,
       },
     );
