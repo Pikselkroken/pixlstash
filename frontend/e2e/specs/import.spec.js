@@ -308,7 +308,11 @@ test.describe('picture import', () => {
     await expect(arriving).toContainText('Keep this tab open until the files are copied in')
     await expect(arriving).toContainText('Importing')
     await expect(arriving.locator('[data-arriving-state="uploading"]')).toHaveCount(1)
+    // Unrouting while the handler still holds the upload lets Playwright
+    // continue it, and the handler's own continue then throws.
+    const uploaded = page.waitForResponse((r) => stagesFiles(r.request()))
     releaseUpload()
+    await uploaded
     await page.unroute('**/pictures/import/staging/*/files')
 
     expect(await done).toMatchObject({ imported_count: 1, duplicate_count: 0 })
