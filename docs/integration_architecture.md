@@ -2655,7 +2655,7 @@ so no summary line can overstate what happened):
 
 | Endpoint | Fields |
 |---|---|
-| `GET /pictures/import/status?task_id=…` | `imported_count`, `duplicate_count`, `scrapheaped_count`, `failed_count`, `scrapheaped_picture_ids[]`; per-file `results[].status` is `success` / `duplicate` / `scrapheaped` / `failed` |
+| `GET /pictures/import/status?task_id=…` | `imported_count`, `duplicate_count`, `scrapheaped_count`, `failed_count`, `scrapheaped_picture_ids[]`; per-file `results[].status` is `success` / `duplicate` / `scrapheaped` / `failed`; a `failed` entry carries the uploaded file name in `file` and why in `error` |
 | `GET /pictures/import/staging/{id}/status` | the same four plus `cancelled_count`, and live per-file `outcomes[]` (below) |
 
 **Per-file outcomes on the staging path (#2512).** Each `file` part of `POST .../staging/{id}/files` may carry a
