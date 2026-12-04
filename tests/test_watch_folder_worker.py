@@ -1057,8 +1057,31 @@ def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     assert opened_outside == []
 
 
+# A junction needs no symlink privilege on Windows, so the swap tests make the
+# link both ways.
+_FOLDER_LINKS = [
+    "symlink",
+    pytest.param(
+        "junction",
+        marks=pytest.mark.skipif(
+            sys.platform != "win32", reason="junctions are Windows-only"
+        ),
+    ),
+]
+
+
+def _link_folder(link, target, kind):
+    if kind == "junction":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("link", _FOLDER_LINKS)
 def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, link
 ):
     """Anyone who can write to a watch folder's parent can replace the folder
     with a link between the scan and the import. Wrong if a file where the
@@ -1082,9 +1105,9 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
         task = finder._find_task_from_db(rows)
         watch.rename(tmp_path / "scanned")
         try:
-            watch.symlink_to(elsewhere, target_is_directory=True)
+            _link_folder(watch, elsewhere, link)
         except (OSError, NotImplementedError):
-            pytest.skip("symlinks are not available here")
+            pytest.skip(f"{link}s are not available here")
         task.run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
         assert pictures == []
@@ -1103,9 +1126,30 @@ def test_a_watch_folder_swapped_for_a_link_after_the_scan_is_not_imported(
     assert (elsewhere / "picture.png").exists()
 
 
+def test_a_file_in_a_watch_folder_swapped_for_a_link_is_outside_it(tmp_path):
+    """The import's link check takes the watch folder as the scan stored it.
+    Wrong if a file in a folder since replaced by a link counts as inside it,
+    as it does when the check resolves the folder again: the task's earlier
+    folder check refuses the swap, so a task run cannot show this."""
+    watch = tmp_path / "watch"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(elsewhere / "picture.png")
+    try:
+        watch.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    file_path = str(watch / "picture.png")
+
+    outside = WatchFolderImportTask._input_outside_folder(file_path, str(watch))
+
+    assert outside == file_path
+
+
+@pytest.mark.parametrize("link", _FOLDER_LINKS)
 @pytest.mark.parametrize("swapped", ["watch", "watch/sub"])
 def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from(
-    tmp_path, monkeypatch, swapped
+    tmp_path, monkeypatch, swapped, link
 ):
     """Delete after import removes a batch's files once the whole batch is in.
     Wrong if the watch folder, or a folder in it, replaced by a link after its
@@ -1120,15 +1164,15 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
         ImportFolder(id=1, folder=str(watch), label="watch", delete_after_import=True)
     ]
     try:
-        (tmp_path / "probe").symlink_to(elsewhere, target_is_directory=True)
+        _link_folder(tmp_path / "probe", elsewhere, link)
     except (OSError, NotImplementedError):
-        pytest.skip("symlinks are not available here")
+        pytest.skip(f"{link}s are not available here")
     create_picture = ImageUtils.create_picture_from_file
 
     def create_then_swap(**kwargs):
         picture = create_picture(**kwargs)
         swapped.rename(tmp_path / "scanned")
-        swapped.symlink_to(elsewhere, target_is_directory=True)
+        _link_folder(swapped, elsewhere, link)
         return picture
 
     with Server(str(tmp_path / "server-config.json")) as server:
