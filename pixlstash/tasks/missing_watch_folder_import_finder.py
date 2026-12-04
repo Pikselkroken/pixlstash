@@ -13,8 +13,8 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import (
     ROOTS_UNAVAILABLE_DETAIL,
-    folder_overlap_detail,
     library_folders,
+    overlapping_folder,
 )
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
@@ -71,8 +71,21 @@ def watch_folder_refusal(
         return resolved, ROOTS_UNAVAILABLE_DETAIL
     libraries, reference_roots = roots
     others = [row.folder for row in watch_folders if row.id != entry.id]
-    return resolved, folder_overlap_detail(
-        resolved, libraries, [*others, *reference_roots]
+    found = overlapping_folder(resolved, libraries, [*others, *reference_roots])
+    if found is None:
+        return resolved, None
+    root, is_library = found
+    # Said of a folder already added, on a row every owner can read: a
+    # library's path is kept from a remote owner (GET /libraries), while watch
+    # and reference folders are listed to every owner.
+    if is_library:
+        return resolved, (
+            "This folder overlaps a library's folder. A watch folder must not "
+            "be inside a library or contain one."
+        )
+    return resolved, (
+        f"This folder overlaps another watch or reference folder ({root}). "
+        "Two of them must not cover the same files."
     )
 
 
