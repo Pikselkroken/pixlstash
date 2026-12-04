@@ -234,9 +234,7 @@ def _create_picture_imports(
             import_dedup_service.stamp_full_sha(
                 new_picture_map[fingerprint], fingerprint, dest_folder
             )
-            if progress_callback is not None:
-                progress_callback()
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             if on_file_failed is None:
                 raise
             logger.warning(
@@ -248,6 +246,9 @@ def _create_picture_imports(
                 exc_info=True,
             )
             on_file_failed(index, exc)
+        else:
+            if progress_callback is not None:
+                progress_callback()
 
     return fingerprints, existing_map, scrapheaped_map, new_picture_map
 
