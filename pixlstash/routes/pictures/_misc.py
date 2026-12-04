@@ -542,7 +542,10 @@ def register_routes(router, server):
         favourite: bool = Query(False),
     ):
         candidate_ids = None
-        only_deleted = character_id == "SCRAPHEAP"
+        only_deleted = (
+            request.query_params.get("only_deleted") == "true"
+            or character_id == "SCRAPHEAP"
+        )
         set_filter_ids = collect_set_filter_ids(
             set_id_value=set_id,
             set_ids_values=set_ids,
@@ -1280,8 +1283,11 @@ def register_routes(router, server):
         confidence_below = _predicate_filter.tags_confidence_below_filter or []
         include = set(request.query_params.getlist("include"))
 
-        only_deleted = character_id_raw == "SCRAPHEAP"
-        if only_deleted:
+        only_deleted = (
+            request.query_params.get("only_deleted") == "true"
+            or character_id_raw == "SCRAPHEAP"
+        )
+        if character_id_raw == "SCRAPHEAP":
             character_id_raw = None
         # The Inbox is the unassigned view narrowed to its period, as the
         # listing reads it (`select_pictures_for_listing`).

@@ -373,3 +373,36 @@ def test_stats_cache_expires_after_ttl(monkeypatch):
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def test_stats_scrapheap_view_reads_deleted_only():
+    """``only_deleted=true`` (what the Scrapheap panel sends) counts the heap."""
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        live = _upload_picture(client, "Bad1.png")
+        gone = _upload_picture(client, "Bad2.png")
+        assert (
+            client.post(f"/pictures/{live}/tags", json={"tag": "live_tag"}).status_code
+            == 200
+        )
+        assert (
+            client.post(f"/pictures/{gone}/tags", json={"tag": "gone_tag"}).status_code
+            == 200
+        )
+        assert client.delete(f"/pictures/{gone}").status_code == 200
+
+        for params in ({"only_deleted": "true"}, {"character_id": "SCRAPHEAP"}):
+            clear_stats_cache()
+            data = client.get("/pictures/stats", params=params).json()
+            assert data["total"] == 1, params
+            assert [t["tag"] for t in data["top_tags"]] == ["gone_tag"], params
+
+        clear_stats_cache()
+        data = client.get("/pictures/stats").json()
+        assert data["total"] == 1
+        assert [t["tag"] for t in data["top_tags"]] == ["live_tag"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
