@@ -32,6 +32,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
+from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.caption_file_utils import (
@@ -299,6 +300,12 @@ def server():
     with tempfile.TemporaryDirectory() as temp_dir:
         config_path = os.path.join(temp_dir, "server-config.json")
         with Server(config_path) as srv:
+            # ``_make_folder``'s stamp keeps the planner's scan away only until a
+            # PATCH to a new path clears ``last_scanned``. Its scan then runs
+            # beside ``_run_scan`` and can apply a stale read of a sidecar between
+            # a tag edit and that edit's write-back.
+            srv.vault._planner_work_finders.pop(TaskType.REFERENCE_FOLDER_SCAN)
+            srv.vault._work_planner.detach_finders((TaskType.REFERENCE_FOLDER_SCAN,))
             yield srv
 
 
