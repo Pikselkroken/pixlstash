@@ -12981,6 +12981,10 @@ the run is on the shelf it records `training_run.cover_step`, and
 On the shelf, `Vault.choose_training_cover` moves the cover and the attachment
 at once. Either way a step must be one the run kept a checkpoint for (the
 trainer prunes old ones; the last step names the bare final), or it is a 409.
+A cover picked on the shelf (`PATCH /model-stacks/{stack_id}/cover`,
+`stack_detector.set_cover`) also records the run's `cover_step`. Picking the
+bare final records the run's last step. The live view then shows the step the
+owner chose last.
 
 ### 25.19 The Train dialog's preview: dataset checks and resolve (#2119)
 
