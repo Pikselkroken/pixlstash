@@ -854,8 +854,6 @@ export function useGridScoring({
     getGridSmartScoreValue,
     smartScoreSortKey,
     invalidateVisibleThumbnailRanges,
-    repositionImageByScore,
-    repositionImageBySmartScore,
     gridImageSortKey,
     insertGridImagesById,
     refreshSmartScoreForImage,
