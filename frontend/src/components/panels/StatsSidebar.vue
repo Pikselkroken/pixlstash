@@ -398,25 +398,30 @@ const confTagLoading = ref(false);
 async function fetchTagConfidence(tag) {
   const seq = statsReadSeq;
   const qs = buildQueryParams();
+  // A read for a tag picked earlier can answer after the later tag's.
+  const superseded = () =>
+    seq !== statsReadSeq || tag !== selectedConfTag.value;
   confTagLoading.value = true;
   try {
     const body = await getPictureStats(qs, {
       include: "conf",
       confidence_tag: tag,
     });
-    if (seq !== statsReadSeq) return;
+    if (superseded()) return;
     confTagData.value = body;
   } catch {
-    if (seq !== statsReadSeq) return;
+    if (superseded()) return;
     confTagData.value = null;
   } finally {
-    confTagLoading.value = false;
+    if (!superseded()) confTagLoading.value = false;
   }
 }
 
 watch(selectedConfTag, (tag) => {
   confTagData.value = null;
   if (tag) fetchTagConfidence(tag);
+  // A read still out for the tag picked before no longer stops the spinner.
+  else confTagLoading.value = false;
 });
 
 // ─── Stats data ───────────────────────────────────────────────────────────────
