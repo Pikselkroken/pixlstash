@@ -3,11 +3,13 @@
 import gc
 import glob
 import hashlib
+import io
 import json
 import os
 import tempfile
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from pixlstash.db_models import Face, Picture
 from pixlstash.routes.characters import _face_thumbnail_crop_box
@@ -16,13 +18,13 @@ from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
 
-def _setup():
+def _setup(workers=True):
     temp_dir = tempfile.TemporaryDirectory()
     image_root = os.path.join(temp_dir.name, "images")
     os.makedirs(image_root, exist_ok=True)
     server_config_path = os.path.join(temp_dir.name, "server-config.json")
     with open(server_config_path, "w") as f:
-        f.write(json.dumps({"port": 8000}))
+        f.write(json.dumps({"port": 8000, "disable_background_workers": not workers}))
     server = Server(server_config_path)
     client = TestClient(server.api)
     resp = client.post(
@@ -509,6 +511,53 @@ def test_thumbnail_crop_undoes_the_stored_face_box_padding():
 
     # Degenerate box: nothing to crop.
     assert _face_thumbnail_crop_box([10, 10, 10, 40], 100, 100) is None
+
+
+def test_the_automatic_thumbnail_is_cut_from_the_best_picture():
+    """With no pin and no reference pictures, the avatar is the face on the
+    picture the selection ranks first, not the person's oldest face."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        char_id = client.post("/characters", json={"name": "Ranked"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            for name, colour, score in (
+                ("old.png", (255, 0, 0), 1),
+                ("best.png", (0, 255, 0), 5),
+            ):
+                Image.new("RGB", (80, 80), colour).save(
+                    os.path.join(server.vault.image_root, name)
+                )
+                picture = Picture(
+                    file_path=name, format="png", width=80, height=80, score=score
+                )
+                session.add(picture)
+                session.flush()
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        frame_index=0,
+                        face_index=0,
+                        character_id=char_id,
+                        bbox=[0, 0, 32, 32],
+                    )
+                )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        r, g, b = (
+            Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
+        )
+        assert g > 200 and r < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
 
 
 def test_pinned_thumbnail_picture_overrides_the_automatic_choice():

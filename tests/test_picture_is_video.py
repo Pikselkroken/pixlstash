@@ -356,11 +356,8 @@ def _add_rival_picture(server, *, file_path, is_video, score, pixel_sha):
 def _score_and_link(server, char_id, entries):
     """Set each picture's score and attach it to the character with a face.
 
-    ``entries`` is an ordered list of ``(picture_id, score)``. The order is the
-    face insertion order, which decides which picture the *generation* half of
-    the route crops -- deliberately independent of the ordering under test, so
-    that a regression in ``fetch_best_picture_id`` shows up as a wrong cache key
-    rather than as an unrelated thumbnail failure.
+    ``entries`` is an ordered list of ``(picture_id, score)``, linked in that
+    order.
     """
 
     def _apply(session: Session):

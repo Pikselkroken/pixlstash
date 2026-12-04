@@ -1492,9 +1492,10 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 10: the crop is tightened to the detector's face box. (9 made it
-            # WebP; 8 added ``pinned_picture_id``.)
-            thumbnail_cache_version = 10
+            # 11: the automatic crop is the best-ranked picture's face. (10
+            # tightened it to the detector's face box; 9 made it WebP; 8 added
+            # ``pinned_picture_id``.)
+            thumbnail_cache_version = 11
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1510,6 +1511,12 @@ def create_router(server) -> APIRouter:
                 cache_dir, f"{cache_name}{THUMBNAIL_EXTENSION}"
             )
             meta_path = resolve_path_within(cache_dir, f"{cache_name}.json")
+            best_first = (
+                Picture.is_video,  # prefer stills over videos
+                Picture.score.is_(None),
+                Picture.score.desc(),
+                Picture.id.desc(),
+            )
 
             def fetch_best_picture_id(session: Session, character_id: int):
                 candidates = (
@@ -1537,12 +1544,7 @@ def create_router(server) -> APIRouter:
                 pinned = row is not None
                 if row is None:
                     row = session.exec(
-                        candidates.order_by(
-                            Picture.is_video,  # prefer stills over videos
-                            Picture.score.is_(None),
-                            Picture.score.desc(),
-                            Picture.id.desc(),
-                        ).limit(1)
+                        candidates.order_by(*best_first).limit(1)
                     ).first()
                 if not row:
                     return None
@@ -1555,7 +1557,8 @@ def create_router(server) -> APIRouter:
                     # derivable from ``picture_id``: on the automatic path that
                     # id names the query's winner, which is NOT always the
                     # picture the render below crops (it can fall through to the
-                    # reference set or to `char.faces`). Pinning the picture the
+                    # reference set, or past a winner whose face is not on the
+                    # first frame). Pinning the picture the
                     # query already named would therefore leave the key
                     # unchanged and serve the old crop - the most likely click
                     # of all, since the grid is ordered by the same scorer.
@@ -1594,7 +1597,7 @@ def create_router(server) -> APIRouter:
                     logger.debug("Failed to read character thumbnail cache: %s", exc)
             char = server.vault.db.run_immediate_read_task(
                 Character.find,
-                select_fields=["reference_picture_set_id", "faces"],
+                select_fields=["reference_picture_set_id"],
                 id=id,
             )
             if not char:
@@ -1603,8 +1606,7 @@ def create_router(server) -> APIRouter:
             best_pic = None
             best_face = None
 
-            # The pin, resolved through the same two helpers the fallback path
-            # below uses. `pinned` was only set by a query that joined a face of
+            # The pin. `pinned` was only set by a query that joined a face of
             # this character onto a non-deleted picture, so both lookups hit.
             if best_picture.get("pinned"):
                 pinned_id = best_picture["picture_id"]
@@ -1653,24 +1655,26 @@ def create_router(server) -> APIRouter:
                     if best_pic and best_face:
                         logger.debug("Found thumbnail from reference set!")
                         break
-            if not best_pic or not best_face:
-                for face in char.faces:
-                    if not _on_frame_0(face):
-                        continue
-                    if (
-                        scope_allowed is not None
-                        and face.picture_id not in scope_allowed
-                    ):
-                        continue
-                    pic = server.vault.db.run_immediate_read_task(
-                        Picture.find,
-                        id=face.picture_id,
-                        sort_field="score",
+
+            def fetch_best_croppable_face(session: Session):
+                """The winner's frame-0 face, or the next best one by the same order."""
+                query = (
+                    select(Picture, Face)
+                    .join(Face, Face.picture_id == Picture.id)
+                    .where(
+                        Face.character_id == char.id,
+                        Face.frame_index == 0,
+                        Picture.deleted.is_(False),
                     )
-                    if pic:
-                        best_pic = pic
-                        best_face = face
-                        break
+                )
+                if scope_clause is not None:
+                    query = query.where(scope_clause)
+                return session.exec(query.order_by(*best_first).limit(1)).first()
+
+            if not best_pic or not best_face:
+                row = server.vault.db.run_immediate_read_task(fetch_best_croppable_face)
+                if row:
+                    best_pic, best_face = row
             if not best_pic or not best_face:
                 raise HTTPException(
                     status_code=404, detail="No face thumbnail found for character"
