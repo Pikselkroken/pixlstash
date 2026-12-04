@@ -946,6 +946,39 @@ def test_zero_image_dataset_marks_error_no_lease_leak(hub, repo_dir):
     assert lease.release_count == 0
 
 
+def test_a_stop_while_the_dataset_builds_is_not_overwritten_by_its_failure(
+    hub, repo_dir
+):
+    """A run stopped while its dataset is built, which then fails, stays
+    stopped, not error."""
+    stopped = []
+
+    def builder(**_):
+        stopped.append(service.cancel(job["id"]))
+        raise OSError("the set's pictures could not be read")
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=builder,
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="stopped while building",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert stopped == [True]
+    assert _job_status(hub, job["uuid"]).status == "stopped"
+
+
 def test_a_rebuilt_dataset_starts_from_an_empty_folder(hub, repo_dir, tmp_path):
     """A leftover from an earlier build would train without being recorded."""
     service = _make_service(
@@ -2040,6 +2073,36 @@ def test_a_loader_error_stops_the_search(hub, repo_dir, watched, monkeypatch):
     assert row.status == "error"
     assert row.error.startswith("Checking memory and speed failed: Error loading model")
     assert len(watched()) == 1
+
+
+def test_a_stop_as_the_memory_check_fails_is_not_overwritten(
+    hub, repo_dir, watched, monkeypatch
+):
+    """A Stop that lands after the probe's trainer failed, before the failure
+    is written, is the run's end: the run stays stopped, not error."""
+    monkeypatch.setenv("FAKE_RUN_FAIL", "Error loading model: unexpected tensor")
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = _enqueue_resolved(
+        service, _resolve_small(hub), _write_template(repo_dir, steps=4, save_every=2)
+    )
+    watch_pass = service._watch_pass
+
+    def stopped_as_it_ended(*args):
+        ended = watch_pass(*args)
+        assert service.cancel(job["id"]) is True
+        return ended
+
+    service._watch_pass = stopped_as_it_ended
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert _job_status(hub, job["uuid"]).status == "stopped"
 
 
 def test_the_ram_guard_stops_a_probe(hub, repo_dir, watched, monkeypatch):
