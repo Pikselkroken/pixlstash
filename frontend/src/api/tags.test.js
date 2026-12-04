@@ -73,6 +73,17 @@ describe("api/tags", () => {
     });
   });
 
+  it("bulkFetchTags lets a read be cancelled", async () => {
+    apiClient.post.mockResolvedValue({ data: [] });
+    const controller = new AbortController();
+    await bulkFetchTags([1, 2], { signal: controller.signal });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/tags/bulk_fetch",
+      { picture_ids: [1, 2] },
+      { signal: controller.signal },
+    );
+  });
+
   // Library-wide removal by NAME, unlike removePictureTag: the picture id only
   // scopes the request, so the tag must go in the body.
   it("removeTagEverywhere sends the tag name in the body", async () => {
@@ -98,6 +109,16 @@ describe("api/tags", () => {
     await listTagPredictions(42, { status: "REJECTED" });
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/42/tag_predictions?status=REJECTED&include_meta=1",
+    );
+  });
+
+  it("listTagPredictions lets a read be cancelled", async () => {
+    apiClient.get.mockResolvedValue({ data: [] });
+    const controller = new AbortController();
+    await listTagPredictions(42, { signal: controller.signal });
+    expect(apiClient.get).toHaveBeenCalledWith(
+      "/pictures/42/tag_predictions?include_meta=1",
+      { signal: controller.signal },
     );
   });
 

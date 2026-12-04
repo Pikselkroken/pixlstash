@@ -264,7 +264,7 @@ const PICTURE_TABS = [
 const pictureTab = ref("info");
 const recipe = ref(null);
 const recipeTabShown = ref(false);
-let recipeRead = 0;
+let recipeRead = null;
 const runDialogStore = useRunDialogStore();
 
 // Read only while the rail shows the picture: a shut rail or the lightbox
@@ -278,15 +278,19 @@ watch(
     // Cleared before the read: the panel must never show the last picture's
     // prompt under this one.
     recipe.value = null;
-    const read = (recipeRead += 1);
+    recipeRead?.abort();
+    const read = (recipeRead = new AbortController());
     if (id == null) {
       recipeTabShown.value = false;
       return;
     }
     let next = null;
     try {
-      next = recipeForPanel(await getPictureRecipe(id, { preflight: false }));
+      next = recipeForPanel(
+        await getPictureRecipe(id, { preflight: false, signal: read.signal }),
+      );
     } catch (err) {
+      if (read.signal.aborted) return;
       // A picture with no recipe answers 200, so this is a failed read (the
       // picture or its file gone, the server down). The rail falls back to
       // Info alone, as the lightbox does.

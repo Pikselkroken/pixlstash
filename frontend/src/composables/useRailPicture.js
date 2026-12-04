@@ -66,9 +66,9 @@ export function fitWords(text, width, measure) {
  *
  * The grid's card carries only what a tile draws, so the rail reads the rest
  * when the selection settles on a picture: its metadata (description, tags,
- * file, size, model, lock) and its faces. An answer that lands after the
- * selection moved on is dropped, as the lightbox drops one for a picture it
- * has stepped past.
+ * file, size, model, lock) and its faces. A read the selection moved on from
+ * is aborted, and an answer that lands anyway is dropped, as the lightbox does
+ * for a picture it has stepped past.
  *
  * @param {() => (number|string|null)} pictureId - read reactively.
  * @returns {{ image: import("vue").Ref<Object|null>,
@@ -77,10 +77,11 @@ export function fitWords(text, width, measure) {
 export function useRailPicture(pictureId) {
   const image = ref(null);
   const faces = ref([]);
-  let request = 0;
+  let request = null;
 
   async function load(id, { keep = false } = {}) {
-    const mine = (request += 1);
+    request?.abort();
+    const mine = (request = new AbortController());
     // A refresh keeps what is on screen until the new answer replaces it; a
     // new picture must never show the last one's details meanwhile.
     if (!keep) {
@@ -89,12 +90,16 @@ export function useRailPicture(pictureId) {
     }
     if (id == null) return;
     const [meta, faceRows] = await Promise.all([
-      getPictureMetadata(id).catch((e) => {
-        console.warn(`Couldn't read picture ${id}'s details for the rail`, e);
+      getPictureMetadata(id, { signal: mine.signal }).catch((e) => {
+        if (!mine.signal.aborted) {
+          console.warn(`Couldn't read picture ${id}'s details for the rail`, e);
+        }
         return null;
       }),
-      listPictureFaces(id).catch((e) => {
-        console.warn(`Couldn't read picture ${id}'s faces for the rail`, e);
+      listPictureFaces(id, { signal: mine.signal }).catch((e) => {
+        if (!mine.signal.aborted) {
+          console.warn(`Couldn't read picture ${id}'s faces for the rail`, e);
+        }
         return [];
       }),
     ]);

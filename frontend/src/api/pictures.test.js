@@ -22,6 +22,7 @@ import {
   getPictureStats,
   clearGuestScoreSession,
   getPictureMetadata,
+  listPictureFaces,
   getThumbnails,
   deletePictures,
   movePicturesToLibrary,
@@ -182,6 +183,17 @@ describe("api/pictures", () => {
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/42/metadata?smart_score=true&cb=99",
     );
+  });
+
+  it("getPictureMetadata and listPictureFaces let a read be cancelled", async () => {
+    apiClient.get.mockResolvedValue({ data: {} });
+    const controller = new AbortController();
+    await getPictureMetadata(42, { signal: controller.signal });
+    await listPictureFaces(42, { signal: controller.signal });
+    expect(apiClient.get.mock.calls).toEqual([
+      ["/pictures/42/metadata", { signal: controller.signal }],
+      ["/pictures/42/faces", { signal: controller.signal }],
+    ]);
   });
 
   it("getThumbnails POSTs the id batch", async () => {

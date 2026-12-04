@@ -64,12 +64,18 @@ export async function removePictureTag(
 /**
  * Read the tags of many pictures in one request.
  * @param {Array<number|string>} pictureIds
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Array<Object>>} one row per picture (the response body).
  */
-export async function bulkFetchTags(pictureIds) {
-  return unwrap(apiClient.post(`/pictures/tags/bulk_fetch`, {
-    picture_ids: pictureIds,
-  }));
+export async function bulkFetchTags(pictureIds, { signal } = {}) {
+  const url = `/pictures/tags/bulk_fetch`;
+  const body = { picture_ids: pictureIds };
+  return unwrap(
+    signal
+      ? apiClient.post(url, body, { signal })
+      : apiClient.post(url, body),
+  );
 }
 
 /**
@@ -106,23 +112,23 @@ export async function removeTagEverywhere(
  * @param {string} [options.status] - filter to one status, e.g. `"REJECTED"`.
  * @param {boolean} [options.includeMeta=true] - include the acceptance
  *   threshold, which the UI needs to draw the near-miss band.
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object|Array<Object>>} the response body: either a bare
  *   array or a `{ tag_predictions, meta }` envelope, depending on server
  *   version.
  */
 export async function listTagPredictions(
   pictureId,
-  { status, includeMeta = true } = {},
+  { status, includeMeta = true, signal } = {},
 ) {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
   if (includeMeta) params.set("include_meta", "1");
   const query = params.toString();
-  return unwrap(apiClient.get(
-    query
-      ? `/pictures/${pictureId}/tag_predictions?${query}`
-      : `/pictures/${pictureId}/tag_predictions`,
-  ));
+  const url = query
+    ? `/pictures/${pictureId}/tag_predictions?${query}`
+    : `/pictures/${pictureId}/tag_predictions`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**

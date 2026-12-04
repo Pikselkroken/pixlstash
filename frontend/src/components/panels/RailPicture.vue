@@ -512,13 +512,13 @@ watch(
   },
 );
 
-function replaceFace(faceId, patch) {
+function replaceFace(pictureId, faceId, patch) {
   emit(
     "update:faces",
     props.faces.map((f) => (f.id === faceId ? { ...f, ...patch } : f)),
   );
   emit("lightbox-change", {
-    imageId: Number(props.pictureId),
+    imageId: Number(pictureId),
     fields: { faces: true },
   });
 }
@@ -526,9 +526,12 @@ function replaceFace(faceId, patch) {
 async function assignFace(face, payload) {
   const characterId = payload?.characterId;
   if (!face?.id || characterId == null) return;
+  // The rail outlives a step to the next picture, so the picture changed is
+  // the one the face was on when the save began.
+  const pictureId = props.pictureId;
   try {
     await addCharacterFacesByFaceId(characterId, [face.id]);
-    replaceFace(face.id, {
+    replaceFace(pictureId, face.id, {
       character_id: characterId,
       character_name: payload?.characterName ?? null,
     });
@@ -543,9 +546,13 @@ async function assignFace(face, payload) {
 
 async function unassignFace(face) {
   if (!face?.id || face.character_id == null) return;
+  const pictureId = props.pictureId;
   try {
     await removeCharacterFacesByFaceId(face.character_id, [face.id]);
-    replaceFace(face.id, { character_id: null, character_name: null });
+    replaceFace(pictureId, face.id, {
+      character_id: null,
+      character_name: null,
+    });
   } catch (e) {
     console.error("Failed to unassign a face from the rail", face.id, e);
     noticeStore.error(

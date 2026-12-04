@@ -60,9 +60,10 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
   const tagActionLoading = ref([]);
   const tagError = ref("");
   // The newest read of each kind wins: an answer for a selection the user has
-  // since changed is dropped rather than shown under the new one.
-  let tagRead = 0;
-  let predictionRead = 0;
+  // since changed is dropped rather than shown under the new one, and its
+  // request is aborted, so stepping through pictures leaves none running.
+  let tagRead = null;
+  let predictionRead = null;
   let confidenceFor = null;
 
   function pictureIds() {
@@ -83,23 +84,24 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     const toFetch = ids.slice(0, MAX_TAG_FETCH);
     const readFor = toFetch.join(",");
     tagReadFailed.value = false;
+    tagRead?.abort();
+    const mine = (tagRead = new AbortController());
     if (!toFetch.length) {
-      tagRead += 1;
       fetchedTagData.value = [];
       tagDataReadFor.value = readFor;
       tagReadOut.value = false;
       return;
     }
-    const mine = (tagRead += 1);
     // A re-read of the same pictures (after a gesture) keeps its rows on
     // screen; another selection's rows go.
     if (tagDataReadFor.value !== readFor) fetchedTagData.value = [];
     if (!fetchedTagData.value.length) tagReadOut.value = true;
     try {
-      const rows = await bulkFetchTags(toFetch);
+      const rows = await bulkFetchTags(toFetch, { signal: mine.signal });
       if (mine !== tagRead) return;
       fetchedTagData.value = Array.isArray(rows) ? rows : [];
     } catch (e) {
+      if (mine.signal.aborted) return;
       console.warn("Couldn't read the selected pictures' tags", e);
       if (mine === tagRead) {
         fetchedTagData.value = [];
@@ -115,7 +117,8 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
 
   async function fetchSelectedImagePredictions() {
     const ids = pictureIds().slice(0, MAX_TAG_FETCH);
-    const mine = (predictionRead += 1);
+    predictionRead?.abort();
+    const mine = (predictionRead = new AbortController());
     // One picture reads every status: its accepted predictions are the
     // confidence its chips are tinted by. Several read only the rejected.
     const one = ids.length === 1;
@@ -135,7 +138,10 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     try {
       const results = await Promise.all(
         ids.map((id) =>
-          listTagPredictions(id, one ? {} : { status: "REJECTED" })
+          listTagPredictions(id, {
+            ...(one ? {} : { status: "REJECTED" }),
+            signal: mine.signal,
+          })
             .then((payload) => {
               const rows = Array.isArray(payload)
                 ? payload
@@ -173,7 +179,9 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
               return { id, predictions };
             })
             .catch((e) => {
-              console.warn(`Couldn't read picture ${id}'s rejected tags`, e);
+              if (!mine.signal.aborted) {
+                console.warn(`Couldn't read picture ${id}'s rejected tags`, e);
+              }
               failed = true;
               return { id, predictions: [] };
             }),

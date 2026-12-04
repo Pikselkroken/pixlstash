@@ -38,6 +38,15 @@ vi.mock("../../api/tags", () => ({
   confirmTagPrediction: vi.fn(),
   rejectTagPrediction: vi.fn(),
 }));
+// As the server answers for a library with no tag groups.
+vi.mock("../../api/tagGroups", () => ({
+  getTagGroups: vi.fn(async () => ({
+    groups: [],
+    tags: {},
+    ungrouped_count: 0,
+    all_count: 0,
+  })),
+}));
 
 import StatsSidebar from "./StatsSidebar.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
@@ -698,6 +707,55 @@ describe("under the lightbox", () => {
   });
 });
 
+describe("a step to another picture", () => {
+  // As axios answers: a read stays out until it is aborted, then rejects.
+  const outUntilAborted = (signal) =>
+    new Promise((_, reject) =>
+      signal?.addEventListener("abort", () =>
+        reject(new DOMException("canceled", "AbortError")),
+      ),
+    );
+  const reads = () => [
+    getPictureMetadata,
+    listPictureFaces,
+    getPictureRecipe,
+    bulkFetchTags,
+    listTagPredictions,
+  ];
+
+  afterEach(() => {
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+    listTagPredictions.mockReset().mockImplementation(async () => ({
+      tag_predictions: [],
+      meta: {},
+    }));
+    vi.restoreAllMocks();
+  });
+
+  it("aborts the last picture's reads, quietly", async () => {
+    const warn = vi.spyOn(console, "warn");
+    const error = vi.spyOn(console, "error");
+    for (const read of reads()) {
+      read
+        .mockReset()
+        .mockImplementation((_, options) => outUntilAborted(options?.signal));
+    }
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    await select(wrapper, [8]);
+    for (const read of reads()) {
+      const signals = read.mock.calls.map(([, options]) => options?.signal);
+      expect(read.mock.calls.map(([id]) => id).flat()).toEqual([7, 8]);
+      expect(signals.map((s) => s?.aborted)).toEqual([true, false]);
+    }
+    // Vue's own warnings (the stubbed menus) are not the rail's.
+    const said = [...warn.mock.calls, ...error.mock.calls]
+      .map(([message]) => String(message))
+      .filter((message) => !message.startsWith("[Vue warn]"));
+    expect(said).toEqual([]);
+  });
+});
+
 // The task list is the title bar's pill: a notice's *Show* opens that, and
 // neither opens this rail nor takes it off the selection.
 describe("the Tasks deep link", () => {
@@ -1098,7 +1156,10 @@ describe("one picture's Recipe tab", () => {
   it("offers Info | Recipe and shows the picture's recipe in its panel", async () => {
     const wrapper = mountRail({}, { attachTo: document.body });
     await select(wrapper, [7]);
-    expect(getPictureRecipe).toHaveBeenCalledWith(7, { preflight: false });
+    expect(getPictureRecipe).toHaveBeenCalledWith(7, {
+      preflight: false,
+      signal: expect.any(AbortSignal),
+    });
     expect(tabNames(wrapper)).toEqual(["Info", "Recipe"]);
     expect(wrapper.find(".recipe-stub").exists()).toBe(false);
     expect(infoShown(wrapper)).toBe(true);

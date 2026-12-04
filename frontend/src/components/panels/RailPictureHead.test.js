@@ -2,13 +2,18 @@
 // stars, and Edit faces is part of the face block at every count.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { enableAutoUnmount, mount } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 vi.mock("../../api/pictures", () => ({
   openPictureLocation: vi.fn(),
   pictureThumbnailUrl: (id) => `/thumbs/${id}.webp`,
 }));
+const characters = vi.hoisted(() => ({
+  addCharacterFacesByFaceId: vi.fn(),
+  removeCharacterFacesByFaceId: vi.fn(),
+}));
+vi.mock("../../api/characters", () => characters);
 
 import RailPicture from "./RailPicture.vue";
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
@@ -122,5 +127,29 @@ describe("the lightbox head", () => {
     const name = w.find(".rail-face-edit");
     expect(name.element.tagName).toBe("SPAN");
     expect(name.text()).toBe("Ranger");
+  });
+});
+
+// The rail outlives a step to the next picture, and a face's save can still
+// be out when the reader steps: the grid card to refresh is the one the face
+// is on.
+describe.each([
+  ["assign", "addCharacterFacesByFaceId", { characterId: 3 }],
+  ["unassign", "removeCharacterFacesByFaceId", undefined],
+])("a face %sed just before a step", (event, call, payload) => {
+  it("refreshes the picture the face is on", async () => {
+    let finish;
+    characters[call].mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    const w = mountHead(2, { facesOpen: true });
+    const face = facesOf(2)[0];
+    w.findComponent({ name: "FacesPanel" }).vm.$emit(event, { face }, payload);
+    await w.setProps({ pictureId: 8, card: { id: 8 }, faces: [] });
+    finish();
+    await flushPromises();
+    expect(w.emitted("lightbox-change")).toEqual([
+      [{ imageId: 7, fields: { faces: true } }],
+    ]);
   });
 });
