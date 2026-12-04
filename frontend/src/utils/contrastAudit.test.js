@@ -177,4 +177,20 @@ describe('main.js status tokens', () => {
       'background: rgb(var(--v-theme-surface-error));',
     )
   })
+
+  it('measures the not-finite loss marker on the chart grounds at the text floor', () => {
+    const rows = auditContrast(themes)
+    for (const theme of ['light', 'dark']) {
+      const c = themes[theme]
+      expect(
+        rows
+          .filter((row) => row.group === `${theme} · not-finite loss marker`)
+          .map(({ fg, bg, floor }) => ({ fg, bg, floor })),
+        theme,
+      ).toEqual([
+        { fg: c['surface-error'], bg: c.background, floor: 4 },
+        { fg: c['surface-error'], bg: c.sidebar, floor: 4 },
+      ])
+    }
+  })
 })

@@ -44,6 +44,8 @@ describe("the loss chart", () => {
       mount(LoraLossChart, { props: { curve }, global: { stubs } }).vm
         .nonFiniteSince;
     expect(since([{ step: 1, loss: 0.9 }, flagged(2), flagged(3)])).toBe(2);
+    // Of two stretches, the newest is the one still going.
+    expect(since([flagged(1), { step: 2, loss: 0.6 }, flagged(3)])).toBe(3);
     // A run that came back to a finite loss has not diverged.
     expect(
       since([{ step: 1, loss: 0.9 }, flagged(2), { step: 3, loss: 0.6 }]),
