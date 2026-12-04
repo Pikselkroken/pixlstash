@@ -109,10 +109,14 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
                     # A text chunk after an animated PNG's frames is not in
                     # ``info`` once Pillow is back on the first frame, so the
                     # turn did not touch it either.
-                    text = png_text_after_turn(
-                        text,
-                        {key: src.info.get(key, value) for key, value in text.items()},
-                    )
+                    after = {
+                        key: src.info.get(key, value) for key, value in text.items()
+                    }
+                    text = png_text_after_turn(text, after)
+                    # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,
+                    # which png_text_after_turn leaves out.
+                    if isinstance(after.get("exif"), bytes):
+                        text["exif"] = after["exif"]
     except Exception as exc:
         logger.warning(
             "Could not read PNG text chunks from %s; plugin output will carry no "

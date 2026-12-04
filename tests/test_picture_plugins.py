@@ -497,6 +497,30 @@ def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable(cap
         ), "expected a warning that the text kept its orientation"
 
 
+def test_plugin_png_output_keeps_the_exif_a_text_chunk_carries():
+    """Pillow hands a tEXt chunk keyed ``exif`` over as bytes, not text."""
+    from PIL import PngImagePlugin
+
+    from pixlstash.image_plugins.service import _save_output_images
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "exif-text.png")
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        info = PngImagePlugin.PngInfo()
+        info.add_text("exif", exif.tobytes())
+        pixels = Image.new("RGB", (40, 20), color=(200, 30, 30))
+        pixels.save(source, pnginfo=info)
+
+        output_bytes, _ext = _save_output_images(pixels, "PNG", source)
+        with Image.open(BytesIO(output_bytes)) as out:
+            assert out.getexif().get(0x0110) == "PixlCam 9000"
+            assert out.getexif().get(0x0112, 1) == 1, (
+                "output carried the source's orientation and will be double-rotated"
+            )
+
+
 def test_plugin_png_output_keeps_a_text_chunk_written_after_an_animated_pngs_frames():
     """Pillow lists such a chunk in ``text`` but not in ``info`` once the file
     is back on its first frame."""
