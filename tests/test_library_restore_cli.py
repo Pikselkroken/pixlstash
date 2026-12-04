@@ -633,6 +633,50 @@ def test_an_archive_with_a_malformed_header_is_refused(
     assert not os.path.exists(destination)
 
 
+def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
+    """sqlite3 raises UnicodeDecodeError, not a DatabaseError, when its message
+    quotes schema text that is not UTF-8, so such a hub escaped as a traceback."""
+    source = _install(temp_root, "damaged-hub")
+    backup = os.path.join(temp_root, "damaged-hub-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+    hub_copy = os.path.join(temp_root, "damaged-hub.db")
+    with (
+        tarfile.open(backup) as good,
+        good.extractfile("hub.db") as src,
+        open(hub_copy, "wb") as dst,
+    ):
+        shutil.copyfileobj(src, dst)
+    conn = sqlite3.connect(hub_copy)
+    try:
+        conn.execute("PRAGMA writable_schema=ON")
+        conn.execute(
+            "UPDATE sqlite_master SET sql = sql || ' ' || CAST(x'd4' AS TEXT) "
+            "WHERE name = 'library'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    archive = os.path.join(temp_root, "damaged-hub.tar")
+    with (
+        tarfile.open(backup) as good,
+        tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar,
+        open(hub_copy, "rb") as damaged,
+    ):
+        for member in good.getmembers():
+            if member.name == "hub.db":
+                member.size = os.path.getsize(hub_copy)
+                tar.addfile(member, damaged)
+            else:
+                tar.addfile(member, good.extractfile(member))
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "damaged-hub-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "The archived hub is not readable" in capsys.readouterr().err
+    assert not os.path.exists(destination)
+
+
 @pytest.mark.parametrize(
     "member_name",
     [

@@ -570,7 +570,9 @@ def _count_other_libraries(hub_copy: str, library_uuid: str) -> int:
             "SELECT COUNT(*) FROM library WHERE uuid != ?", (library_uuid,)
         ).fetchone()
         return int(row[0]) if row else 0
-    except sqlite3.Error as exc:
+    # sqlite3 raises UnicodeDecodeError when its message quotes damaged schema
+    # text that is not UTF-8.
+    except (sqlite3.Error, UnicodeDecodeError) as exc:
         raise RestoreError(f"The archived hub is not readable: {exc}") from exc
     finally:
         conn.close()
