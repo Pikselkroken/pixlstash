@@ -579,7 +579,9 @@ def set_cover(hub: HubDatabase, stack_id: int, model_id: int) -> list[int]:
 
     The other members keep their relative order and close the gap behind the
     promoted one, exactly as ``PATCH /stacks/{id}/members/{picture_id}`` does
-    for a picture stack. Nothing on disk is touched.
+    for a picture stack. Nothing on disk is touched. A trained run's model also
+    becomes its run's ``cover_step``, the step the owner chose last, as the
+    training route's choice does.
 
     Args:
         hub: The hub database.
@@ -626,6 +628,13 @@ def set_cover(hub: HubDatabase, stack_id: int, model_id: int) -> list[int]:
         conn.execute(
             "UPDATE adapter_stack SET updated_at = ? WHERE id = ?",
             (_utcnow(), stack_id),
+        )
+        # The bare final (no training_step) is the run's last step.
+        conn.execute(
+            "UPDATE training_run SET cover_step = COALESCE("
+            "(SELECT training_step FROM model WHERE id = ?), total_steps) "
+            "WHERE id = (SELECT training_run_id FROM model WHERE id = ?)",
+            (model_id, model_id),
         )
     logger.info("Model %d is now the cover of adapter_stack %d.", model_id, stack_id)
     return ordered

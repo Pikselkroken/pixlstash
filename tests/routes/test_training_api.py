@@ -903,16 +903,17 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
     """A final already on the shelf keeps the stack it was in, so once a step
     is chosen the run's models are the cover of two stacks. The live view
     shows the cover of the stack the run's import made, unless the owner last
-    chose the other one."""
+    chose the other one, here or on the shelf."""
     temp_dir, owner, server, read_token = _setup()
     try:
         job_id, _, _, _ = _live_run(server, temp_dir)
+        stacks = {}
         with server.vault.hub.transaction() as conn:
             for name, members in (
                 ("elsewhere", [(None, "feed")]),
                 ("my_run", [(750, "f00d"), (1000, "c0de")]),
             ):
-                stack_id = conn.execute(
+                stack_id = stacks[name] = conn.execute(
                     "INSERT INTO adapter_stack (name, created_at, updated_at) "
                     "VALUES (?, '2026-10-26T00:00:00+00:00', "
                     "'2026-10-26T00:00:00+00:00')",
@@ -936,6 +937,19 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
             live = owner.get(f"/training/jobs/{job_id}/live")
             assert live.status_code == 200, live.text
             assert live.json()["cover_step"] == step
+
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1500})
+        assert r.status_code == 200, r.text
+        step_1000 = server.vault.hub.fetchone(
+            "SELECT id FROM model WHERE sha256 = 'c0de'"
+        )["id"]
+        r = owner.patch(
+            f"/model-stacks/{stacks['my_run']}/cover", json={"model_id": step_1000}
+        )
+        assert r.status_code == 200, r.text
+        live = owner.get(f"/training/jobs/{job_id}/live")
+        assert live.status_code == 200, live.text
+        assert live.json()["cover_step"] == 1000
     finally:
         _teardown(temp_dir, server)
 

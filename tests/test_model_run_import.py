@@ -1050,11 +1050,17 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
         Vault.choose_training_cover(stand_in, {**run, "total_steps": 750}, 125)
 
 
-def test_a_final_already_in_another_stack_is_still_the_sets_lora(shelf, monkeypatch):
+@pytest.mark.parametrize(
+    "final_position", [0, 1], ids=["final-is-its-cover", "final-behind-its-cover"]
+)
+def test_a_final_already_in_another_stack_is_still_the_sets_lora(
+    shelf, monkeypatch, final_position
+):
     """The final's bytes were on the shelf before the run landed, and its row
-    keeps the stack it was in, behind that stack's own cover, so the run's own
-    stack has no cover. The final is still the LoRA the run made for its set
-    until a step is chosen, and is again once the owner chooses it back."""
+    keeps the stack it was in, as that stack's cover or behind another model,
+    so the run's own stack has no cover. The final is still the LoRA the run
+    made for its set until a step is chosen, and is again once the owner
+    chooses it back."""
     run_id = _a_training_run(shelf["hub"])
     _download_target(shelf)
     final_sha = file_digest(str(shelf["run_dir"] / "Clementine.safetensors"))
@@ -1064,7 +1070,8 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(shelf, monkeypa
             "VALUES ('elsewhere', '2026-08-09T00:00:00+00:00', "
             "'2026-08-09T00:00:00+00:00')"
         ).lastrowid
-        for sha, position in (("feed" * 16, 0), (final_sha, 1)):
+        ahead = [("feed" * 16, 0)] if final_position > 0 else []
+        for sha, position in ahead + [(final_sha, final_position)]:
             conn.execute(
                 "INSERT INTO model (file_kind, kind, sha256, provenance, stack_id, "
                 "stack_position) VALUES ('adapter', 'lora', ?, 'downloaded', ?, ?)",
