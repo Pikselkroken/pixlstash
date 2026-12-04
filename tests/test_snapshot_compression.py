@@ -2,6 +2,9 @@
 
 import os
 
+import pytest
+import zstandard
+
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
     compress_snapshot,
@@ -37,6 +40,24 @@ def test_compress_decompress_roundtrip(tmp_path):
     out = tmp_path / "out.sqlite"
     decompress_snapshot(str(archive), str(out))
     assert out.read_bytes() == data, "Round-trip must be byte-exact"
+
+
+def test_a_changed_byte_in_an_archive_is_refused(tmp_path):
+    """A byte changed on disk decompressed to a different database, silently."""
+    data = os.urandom(64 * 1024)
+    src = tmp_path / "snap.sqlite"
+    src.write_bytes(data)
+    archive = tmp_path / f"snap{COMPRESSED_SUFFIX}"
+    compress_snapshot(str(src), str(archive))
+    stored = bytearray(archive.read_bytes())
+    # Random bytes do not compress, so zstd stores them as they are.
+    at = stored.find(data[32768:32832])
+    assert at > 0
+    stored[at] ^= 1
+    archive.write_bytes(stored)
+
+    with pytest.raises(zstandard.ZstdError):
+        decompress_snapshot(str(archive), str(tmp_path / "out.sqlite"))
 
 
 def test_materialize_handles_compressed_and_plain(tmp_path):
