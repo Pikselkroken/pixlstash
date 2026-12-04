@@ -3207,6 +3207,30 @@ describe("useDedupStore: a scrapheap move while the queue is open", () => {
     expect(store.total).toBe(1);
   });
 
+  it("reads a scoped queue's tier figures again after dropping a row", async () => {
+    const counts = (n) => ({
+      unresolved_groups: n,
+      by_tier: { exact: n },
+      scopes: [
+        {
+          key: scopeKey("set", 12),
+          unresolved_groups: n,
+          by_tier: { exact: n },
+        },
+      ],
+    });
+    servePage([group("g1"), group("g2")], { total: 2 });
+    getCounts.mockResolvedValue(counts(2));
+    const store = useDedupStore();
+    await store.openQueue({ type: "set", id: 12, label: "Set B" });
+    await store.refreshCounts();
+    getCounts.mockResolvedValue(counts(1));
+
+    store.applyPictureEvent(event("removed", [idsOf(store.groups[0])[0]]));
+
+    await vi.waitFor(() => expect(store.exactCount).toBe(1));
+  });
+
   it("walks the focus off a row it removes", async () => {
     servePage([group("g1"), group("g2"), group("g3")], { total: 3 });
     const store = useDedupStore();
