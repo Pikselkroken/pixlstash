@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import tempfile
+import tracemalloc
 import zipfile
 from io import BytesIO
 
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from pixlstash.db_models.project import ProjectAttachment
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from tests.utils import API_PREFIX, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -184,6 +185,36 @@ def test_project_export_is_valid_zip():
         assert resp.headers["content-disposition"] == (
             "attachment; filename*=utf-8''%E5%86%99%E7%9C%9F.zip"
         )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_does_not_hold_the_archive_in_memory():
+    """The archive holds every picture the project reaches, so it is built on
+    disk: memory stays far below its size."""
+    temp_dir, client, server = _setup()
+    try:
+        resp = client.post("/projects", json={"name": "LargeExport"})
+        project_id = resp.json()["id"]
+        size = 4 << 20
+        _attach(client, project_id, "noise.bin", os.urandom(size))
+
+        received = 0
+        tracemalloc.start()
+        try:
+            # The suite's TestClient adds API_PREFIX to get/post/..., not to stream.
+            url = f"{API_PREFIX}/projects/{project_id}/export"
+            with client.stream("GET", url) as resp:
+                assert resp.status_code == 200
+                for chunk in resp.iter_raw():
+                    received += len(chunk)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert received > size
+        assert peak < size // 2, f"{peak} bytes allocated for a {received}-byte zip"
     finally:
         server.close()
         temp_dir.cleanup()

@@ -1,8 +1,8 @@
-import io
 import json
 import mimetypes
 import os
 import re
+import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import delete, exists, func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
+from starlette.background import BackgroundTask
 
 from pixlstash.authz.membership import (
     enforce_project_path_scope,
@@ -942,7 +943,10 @@ def create_router(server) -> APIRouter:
         ) = server.vault.db.run_immediate_read_task(gather, project_id)
 
         root = _safe(project_data["name"])
-        buf = io.BytesIO()
+        # On disk, not in memory: the archive holds every picture the project
+        # reaches. Closing a TemporaryFile deletes it, and it has no name to
+        # leave behind if the export fails.
+        buf = tempfile.TemporaryFile()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             pictures_sink = (
                 _WatermarkSink(zf, watermark_bytes) if watermark_required else zf
@@ -1045,6 +1049,7 @@ def create_router(server) -> APIRouter:
                     "attachment", f"{safe_filename}.zip"
                 )
             },
+            background=BackgroundTask(buf.close),
         )
 
     # -------------------------------------------------------------------------
