@@ -618,6 +618,9 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
                 picture_id, str(tmp_path / "unmounted" / f"{picture_id}.jpg")
             )
         suppressed = registry.active_suppressed_ids()
+        # The cap warning is silenced above, so a cap that refused marks would
+        # pass unseen with a held set under the limit.
+        assert len(suppressed) == 1000
 
         def _lower_limit(dbapi_conn, _record):
             dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
