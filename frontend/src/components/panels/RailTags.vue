@@ -634,9 +634,6 @@
 </template>
 
 <script>
-// What every mount marks as anomalies, read at most every 30 s and shared, so
-// a rail that remounts per selection reads it once.
-const anomalyCache = { tags: new Set(), fetchedAt: 0 };
 const listSerial = { n: 0 };
 </script>
 
@@ -645,8 +642,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
-import { getUserConfig } from "../../api/config";
-import { getPenalisedTags } from "../../api/users";
 import { confirmRetag } from "../../composables/confirmRetag";
 import {
   MAX_TAG_FETCH,
@@ -755,31 +750,21 @@ const {
 });
 
 // ── Reads ────────────────────────────────────────────────────────────────────
-const anomalies = ref(anomalyCache.tags);
+// What every mount completes against and marks as anomalies, shared with the
+// search field.
+const filterLists = useFilterListsStore();
+const library = computed(() => filterLists.lists.tags);
+const anomalies = computed(
+  () => new Set(filterLists.lists.anomalies.map(fold).filter(Boolean)),
+);
 
 async function fetchAnomalies() {
-  if (Date.now() - anomalyCache.fetchedAt < 30_000) return;
   try {
-    // A READ share session cannot read the whole config, so it asks the
-    // narrower endpoint for the same list.
-    const body = isReadOnly.value
-      ? await getPenalisedTags()
-      : await getUserConfig();
-    const raw = body?.smart_score_penalised_tags;
-    const list = Array.isArray(raw) ? raw : Object.keys(raw || {});
-    anomalyCache.tags = new Set(
-      list.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean),
-    );
-    anomalyCache.fetchedAt = Date.now();
-    anomalies.value = anomalyCache.tags;
+    await filterLists.load("anomalies");
   } catch (e) {
     console.warn("Couldn't read the anomaly tags; none are marked", e);
   }
 }
-
-// What every mount completes against, shared with the search field.
-const filterLists = useFilterListsStore();
-const library = computed(() => filterLists.lists.tags);
 
 async function fetchLibrary({ force = false } = {}) {
   try {

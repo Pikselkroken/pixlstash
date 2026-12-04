@@ -373,7 +373,7 @@ const STORES = [
   {
     // What the search field and the tag rail pick from: GET /tags and the
     // ComfyUI model and LoRA lists answer within the credential's scope, with
-    // a picture count per tag.
+    // a picture count per tag. The anomaly tags are the user's own.
     name: "useFilterListsStore",
     use: useFilterListsStore,
     seed: (s) => {
@@ -382,6 +382,7 @@ const STORES = [
         models: [{ value: "a.safetensors", name: null }],
         loras: [{ value: "b.safetensors", name: null }],
         workflows: [{ id: 1, name: "Portrait" }],
+        anomalies: ["watermark"],
       };
     },
     isEmpty: (s) => Object.values(s.lists).every((rows) => rows.length === 0),

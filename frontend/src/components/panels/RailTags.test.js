@@ -49,6 +49,7 @@ vi.mock("../../api/tagGroups", () => ({
 
 import RailTags from "./RailTags.vue";
 import { listTags } from "../../api/tags";
+import { getUserConfig } from "../../api/config";
 import { notifySessionReset } from "../../utils/apiClient";
 import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
@@ -1077,5 +1078,25 @@ describe("the library's tag list", () => {
     await flush();
 
     expect(optionTexts(wrapper)).toEqual(["zebra1Tab"]);
+  });
+
+  it("marks the new session's anomalies only", async () => {
+    bulkFetchTags.mockImplementation(async (ids) =>
+      ids.map((id) => ({ id, tags: [{ id: id * 10, tag: "watermark" }] })),
+    );
+    const before = await mountTags([1]);
+    expect(chip(before, "watermark").classes()).toContain("rail-chip--anomaly");
+
+    // The next credential penalises nothing; the change comes within the 30 s
+    // the marks are kept.
+    notifySessionReset("test");
+    vi.mocked(getUserConfig).mockResolvedValueOnce({
+      smart_score_penalised_tags: [],
+    });
+    const wrapper = await mountTags([2]);
+
+    expect(chip(wrapper, "watermark").classes()).not.toContain(
+      "rail-chip--anomaly",
+    );
   });
 });
