@@ -6787,7 +6787,7 @@ No new routes and no migration: the existing undo/redo endpoints carry all of it
 
 | Path | Buckets | Sums to |
 |---|---|---|
-| `POST /pictures/import` (one-shot) | `imported_count` + `duplicate_count` + `scrapheaped_count` | uploaded files |
+| `POST /pictures/import` (one-shot) | `imported_count` + `duplicate_count` + `scrapheaped_count` + `failed_count` | uploaded files |
 | Staging → `PictureImportTask` | `imported_count` + `duplicate_count` + `scrapheaped_count` + `failed_count` + `cancelled_count` | staged files |
 
 Both paths log an `error` if the arithmetic does not close, rather than shipping a summary the user reads as fact. `cancelled_count` and the "staged entry with no `file_path` is a failure" rule exist only because those files previously fell into *no* bucket. The counts are per **file**; `scrapheaped_picture_ids` is per **picture**, so several incoming copies of one scrapheaped picture name its id once and the summary cannot overstate how many rows came back.
