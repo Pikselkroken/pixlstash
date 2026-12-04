@@ -30,8 +30,17 @@ def _stop_when_the_shell_is_gone(fd, loop, stop):
     The kernel closes the shell's end however the shell ends, a crash or SIGKILL
     included, which skip its quit handlers. The shell never writes to it.
     """
-    while os.read(fd, 4096):
-        pass
+    try:
+        while os.read(fd, 4096):
+            pass
+    except OSError as exc:
+        logger.warning(
+            "Can't read the desktop shell's pipe (fd %d): %s. The backend will "
+            "not stop by itself when the shell goes.",
+            fd,
+            exc,
+        )
+        return
     logger.warning("The desktop shell has gone; stopping the backend.")
     try:
         loop.call_soon_threadsafe(stop)
