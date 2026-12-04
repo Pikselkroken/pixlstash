@@ -40,6 +40,7 @@ from pixlstash.utils.caption_file_utils import (
     classify_sidecar,
     detect_folder_suffixes,
     is_safe_sidecar_suffix,
+    read_caption_text,
     resolve_typed_sidecar,
     sidecar_path,
     write_sidecar,
@@ -1023,6 +1024,68 @@ def test_an_edit_after_a_move_that_rounded_the_mtimes_is_written(
     _run_scan(server, folder_id, new_dir)
     assert _picture_tags(server, pic_id) == ["black"]
     assert _picture(server, pic_id).description == "A dog."
+
+
+def test_a_scan_that_read_a_picture_before_another_scan_keeps_a_later_tag_edit(
+    server, tmp_path, monkeypatch
+):
+    """Another scan reads the tags file in while this one is between its read
+    and its apply, and a tag is added after it. Applying this scan's read would
+    undo that tag, and no later scan would bring it back."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    pic_id, _paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+
+    def read_then_scan_and_tag(path):
+        raw = read_caption_text(path)
+        monkeypatch.setattr(
+            "pixlstash.tasks.reference_folder_scan_task.read_caption_text",
+            read_caption_text,
+        )
+        _run_scan(server, folder_id, folder_dir)
+        resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+        assert resp.status_code == 200, resp.text
+        return raw
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.read_caption_text",
+        read_then_scan_and_tag,
+    )
+    _run_scan(server, folder_id, folder_dir)
+    assert _picture_tags(server, pic_id) == ["black", "cat", "tabby"]
+
+
+def test_a_tag_edit_committed_while_a_scan_reads_its_tags_file_is_kept(
+    server, tmp_path, monkeypatch
+):
+    """A tag edit commits between a scan's read and its apply, and its
+    write-back runs after the apply. The write-back reads the changed file in
+    and keeps the edit, unless the apply has replaced the tags first."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat, black"), None
+    )
+
+    def add_tag(session: Session):
+        session.add(Tag(picture_id=pic_id, tag="tabby"))
+        session.commit()
+
+    def read_then_tag(path):
+        raw = read_caption_text(path)
+        server.vault.db.run_task(add_tag)
+        return raw
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.read_caption_text", read_then_tag
+    )
+    _run_scan(server, folder_id, folder_dir)
+    sync_picture_sidecar(server, pic_id, edited_tags=["tabby"])
+    assert _picture_tags(server, pic_id) == ["black", "cat", "tabby"]
+    assert _split(_read(paths["tags"])) == ["black", "cat", "tabby"]
 
 
 def test_move_reference_picture_moves_file_sidecars_and_updates_row(server, tmp_path):
