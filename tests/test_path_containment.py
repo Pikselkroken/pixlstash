@@ -12,15 +12,21 @@ deletes or overwrites:
   reference folder OUTSIDE the image root is still purged, because
   over-blocking a delete strands files and is its own regression.
 
-Reads are deliberately not contained. Whoever can write the vault DB can read
-those files directly, so refusing to serve them buys little, while a false
-refusal presents to a desktop user as their pictures failing to load.
+Reads are contained too, against the same roots: a restored archive can carry a
+picture row naming any file on disk, and the serve route would stream it to a
+holder of that picture's scope. The roots a picture may live under are the
+library folder and the validated reference folders, followed through symlinks,
+so a false refusal is limited to a file that really lies outside them.
 """
 
 import json
 import os
+import shutil
 import tempfile
 import time
+import zipfile
+from io import BytesIO
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import cv2
@@ -43,14 +49,17 @@ from pixlstash.services.scrapheap_service import (
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
 )
+from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
-from pixlstash.utils.path_utils import path_is_within, real_path
+from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_path,
+    validate_reference_root,
 )
 from tests.utils import bearer_client, mint_read_token
 
@@ -482,8 +491,10 @@ def test_scrapheap_purge_refuses_out_of_root_targets(tmp_path):
     os.makedirs(image_root)
     victim = tmp_path / "victim-purge.png"
     victim.write_bytes(b"precious")
-    unconfirmed = remove_picture_files(image_root, [(1, str(victim), False)])
-    unconfirmed += remove_picture_files(image_root, [(2, "../victim-purge.png", False)])
+    unconfirmed = remove_picture_files(image_root, [(1, str(victim), False, None)])
+    unconfirmed += remove_picture_files(
+        image_root, [(2, "../victim-purge.png", False, None)]
+    )
     assert victim.read_bytes() == b"precious"
     # Refused is reported as not-confirmed-gone, so the ledger is corrected and
     # restore can still resurrect the row.
@@ -494,7 +505,7 @@ def test_scrapheap_purge_still_removes_in_root_files(tmp_path):
     image_root = str(tmp_path / "library")
     doomed = os.path.join(image_root, "doomed.png")
     _write_png(doomed)
-    unconfirmed = remove_picture_files(image_root, [(1, "doomed.png", False)])
+    unconfirmed = remove_picture_files(image_root, [(1, "doomed.png", False, None)])
     assert not os.path.exists(doomed)
     assert unconfirmed == []
 
@@ -507,7 +518,10 @@ def test_scrapheap_purge_still_removes_reference_folder_files(tmp_path):
     os.makedirs(image_root)
     doomed = os.path.join(ref_root, "sub", "ref.png")
     _write_png(doomed)
-    unconfirmed = remove_picture_files(image_root, [(1, doomed, True)], (ref_root,))
+    doomed_sha = ImageUtils.calculate_hash_from_file_path(doomed)
+    unconfirmed = remove_picture_files(
+        image_root, [(1, doomed, True, doomed_sha)], (ref_root,)
+    )
     assert not os.path.exists(doomed)
     assert unconfirmed == []
 
@@ -561,7 +575,7 @@ def test_a_purge_whose_reference_roots_are_unreadable_deletes_only_in_root(
     monkeypatch.setattr(server.vault, "reference_folder_roots", _explode)
     remove_picture_files_and_reconcile_ledger(
         server.vault,
-        [(1, "purge-in-root.png", False), (2, spared, True)],
+        [(1, "purge-in-root.png", False, None), (2, spared, True, None)],
         set(),
     )
     assert not os.path.exists(doomed), "an in-root file must still be deleted"
@@ -912,3 +926,534 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     else:
         current = ORIENTED_CACHE_SUFFIX
     assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
+
+
+# ---------------------------------------------------------------------------
+# A stored root row is checked before anything trusts it (restored archives)
+# ---------------------------------------------------------------------------
+
+
+def test_reference_root_refuses_the_filesystem_root_and_account_containers():
+    assert validate_reference_root("/") is not None
+    assert validate_reference_root("/home") is not None
+    assert validate_reference_root("/Users") is not None
+    # Browsing still walks the root and the account container: that check is
+    # the wider one, and it must keep answering for them.
+    assert validate_reference_folder_path("/") is None
+    assert validate_reference_folder_path("/home") is None
+
+
+def test_reference_root_still_accepts_an_ordinary_folder_and_its_children(tmp_path):
+    assert validate_reference_root(str(tmp_path)) is None
+    assert validate_reference_root(os.path.join(os.sep, "home", "x", "Photos")) is None
+
+
+def test_vault_drops_a_stored_root_row_naming_the_filesystem_root(server, tmp_path):
+    ordinary = tmp_path / "photos"
+    ordinary.mkdir()
+    _add_reference_folder(server, "/")
+    _add_reference_folder(server, str(ordinary))
+
+    roots = server.vault.reference_folder_roots()
+
+    assert "/" not in roots, "a restored root of / is not a library root"
+    assert str(ordinary) in roots, "the ordinary folder is still one"
+
+
+def test_scrapheap_purge_does_not_delete_under_a_restored_root_of_slash(
+    server, tmp_path
+):
+    """FS-2: a restored row of "/" must not make a purge's os.remove reach
+    every file on the disk. Positive control: an ordinary validated folder's
+    picture is still deleted by the same purge."""
+    image_root = str(tmp_path / "library")
+    os.makedirs(image_root)
+    victim = tmp_path / "restored-victim.png"
+    victim.write_bytes(b"precious")
+    ordinary = tmp_path / "photos"
+    doomed = ordinary / "doomed.png"
+    _write_png(str(doomed))
+    _add_reference_folder(server, "/")
+    _add_reference_folder(server, str(ordinary))
+
+    unconfirmed = remove_picture_files(
+        image_root,
+        [
+            (1, str(victim), False, None),
+            (
+                2,
+                str(doomed),
+                True,
+                ImageUtils.calculate_hash_from_file_path(str(doomed)),
+            ),
+        ],
+        server.vault.reference_folder_roots(),
+    )
+
+    assert victim.read_bytes() == b"precious"
+    assert len(unconfirmed) == 1, "the refused row is unconfirmed; the other is gone"
+    assert not doomed.exists(), "the validated folder is still purged"
+
+
+def _log_in(server) -> TestClient:
+    owner = TestClient(server.api)
+    login = owner.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert login.status_code == 200, login.text
+    return owner
+
+
+def test_a_stored_path_outside_the_library_and_its_reference_folders_is_not_served(
+    server, tmp_path
+):
+    """FS-3: a row whose absolute path names a file no library root holds is
+    refused with the same 404 as a missing file. Positive control: a picture
+    under a reference folder is still served."""
+    secret = tmp_path / "outside" / "secret.png"
+    _write_png(str(secret))
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    rf_id = _add_reference_folder(server, str(folder))
+    outside_id = _add_picture(server, str(secret))
+    inside_id = _add_picture(server, str(ok), rf_id)
+
+    owner = _log_in(server)
+    try:
+        refused = owner.get(f"/pictures/{outside_id}.png")
+        served = owner.get(f"/pictures/{inside_id}.png")
+    finally:
+        owner.close()
+
+    assert refused.status_code == 404
+    assert secret.read_bytes() not in refused.content
+    assert served.status_code == 200
+    assert served.content == ok.read_bytes()
+
+
+def test_an_owner_symlink_in_a_reference_folder_is_served_through_the_link(
+    server, tmp_path
+):
+    """The owner's own on-disk links keep working: the stored path is inside the
+    folder, so it is served, and the bytes are the link's target's. Containment
+    judges the stored path, not where a link the owner made points."""
+    target = tmp_path / "elsewhere" / "target.png"
+    _write_distinct_png(target)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    link = folder / "link.png"
+    os.symlink(target, link)
+    rf_id = _add_reference_folder(server, str(folder))
+    link_id = _add_picture(server, str(link), rf_id)
+
+    owner = _log_in(server)
+    try:
+        served = owner.get(f"/pictures/{link_id}.png")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200
+    assert served.content == target.read_bytes()
+
+
+def test_a_stored_path_that_climbs_out_of_the_library_is_not_served(server, tmp_path):
+    """A stored path whose `..` leads out of the library is refused by its
+    spelling. The secret exists, so a 404 here is the containment answer and not
+    a missing file."""
+    secret = tmp_path / "secret.png"
+    _write_distinct_png(secret)
+    # `x` must exist: a missing intermediate folder makes the file unreachable by
+    # the kernel as well, and the 404 would then prove nothing about containment.
+    (tmp_path / "x").mkdir()
+    climbing = os.path.join(str(tmp_path), "x", "..", "secret.png")
+    pic_id = _add_picture(server, climbing)
+    assert server.vault.library_picture_path(climbing) is None
+    owner = _log_in(server)
+    try:
+        refused = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+    assert refused.status_code == 404
+    assert secret.read_bytes() not in refused.content
+
+
+def test_a_library_symlink_pointing_outside_is_served_through_the_link(
+    server, tmp_path
+):
+    """N5 positive control: a picture the owner symlinked into the library from
+    elsewhere is served, as it was before containment was tightened."""
+    target = tmp_path / "linked.png"
+    _write_distinct_png(target)
+    rel = "fs5-linked/library-link.png"
+    full = os.path.join(server.vault.image_root, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    os.symlink(target, full)
+    try:
+        pic_id = _add_picture(server, rel)
+        owner = _log_in(server)
+        try:
+            served = owner.get(f"/pictures/{pic_id}.png")
+        finally:
+            owner.close()
+        assert served.status_code == 200
+        assert served.content == target.read_bytes()
+        # The same stored path through the thumbnail route, which reads it via
+        # library_picture_path: a symlink the owner made is not refused there.
+        owner = _log_in(server)
+        try:
+            thumb = owner.get(f"/pictures/thumbnails/{pic_id}.webp")
+        finally:
+            owner.close()
+        assert thumb.status_code == 200
+    finally:
+        shutil.rmtree(
+            os.path.join(server.vault.image_root, "fs5-linked"), ignore_errors=True
+        )
+
+
+def test_a_library_picture_stored_relative_is_still_served(server):
+    """Positive control for the library root: a relative path resolves under
+    image_root and is served, as before."""
+    rel = "fs3-positive/library-picture.png"
+    full = os.path.join(server.vault.image_root, rel)
+    _write_png(full)
+    try:
+        pic_id = _add_picture(server, rel)
+        owner = _log_in(server)
+        try:
+            served = owner.get(f"/pictures/{pic_id}.png")
+        finally:
+            owner.close()
+        assert served.status_code == 200
+        assert served.content == Path(full).read_bytes()
+    finally:
+        shutil.rmtree(
+            os.path.join(server.vault.image_root, "fs3-positive"), ignore_errors=True
+        )
+
+
+# ---------------------------------------------------------------------------
+# Every derivative reads a stored path through one containment answer
+# ---------------------------------------------------------------------------
+
+
+def test_library_picture_path_is_the_containment_every_derivative_uses(
+    server, tmp_path, monkeypatch
+):
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    secret = tmp_path / "outside" / "secret.png"
+    _write_png(str(secret))
+    _add_reference_folder(server, str(folder))
+
+    assert server.vault.library_picture_path(str(ok)) == str(ok)
+    assert server.vault.library_picture_path(str(secret)) is None
+    assert server.vault.library_picture_path("sub/x.png") == os.path.join(
+        server.vault.image_root, "sub/x.png"
+    )
+
+    def unreadable(*args, **kwargs):
+        raise LibraryRootsUnavailable("test: the folder list cannot be read")
+
+    monkeypatch.setattr(server.vault, "reference_folder_roots", unreadable)
+    assert server.vault.library_picture_path(str(ok)) is None, "unknown refuses"
+
+
+def _write_distinct_png(path) -> None:
+    """A PNG whose bytes differ from _write_png's, so a byte match means a leak."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 8), (10, 200, 90)).save(path, format="PNG")
+
+
+def test_thumbnails_are_built_for_a_reference_picture_and_never_for_an_outside_one(
+    server, tmp_path
+):
+    """FS-3 siblings, thumbnail side. Positive control: the reference picture
+    still gets its thumbnail."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    secret = tmp_path / "outside" / "secret.png"
+    _write_distinct_png(secret)
+    rf_id = _add_reference_folder(server, str(folder))
+    ok_id = _add_picture(server, str(ok), rf_id)
+    outside_id = _add_picture(server, str(secret))
+
+    owner = _log_in(server)
+    try:
+        served = owner.get(f"/pictures/thumbnails/{ok_id}.webp")
+        refused = owner.get(f"/pictures/thumbnails/{outside_id}.webp")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200
+    assert served.content[:4] == b"RIFF"
+    assert refused.status_code != 200
+
+
+def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    """FS-3 siblings, export side. Positive control: the reference picture is
+    in the zip with its own bytes."""
+    from tests.utils import API_PREFIX
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    secret = tmp_path / "outside" / "secret.png"
+    _write_distinct_png(secret)
+    rf_id = _add_reference_folder(server, str(folder))
+    _add_picture(server, str(ok), rf_id)
+    _add_picture(server, str(secret))
+
+    owner = _log_in(server)
+    try:
+        started = owner.get("/pictures/export")
+        assert started.status_code == 200, started.text
+        task_id = started.json()["task_id"]
+        status = {}
+        for _ in range(300):
+            status = owner.get(
+                f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+            ).json()
+            if status.get("status") in ("completed", "failed"):
+                break
+            time.sleep(0.1)
+        assert status.get("status") == "completed", status
+        downloaded = owner.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+    finally:
+        owner.close()
+
+    with zipfile.ZipFile(BytesIO(downloaded.content)) as zf:
+        contents = [zf.read(name) for name in zf.namelist()]
+    assert ok.read_bytes() in contents
+    assert secret.read_bytes() not in contents
+
+
+# ---------------------------------------------------------------------------
+# The blocklists and the reachability verdicts read the rows as stored
+# ---------------------------------------------------------------------------
+
+
+def test_the_blocklists_keep_an_invalid_root_row_that_the_allowlists_drop(
+    server, tmp_path
+):
+    ordinary = tmp_path / "photos"
+    ordinary.mkdir()
+    _add_reference_folder(server, "/")
+    _add_reference_folder(server, str(ordinary))
+
+    assert "/" not in server.vault.reference_folder_roots()
+    assert "/" in server.vault.reference_folder_roots(validated=False)
+    assert "/" in watch_and_reference_folders(server.vault), "export blocklist"
+
+
+class _RecordingWatcher:
+    def __init__(self):
+        self.watched = []
+
+    def watch_folder(self, folder_id, path):
+        self.watched.append(path)
+
+
+def test_the_fs_watch_setup_never_watches_an_invalid_root(
+    server, tmp_path, monkeypatch
+):
+    ordinary = tmp_path / "photos"
+    ordinary.mkdir()
+    _add_reference_folder(server, "/")
+    _add_reference_folder(server, str(ordinary))
+    watcher = _RecordingWatcher()
+    monkeypatch.setattr(server.vault, "_ref_folder_watcher", watcher)
+
+    server.vault._start_existing_folder_watches()
+
+    assert "/" not in watcher.watched, "a watch on the whole disk"
+    assert str(ordinary) in watcher.watched, "the ordinary folder is still watched"
+
+
+# ---------------------------------------------------------------------------
+# A reference original is deleted only when it is the file its row describes
+# ---------------------------------------------------------------------------
+
+
+def test_a_symlinked_reference_original_is_hashed_through_the_link_and_only_the_link_is_removed(
+    tmp_path,
+):
+    """The hash the row is checked against is taken from what is read through
+    the link, and the delete removes the link, never the file it points at.
+    Positive: the link's content matches the row, so the link goes and its
+    target stays. Negative: a link whose target differs from the row's hash is
+    kept."""
+    target = tmp_path / "elsewhere" / "real.png"
+    _write_distinct_png(target)
+    target_bytes = target.read_bytes()
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    link = folder / "link.png"
+    os.symlink(target, link)
+    image_root = str(tmp_path / "library")
+    os.makedirs(image_root)
+    sha = ImageUtils.calculate_hash_from_file_path(str(link))
+    assert sha == ImageUtils.calculate_hash_from_file_path(str(target))
+
+    unconfirmed = remove_picture_files(
+        image_root, [(1, str(link), True, sha)], (str(folder),)
+    )
+    assert unconfirmed == []
+    assert not os.path.lexists(link), "the link is removed"
+    assert target.read_bytes() == target_bytes, "the target is untouched"
+
+    other = tmp_path / "elsewhere" / "other.png"
+    _write_png(str(other))
+    stray = folder / "stray.png"
+    os.symlink(other, stray)
+    unconfirmed = remove_picture_files(
+        image_root, [(2, str(stray), True, sha)], (str(folder),)
+    )
+    assert os.path.lexists(stray), "a link to a different file is kept"
+    assert len(unconfirmed) == 1
+
+
+def test_scrapheap_purge_keeps_a_reference_file_whose_content_is_not_its_rows(
+    server, tmp_path
+):
+    """FS-2 / N6. A row naming a file under a valid reference root, whose hash
+    is that of some other file, does not get its file deleted. Positive
+    control: the same file, under the hash its row really stores, is deleted."""
+    ordinary = tmp_path / "photos"
+    ref = ordinary / "ref.png"
+    _write_png(str(ref))
+    other = tmp_path / "elsewhere" / "other.png"
+    _write_distinct_png(other)
+    image_root = str(tmp_path / "library")
+    os.makedirs(image_root)
+    other_sha = ImageUtils.calculate_hash_from_file_path(str(other))
+
+    unconfirmed = remove_picture_files(
+        image_root, [(1, str(ref), True, other_sha)], (str(ordinary),)
+    )
+    assert ref.is_file(), "a file that is not the row's picture is kept"
+    assert len(unconfirmed) == 1
+
+    unconfirmed = remove_picture_files(
+        image_root, [(2, str(ref), True, None)], (str(ordinary),)
+    )
+    assert ref.is_file(), "a row with no hash proves nothing, so the file is kept"
+    assert len(unconfirmed) == 1
+
+    own_sha = ImageUtils.calculate_hash_from_file_path(str(ref))
+    unconfirmed = remove_picture_files(
+        image_root, [(3, str(ref), True, own_sha)], (str(ordinary),)
+    )
+    assert not ref.exists(), "the file its row really names is still purged"
+    assert unconfirmed == []
+
+
+# ---------------------------------------------------------------------------
+# The public share link reads a stored path through the same containment
+# ---------------------------------------------------------------------------
+
+
+def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
+    server, tmp_path, monkeypatch
+):
+    """FS-3 / N7. The share route is auth-excluded and resolves its token through
+    three share_service functions, which are stood in for here so the route's own
+    containment is what is under test. Positive control: the reference picture is
+    served with its bytes."""
+    from types import SimpleNamespace
+
+    from pixlstash.services import share_service
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    secret = tmp_path / "outside" / "secret.png"
+    _write_distinct_png(secret)
+    rf_id = _add_reference_folder(server, str(folder))
+    ok_id = _add_picture(server, str(ok), rf_id)
+    outside_id = _add_picture(server, str(secret))
+
+    tokens = {
+        "tok-ok": SimpleNamespace(resource_id=ok_id, watermark=False, user_id=None),
+        "tok-out": SimpleNamespace(
+            resource_id=outside_id, watermark=False, user_id=None
+        ),
+    }
+    pictures = {
+        ok_id: SimpleNamespace(id=ok_id, format="png", file_path=str(ok)),
+        outside_id: SimpleNamespace(id=outside_id, format="png", file_path=str(secret)),
+    }
+    monkeypatch.setattr(
+        share_service,
+        "validate_picture_share_token",
+        lambda auth, name: tokens.get(name),
+    )
+    monkeypatch.setattr(
+        share_service, "share_token_is_for_active_library", lambda auth, tok: True
+    )
+    monkeypatch.setattr(
+        share_service, "get_shared_picture", lambda vault, pid: pictures[pid]
+    )
+
+    client = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed (as the share tests do).
+        served = client.get("http://testserver/share/tok-ok.png")
+        refused = client.get("http://testserver/share/tok-out.png")
+    finally:
+        client.close()
+
+    assert served.status_code == 200
+    assert served.content == ok.read_bytes()
+    assert refused.status_code == 404
+    assert secret.read_bytes() not in refused.content
+
+
+def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):
+    """A path that begins with the root's spelling but whose `..` leads out is
+    outside. Positive control: the same `..` that stays inside is inside."""
+    root = str(tmp_path / "library")
+    assert not lexically_within(
+        os.path.join(root, "x", "..", "..", "secret.png"), [root]
+    )
+    assert lexically_within(os.path.join(root, "x", "..", "ok.png"), [root])
+    assert lexically_within(os.path.join(root, "a", "b.png"), [root])
+
+
+def test_an_owner_symlink_with_a_dotdot_row_is_not_served_outside_the_library(
+    server, tmp_path
+):
+    """FS-3 / N5 follow-up. The owner's link `fs6-nas` inside the library points
+    at `outside/photos`. A row `fs6-nas/../fs6-secret.png` would reach
+    `outside/fs6-secret.png` if the kernel followed the link and then `..`, but
+    the stored path lexically names `fs6-secret.png` in the library, which does
+    not exist. Expect the same 404 as a missing file and none of the secret's
+    bytes."""
+    outside = tmp_path / "outside"
+    photos = outside / "photos"
+    photos.mkdir(parents=True)
+    secret = outside / "fs6-secret.png"
+    _write_distinct_png(secret)
+    link = os.path.join(server.vault.image_root, "fs6-nas")
+    os.symlink(photos, link)
+    try:
+        pic_id = _add_picture(server, "fs6-nas/../fs6-secret.png")
+        owner = _log_in(server)
+        try:
+            refused = owner.get(f"/pictures/{pic_id}.png")
+        finally:
+            owner.close()
+        assert refused.status_code == 404
+        assert secret.read_bytes() not in refused.content
+    finally:
+        _cleanup(link)

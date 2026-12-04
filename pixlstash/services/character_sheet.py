@@ -70,7 +70,6 @@ from pixlstash.services.workflow_identity import (
     reference_input_count,
 )
 from pixlstash.services.workflow_io import detect_workflow_io, is_picture_loader
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 logger = get_logger(__name__)
 
@@ -2052,11 +2051,11 @@ def _cut_of_file(
 
 
 def _sheet_cut(
-    image_root: str, picture_id: int, file_path: str, faces: list[list[int]]
+    vault, picture_id: int, file_path: str, faces: list[list[int]]
 ) -> tuple[tuple[tuple[float, ...], ...], bool] | None:
     """The sheet's cells as fractions and whether it cuts cleanly; ``None``
     when its file cannot be read, which leaves the cut unshown, not wrong."""
-    path = ImageUtils.resolve_picture_path(image_root, file_path)
+    path = vault.library_picture_path(file_path)
     try:
         if not path:
             raise FileNotFoundError(file_path)
@@ -2121,7 +2120,7 @@ def rank_sheets(
         # nothing.
         cut = (
             _sheet_cut(
-                vault.image_root,
+                vault,
                 picture_id,
                 file_path,
                 _face_boxes([bbox for _, bbox in rows]),
@@ -2258,7 +2257,7 @@ def _cut(
     (:func:`item_sheet_cells`). Either cut where a person drew them, at
     *boxes*, instead.
     """
-    path = ImageUtils.resolve_picture_path(server.vault.image_root, sheet.file_path)
+    path = server.vault.library_picture_path(sheet.file_path)
     if not path or not os.path.isfile(path):
         raise SheetUnreadable(
             f"Picture {sheet.id}'s file is missing, so it can't be cut."
@@ -2381,7 +2380,7 @@ def rank_item_sheets(vault, kind: ItemKind, picture_ids: list[int]) -> list[dict
         raise SheetNotFound(f"No picture among {ids}.")
     out = []
     for picture in pictures:
-        path = ImageUtils.resolve_picture_path(vault.image_root, picture.file_path)
+        path = vault.library_picture_path(picture.file_path)
         ranked = None
         try:
             if not path:

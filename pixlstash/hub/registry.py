@@ -31,6 +31,7 @@ from typing import Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from pixlstash.trusted_sqlite import (
     TrustedSQLiteLocationError,
     checked_read_connection,
@@ -89,14 +90,40 @@ def library_made_entries_present(folder: str) -> tuple[str, ...]:
     )
 
 
+def owns_pending_import_folder(library: Library) -> bool:
+    """Whether *library*'s folder is one its own first import is still building.
+
+    The proof is the temporary database that import writes: a pending row whose
+    folder holds that file, at a path that passes the reference-folder check.
+    A row carried in by a restored archive can name any folder, but it cannot
+    put a file there, so an unfinished-import row without its database is not
+    evidence that the folder was ever a library PixlStash made.
+    """
+    if not library.pending_import_at:
+        return False
+    if validate_reference_folder_path(library.path) is not None:
+        return False
+    return os.path.isfile(library.vault_path)
+
+
 def remove_library_made_entries(library: Library) -> None:
     """Delete what an abandoned first import wrote into its folder.
 
     Named entries only, never a sweep of whatever looks generated - this runs
     on a folder full of the owner's pictures, and a symlink one of these names
     points at is left alone. Entries that were there before the import began
-    are kept, and so is everything when that was never recorded.
+    are kept, and so is everything when that was never recorded. Callers run
+    this before they remove the temporary database, since that database is the
+    proof :func:`owns_pending_import_folder` looks for.
     """
+    if not owns_pending_import_folder(library):
+        logger.warning(
+            "Not removing PixlStash's folders from %s: no temporary database "
+            "from this library's own first import is in it, so the folder is "
+            "not one this import made.",
+            library.path,
+        )
+        return
     if library.pending_import_kept is None:
         logger.warning(
             "Not removing PixlStash's folders from %s: which of them were there "

@@ -27,6 +27,12 @@ from pixlstash.utils import open_with
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.open_with import OpenWithApp
 
+
+def _resolver(image_root):
+    # A stand-in for Vault.library_picture_path: lexical, under the test's folder.
+    return lambda stored: ImageUtils.resolve_picture_path(image_root, stored)
+
+
 GIO_OUTPUT = """Default application for "image/png": xviewer.desktop
 Registered applications:
 \torg.gimp.GIMP.desktop
@@ -283,7 +289,12 @@ def test_a_session_is_a_byte_identical_copy_and_a_readable_session_file(tmp_path
     picture, image_root = _picture(tmp_path, original)
     root = str(tmp_path / "edit-copies")
     made = create_session(
-        picture, image_root, root, library_uuid="lib", app_name="GIMP"
+        picture,
+        image_root,
+        root,
+        library_uuid="lib",
+        app_name="GIMP",
+        resolve_source=_resolver(image_root),
     )
 
     assert os.path.basename(made["path"]) == "sunset.png"
@@ -338,7 +349,14 @@ def test_the_sweep_keeps_a_session_an_import_or_a_save_touched(tmp_path):
     picture, image_root = _picture(tmp_path)
     root = str(tmp_path / "edit-copies")
     made = [
-        create_session(picture, image_root, root, library_uuid=None, app_name=None)
+        create_session(
+            picture,
+            image_root,
+            root,
+            library_uuid=None,
+            app_name=None,
+            resolve_source=_resolver(image_root),
+        )
         for _ in range(3)
     ]
     day_ago = time.time() - edit_copies.EDIT_COPY_MAX_AGE_SECONDS - 60

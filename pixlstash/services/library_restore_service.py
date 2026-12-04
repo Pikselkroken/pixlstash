@@ -631,12 +631,107 @@ def _count_other_libraries(hub_copy: str, library_uuid: str) -> int:
         conn.close()
 
 
+#: The library columns carried over from the live hub, in registry order.
+_CARRIED_LIBRARY_COLUMNS = (
+    "uuid, vault_uuid, name, path, created_at, attached_at, detached_at, "
+    "attached, notes, pending_import_at, pending_import_kept"
+)
+
+
+def _carry_live_registrations(hub, live_hub_path: str, restored_uuid: str) -> int:
+    """Re-register the live hub's other libraries in the restored hub, unchanged.
+
+    A restore replaces the hub's credentials and settings with the archive's, as
+    it always has. It must not also unregister the owner's other libraries, so
+    every live row except the restored library's is copied across as it stands:
+    same uuid, name, path, attachment and notes, and never active. The live
+    ``library_uuid_issued`` ledger is merged in too, so no uuid the live hub has
+    issued can be issued again.
+
+    Nothing from the archive's other rows is added: those were forgotten before
+    this runs. A clash that would make the copy ambiguous is refused, and
+    refused before anything is installed.
+
+    Args:
+        hub: The staged hub, already pointed at the restored library.
+        live_hub_path: The installation's hub, still in place at this point.
+        restored_uuid: The restored library's uuid, excluded from the copy.
+
+    Returns:
+        How many live registrations were carried.
+
+    Raises:
+        RestoreError: The live hub cannot be read, or a live row clashes with the
+            restored one.
+    """
+    if not os.path.isfile(live_hub_path):
+        return 0
+    try:
+        live = sqlite3.connect(
+            sqlite_file_uri(live_hub_path, read_only=True), uri=True, timeout=5
+        )
+    except sqlite3.Error as exc:
+        raise RestoreError(
+            f"The current hub at {live_hub_path} could not be read, so its library "
+            f"registrations cannot be kept: {exc}. Nothing was changed."
+        ) from exc
+    try:
+        rows = live.execute(
+            f"SELECT {_CARRIED_LIBRARY_COLUMNS} FROM library WHERE uuid != ?",
+            (restored_uuid,),
+        ).fetchall()
+        issued = live.execute(
+            "SELECT uuid, issued_at, first_path FROM library_uuid_issued"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        raise RestoreError(
+            f"The current hub at {live_hub_path} could not be read, so its library "
+            f"registrations cannot be kept: {exc}. Nothing was changed."
+        ) from exc
+    finally:
+        live.close()
+
+    with hub.transaction() as conn:
+        restored_name = conn.execute(
+            "SELECT name FROM library WHERE uuid = ?", (restored_uuid,)
+        ).fetchone()[0]
+        for row in rows:
+            if row[2] == restored_name:
+                raise RestoreError(
+                    f'A library named "{row[2]}" is already registered on this '
+                    "machine, so the restored library cannot take that name. Rename "
+                    "one of them and restore again. Nothing was changed."
+                )
+        try:
+            conn.executemany(
+                f"INSERT INTO library ({_CARRIED_LIBRARY_COLUMNS}, is_active) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                rows,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise RestoreError(
+                f"A library already registered on this machine clashes with the "
+                f"restored one ({exc}). Nothing was changed."
+            ) from exc
+        conn.executemany(
+            "INSERT OR IGNORE INTO library_uuid_issued (uuid, issued_at, first_path) "
+            "VALUES (?, ?, ?)",
+            issued,
+        )
+    return len(rows)
+
+
 def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
     """Retarget and activate the restored library inside the staged hub.
 
     Done while the hub is still in scratch, so a failure here leaves the live
     installation untouched. The archived row records the path the library had on
     the machine that made the backup, which is rarely where it is being restored.
+
+    Credentials and settings come from the archive, as a restore always brings
+    them back. Library registrations do not: the live hub's other libraries are
+    carried over unchanged (:func:`_carry_live_registrations`), and only the
+    restored library's own row is taken from the archive.
     """
     # Imported here: the registry pulls the hub schema and its migrations in,
     # which the archive validation above has no use for.
@@ -657,8 +752,41 @@ def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
             )
         registry.relocate(library.id, plan.library_folder, check_folder_overlap=False)
         registry.set_active(library.id)
+        # Only the restored library's own registration is taken from the archive.
+        # Every other row names a folder this archive does not control, and the
+        # start-up sweep and the library switch act on the folder a row names, so
+        # a foreign row is not carried into the live hub at all.
+        for other in registry.list_libraries(include_detached=True):
+            if other.id == library.id:
+                continue
+            logger.warning(
+                "Restore: not importing the archived registration of library %s "
+                "(%s) at %s. Only the restored library's own registration is taken "
+                "from an archive.",
+                other.name,
+                other.uuid,
+                other.path,
+            )
+            registry.forget(other.id)
+        _carry_live_registrations(
+            hub, os.path.join(plan.config_dir, _HUB_NAME), plan.library_uuid
+        )
     except LibraryError as exc:
         raise RestoreError(f"Could not activate the restored library: {exc}") from exc
+    except sqlite3.Error as exc:
+        # Raw database errors are a restore failure too. Left raw they escape
+        # perform_restore's `except RestoreError`, which withdraws the folder it
+        # published, and the archive's library folder is then left with no
+        # registration at all.
+        logger.error(
+            "Restore: the staged hub could not be written for %s: %s",
+            plan.library_uuid,
+            exc,
+            exc_info=True,
+        )
+        raise RestoreError(
+            f"The restored hub could not be written: {exc}. Nothing was changed."
+        ) from exc
     finally:
         hub.close()
 

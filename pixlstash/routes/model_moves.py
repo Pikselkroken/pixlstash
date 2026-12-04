@@ -111,7 +111,12 @@ from pixlstash.services.model_mover import (
     same_device,
 )
 from pixlstash.utils.insightface_model_utils import set_insightface_root
-from pixlstash.utils.path_utils import real_path, resolve_path_within
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    path_is_within,
+    real_path,
+    resolve_path_within,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -661,6 +666,39 @@ def _remove_if_empty(path: str) -> None:
         )
 
 
+def _refuse_overlap_with_reference_folder(server, destination: str) -> None:
+    """Refuse a model store destination that overlaps a reference folder.
+
+    ``_validate_folder_conflicts`` checks the library folder and the registered
+    model folders, not the reference folders. A store inside a reference folder
+    would put the store's files under a root the library indexes and serves, so
+    a link copied into the store with the rest of the tree would be served as a
+    picture. The raw rows are checked: an invalid row is still a folder the store
+    must not sit in.
+
+    Raises:
+        HTTPException: 409 on overlap, 503 when the reference folders cannot be
+            listed, since "not known to overlap" is not an answer to give here.
+    """
+    try:
+        roots = server.vault.reference_folder_roots(validated=False)
+    except LibraryRootsUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="PixlStash could not list its reference folders, so it cannot "
+            "confirm the model store is outside them. Try again in a moment.",
+        ) from exc
+    for root in roots:
+        if path_is_within(destination, root) or path_is_within(root, destination):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"That folder overlaps a reference folder ({root}). A model "
+                    "store cannot sit inside one or contain one."
+                ),
+            )
+
+
 def create_router(server) -> APIRouter:
     """Create the model-move router.
 
@@ -840,6 +878,7 @@ def create_router(server) -> APIRouter:
         )
         if existing is None:
             _validate_folder_conflicts(server, destination, exclude_id=relocating_id)
+            _refuse_overlap_with_reference_folder(server, destination)
 
     def _relocate_insightface_packs(
         folder: dict, payload: RelocateRequest, identity: tuple[str, str, str]

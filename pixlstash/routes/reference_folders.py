@@ -54,6 +54,7 @@ from pixlstash.utils.reference_folder_validator import (
     resolve_and_validate_folder_path,
     validate_reference_folder_path,
     validate_reference_folder_accessible,
+    validate_reference_root,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import resolve_path_within
@@ -682,7 +683,7 @@ def create_router(server) -> APIRouter:
 
         folder = os.path.normpath(payload.folder)
         host_path = _normalize_optional_host_path(payload.host_path)
-        error = validate_reference_folder_path(folder)
+        error = validate_reference_root(folder)
         if error:
             raise HTTPException(status_code=400, detail=error)
         # Stored resolved, because the check above resolves. Keeping the link's
@@ -825,7 +826,7 @@ def create_router(server) -> APIRouter:
             old_folder = os.path.normpath(rf.folder)
             if "folder" in payload.model_fields_set and payload.folder is not None:
                 new_folder = os.path.normpath(payload.folder)
-                error = validate_reference_folder_path(new_folder)
+                error = validate_reference_root(new_folder)
                 if error:
                     raise HTTPException(status_code=400, detail=error)
                 # Resolved for the same reason the create route resolves: this

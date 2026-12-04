@@ -20,7 +20,6 @@ from pixlstash.services.edit_selection import (
     Selection,
     mask_png,
 )
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 logger = get_logger(__name__)
 
@@ -41,11 +40,7 @@ def register_routes(router, server):
     )
     def render_picture_mask(id: int, selection: Selection):
         file_path = picture_service.fetch_picture_file_path(server.vault.db, id)
-        path = (
-            ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-            if file_path
-            else None
-        )
+        path = server.vault.library_picture_path(file_path) if file_path else None
         if not path or not os.path.isfile(path):
             raise HTTPException(status_code=404, detail="Picture not found")
         try:

@@ -502,6 +502,7 @@ def register_routes(router, server):
             [found[i] for i in ids if i in found],
             vault.image_root,
             root,
+            resolve_source=vault.library_picture_path,
             keep_generation_data=payload.keep_generation_data,
             max_long_edge=payload.max_long_edge,
             watermark_bytes=watermark_bytes,

@@ -86,6 +86,50 @@ _STAGING_MAX_ZIP_DECOMPRESSED_BYTES = 50 * 1024**3  # 50 GB total decompressed
 FILE_UNREADABLE_REASON = "Not a picture or video this library can read."
 FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
 
+
+# Bytes asked for per read while a zip member is decompressed, so the budget is
+# checked as the bytes arrive rather than after the whole member is in memory.
+_ZIP_READ_CHUNK_BYTES = 1024 * 1024
+
+
+class _ZipReadBudget:
+    """Byte budget for the members of one zip, counted as they decompress.
+
+    A member's declared ``file_size`` is written by whoever made the archive, so
+    the declared-size checks only refuse early. This one counts what the stream
+    yields, which is what the memory is spent on.
+    """
+
+    def __init__(self, zip_name: str, *, total_bytes: int, per_member_bytes: int):
+        self._zip_name = zip_name
+        self._remaining = total_bytes
+        self._per_member_bytes = per_member_bytes
+
+    def read_member(self, zip_file: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+        """Return the member's bytes, refusing with 413 once they exceed the budget."""
+        limit = min(self._remaining, self._per_member_bytes)
+        chunks: list[bytes] = []
+        size = 0
+        with zip_file.open(info) as handle:
+            while True:
+                chunk = handle.read(_ZIP_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Zip '{self._zip_name}' holds more data than its "
+                            f"declared sizes say: '{info.filename}' decompresses "
+                            f"past the {limit // 1024**2} MB this import allows."
+                        ),
+                    )
+                chunks.append(chunk)
+        self._remaining -= size
+        return b"".join(chunks)
+
+
 # Reaper bounds. An opened-but-never-committed session leaks its .staging/ dir
 # and memory; a finished session is never popped otherwise. The reaper (run
 # opportunistically from the staging routes) evicts both.
@@ -438,6 +482,11 @@ def register_routes(router, server):
                                     detail=f"Zip '{upload.filename}' contains too many files (max {_MAX_ZIP_ENTRIES:,}).",
                                 )
                             total_decompressed = sum(i.file_size for i in entries)
+                            budget = _ZipReadBudget(
+                                upload.filename or "upload",
+                                total_bytes=_MAX_ZIP_DECOMPRESSED_BYTES,
+                                per_member_bytes=_MAX_UPLOAD_BYTES,
+                            )
                             if total_decompressed > _MAX_ZIP_DECOMPRESSED_BYTES:
                                 raise HTTPException(
                                     status_code=413,
@@ -454,8 +503,7 @@ def register_routes(router, server):
                                     and inner_ext not in allowed_caption_exts
                                 ):
                                     continue
-                                with zip_file.open(info) as handle:
-                                    data = handle.read()
+                                data = budget.read_member(zip_file, info)
                                 if not data:
                                     continue
                                 base_name = os.path.basename(info.filename)
@@ -1435,6 +1483,11 @@ def register_routes(router, server):
                             " GB limit."
                         ),
                     )
+                budget = _ZipReadBudget(
+                    zip_name,
+                    total_bytes=_STAGING_MAX_ZIP_DECOMPRESSED_BYTES,
+                    per_member_bytes=_STAGING_MAX_FILE_BYTES,
+                )
                 added = 0
                 for info in entries:
                     if session["stage"] != "staging":
@@ -1464,8 +1517,7 @@ def register_routes(router, server):
                     inner_ext = os.path.splitext(info.filename)[1].lower()
                     base_name = os.path.basename(info.filename)
                     if inner_ext in STAGING_ALLOWED_CAPTION_EXTS:
-                        with zip_file.open(info) as handle:
-                            data = handle.read()
+                        data = budget.read_member(zip_file, info)
                         if data:
                             sidecar_text_by_stem.setdefault(
                                 _normalise_sidecar_stem(base_name),
@@ -1474,8 +1526,7 @@ def register_routes(router, server):
                         continue
                     if inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
                         continue
-                    with zip_file.open(info) as handle:
-                        data = handle.read()
+                    data = budget.read_member(zip_file, info)
                     if _stage_media_bytes(data, inner_ext, base_name):
                         added += 1
             if not added:

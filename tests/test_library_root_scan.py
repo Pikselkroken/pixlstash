@@ -9,6 +9,7 @@ drops what they deleted - the same code path a reference folder gets, with
 """
 
 import os
+import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -389,6 +390,25 @@ def test_rows_under_a_folder_the_scan_never_entered_are_kept(server):
 
     for relative, picture_id in kept.items():
         assert [p.id for p in _managed(server, relative)] == [picture_id], relative
+
+
+def test_a_link_in_the_root_whose_target_is_outside_is_indexed_as_before(
+    server, tmp_path
+):
+    """The owner's own on-disk links are indexed, as on HEAD: a link inside the
+    library folder whose target is elsewhere is a picture of this folder."""
+    root = server.vault.image_root
+    outside = _make_image(str(tmp_path / "elsewhere" / "private.png"), (1, 2, 3))
+    link_dir = os.path.join(root, "fs4-link")
+    _make_image(os.path.join(link_dir, "ordinary.png"), (10, 20, 30))
+    os.symlink(outside, os.path.join(link_dir, "linked.png"))
+    try:
+        _run_root_scan(server)
+        indexed = sorted(p.file_path for p in _managed(server, "fs4-link/"))
+    finally:
+        shutil.rmtree(link_dir, ignore_errors=True)
+
+    assert indexed == ["fs4-link/linked.png", "fs4-link/ordinary.png"]
 
 
 def test_a_gif_in_the_root_is_indexed_and_kept(server):

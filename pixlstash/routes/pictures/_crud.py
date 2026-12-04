@@ -1124,9 +1124,10 @@ def register_routes(router, server):
         embedded_metadata = {}
         file_path = None
         try:
-            file_path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, pic.file_path
-            )
+            file_path = server.vault.library_picture_path(pic.file_path)
+            if file_path is None:
+                # Refused like a missing file: the same warning, and no metadata.
+                raise FileNotFoundError(f"{pic.file_path} is not a library picture")
             logger.debug(
                 "[metadata] Extracting embedded metadata for id=%s path=%s",
                 pic.id,

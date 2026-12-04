@@ -32,6 +32,7 @@ from pixlstash.hub.registry import (
     NotAVaultError,
     UntrustedVaultError,
     VAULT_FILENAME,
+    owns_pending_import_folder,
     remove_library_made_entries,
     resolve_path,
     validate_vault_folder,
@@ -465,23 +466,32 @@ def _sweep_unfinished_imports(registry: LibraryRegistry) -> None:
             )
             registry.finish_pending_import(library.id)
             continue
-        logger.info(
-            "Clearing away an unfinished import into %s: its database never "
-            "became a library, so the folder is given back",
-            folder,
-        )
-        for name in (
-            library.vault_filename,
-            f"{library.vault_filename}-wal",
-            f"{library.vault_filename}-shm",
-        ):
-            path = os.path.join(folder, name)
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except OSError as exc:
-                logger.warning("Could not remove %s: %s", path, exc)
-        remove_library_made_entries(library)
+        if owns_pending_import_folder(library):
+            logger.info(
+                "Clearing away an unfinished import into %s: its database never "
+                "became a library, so the folder is given back",
+                folder,
+            )
+            # Before the database goes: it is what makes the folder ours.
+            remove_library_made_entries(library)
+            for name in (
+                library.vault_filename,
+                f"{library.vault_filename}-wal",
+                f"{library.vault_filename}-shm",
+            ):
+                path = os.path.join(folder, name)
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                except OSError as exc:
+                    logger.warning("Could not remove %s: %s", path, exc)
+        else:
+            logger.warning(
+                "Not clearing %s: it holds no temporary database from this "
+                "library's own first import, so its files are not ours to "
+                "remove. The registration is dropped and the folder left as it is.",
+                folder,
+            )
         try:
             # `forget`, not `detach`: a detached row revives when the folder
             # is added again, and it would come back still pending.

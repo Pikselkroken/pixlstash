@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import pathlib
 import tempfile
 import time
@@ -1947,6 +1948,10 @@ def test_a_sheet_is_cut_before_its_faces_are_read(tmp_path, monkeypatch):
     )
     vault = SimpleNamespace(
         image_root=str(tmp_path),
+        # A stand-in for Vault.library_picture_path: lexical, under tmp_path.
+        library_picture_path=lambda stored: (
+            stored if os.path.isabs(stored) else os.path.join(str(tmp_path), stored)
+        ),
         db=SimpleNamespace(run_immediate_read_task=lambda fn, *args: fn(*args)),
     )
     [unread], _ = character_sheet.rank_sheets(vault, 1, [5])

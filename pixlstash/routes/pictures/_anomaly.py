@@ -25,7 +25,6 @@ from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
     AnomalyRegionTask,
 )
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import sanitise_tag
 
 from PIL import Image, UnidentifiedImageError
@@ -165,7 +164,7 @@ def register_routes(router, server):
         if rel_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        file_path = ImageUtils.resolve_picture_path(server.vault.image_root, rel_path)
+        file_path = server.vault.library_picture_path(rel_path)
         if not file_path or not os.path.isfile(file_path):
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic_id}"

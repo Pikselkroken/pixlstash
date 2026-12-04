@@ -71,7 +71,6 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import resolve_path_within
@@ -1217,9 +1216,7 @@ def create_router(server) -> APIRouter:
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
-                ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-                if file_path
-                else None
+                server.vault.library_picture_path(file_path) if file_path else None
             )
             if not resolved_path:
                 cards.append(build_card(None))

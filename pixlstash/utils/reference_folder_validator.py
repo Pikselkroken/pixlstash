@@ -136,6 +136,38 @@ def validate_reference_folder_path(path: str) -> str | None:
     return None
 
 
+# Directories that hold every account's folders but are not a folder anyone
+# means to index as one. Matched exactly: their children are fine.
+_CONTAINER_ROOTS: frozenset[str] = frozenset(["/home", "/Users"])
+
+
+def validate_reference_root(path: str) -> str | None:
+    """Validate *path* as a reference folder: a directory, never the whole disk.
+
+    ``validate_reference_folder_path`` is also the check for browsing, where the
+    filesystem root and the account container are exactly what the owner walks
+    through, so they stay allowed there. A reference folder is indexed and, on
+    a scrapheap purge, deleted from, so it must be one directory the owner
+    chose: the filesystem root or ``/home`` (``/Users``) would make the whole
+    disk or every account's files the library's. This is the check every path
+    that *becomes* a reference root goes through, and the one a stored row is
+    checked against before it is used.
+
+    Returns:
+        An error message, or ``None`` when *path* may be a reference folder.
+    """
+    error = validate_reference_folder_path(path)
+    if error:
+        return error
+    norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
+    # ``dirname`` of a drive or filesystem root is itself on both platforms.
+    if os.path.dirname(norm) == norm:
+        return "The filesystem root cannot be a reference folder. Choose a folder inside it."
+    if norm in {os.path.normcase(c) for c in _CONTAINER_ROOTS}:
+        return "A folder holding every user's files cannot be a reference folder. Choose one folder inside it."
+    return None
+
+
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
     """Resolve *path* once and validate what it resolved to.
 

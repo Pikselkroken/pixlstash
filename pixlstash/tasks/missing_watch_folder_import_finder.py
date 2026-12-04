@@ -33,7 +33,7 @@ def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | Non
     cannot be listed."""
     try:
         libraries = library_folders(LibraryRegistry(vault.hub), vault)
-        return libraries, vault.reference_folder_roots()
+        return libraries, vault.reference_folder_roots(validated=False)
     except LibraryRootsUnavailable:
         return None
 

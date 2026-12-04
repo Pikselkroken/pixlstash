@@ -213,9 +213,7 @@ def register_routes(router, server):
         Returns:
             Whether the thumbnail was stale (and has now been discarded).
         """
-        source_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, file_path
-        )
+        source_path = server.vault.library_picture_path(file_path)
         if not source_path or not os.path.exists(source_path):
             return False
         try:
@@ -315,9 +313,7 @@ def register_routes(router, server):
             def build_thumbnail_blocking() -> tuple[
                 str, str | None, bytes | None, str | None
             ]:
-                resolved = ImageUtils.resolve_picture_path(
-                    vault.image_root, pic.file_path
-                )
+                resolved = vault.library_picture_path(pic.file_path)
                 if not resolved or not os.path.exists(resolved):
                     return "missing-source", resolved, None, None
 
@@ -453,7 +449,7 @@ def register_routes(router, server):
                 )
 
             def build_storyboard_blocking() -> bytes | None:
-                source = ImageUtils.resolve_picture_path(vault.image_root, file_path)
+                source = vault.library_picture_path(file_path)
                 if not source or not os.path.exists(source):
                     logger.warning("Storyboard: source file missing: %s", source)
                     return None
@@ -529,7 +525,7 @@ def register_routes(router, server):
                 return body
 
             def build_waveform_blocking() -> Optional[dict]:
-                source = ImageUtils.resolve_picture_path(vault.image_root, file_path)
+                source = vault.library_picture_path(file_path)
                 if not source or not os.path.exists(source):
                     logger.warning("Waveform: source file missing: %s", source)
                     return None
@@ -717,7 +713,7 @@ def register_routes(router, server):
         answer = job_answer((vault.image_root, picture_id))
         if answer is not None:
             return answer, None, {}
-        source = ImageUtils.resolve_picture_path(vault.image_root, file_path)
+        source = vault.library_picture_path(file_path)
         if fresh_copy(vault, picture_id, source):
             return _copy_answer("ready"), None, {}
         if not source or not os.path.isfile(source):
@@ -803,7 +799,7 @@ def register_routes(router, server):
             )
             raise HTTPException(status_code=403, detail=VIDEO_WATERMARK_REFUSAL)
         vault = server.vault
-        source = ImageUtils.resolve_picture_path(vault.image_root, video_file_path(id))
+        source = vault.library_picture_path(video_file_path(id))
         with copy_jobs_lock:
             job = copy_jobs.get((vault.image_root, id))
             preparing = job is not None and not job.future.done()

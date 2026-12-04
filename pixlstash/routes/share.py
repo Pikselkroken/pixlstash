@@ -18,7 +18,6 @@ from PIL import Image
 
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.services import share_service
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.watermark import apply_watermark
 
 logger = logging.getLogger(__name__)
@@ -74,9 +73,9 @@ def create_router(server) -> APIRouter:
         if fmt_lower != ext:
             return _not_found
 
-        file_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        # Contained like every other read of a stored original: a row naming a
+        # file outside the library and its reference folders is not served.
+        file_path = server.vault.library_picture_path(pic.file_path)
         if not file_path or not os.path.isfile(file_path):
             return _not_found
 

@@ -1125,7 +1125,7 @@ def register_routes(router, server):
         picture = vault.db.run_immediate_read_task(fetch)
         if picture is None or not picture["file_path"]:
             raise HTTPException(status_code=404, detail="Picture not found")
-        source = ImageUtils.resolve_picture_path(vault.image_root, picture["file_path"])
+        source = vault.library_picture_path(picture["file_path"])
         if not source or not os.path.isfile(source):
             raise HTTPException(status_code=404, detail="Picture file not found")
         return picture, source
@@ -1194,6 +1194,7 @@ def register_routes(router, server):
                 root,
                 library_uuid=lease.library_uuid,
                 app_name=app.name if app else None,
+                resolve_source=lease.vault.library_picture_path,
             )
         except FileNotFoundError as exc:
             logger.warning(

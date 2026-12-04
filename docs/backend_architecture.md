@@ -2438,10 +2438,49 @@ never on the read path:
   `os.remove` that follows `Picture.file_path` wherever it points, so it checks
   the resolved path against `image_root` **plus the configured reference-folder
   roots** (`Vault.reference_folder_roots()`, host-side and path-mapped forms).
+  That list is read from stored rows, so it drops any row that fails
+  `validate_reference_root` (the filesystem root, `/home`, `/Users`, a system
+  directory) before a consumer sees it: a restored archive can carry such a row,
+  and the add-time check never ran on it. `validate_reference_folder_path` itself
+  is unchanged, because browsing has to walk the root.
   Containing against `image_root` alone would strand every reference-folder
   library's files; never do that. A refused path is reported as unconfirmed, so
   the deletion ledger is corrected to `file_removed=False` and restore can
   still resurrect the row.
+  A reference-folder original (one outside `image_root`) is deleted only when
+  its content still matches the row's `pixel_sha`, the sampled digest the scan
+  wrote (`ImageUtils.calculate_hash_from_file_path`, a few chunks for a large
+  file). A row with no hash, or a file that differs, is purged from the database
+  and its file is kept and recorded as kept. Library originals are not hashed.
+  The check is sampled, so it stops a row from naming a different file; it is
+  not a proof against a crafted file that matches the sampled bytes.
+- **Containment judges the stored path, not where a link points.** The
+  original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
+  after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
+  (`image_root` plus the validated reference roots), with the same 404 as a
+  missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
+  the stored path is normalised but no symlink in it is followed, and the roots
+  are accepted in both their spelled and resolved forms. So a symlink the owner
+  made, inside or outside the library, is served through the link. The serve
+  route normalises the stored path once and checks and opens that same value: a
+  `..` cannot be checked in one spelling and opened in another. The reference
+  and root scans index such links as they did before this change. What keeps the
+  link trustworthy is that restore refuses every non-regular archive member
+  (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
+  A sampled-hash delete of a reference original reads through the link and
+  unlinks only the link (`os.remove` does not follow it). Every other sink that reads or derives from an original goes
+  through `Vault.library_picture_path(stored)`, which is the same test and
+  answers `None` (a missing source) for a refusal or an unreadable folder list:
+  the thumbnail, storyboard, waveform and video-copy routes, and the zip and
+  folder export. The original-file route keeps its own 503 for an unreadable
+  list.
+- **Blocklists and reachability verdicts read the raw rows.**
+  `reference_folder_roots(validated=False)` keeps every row. The export
+  destination check, the watch-folder overlap refusal, the missing-file purge's
+  "unreachable" test and the start-up missing-file cleanup use it, so a row
+  that fails validation never shrinks what they protect. Only the allowlists
+  (scrapheap delete, restore containment, serving, thumbnails) read the
+  validated list. The FS watches are started only for validated rows.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is
@@ -6250,6 +6289,46 @@ Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPla
 
 Every refusal happens before `os.replace`, so the live file is the old database, intact. Authentication stays closed after any swap failure, as for every other swap or finalisation failure; production recovers by restarting. `tests/test_restore.py::test_full_restore_refuses_to_swap_under_an_open_connection` and `::test_full_restore_waits_out_a_windows_sharing_violation_on_the_wal` pin both halves, the second simulating the Windows error on Linux. The module's autouse fixture reopens authentication after a test that leaves it closed, so one failed restore does not turn every later sign-in on the shared server into a 503.
 
+**Restored rows are input, not trusted state.** An archive's `vault.db` and
+`hub.db` are installed as written, and nothing in the archive proves who made
+it. Every consumer of a stored row therefore checks what it names where it uses
+it: reference roots through `reference_folder_roots()`, the hub's unfinished-
+import rows through `owns_pending_import_folder`. A pending row is cleared up
+only when its folder holds the temporary database that import wrote, because a
+restored row can name any folder but cannot put a file in one. The sweep
+removes nothing else, and it drops the registration either way.
+
+What a restore installs. The archive's `hub.db` replaces the live one, as it
+always has: the owner account and password, the API tokens, settings, and the
+model shelf, favourites and training state. A restore brings those back and
+does not merge them. Library registrations are handled differently
+(`_point_hub_at`):
+
+- the **restored library's own row** is taken from the archive and pointed at
+  its restored folder, and it becomes the active one;
+- **every other archived row is forgotten** and logged, so an archived
+  registration never reaches the live hub, and the start-up sweep cannot act on
+  a foreign folder, including one holding a `vault.db`;
+- **every live registration except the restored library's is carried over**
+  (`_carry_live_registrations`): same uuid, name, path, attachment and notes,
+  never active, and the live `library_uuid_issued` ledger is merged in. A live
+  row whose name or path clashes with the restored one refuses the restore
+  before anything is installed. A raw `sqlite3.Error` from that staged write is
+  converted to `RestoreError` as well, so `perform_restore` withdraws the folder
+  it published.
+
+Tokens pinned to a live library are part of the replaced credentials, so they
+are not carried over with its registration.
+
+**Model store relocation** (`POST /model-folders/{id}/relocate`) refuses a
+destination that overlaps a **reference folder** as well as the library folder
+and the registered model folders (`_refuse_overlap_with_reference_folder`). A
+store inside a reference folder would put its files, including any link copied
+in with the tree, under a root the library indexes and serves. The copy keeps
+symbolic links as links (`copytree(symlinks=True)`): a link is only ever served
+through a picture row, and no row can name a path in a store that no root
+contains.
+
 ### 18.5 A restore always leaves the vault with no API tokens
 
 `full_restore.py::_clear_api_tokens` deletes every row from `usertoken`, and from `guest_score` then `guest_session` (child before parent — both reference a token id, and SQLite reuses the lowest free integer primary key, so a row left behind would come to describe whichever token is created next). **A full restore therefore always ends with no API tokens in the vault, whatever the snapshot held. Tokens have to be created again from Settings afterwards, and share links re-shared with their new values.**
@@ -8615,6 +8694,12 @@ All three routes are `LOCAL_OWNER_ONLY` (§16.3), and the `GET` is on that tier
 for the reason `GET /model-moves` is: what it carries **is** the answer — a map
 of the owner's folder names, tree shape and picture counts — so polling must not
 be a lower bar than starting.
+
+Creating or repointing a reference folder (`POST` and `PATCH
+/reference-folders`) runs `validate_reference_root`, which also refuses the
+filesystem root and the account containers, and every consumer re-checks the
+stored row. The read here stays on the wider check, because it only walks a
+folder the owner named.
 
 `POST` runs `validate_reference_folder_path` on the **realpath**, which is
 deliberately stricter than `GET /filesystem/browse`, which validates the raw

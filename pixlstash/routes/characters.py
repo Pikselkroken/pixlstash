@@ -1688,9 +1688,12 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, best_pic.file_path
-            )
+            picture_path = server.vault.library_picture_path(best_pic.file_path)
+            if picture_path is None:
+                # Refused like a missing file: the same 404 an unreadable one gets.
+                raise HTTPException(
+                    status_code=404, detail="Failed to crop face thumbnail"
+                )
             if isinstance(bbox, str):
                 try:
                     bbox = ast.literal_eval(bbox)
