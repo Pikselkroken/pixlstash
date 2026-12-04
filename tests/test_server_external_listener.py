@@ -408,3 +408,13 @@ def test_a_shell_pipe_the_backend_cannot_read_is_logged(monkeypatch, tmp_path, c
     finally:
         os.close(not_a_pipe)
     assert f"(fd {not_a_pipe})" in caplog.text
+
+
+def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, caplog):
+    """A malformed value leaves the backend serving, and the log says what it was."""
+    import logging
+
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", "three")
+    with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+        _run_desktop_listeners(monkeypatch)
+    assert "PIXLSTASH_DESKTOP_SHELL_FD='three'" in caplog.text

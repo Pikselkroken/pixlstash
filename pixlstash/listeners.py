@@ -223,12 +223,22 @@ class ListenersMixin:
                     )
             shell_fd = os.environ.get(DESKTOP_SHELL_FD_ENV)
             if shell_fd:
-                threading.Thread(
-                    target=_stop_when_the_shell_is_gone,
-                    args=(int(shell_fd), running_loop, _stop),
-                    name="desktop-shell-watch",
-                    daemon=True,
-                ).start()
+                try:
+                    fd = int(shell_fd)
+                except ValueError:
+                    logger.warning(
+                        "%s=%r is not a file descriptor. The backend will not stop "
+                        "by itself when the desktop shell goes.",
+                        DESKTOP_SHELL_FD_ENV,
+                        shell_fd,
+                    )
+                else:
+                    threading.Thread(
+                        target=_stop_when_the_shell_is_gone,
+                        args=(fd, running_loop, _stop),
+                        name="desktop-shell-watch",
+                        daemon=True,
+                    ).start()
 
             async def _serve_one(server, label):
                 # Wrap each listener so a bind failure (e.g. the external
