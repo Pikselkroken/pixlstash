@@ -1148,8 +1148,11 @@ def test_a_file_in_a_watch_folder_swapped_for_a_link_is_outside_it(tmp_path):
     Wrong if a file in a folder since replaced by a link counts as inside it,
     as it does when the check resolves the folder again: the task's earlier
     folder check refuses the swap, so a task run cannot show this."""
-    watch = tmp_path / "watch"
-    elsewhere = tmp_path / "elsewhere"
+    # The scan stores the folder resolved. A tmp_path spelled another way (a
+    # Windows short name such as RUNNER~1) puts the file outside even unlinked.
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    elsewhere = root / "elsewhere"
     elsewhere.mkdir()
     Image.new("RGB", (8, 8), color=(200, 0, 0)).save(elsewhere / "picture.png")
     try:
