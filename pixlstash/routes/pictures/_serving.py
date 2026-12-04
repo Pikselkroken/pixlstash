@@ -214,6 +214,7 @@ def register_routes(router, server):
                     # this branch exists to fix.
                     pil_img.load()
                     source_info = pil_img.info
+                    source_text = getattr(pil_img, "text", None) or {}
                     # Turned FIRST, so anything composited below lands the right
                     # way up. `exif_transpose` also drops the orientation tag it
                     # has just applied, so the result cannot be turned twice.
@@ -223,6 +224,13 @@ def register_routes(router, server):
                     # taken after the turn, which removes an orientation kept
                     # in the XMP or a ``Raw profile type exif`` chunk.
                     png_text = png_text_after_turn(source_info, pil_img.info)
+                    # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,
+                    # which png_text_after_turn leaves out. An ``eXIf`` chunk
+                    # fills the same ``info`` key but has no ``text`` entry.
+                    if "exif" in source_text and isinstance(
+                        pil_img.info.get("exif"), bytes
+                    ):
+                        png_text["exif"] = pil_img.info["exif"]
                     if apply_wm:
                         pil_img = apply_watermark(pil_img, wm_bytes)
                     # HEIC/HEIF → JPEG (browser compat);
