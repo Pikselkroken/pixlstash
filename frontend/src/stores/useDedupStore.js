@@ -400,6 +400,8 @@ export const useDedupStore = defineStore("dedup", () => {
 
   // --- Per-scope counts, for the context menus ----------------------------
   const scopeCounts = ref({});
+  // Each scope's own tier split, keyed like `scopeCounts`.
+  const scopeByTier = ref({});
   const scopeCountsInFlight = new Map();
   // Concurrent mounts/router syncs for the same destination share the whole
   // open operation. Without this, both could observe the same completed scan
@@ -527,12 +529,31 @@ export const useDedupStore = defineStore("dedup", () => {
   );
   const doneCount = computed(() => stackedCount.value + separatedCount.value);
 
+  /**
+   * The tier split of the queue on screen: the scope's own when the queue is
+   * scoped, the vault's otherwise. Auto-stack runs in the scope it was started
+   * from. Empty until the scope's row has been read.
+   */
+  const queueByTier = computed(() =>
+    isScoped.value
+      ? (scopeByTier.value[scopeKey(scopeType.value, scopeId.value)] ?? {})
+      : byTier.value,
+  );
+
+  /**
+   * Groups the review queue on screen holds: the vault's unresolved count, or,
+   * when scoped, the scoped list's own total.
+   */
+  const reviewCount = computed(() =>
+    isScoped.value ? total.value : openCount.value,
+  );
+
   /** Unresolved exact groups: what the auto-stack button offers to clear. */
-  const exactCount = computed(() => Number(byTier.value.exact) || 0);
+  const exactCount = computed(() => Number(queueByTier.value.exact) || 0);
 
   /** Unresolved groups in every tier the queue does not stack in bulk. */
   const queueOnlyCount = computed(() =>
-    Object.entries(byTier.value).reduce(
+    Object.entries(queueByTier.value).reduce(
       (sum, [tier, count]) =>
         tier === "exact" ? sum : sum + (Number(count) || 0),
       0,
@@ -561,7 +582,7 @@ export const useDedupStore = defineStore("dedup", () => {
       id,
       label: TIER_LABELS[id]?.label ?? id,
       hint: TIER_LABELS[id]?.hint ?? "",
-      count: Number(byTier.value[id]) || 0,
+      count: Number(queueByTier.value[id]) || 0,
       locked: alwaysOn.has(id),
       requires: requires[id] ?? null,
       enabled: isTierEnabled(id),
@@ -988,10 +1009,22 @@ export const useDedupStore = defineStore("dedup", () => {
    * @returns {Promise<Object|null>} the response body, or null on failure.
    */
   async function refreshCounts(extraScopes = []) {
+    // A scoped queue always asks for its own scope too: its Auto-stack figure
+    // and tier menu come from that row.
+    const asked = isScoped.value
+      ? [
+          ...new Map(
+            [
+              ...extraScopes,
+              { scopeType: scopeType.value, scopeId: scopeId.value },
+            ].map((s) => [scopeKey(s.scopeType, s.scopeId), s]),
+          ).values(),
+        ]
+      : extraScopes;
     try {
       const data = await getCounts({
         policy: policyArgs.value,
-        scopes: extraScopes,
+        scopes: asked,
       });
       openCount.value = Number(data?.unresolved_groups) || 0;
       byTier.value = data?.by_tier ?? {};
@@ -1001,6 +1034,10 @@ export const useDedupStore = defineStore("dedup", () => {
         scopeCounts.value = {
           ...scopeCounts.value,
           [key]: Number(row.unresolved_groups) || 0,
+        };
+        scopeByTier.value = {
+          ...scopeByTier.value,
+          [key]: row.by_tier ?? {},
         };
       }
       countsLoaded.value = true;
@@ -1047,6 +1084,7 @@ export const useDedupStore = defineStore("dedup", () => {
   /** Drop the cached per-scope counts after anything that could move them. */
   function invalidateScopeCounts() {
     scopeCounts.value = {};
+    scopeByTier.value = {};
   }
 
   /**
@@ -3374,6 +3412,7 @@ export const useDedupStore = defineStore("dedup", () => {
     scan.value = { ...IDLE_SCAN };
     countsLoaded.value = false;
     scopeCounts.value = {};
+    scopeByTier.value = {};
 
     scopeType.value = GLOBAL_SCOPE;
     scopeId.value = null;
@@ -3443,6 +3482,7 @@ export const useDedupStore = defineStore("dedup", () => {
     // counts
     openCount,
     byTier,
+    reviewCount,
     exactCount,
     queueOnlyCount,
     scan,
