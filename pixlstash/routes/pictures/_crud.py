@@ -39,6 +39,7 @@ from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.utils.field_allowlist import (
+    PICTURE_CROSS_OBJECT_FIELDS,
     PICTURE_EXTRA_SERVABLE_FIELDS,
     require_servable_field,
 )
@@ -61,6 +62,7 @@ from pixlstash.utils.service.caption_utils import (
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
+    is_resource_scoped_request,
     narrow_picture_project_ids,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -1246,6 +1248,9 @@ def register_routes(router, server):
             payload = {"id": int(pic.id), field: getattr(pic, field)}
             _narrow_stack_fields(server, request, [payload])
             return {field: payload[field]}
+        if field in PICTURE_CROSS_OBJECT_FIELDS and is_resource_scoped_request(request):
+            # The value names another object the token has no grant to learn.
+            return {field: None}
         return {field: safe_model_dict(getattr(pic, field))}
 
     @router.patch(

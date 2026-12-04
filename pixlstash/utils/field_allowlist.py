@@ -33,22 +33,16 @@ second scope ladder: per ``CLAUDE.md`` the gate owns object authorization and a
 duplicate check is debt. ``require_servable_field`` therefore takes no request,
 no token and no session, and is called *before* any database read.
 
-**Known adjacent gap, deliberately not closed here.** Allowlisting the whole
-column namespace still serves cross-object ids. On ``Picture`` those are
-``pending_character_id``, ``source_picture_id`` and ``reference_folder_id``, which
-``tests/test_architecture_guardrails.py::test_picture_metadata_fields_membership_is_pinned``
-already records as known disclosures. On ``Character`` it is
-``reference_picture_set_id``: a character-scoped token reading
-``GET /characters/{id}/reference_picture_set_id`` learns the id of a picture set
-it is not scoped to, while the sibling ``project_id`` on the same handler *is*
-narrowed to ``null`` (#719). ``Character`` has no ``metadata_fields()`` pin at
-all, so unlike ``Picture`` its column set is not guarded against a future column
-becoming servable by accident.
-
-Narrowing the column sets themselves is the residual tracked in §16.6 under
-#719; it is a separate change because ``Picture.metadata_fields()`` is also the
-default ``select_fields`` of ``Picture.find`` and feeds the scoring and export
-paths, and because pinning ``Character`` needs its own reviewed baseline.
+**Cross-object ids.** Allowlisting the whole column namespace serves columns
+that name other objects (``source_picture_id``, ``pending_character_id``,
+``reference_folder_id`` on ``Picture``; ``reference_picture_set_id``,
+``thumbnail_picture_id`` on ``Character``). The by-name readers answer those
+with ``null`` for a resource-scoped token (``PICTURE_CROSS_OBJECT_FIELDS`` and
+``CHARACTER_CROSS_OBJECT_FIELDS``). The column namespace itself is unchanged:
+``Picture.metadata_fields()`` is also the default ``select_fields`` of
+``Picture.find`` and feeds the scoring and export paths, and ``Character`` has
+no ``metadata_fields()`` pin yet, so that pin is still the open part of §16.6
+under #719.
 """
 
 from typing import Iterable
@@ -88,6 +82,17 @@ PICTURE_EXTRA_SERVABLE_FIELDS: frozenset[str] = frozenset()
 #: ``faces`` also used to sit here and was removed for the same reason as its
 #: picture twin above: ``GET /characters/{id}/faces`` now serves it projected.
 CHARACTER_EXTRA_SERVABLE_FIELDS = frozenset({"thumbnail"})
+
+#: Columns whose value is the id of *another* object. The by-name readers answer
+#: ``null`` for these to a resource-scoped token, which has no grant to learn
+#: those ids (#719, §16.6). The owner and unscoped tokens read the real value.
+#: Listing payloads are not covered here; they narrow their own fields.
+PICTURE_CROSS_OBJECT_FIELDS: frozenset[str] = frozenset(
+    {"source_picture_id", "pending_character_id", "reference_folder_id"}
+)
+CHARACTER_CROSS_OBJECT_FIELDS: frozenset[str] = frozenset(
+    {"reference_picture_set_id", "thumbnail_picture_id"}
+)
 
 
 def servable_field_names(model, extra_servable: Iterable[str] = ()) -> frozenset[str]:

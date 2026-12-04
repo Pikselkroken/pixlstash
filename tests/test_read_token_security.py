@@ -401,7 +401,7 @@ def _clear_rate_limit_window(server) -> None:
     while node is not None:
         if isinstance(node, RateLimitMiddleware):
             with node._lock:
-                node._events.clear()
+                node._buckets.clear()
             return
         node = getattr(node, "app", None)
     raise AssertionError(
@@ -433,8 +433,7 @@ def _reset_owner_credentials(server, owner_client) -> None:
     server.hub_engine.run_task(_wipe)
     server.auth._clear_all_sessions()
     server.auth._flush_token_cache()
-    server.auth._failed_login_attempts = 0
-    server.auth._login_lockout_until = 0.0
+    server.auth.reset_login_failures()
     _clear_rate_limit_window(server)
 
     r = owner_client.post(

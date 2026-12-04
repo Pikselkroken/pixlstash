@@ -640,6 +640,16 @@ def picture_project_ids_map(
     return grouped
 
 
+def is_resource_scoped_request(request) -> bool:
+    """Return True for a resource-scoped token, the only caller that is narrowed.
+
+    The owner and an unscoped READ token are unrestricted. This is the same
+    test the authz gate applies before any object check.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    return token_scope is not None and token_scope.resource_type is not None
+
+
 def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> None:
     """Narrow the scalar ``project_id`` on serialised picture rows, in place.
 

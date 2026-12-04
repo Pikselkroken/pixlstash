@@ -40,6 +40,7 @@ from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+from pixlstash.db_models import Character, Picture
 from pixlstash.server import Server
 from tests.authz_guard import (  # noqa: F401
     assert_real_route,
@@ -762,6 +763,150 @@ def test_integration_scoped_list_pass_through_not_overblocked(env, stacked_env):
                 f"scope_aware SCOPED_LIST {path} must not be over-blocked by the "
                 f"gate; got {r.status_code}: {r.text}"
             )
+
+
+def test_integration_similarity_source_is_scope_checked(env):
+    """AZ-1. A similarity search reads the embedding of the object it is ranked
+    against, so the source named in the query string is checked like the object
+    itself. Both directions for each source kind, under a set token that holds
+    pic A but not pic B.
+
+    A missing picture and an out-of-grant picture give the same 403 body, so the
+    refusal does not say whether the id exists. The in-scope source must still
+    get past the gate: any status but the gate's 403 is the proof, since the
+    handler then answers for itself (for example 404 or 422 when the picture has
+    no stored embedding). The owner is never restricted.
+    """
+    anon, tok = env["anon"], env["tokens"]["set"]
+    missing = 987654
+    face_path = f"{API}/pictures/face-search"
+    likeness_path = f"{API}/pictures/likeness-search"
+    for path in (face_path, likeness_path):
+        assert_real_route(env["server"].api, "POST", path)
+    with _enforcing(env["server"]):
+        scoped = _bearer(tok)
+
+        r_b = anon.post(
+            face_path, params={"source_picture_id": env["pic_b"]}, headers=scoped
+        )
+        r_missing = anon.post(
+            face_path, params={"source_picture_id": missing}, headers=scoped
+        )
+        assert r_b.status_code == 403, f"out-of-grant picture source: {r_b.text}"
+        assert r_missing.status_code == 403, f"missing picture source: {r_missing.text}"
+        assert r_b.json() == r_missing.json(), "403 must not reveal existence"
+
+        r = anon.post(face_path, params={"source_face_id": missing}, headers=scoped)
+        assert r.status_code == 403, f"missing face source must 403: {r.text}"
+
+        r = anon.post(
+            likeness_path,
+            params={"source_picture_ids": [env["pic_a"], env["pic_b"]]},
+            headers=scoped,
+        )
+        assert r.status_code == 403, f"mixed source list must 403 whole: {r.text}"
+        r = anon.post(
+            likeness_path, params={"source_set_id": env["set_id"]}, headers=scoped
+        )
+        assert r.status_code != 403, f"own set source must pass: {r.text}"
+
+        # In-scope positive control: pic A is reachable, so the gate lets it on.
+        r = anon.post(
+            face_path, params={"source_picture_id": env["pic_a"]}, headers=scoped
+        )
+        assert r.status_code != 403, f"in-scope source A must pass: {r.text}"
+        r = anon.post(
+            likeness_path, params={"source_picture_id": env["pic_a"]}, headers=scoped
+        )
+        assert r.status_code != 403, f"in-scope likeness source A must pass: {r.text}"
+
+        # Owner: unrestricted, even on the out-of-grant picture.
+        r = env["owner"].post(face_path, params={"source_picture_id": env["pic_b"]})
+        assert r.status_code != 403, f"owner must not be restricted: {r.text}"
+
+        # Picture token: its own picture only.
+        pic_tok = _bearer(env["mint"]("picture", env["pic_a"]))
+        r = anon.post(
+            face_path, params={"source_picture_id": env["pic_b"]}, headers=pic_tok
+        )
+        assert r.status_code == 403, r.text
+        r = anon.post(
+            face_path, params={"source_picture_id": env["pic_a"]}, headers=pic_tok
+        )
+        assert r.status_code != 403, r.text
+
+
+def _set_columns(server, model, row_id: int, **values) -> None:
+    """Write columns on one row directly, for the cross-object fields the owner
+    API does not set. Test-only: the server is per-test, so nothing leaks."""
+
+    def _write(session):
+        row = session.get(model, row_id)
+        for name, value in values.items():
+            setattr(row, name, value)
+        session.add(row)
+        session.commit()
+
+    server.vault.db.run_task(_write)
+
+
+def test_integration_cross_object_fields_are_null_for_scoped_tokens(env):
+    """AZ-3. The by-name readers serve a column that names another object as
+    ``null`` to a resource-scoped token, and the real id to the owner. The
+    in-scope positive control (a plain column on an in-scope object) still
+    returns its value, so the narrowing is not a blanket refusal."""
+    server, owner, anon = env["server"], env["owner"], env["anon"]
+    pic_a, pic_b, set_id, char_id = (
+        env["pic_a"],
+        env["pic_b"],
+        env["set_id"],
+        env["char_id"],
+    )
+    # pic A names pic B (outside the set token's grant) as its source.
+    _set_columns(server, Picture, pic_a, source_picture_id=pic_b)
+    # The character names the set as its reference set and pic B as thumbnail.
+    _set_columns(
+        server,
+        Character,
+        char_id,
+        reference_picture_set_id=set_id,
+        thumbnail_picture_id=pic_b,
+    )
+    set_tok = _bearer(env["tokens"]["set"])
+    char_tok = _bearer(env["tokens"]["char"])
+    assert_real_route(server.api, "GET", f"{API}/pictures/{pic_a}/source_picture_id")
+    assert_real_route(
+        server.api, "GET", f"{API}/characters/{char_id}/thumbnail_picture_id"
+    )
+    with _enforcing(server):
+        # Owner reads the real ids.
+        assert owner.get(f"{API}/pictures/{pic_a}/source_picture_id").json() == {
+            "source_picture_id": pic_b
+        }
+        assert owner.get(
+            f"{API}/characters/{char_id}/reference_picture_set_id"
+        ).json() == {"reference_picture_set_id": set_id}
+        # Scoped tokens on in-scope objects get null for the cross-object ids.
+        r = anon.get(f"{API}/pictures/{pic_a}/source_picture_id", headers=set_tok)
+        assert r.status_code == 200 and r.json() == {"source_picture_id": None}, r.text
+        r = anon.get(
+            f"{API}/characters/{char_id}/reference_picture_set_id", headers=char_tok
+        )
+        assert r.status_code == 200 and r.json() == {
+            "reference_picture_set_id": None
+        }, r.text
+        r = anon.get(
+            f"{API}/characters/{char_id}/thumbnail_picture_id", headers=char_tok
+        )
+        assert r.status_code == 200 and r.json() == {"thumbnail_picture_id": None}, (
+            r.text
+        )
+        # Positive control: a plain column on the same in-scope object is served.
+        r = anon.get(f"{API}/characters/{char_id}/name", headers=char_tok)
+        assert r.status_code == 200 and r.json() == {"name": "C"}, r.text
+        # The gate still refuses the out-of-grant object before any field is read.
+        r = anon.get(f"{API}/pictures/{pic_b}/source_picture_id", headers=set_tok)
+        assert r.status_code == 403, r.text
 
 
 def test_integration_stack_pictures_does_not_leak_out_of_scope_members(

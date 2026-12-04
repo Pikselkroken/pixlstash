@@ -67,12 +67,14 @@ from pixlstash.auth import (
 from pixlstash.authz.membership import (
     ID_RESOLVERS,
     SET_FILTER_QUERY_PARAMS,
+    SIMILARITY_SOURCE_QUERY_PARAMS,
     enforce_character_scope,
     enforce_picture_scope,
     enforce_project_filter_scope,
     enforce_project_scope,
     enforce_set_filter_scope,
     enforce_set_scope,
+    enforce_similarity_source_scope,
 )
 from pixlstash.authz.policy import (
     SCOPED_POLICIES,
@@ -513,6 +515,13 @@ class AuthzGate:
         ):
             # A project token's sets are a database read (D1).
             await run_in_threadpool(enforce_set_filter_scope, self._server, request)
+        if _is_resource_scoped(request) and any(
+            param in request.query_params for param in SIMILARITY_SOURCE_QUERY_PARAMS
+        ):
+            # Similarity sources are read from the vault (D1), so off the loop.
+            await run_in_threadpool(
+                enforce_similarity_source_scope, self._server, request
+            )
 
         policy = route_policy.policy
         if policy in (AccessPolicy.PUBLIC, AccessPolicy.ANY_TOKEN):

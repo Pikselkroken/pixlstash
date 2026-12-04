@@ -518,9 +518,9 @@ def _recorded_guest_activity(server):
     seen: list[str] = []
     real_record = server.auth.record_guest_activity
 
-    def _spy(session_id: str) -> None:
+    def _spy(session_id: str, token_public_id: str) -> None:
         seen.append(session_id)
-        real_record(session_id)
+        real_record(session_id, token_public_id)
 
     with patch.object(server.auth, "record_guest_activity", _spy):
         yield seen

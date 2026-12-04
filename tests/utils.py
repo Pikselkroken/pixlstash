@@ -478,10 +478,9 @@ def reset_owner_auth(server):
     # Go through the flush helper so the revocation epoch is bumped too - a
     # bare _token_cache.clear() skips it (see AuthService._flush_token_cache).
     server.auth._flush_token_cache()
-    # The login lockout counter is process-wide, so a test that exercises
-    # rejected logins would otherwise lock out the tests that follow it.
-    server.auth._failed_login_attempts = 0
-    server.auth._login_lockout_until = 0.0
+    # Login lockouts are per source address, so a test that exercises rejected
+    # logins would otherwise lock out the tests that follow it.
+    server.auth.reset_login_failures()
 
     # Re-create the User row so the rest of the server behaves as on first
     # startup (no password set yet).
