@@ -104,13 +104,13 @@ from pixlstash.services.workflow_hash import asset_reference, normalized_filenam
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
-from tests.test_workflow_identity import _graph as _workflow_graph
 from tests.utils import (
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
     upload_pictures_and_wait,
 )
+from tests.workflow_graphs import make_graph
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1277,7 +1277,7 @@ class TestResourceScopedReadTokenIsolation:
         set scope like any other filter (#1696): both pictures are runs of the
         workflow loading the LoRA, and the set-A token still sees only pic_a."""
         hub = env.server.hub
-        graph = _workflow_graph(loras=("test-share-lora.safetensors",))
+        graph = make_graph(loras=("test-share-lora.safetensors",))
         keys = record_api_graph(hub, graph, library_uuid=env.server.vault.library_uuid)
         manual = create_manual_workflow(hub, "Shared run", graph, "import")
         lora = asset_reference(normalized_filename("test-share-lora.safetensors"))
