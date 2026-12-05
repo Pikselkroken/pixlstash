@@ -91,9 +91,13 @@ from pixlstash.services import workflow_set_verdicts as verdicts
 from pixlstash.services import workflow_templates
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.network_vectors import LAN_IPV4
-from tests.test_model_downloads import serve_bytes
 from tests.test_model_folder_scanner import write_adapter, write_checkpoint
-from tests.utils import bearer_client, mint_read_token, quiesce_background_work
+from tests.utils import (
+    bearer_client,
+    mint_read_token,
+    quiesce_background_work,
+    serve_bytes,
+)
 
 API = "/api/v1"
 

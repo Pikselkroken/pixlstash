@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 
 import numpy as np
@@ -571,3 +572,61 @@ def random_png(index: int) -> bytes:
     buf = BytesIO()
     Image.fromarray(pixels).save(buf, format="PNG")
     return buf.getvalue()
+
+
+@contextlib.contextmanager
+def serve_bytes(
+    body,
+    content_type="application/octet-stream",
+    gate=None,
+    length=None,
+    encoding=None,
+    asked=None,
+    status=200,
+    headers=None,
+):
+    """Serve *body* at a loopback URL; *gate*, when set, holds the second half.
+
+    *length* is the Content-Length claimed, the body's own unless given;
+    ``-1`` sends none. *encoding* is a Content-Encoding to claim, and *asked*,
+    a list, collects each request's headers. *status* and *headers* are the
+    answer's status and any further headers.
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if asked is not None:
+                asked.append(dict(self.headers))
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
+            if length != -1:
+                self.send_header(
+                    "Content-Length", str(len(body) if length is None else length)
+                )
+            self.end_headers()
+            half = len(body) // 2
+            self.wfile.write(body[:half])
+            self.wfile.flush()
+            if gate is not None:
+                gate.wait(10)
+            try:
+                self.wfile.write(body[half:])
+            except OSError as exc:
+                # The client hung up on a cancel: expected here.
+                print(f"serve_bytes: client went away ({exc})")
+
+        def log_message(self, *args):
+            return
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}/model.safetensors"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
