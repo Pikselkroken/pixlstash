@@ -2271,6 +2271,13 @@ class Vault:
                 unnamed = [face for face in faces if face.character_id is None]
                 if not unnamed:
                     # No real face, or every one names someone; discard pending.
+                    if faces:
+                        logger.info(
+                            "Picture %s: every face already names someone, so "
+                            "pending person %s is dropped.",
+                            pic.id,
+                            character_id,
+                        )
                     continue
                 best_face = max(unnamed, key=lambda f: (f.width or 0) * (f.height or 0))
                 best_face.character_id = character_id
