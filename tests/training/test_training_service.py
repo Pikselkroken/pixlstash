@@ -979,6 +979,40 @@ def test_a_stop_while_the_dataset_builds_is_not_overwritten_by_its_failure(
     assert _job_status(hub, job["uuid"]).status == "stopped"
 
 
+def test_a_stop_before_launch_is_not_overwritten_by_an_unexpected_failure(
+    hub, repo_dir
+):
+    """A run stopped after it got the GPU, which then fails with an error
+    nothing expected, stays stopped, not error."""
+    stopped = []
+
+    def make_backend(_info):
+        stopped.append(service.cancel(job["id"]))
+        raise RuntimeError("the trainer could not be set up")
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(grant=True),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(image_count=1),
+    )
+    service._make_backend = make_backend
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="stopped before launch",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert stopped == [True]
+    assert _job_status(hub, job["uuid"]).status == "stopped"
+
+
 def test_a_rebuilt_dataset_starts_from_an_empty_folder(hub, repo_dir, tmp_path):
     """A leftover from an earlier build would train without being recorded."""
     service = _make_service(
