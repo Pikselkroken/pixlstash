@@ -2278,6 +2278,13 @@ class Vault:
                             pic.id,
                             character_id,
                         )
+                    else:
+                        logger.info(
+                            "Picture %s: no face was found, so pending person %s "
+                            "is dropped.",
+                            pic.id,
+                            character_id,
+                        )
                     continue
                 best_face = max(unnamed, key=lambda f: (f.width or 0) * (f.height or 0))
                 best_face.character_id = character_id

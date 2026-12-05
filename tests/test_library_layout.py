@@ -2043,7 +2043,8 @@ def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(librar
     assert [f.character_id for f in faces] == [sara.id]
 
 
-def test_add_person_keeps_a_different_pending_person(library):
+def test_add_person_keeps_a_different_pending_person(library, caplog):
+    """The person left out is logged; the pending person itself is not."""
     from pixlstash.services.move_reconciliation_service import add_person
 
     session = library["session"]
@@ -2060,8 +2061,15 @@ def test_add_person_keeps_a_different_pending_person(library):
     session.add(picture)
     session.commit()
 
-    assert add_person(session, picture, alice.id) is False
+    name = "pixlstash.services.move_reconciliation_service"
+    with caplog.at_level("INFO", logger=name):
+        assert add_person(session, picture, alice.id) is False
+        assert add_person(session, picture, bob.id) is False
     assert picture.pending_character_id == bob.id
+    assert [r.getMessage() for r in caplog.records if r.name == name] == [
+        f"Picture {picture.id}: pending person {bob.id} keeps it, so person "
+        f"{alice.id} is not added."
+    ]
 
 
 def test_remove_person_clears_only_that_characters_face(library):

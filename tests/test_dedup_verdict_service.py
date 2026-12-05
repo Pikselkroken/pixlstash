@@ -530,6 +530,34 @@ def test_undoing_a_redo_leaves_a_face_found_since_the_merge_unnamed(server):
     assert _person_state(server, ids) == (None, None)
 
 
+def test_a_pending_person_extraction_finds_no_face_for_is_logged(server, caplog):
+    """A stack's person waits on a copy that face extraction has not reached.
+    When extraction finds no face there, the person is dropped, and the log
+    names the picture and the person."""
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    assert _person_state(server, ids) == (ids["alice"], None)
+
+    def extract(session):
+        session.add(
+            Face(picture_id=ids["other"], frame_index=0, face_index=-1, bbox=None)
+        )
+        session.commit()
+
+    _run(server, extract)
+    with caplog.at_level("INFO", logger="pixlstash.vault"):
+        server.vault._process_pending_character_assignments([ids["other"]])
+
+    assert _person_state(server, ids) == (None, None)
+    assert [
+        r.getMessage() for r in caplog.records if "is dropped" in r.getMessage()
+    ] == [
+        f"Picture {ids['other']}: no face was found, so pending person "
+        f"{ids['alice']} is dropped."
+    ]
+
+
 def test_auto_stack_names_no_one_on_a_picture_with_no_face_and_one_undo_reverts(
     server,
 ):
