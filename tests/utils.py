@@ -493,6 +493,11 @@ def fake_ort(providers):
     return types.SimpleNamespace(get_available_providers=lambda: list(providers))
 
 
+def closure_vars(fn):
+    """Map each free variable of the closure *fn* to its current value."""
+    return dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__)))
+
+
 @contextlib.contextmanager
 def named_pipe(path):
     """A named pipe at *path* for the block; yields the reads it had to free.

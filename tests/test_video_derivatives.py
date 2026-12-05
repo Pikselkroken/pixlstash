@@ -46,7 +46,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
-from tests.utils import reset_owner_auth
+from tests.utils import closure_vars, reset_owner_auth
 
 API = "/api/v1"
 STORYBOARD = API + "/pictures/storyboards/{id}.webp"
@@ -434,7 +434,7 @@ def test_storyboard_route_refuses_a_still(server, owner):
 
 def test_library_switch_clears_the_storyboard_locks(server):
     clear = server._clear_thumbnail_runtime_cache
-    locks = _closure(clear)["storyboard_generation_locks"]
+    locks = closure_vars(clear)["storyboard_generation_locks"]
     # The map keeps a lock only while a request holds it, as a build in flight
     # during the switch would.
     held = asyncio.Lock()
@@ -447,7 +447,7 @@ def test_a_finished_storyboard_build_keeps_no_lock(server, owner, tmp_path):
     pic = _library_clip(server, tmp_path, frames=8)
     assert owner.get(STORYBOARD.format(id=pic)).status_code == 200
     clear = server._clear_thumbnail_runtime_cache
-    locks = _closure(clear)["storyboard_generation_locks"]
+    locks = closure_vars(clear)["storyboard_generation_locks"]
     gc.collect()
     assert pic not in locks
 
@@ -945,7 +945,9 @@ def test_waveform_route_reads_and_caches_the_peaks(copier, server, tmp_path):
 def test_a_finished_waveform_build_keeps_no_lock(copier, server, tmp_path):
     pic = _sound_clip(server, tmp_path)
     assert copier.get(WAVEFORM.format(id=pic)).status_code == 200
-    locks = _closure(server._clear_thumbnail_runtime_cache)["waveform_generation_locks"]
+    locks = closure_vars(server._clear_thumbnail_runtime_cache)[
+        "waveform_generation_locks"
+    ]
     gc.collect()
     assert pic not in locks
 
@@ -1072,10 +1074,6 @@ def test_a_finished_copy_serves_before_its_status_is_read(copier, server, tmp_pa
     assert r.status_code == 200 and r.headers["content-type"] == "video/mp4"
 
 
-def _closure(fn) -> dict:
-    return dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__)))
-
-
 def test_a_queued_copy_never_starts_after_a_clear(
     copier, server, tmp_path, monkeypatch
 ):
@@ -1122,7 +1120,7 @@ def test_the_status_reads_disk_and_db_outside_the_jobs_lock(
     copier, server, tmp_path, monkeypatch
 ):
     pic = _sound_clip(server, tmp_path)
-    lock = _closure(server._clear_thumbnail_runtime_cache)["copy_jobs_lock"]
+    lock = closure_vars(server._clear_thumbnail_runtime_cache)["copy_jobs_lock"]
     held = []
     real = VideoUtils.describe
 
