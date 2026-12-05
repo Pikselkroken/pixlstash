@@ -232,8 +232,10 @@ async function handleRestore(opts = {}) {
     if (closeOnDispatch && isFullRestoreSocketClosed()) {
       // A socket closed during the request left this tab with no live
       // updates to recover. The reload alone would look like a success, so
-      // the reloaded tab shows the message.
-      keepFullRestoreFailure(message);
+      // the reloaded tab shows the message. With no answer from the server
+      // (a timeout, a dropped connection) the restore may have succeeded,
+      // so nothing is kept.
+      if (err?.response) keepFullRestoreFailure(message);
       reloadAfterFullRestore();
       return;
     }

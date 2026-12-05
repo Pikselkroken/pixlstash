@@ -92,6 +92,18 @@ describe("RestoreConfirmDialog: a full restore that fails", () => {
     expect(takeFullRestoreFailure()).toBe("The archived hub is not readable.");
   });
 
+  it("reloads with no failure kept when the server never answered", async () => {
+    executeRestore.mockImplementation(async () => {
+      markFullRestoreSocketClosed();
+      throw { code: "ERR_NETWORK", message: "Network Error" };
+    });
+    await runFullRestore();
+
+    expect(reloadAfterFullRestore).toHaveBeenCalledTimes(1);
+    expect(useSnapshotsStore().error).toBeFalsy();
+    expect(takeFullRestoreFailure()).toBeNull();
+  });
+
   it("shows the failure and stays when the socket stayed open", async () => {
     // A mark left by an earlier request does not decide this one.
     markFullRestoreSocketClosed();
