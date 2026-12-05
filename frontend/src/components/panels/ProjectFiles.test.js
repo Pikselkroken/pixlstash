@@ -155,7 +155,7 @@ describe("Project Files across a scope switch", () => {
     return event;
   }
 
-  it("files dropped on one project all go to it when the scope moves mid-upload", async () => {
+  it("files dropped on one project all go to it, spinner included, when the scope moves mid-upload", async () => {
     api.listProjectAttachments.mockReset().mockResolvedValue([]);
     const pending = [];
     api.uploadProjectAttachment
@@ -171,6 +171,7 @@ describe("Project Files across a scope switch", () => {
       .element.dispatchEvent(documentDrop(["a.pdf", "b.pdf", "c.pdf"]));
     await flushPromises();
     await wrapper.setProps({ projectId: 4 });
+    expect(wrapper.find(".pf-uploading").exists()).toBe(false);
     while (pending.length) {
       pending.shift()({});
       await flushPromises();
