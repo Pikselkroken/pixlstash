@@ -553,7 +553,9 @@ def test_undoing_a_redo_leaves_a_face_found_since_the_merge_unnamed(server):
     assert _person_state(server, ids) == (None, None)
 
 
-def test_a_pending_person_extraction_finds_no_face_for_is_logged(server, caplog):
+def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
+    server, caplog
+):
     """A stack's person waits on a copy that face extraction has not reached.
     When extraction finds no face there, the person is dropped, and the log
     names the picture and the person."""
