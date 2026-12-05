@@ -823,6 +823,21 @@ describe("a step to another picture", () => {
       .filter((message) => !message.startsWith("[Vue warn]"));
     expect(said).toEqual([]);
   });
+
+  it("aborts the picture's reads when the rail goes instead", async () => {
+    for (const read of reads()) {
+      read
+        .mockReset()
+        .mockImplementation((_, options) => outUntilAborted(options?.signal));
+    }
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    wrapper.unmount();
+    for (const read of reads()) {
+      const signals = read.mock.calls.map(([, options]) => options?.signal);
+      expect(signals.map((s) => s?.aborted)).toEqual([true]);
+    }
+  });
 });
 
 // The task list is the title bar's pill: a notice's *Show* opens that, and

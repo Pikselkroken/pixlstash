@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref } from "vue";
 import { newOperationBatchId } from "../utils/apiClient";
 import {
   addPictureTag,
@@ -65,6 +65,10 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
   let tagRead = null;
   let predictionRead = null;
   let confidenceFor = null;
+  onScopeDispose(() => {
+    tagRead?.abort();
+    predictionRead?.abort();
+  });
 
   function pictureIds() {
     return (Array.isArray(selectedIds()) ? selectedIds() : [])

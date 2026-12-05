@@ -513,10 +513,12 @@ watch(
 );
 
 function replaceFace(pictureId, faceId, patch) {
-  emit(
-    "update:faces",
-    props.faces.map((f) => (f.id === faceId ? { ...f, ...patch } : f)),
-  );
+  if (pictureId === props.pictureId) {
+    emit(
+      "update:faces",
+      props.faces.map((f) => (f.id === faceId ? { ...f, ...patch } : f)),
+    );
+  }
   emit("lightbox-change", {
     imageId: Number(pictureId),
     fields: { faces: true },
