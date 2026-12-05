@@ -30,6 +30,16 @@ from pixlstash.routes.pictures import clear_stats_cache
 
 logger = get_logger(__name__)
 
+# Sends that may wait on one socket at once. A send waits while the socket's
+# write buffer is full, which a peer slower than a burst reaches as well as
+# one that stopped reading. Past this many the socket is closed; the close
+# goes out after the sends already waiting. Each waiting send holds its
+# payload, so this bounds memory.
+_MAX_PENDING_SENDS = 64
+
+# How long one send may wait on its socket before the socket is closed.
+_SEND_TIMEOUT_SECONDS = 2.0
+
 
 _WS_SNAPSHOT_EVENT_TYPES = {
     EventType.SNAPSHOT_CREATED: "snapshot_created",
@@ -39,9 +49,9 @@ _WS_SNAPSHOT_EVENT_TYPES = {
     EventType.RESTORE_FAILED: "restore_failed",
 }
 
-# Library-switch closes still waiting on their peer after the switch stopped
-# waiting. The event loop holds tasks only weakly, so this holds them until
-# they finish.
+# 1012 closes still waiting on their peer after their caller stopped waiting.
+# The event loop holds tasks only weakly, so this holds them until they
+# finish.
 _closes_awaiting_peer: set[asyncio.Task] = set()
 
 
@@ -94,10 +104,11 @@ class WsBroadcasterMixin:
         with self._ws_clients_lock:
             clients = list(self._ws_clients)
             self._ws_clients.clear()
-        await self._close_websocket_clients(clients)
+        await self._close_websocket_clients(clients, "Library switched")
 
-    async def _close_websocket_clients(self, clients) -> None:
-        """Close a group of clients on the event loop that owns their sockets.
+    async def _close_websocket_clients(self, clients, reason: str) -> None:
+        """Close a group of clients with 1012 and ``reason``, on the event loop
+        that owns their sockets.
 
         The closes run together, each waited for at most the restore drain's
         per-socket bound, so a peer that stopped reading cannot hold the rest.
@@ -110,9 +121,9 @@ class WsBroadcasterMixin:
             # Logs its own failure: once the wait below has given up, nothing
             # else retrieves the shielded close's exception.
             try:
-                await client["ws"].close(code=1012, reason="Library switched")
+                await client["ws"].close(code=1012, reason=reason)
             except Exception as exc:
-                logger.debug("WebSocket close during library switch failed: %s", exc)
+                logger.debug("WebSocket close (%s) failed: %s", reason, exc)
 
         async def close_within_bound(client) -> None:
             closing = asyncio.create_task(close(client))
@@ -127,6 +138,18 @@ class WsBroadcasterMixin:
                 logger.debug("WebSocket close with 1012 still waits on its peer.")
 
         await asyncio.gather(*(close_within_bound(client) for client in clients))
+
+    async def _drop_stalled_websocket(self, client) -> None:
+        """Take a socket that fell behind out of the registry, then close it.
+
+        Removal comes first, so a broadcast that starts while the close waits
+        sends the peer nothing more. Only the call that removes it closes it.
+        """
+        with self._ws_clients_lock:
+            if client not in self._ws_clients:
+                return
+            self._ws_clients.remove(client)
+        await self._close_websocket_clients([client], "Missed updates")
 
     def claim_websockets_for_switch(self) -> list:
         """Atomically remove and return the complete pre-publication socket set.
@@ -167,7 +190,7 @@ class WsBroadcasterMixin:
 
         futures = [
             asyncio.run_coroutine_threadsafe(
-                self._close_websocket_clients(loop_clients), loop
+                self._close_websocket_clients(loop_clients, "Library switched"), loop
             )
             for loop, loop_clients in clients_by_loop.items()
         ]
@@ -455,6 +478,30 @@ class WsBroadcasterMixin:
         if change_kind:
             payload["change_kind"] = change_kind
         stale = []
+
+        async def send(client) -> None:
+            # A socket that falls behind is closed with the reason that makes
+            # the tab reload: it has missed this event, and a plain reconnect
+            # would not fetch it again.
+            pending = client.get("pending_sends", 0)
+            if pending >= _MAX_PENDING_SENDS:
+                await self._drop_stalled_websocket(client)
+                return
+            client["pending_sends"] = pending + 1
+            try:
+                logger.debug("Sending websocket event: %s", payload)
+                await asyncio.wait_for(
+                    client["ws"].send_json(payload),
+                    timeout=_SEND_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                await self._drop_stalled_websocket(client)
+            except Exception:
+                stale.append(client)
+            finally:
+                client["pending_sends"] -= 1
+
+        sends = []
         for client in clients:
             ws = client.get("ws")
             if not ws:
@@ -487,11 +534,8 @@ class WsBroadcasterMixin:
             filters = client.get("filters") or {}
             if not self._should_send_ws_update(event_type, filters):
                 continue
-            try:
-                logger.debug("Sending websocket event: %s", payload)
-                await ws.send_json(payload)
-            except Exception:
-                stale.append(client)
+            sends.append(send(client))
+        await asyncio.gather(*sends)
         if stale:
             with self._ws_clients_lock:
                 for client in stale:
