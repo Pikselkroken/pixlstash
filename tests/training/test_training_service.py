@@ -43,6 +43,7 @@ from pixlstash.training.backend import TrainingProgress
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils import reference_folder_validator
 from pixlstash.vault import Vault
+from tests.arbiter_fakes import StubLease
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _FAST_TEMPLATE_PATH = os.path.join(_THIS_DIR, "fast_template.json")
@@ -82,57 +83,6 @@ def _write_template(dest_dir, *, steps: int, save_every: int) -> str:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(template, fh)
     return path
-
-
-class _StubLease:
-    """Stub arbiter and its lease, recording request/release order.
-
-    ``request`` stands in for ``request_gpu`` and answers this object as the
-    lease; ``wait`` answers whether it was granted.
-    """
-
-    device = None
-    #: Set on a lease the arbiter has already granted to the worker.
-    held = False
-
-    def __init__(self, grant: bool = True):
-        self.events: list[str] = []
-        self.grant = grant
-        self.acquire_count = 0
-        self.release_count = 0
-        self.progress_calls: list[dict] = []
-        # The arbiter's warnings on the lease, e.g. that ComfyUI was quit.
-        self.warnings: list[dict] = []
-
-    def request(
-        self, label: str, job_uuid: str, vram_mb: int, ram_mb: int
-    ) -> "_StubLease":
-        self.acquire_count += 1
-        self.events.append("acquire")
-        self.need = (vram_mb, ram_mb)
-        return self
-
-    def wait(self, cancel_event=None, timeout=None) -> bool:
-        return self.grant
-
-    def release(self, *, only_waiting: bool = False) -> None:
-        if only_waiting and self.held:
-            return  # the arbiter's only_waiting: a granted lease stays put
-        self.release_count += 1
-        self.events.append("release")
-
-    def set_progress(self, **fields) -> None:
-        self.progress_calls.append(fields)
-
-    def shrink(self, need_mb: int) -> bool:
-        self.events.append(f"shrink {need_mb}")
-        return True
-
-    def warn(self, code: str, text: str, **payload) -> None:
-        self.events.append(f"warn {code}")
-
-    def allow_comfyui_quit(self) -> None:
-        self.events.append("allow_comfyui_quit")
 
 
 class _RecordingImport:
@@ -315,7 +265,7 @@ def _fast_step_delay(monkeypatch):
 
 def test_a_run_without_a_memory_profile_errors_instead_of_training(hub, repo_dir):
     """A row queued before recipes existed has no profile to lease against."""
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub,
         repo_dir,
@@ -350,7 +300,7 @@ def test_only_a_clip_recipe_builds_its_dataset_with_the_clips(hub, repo_dir):
         asked.append((kwargs["clips"], kwargs["caption_mode"]))
         return empty(**kwargs)
 
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub, repo_dir, lease=lease, notify=notify, dataset_builder=builder
     )
@@ -395,7 +345,7 @@ def test_a_motion_run_whose_clips_went_while_queued_does_not_train(hub, repo_dir
         return manifest
 
     gone = "The video clips this run learns motion from are gone."
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     template = _write_template(repo_dir, steps=4, save_every=2)
     locked = presets.to_patch(presets.get_preset("minimax-h3-motion")["locked"])
     for with_clip in (False, True, None):
@@ -433,7 +383,7 @@ def test_a_motion_run_whose_clips_went_while_queued_does_not_train(hub, repo_dir
 
 
 def test_enqueue_needs_a_scope(hub, repo_dir):
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub,
         repo_dir,
@@ -475,7 +425,7 @@ def test_enqueue_needs_a_scope(hub, repo_dir):
 
 def test_full_lifecycle_queued_to_completed_lora(hub, repo_dir):
     """enqueue → worker runs → running → completed → run handed to the shelf."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     importer = _RecordingImport()
     service = _make_service(
@@ -608,7 +558,7 @@ def test_full_lifecycle_queued_to_completed_lora(hub, repo_dir):
 def test_cancel_midrun_ends_stopped_and_releases_lease(hub, repo_dir, monkeypatch):
     """cancel() mid-run leaves the job 'stopped' and releases the GPU lease."""
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.02")
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     service = _make_service(
         hub,
@@ -660,7 +610,7 @@ def test_a_cancel_while_the_model_loads_ends_stopped(hub, repo_dir, monkeypatch)
     monkeypatch.setattr(
         "pixlstash.training_plugins.ai_toolkit.adapter._CANCEL_GRACE_SECONDS", 0.2
     )
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -696,7 +646,7 @@ def test_a_cancel_after_the_memory_check_is_not_overwritten(hub, repo_dir):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
         importer=importer,
@@ -732,7 +682,7 @@ def test_a_cancel_that_read_queued_stops_a_run_launched_meanwhile(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -776,7 +726,7 @@ def test_a_cancel_that_read_running_leaves_a_run_that_ended_meanwhile(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -820,7 +770,7 @@ def test_a_stop_whose_flag_meets_a_busy_hub_still_stops_the_trainer(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -862,7 +812,7 @@ def test_shutdown_mid_run_leaves_the_live_job_running(hub, repo_dir, monkeypatch
     error with a completed_at.
     """
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.02")
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -899,7 +849,7 @@ def test_shutdown_mid_run_leaves_the_live_job_running(hub, repo_dir, monkeypatch
     cleanup = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -911,7 +861,7 @@ def test_shutdown_mid_run_leaves_the_live_job_running(hub, repo_dir, monkeypatch
 
 def test_zero_image_dataset_marks_error_no_lease_leak(hub, repo_dir):
     """A zero-image dataset marks the job error and never touches the GPU lease."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     service = _make_service(
         hub,
@@ -961,7 +911,7 @@ def test_a_stop_while_the_dataset_builds_is_not_overwritten_by_its_failure(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=builder,
     )
@@ -994,7 +944,7 @@ def test_a_stop_before_launch_is_not_overwritten_by_an_unexpected_failure(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(image_count=1),
     )
@@ -1019,7 +969,7 @@ def test_a_rebuilt_dataset_starts_from_an_empty_folder(hub, repo_dir, tmp_path):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(image_count=1),
     )
@@ -1038,7 +988,7 @@ def test_a_rebuilt_dataset_starts_from_an_empty_folder(hub, repo_dir, tmp_path):
 
 def test_a_run_whose_snapshot_cannot_be_recorded_does_not_train(hub, repo_dir):
     """Lineage is a record: a run that cannot freeze its dataset never starts."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     build = _make_dataset_builder()
 
     def builder(**kwargs):
@@ -1074,7 +1024,7 @@ def test_a_run_whose_snapshot_cannot_be_recorded_does_not_train(hub, repo_dir):
     assert lease.acquire_count == 0
 
 
-class _WaitingLease(_StubLease):
+class _WaitingLease(StubLease):
     """A lease the arbiter never grants: ``wait`` blocks until it is released."""
 
     def wait(self, cancel_event=None, timeout=None) -> bool:
@@ -1089,7 +1039,7 @@ def test_the_owners_yes_to_quitting_comfyui_reaches_the_lease_and_a_quit_is_kept
     """#2558: a run queued with quit allowed tells its lease, and a lease the
     arbiter quit ComfyUI for leaves `quit` on the row for the after-run notice.
     A run queued without it never allows the quit."""
-    asked = _StubLease(grant=False)
+    asked = StubLease(grant=False)
     asked.warnings = [{"code": "comfyui_quit", "text": "ComfyUI was quit"}]
     service = _make_service(
         hub,
@@ -1126,7 +1076,7 @@ def test_the_owners_yes_to_quitting_comfyui_reaches_the_lease_and_a_quit_is_kept
 
 def test_lease_cancelled_while_waiting_stops_the_job_unlaunched(hub, repo_dir):
     """A waiting lease cancelled from the Tasks tab ends the job, never trained."""
-    lease = _StubLease(grant=False)
+    lease = StubLease(grant=False)
     service = _make_service(
         hub,
         repo_dir,
@@ -1164,7 +1114,7 @@ def test_cancel_queued_job_never_frees_a_lease_already_granted(hub, repo_dir):
     The worker is about to train on that card; freeing it would let the arbiter
     hand the GPU to another tenant while the run is on it.
     """
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -1181,7 +1131,7 @@ def test_cancel_queued_job_never_frees_a_lease_already_granted(hub, repo_dir):
         trigger_word="t",
         template_path=template,
     )
-    granted = _StubLease()
+    granted = StubLease()
     granted.held = True
     service._waiting = (job["uuid"], granted)
 
@@ -1191,7 +1141,7 @@ def test_cancel_queued_job_never_frees_a_lease_already_granted(hub, repo_dir):
     assert _job_status(hub, job["uuid"]).status == "stopped"
 
 
-class _ShutdownLease(_StubLease):
+class _ShutdownLease(StubLease):
     """A lease that is never granted and gives up only when the service stops."""
 
     def wait(self, cancel_event=None, timeout=None) -> bool:
@@ -1231,7 +1181,7 @@ def test_shutdown_while_queued_keeps_the_spec_for_the_next_start(hub, repo_dir):
     restarted = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1287,7 +1237,7 @@ def _run_to_terminal(hub, service, job, *, expect: str) -> None:
 def test_completed_run_is_handed_to_the_importer_and_the_job_completes(hub, repo_dir):
     """A finished run calls the importer with its run folder; the job completes."""
     importer = _RecordingImport()
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -1327,7 +1277,7 @@ def test_completed_run_is_handed_to_the_importer_and_the_job_completes(hub, repo
 def test_an_importer_failure_marks_the_completed_job_error(hub, repo_dir):
     """The run finished but the shelf refused it: the job is an error, not done."""
     importer = _RecordingImport(error=RuntimeError("no room on the shelf"))
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -1362,7 +1312,7 @@ def test_a_failed_run_stores_a_summary_and_keeps_the_trainers_words(hub, repo_di
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1398,7 +1348,7 @@ def test_reconcile_on_startup_dead_running_job_finalizes(hub, repo_dir):
     contains a final checkpoint, so reconcile must finalize it to 'completed'
     and import the LoRA without re-acquiring/holding the GPU lease.
     """
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     importer = _RecordingImport()
     service = _make_service(
@@ -1517,7 +1467,7 @@ def test_a_polling_run_keeps_its_lease_step_total_and_loss_live(hub, repo_dir):
         def is_alive(self, handle):
             return self.calls == 1
 
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -1547,7 +1497,7 @@ def test_the_worker_leaves_another_librarys_runs_alone(hub, repo_dir):
     service's to train or finalize: its set and character ids are vault ids of
     that library, and a second worker would run them against the wrong vault.
     """
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub,
         repo_dir,
@@ -1597,7 +1547,7 @@ def test_first_job_registers_the_checkouts_output_as_the_shelf_source_folder(
     """With no source folder on the shelf, the first job registers <repo>/output
     through the registrar and writes its run there; the dataset goes under
     <repo>/datasets/pixlstash-<uuid>, not the vault's training root."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     importer = _RecordingImport()
     registrar = _shelf_registrar(hub)
     service = _make_service(
@@ -1656,7 +1606,7 @@ def test_a_later_job_uses_the_registered_source_folder_and_does_not_register_aga
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(image_count=2),
         importer=importer,
@@ -1701,7 +1651,7 @@ def test_a_job_does_not_train_into_a_source_folder_the_path_rules_now_refuse(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(image_count=2),
         importer=importer,
@@ -1756,7 +1706,7 @@ def test_a_job_with_no_shelf_folder_and_no_registrar_fails_without_training(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=builder,
         register_source_folder=None,
@@ -1830,7 +1780,7 @@ def test_a_poll_does_not_undo_a_cancel_the_trainer_has_not_seen_yet(hub, repo_di
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1968,7 +1918,7 @@ def test_an_unmeasured_setup_is_checked_then_learned_from(
     """The first run of a setup probes it, trains on what the probe measured,
     and leaves its own measurement for the next run."""
     seen = _spy_pass_pids(hub, monkeypatch)
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -2031,7 +1981,7 @@ def test_running_out_of_memory_steps_to_more_offloading(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2059,7 +2009,7 @@ def test_previews_that_do_not_fit_step_to_the_next_profile(hub, repo_dir, watche
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2096,7 +2046,7 @@ def test_a_failed_check_of_the_next_profile_keeps_the_one_that_trains(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2130,7 +2080,7 @@ def test_out_of_probes_a_measured_profile_further_on_still_counts(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2153,7 +2103,7 @@ def test_a_loader_error_stops_the_search(hub, repo_dir, watched, monkeypatch):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2177,7 +2127,7 @@ def test_a_stop_as_the_memory_check_fails_is_not_overwritten(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2204,7 +2154,7 @@ def test_the_ram_guard_stops_a_probe(hub, repo_dir, watched, monkeypatch):
         "read_ram",
         lambda: {"total_mb": 64_000, "available_mb": 500},
     )
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -2248,7 +2198,7 @@ def test_deferred_previews_are_drawn_from_each_checkpoint_after_training(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
         importer=importer,
@@ -2295,11 +2245,11 @@ def test_the_lease_shrinks_to_the_peak_once_the_first_checkpoint_is_saved(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
-    lease = _StubLease()
+    lease = StubLease()
     watch = training_service_module._Watch()
     measurements.note_peak(watch.peaks, "training", 10_000, None)
     saved = TrainingProgress(
@@ -2344,7 +2294,7 @@ def test_memory_a_dead_trainer_kept_is_named_not_released(hub, repo_dir, monkeyp
         hub,
         _LIBRARY_UUID,
         os.path.dirname(hub.path),
-        request_gpu=_StubLease().request,
+        request_gpu=StubLease().request,
         import_run=_RecordingImport(),
         settle_cover=_no_settle,
         notify=_CapturingNotify(),
@@ -2352,7 +2302,7 @@ def test_memory_a_dead_trainer_kept_is_named_not_released(hub, repo_dir, monkeyp
         dataset_builder=_make_dataset_builder(),
         tenant=tenant,
     )
-    lease = _StubLease()
+    lease = StubLease()
     lease.device = "GPU-test"
     watch = training_service_module._Watch(pids={4242, 4243})
 
@@ -2362,7 +2312,7 @@ def test_memory_a_dead_trainer_kept_is_named_not_released(hub, repo_dir, monkeyp
     assert tenant.holder_label() == "AI Toolkit · memory not released"
     # Given back in time: nothing to say.
     monkeypatch.setattr(measurements, "gpu_mb", lambda pids, device: None)
-    quiet = _StubLease()
+    quiet = StubLease()
     quiet.device = "GPU-test"
     service._check_released("job", quiet, watch)
     assert quiet.events == []
@@ -2373,9 +2323,9 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
     """adopt_live_runs grants the surviving run its lease before anything else
     starts; reconcile_on_startup resumes watching it on that lease instead of
     asking again."""
-    adopted = _StubLease()
+    adopted = StubLease()
     adopted.held = True
-    asked = _StubLease()
+    asked = StubLease()
     alive = {"value": True}
 
     class _Backend:
@@ -2463,7 +2413,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         hub,
         _LIBRARY_UUID,
         os.path.dirname(hub.path),
-        request_gpu=_StubLease().request,
+        request_gpu=StubLease().request,
         import_run=importer,
         settle_cover=_no_settle,
         notify=_CapturingNotify(),
@@ -2497,11 +2447,11 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
 def test_a_lease_adopted_for_a_run_reconcile_cannot_take_is_released(
     hub, repo_dir, monkeypatch
 ):
-    adopted = _StubLease()
+    adopted = StubLease()
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2526,7 +2476,7 @@ def test_a_run_finishing_at_shutdown_still_records_its_measurement(hub, repo_dir
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2540,7 +2490,7 @@ def test_a_run_finishing_at_shutdown_still_records_its_measurement(hub, repo_dir
     handle = SimpleNamespace(loss_db_path=os.path.join(repo_dir, "missing.db"))
     service._stop.set()
 
-    service._after_training(None, handle, job, done, _StubLease(), watch)
+    service._after_training(None, handle, job, done, StubLease(), watch)
 
     measured = measurements.read(hub, resolution["fingerprint"])
     assert measured["phase_peaks"]["training"]["vram_mb"] == 9000
@@ -2594,7 +2544,7 @@ def test_a_trainer_a_crashed_pass_left_running_is_stopped_before_a_new_pass(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2652,7 +2602,7 @@ def test_a_re_attached_run_leaves_a_later_runs_backend_in_the_slot(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2671,14 +2621,14 @@ def test_a_re_attached_run_leaves_a_later_runs_backend_in_the_slot(
 
     monkeypatch.setattr(service, "_poll_until_done", take_over_while_polling)
     service._poll_and_finalize_reattached(
-        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, _StubLease()
+        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, StubLease()
     )
     assert service._active_backend is later
     assert service._active_job_uuid == "later-job"
 
     monkeypatch.setattr(service, "_poll_until_done", lambda *args, **kwargs: ended)
     service._poll_and_finalize_reattached(
-        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, _StubLease()
+        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, StubLease()
     )
     assert service._active_backend is None and service._active_job_uuid is None
 
@@ -2701,7 +2651,7 @@ def test_a_re_attached_runs_failed_poll_keeps_a_stop(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=notify,
         dataset_builder=_make_dataset_builder(),
     )
@@ -2724,7 +2674,7 @@ def test_a_re_attached_runs_failed_poll_keeps_a_stop(
         service._make_backend(),
         SimpleNamespace(work_dir=repo_dir),
         training_runs.get_run(hub, _LIBRARY_UUID, job["id"]),
-        _StubLease(),
+        StubLease(),
     )
 
     assert _job_status(hub, job["uuid"]).status == expected
@@ -2735,7 +2685,7 @@ def test_a_re_attached_runs_failed_poll_keeps_a_stop(
 def test_a_finished_run_leaves_the_slot_to_a_later_run(hub, repo_dir, monkeypatch):
     """The worker's end clears the slot only if it still holds its own backend."""
     importer = _RecordingImport()
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -2779,7 +2729,7 @@ def test_progress_and_cancel_write_the_stopping_flag_under_the_active_lock(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2862,7 +2812,7 @@ def test_a_finished_run_trains_longer_from_its_final_keeping_the_optimizer(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
         importer=importer,
@@ -2911,7 +2861,7 @@ def test_training_longer_from_an_earlier_step_sets_the_later_ones_aside(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2945,7 +2895,7 @@ def test_a_run_is_not_trained_longer_from_a_step_it_did_not_keep_or_while_busy(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2965,7 +2915,7 @@ def test_a_cut_off_checkpoint_is_not_offered(hub, repo_dir):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2985,7 +2935,7 @@ def test_every_schedule_is_trained_longer(hub, repo_dir, schedule):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -3012,7 +2962,7 @@ def test_a_run_trained_longer_draws_deferred_previews_only_for_its_new_steps(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -3232,7 +3182,7 @@ def _a_finished_run_left_running(hub, repo_dir, tmp_path, settle_cover=_no_settl
         hub,
         _LIBRARY_UUID,
         os.path.dirname(hub.path),
-        request_gpu=_StubLease().request,
+        request_gpu=StubLease().request,
         import_run=importer,
         settle_cover=settle_cover,
         notify=_CapturingNotify(),

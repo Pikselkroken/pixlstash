@@ -1,5 +1,6 @@
 """A fake GPU ledger and checkpoint, and an arbiter built on them, for tests
-that need a ``ResourceArbiter`` without a driver or a card."""
+that need a ``ResourceArbiter`` without a driver or a card; and a stub arbiter
+for tests that need none."""
 
 from pixlstash.resources.arbiter import ResourceArbiter
 from pixlstash.resources.ledger import DeviceReading
@@ -119,3 +120,54 @@ def make(
         # The test drives the reclaim ladder itself, one rung at a time.
         arb._ensure_thread = lambda: None
     return arb, fake, usage
+
+
+class StubLease:
+    """Stub arbiter and its lease, recording request/release order.
+
+    ``request`` stands in for ``request_gpu`` and answers this object as the
+    lease; ``wait`` answers whether it was granted.
+    """
+
+    device = None
+    #: Set on a lease the arbiter has already granted to the worker.
+    held = False
+
+    def __init__(self, grant: bool = True):
+        self.events: list[str] = []
+        self.grant = grant
+        self.acquire_count = 0
+        self.release_count = 0
+        self.progress_calls: list[dict] = []
+        # The arbiter's warnings on the lease, e.g. that ComfyUI was quit.
+        self.warnings: list[dict] = []
+
+    def request(
+        self, label: str, job_uuid: str, vram_mb: int, ram_mb: int
+    ) -> "StubLease":
+        self.acquire_count += 1
+        self.events.append("acquire")
+        self.need = (vram_mb, ram_mb)
+        return self
+
+    def wait(self, cancel_event=None, timeout=None) -> bool:
+        return self.grant
+
+    def release(self, *, only_waiting: bool = False) -> None:
+        if only_waiting and self.held:
+            return  # the arbiter's only_waiting: a granted lease stays put
+        self.release_count += 1
+        self.events.append("release")
+
+    def set_progress(self, **fields) -> None:
+        self.progress_calls.append(fields)
+
+    def shrink(self, need_mb: int) -> bool:
+        self.events.append(f"shrink {need_mb}")
+        return True
+
+    def warn(self, code: str, text: str, **payload) -> None:
+        self.events.append(f"warn {code}")
+
+    def allow_comfyui_quit(self) -> None:
+        self.events.append("allow_comfyui_quit")
