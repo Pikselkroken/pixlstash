@@ -102,11 +102,15 @@ export async function hashCompareSnapshot(id, pictureIds) {
 
 /**
  * Restore an ENTIRE snapshot over the current vault.
+ * The route answers only when the restore has finished, which can take
+ * minutes, so the request has no client timeout.
  * @param {number|string} id
- * @returns {Promise<Object>} the response body (the started restore job).
+ * @returns {Promise<Object>} the response body (the restore report).
  */
 export async function executeRestore(id) {
-  return unwrap(apiClient.post(`${SNAPSHOTS_URL}/${id}/restore`, {}));
+  return unwrap(
+    apiClient.post(`${SNAPSHOTS_URL}/${id}/restore`, {}, { timeout: 0 }),
+  );
 }
 
 /**
