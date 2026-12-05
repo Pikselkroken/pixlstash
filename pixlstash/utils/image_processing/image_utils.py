@@ -91,6 +91,15 @@ VIDEO_COPY_DIR = os.path.join(THUMBNAIL_DIR_NAME, "video-copies")
 #: A finished copy's file name. Nothing else in the folder is ever deleted as
 #: a copy, so a stray file the owner put there is left alone.
 VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
+# The picture route caches a watermarked or turned render of a picture in the
+# vault beside its original, as ``{stem}{suffix}{ext}``. A cached render is
+# valid by mtime alone, so a cache takes a new name whenever what its renders
+# hold changes, and none written by an earlier version is served.
+# "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
+# "_oriented" ones could keep an orientation in their XMP or EXIF text, or
+# drop the EXIF (#3023, #3117).
+WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
+ORIENTED_CACHE_SUFFIX = "_oriented-v2"
 
 
 class ImageUtils:
@@ -487,8 +496,9 @@ class ImageUtils:
     def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
-        Its derived files (``DERIVED_MEDIA_KINDS``) go with it. Both the
-        current home and every legacy location, so deleting a picture
+        Its derived files (``DERIVED_MEDIA_KINDS``) go with it, and so do the
+        renders the picture route cached beside a picture in the vault. Both
+        the current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
         folder. Failures are logged, not raised: the picture is already gone
         and a stray bitmap is the lesser problem.
@@ -500,6 +510,14 @@ class ImageUtils:
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
         ]
+        # A reference-folder picture's path is absolute, and nothing is cached
+        # beside it: a file there with a render's name is the owner's own.
+        if image_root and file_path and not os.path.isabs(file_path):
+            stem, ext = os.path.splitext(os.path.join(image_root, file_path))
+            candidates += [
+                f"{stem}{suffix}{ext}"
+                for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
+            ]
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue

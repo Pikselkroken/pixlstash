@@ -24,7 +24,11 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ImageUtils,
+    ORIENTED_CACHE_SUFFIX,
+    WATERMARK_CACHE_SUFFIX,
+)
 from pixlstash.utils.image_processing.orientation import png_text_after_turn
 from pixlstash.utils.watermark import (
     VIDEO_WATERMARK_REFUSAL,
@@ -44,14 +48,6 @@ logger = get_logger(__name__)
 # before it is served - see the measurement in `get_picture` below, and the
 # matching table in `utils/image_processing/orientation.py`.
 BROWSER_ORIENTED_FORMATS = {"jpg", "jpeg"}
-
-# A cached render is valid by mtime alone, so a cache takes a new name whenever
-# what its renders hold changes, and none written by an earlier version is
-# served. "_watermarked" renders could be unmarked (#3047); "_watermarked-v2"
-# and "_oriented" ones could keep an orientation in their XMP or EXIF text, or
-# drop the EXIF (#3023, #3117).
-WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
-ORIENTED_CACHE_SUFFIX = "_oriented-v2"
 
 
 def register_routes(router, server):
