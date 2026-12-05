@@ -1,4 +1,4 @@
-import { spawn, ChildProcess, execFile } from 'node:child_process';
+import { spawn, ChildProcess, execFile, IOType } from 'node:child_process';
 import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
 import { createWriteStream, WriteStream } from 'node:fs';
@@ -72,6 +72,21 @@ export function devPythonPath(
 ): string {
   const rest = (existing ?? '').split(separator).filter((entry) => entry && entry !== repoRoot);
   return [repoRoot, ...rest].join(separator);
+}
+
+/**
+ * The backend's stdio, and the PIXLSTASH_DESKTOP_SHELL_FD value that names the
+ * shell pipe in it. On macOS and Linux nothing else tells the backend this
+ * process has died: a crash or SIGKILL skips the quit handlers, and a detached
+ * backend is not in our process group. The kernel closes our end of the pipe
+ * however we end, and the backend stops itself when it sees that
+ * (listeners.py). Without the pipe the value is explicitly empty, so a
+ * parent-shell value never names a file descriptor the backend was not given.
+ */
+export function backendStdio(platform: NodeJS.Platform): { stdio: IOType[]; shellFd: string } {
+  return platform === 'win32'
+    ? { stdio: ['ignore', 'pipe', 'pipe'], shellFd: '' }
+    : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3' };
 }
 
 /** True if *port* can be bound on loopback right now. */
@@ -337,11 +352,7 @@ export class ServerProcess {
     recovery: StartupRecovery = {},
   ): Promise<RunningServer> {
     const python = isDevBackend() ? devInterpreter() : bundledInterpreter();
-    // On macOS and Linux nothing else tells the backend this process has died: a
-    // crash or SIGKILL skips the quit handlers, and a detached backend is not in
-    // our process group. The kernel closes our end of this pipe however we end,
-    // and the backend stops itself when it sees that (listeners.py).
-    const shellPipe = process.platform !== 'win32';
+    const { stdio, shellFd } = backendStdio(process.platform);
     if (!existsSync(python)) {
       throw new Error(`Backend interpreter not found: ${python}`);
     }
@@ -397,9 +408,7 @@ export class ServerProcess {
       // Force the inference device to match this runtime (the bundled env is
       // CPU-only); overrides default_device in the shared on-disk config.
       ...(device ? { PIXLSTASH_DEFAULT_DEVICE: device } : {}),
-      // Explicitly empty without the pipe, so a parent-shell value never names
-      // a file descriptor the backend was not given.
-      PIXLSTASH_DESKTOP_SHELL_FD: shellPipe ? '3' : '',
+      PIXLSTASH_DESKTOP_SHELL_FD: shellFd,
     };
 
     // The desktop app always runs its OWN config (under the pixlstash-desktop
@@ -421,9 +430,7 @@ export class ServerProcess {
     this.child = spawn(python, args, {
       env,
       detached: this.detached,
-      stdio: shellPipe
-        ? ['ignore', 'pipe', 'pipe', 'pipe']
-        : ['ignore', 'pipe', 'pipe'],
+      stdio,
     });
     this.exited = false;
     this.child.stdout?.pipe(this.logStream, { end: false });

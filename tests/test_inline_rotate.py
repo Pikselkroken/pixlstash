@@ -60,8 +60,7 @@ from pixlstash.services import operation_log_service
 from pixlstash.tasks import TaskType
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
-from tests.test_video_derivatives import _closure
-from tests.utils import upload_pictures_and_wait
+from tests.utils import closure_vars, upload_pictures_and_wait
 
 API = "/api/v1"
 
@@ -714,7 +713,7 @@ def test_the_thumbnail_route_keeps_no_lock_for_a_build_that_has_finished(
 ):
     """A build's lock leaves the route's lock map once no request holds it."""
     clear = server._clear_thumbnail_runtime_cache
-    locks = _closure(clear)["thumbnail_generation_locks"]
+    locks = closure_vars(clear)["thumbnail_generation_locks"]
     picture_ids = [_upload(client) for _ in range(3)]
     for picture_id in picture_ids:
         row = _picture_row(server, picture_id)
