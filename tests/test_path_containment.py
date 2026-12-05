@@ -20,6 +20,7 @@ refusal presents to a desktop user as their pictures failing to load.
 import json
 import os
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 
 import cv2
@@ -47,6 +48,7 @@ from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_path,
 )
+from tests.utils import bearer_client, mint_read_token
 
 
 @pytest.fixture(scope="module")
@@ -847,3 +849,41 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
     assert served.headers["content-disposition"] == (
         "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
     )
+
+
+@pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
+def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
+    """A cached render is valid by mtime alone, so one cached under a name an
+    earlier version wrote, with that version's metadata, is rendered again."""
+    rel = os.path.join("render-cache", earlier.lstrip("_"), "turned.png")
+    path = os.path.join(server.vault.image_root, rel)
+    _write_png(path)
+    stale = os.path.splitext(path)[0] + earlier + ".png"
+    with open(stale, "wb") as fh:
+        fh.write(b"an earlier version's render")
+    future = time.time() + 60
+    os.utime(stale, (future, future))
+    pic_id = _add_picture(server, rel)
+
+    def _turn(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        client = owner
+        if earlier.startswith("_watermarked"):
+            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
+        served = client.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200, served.text
+    assert served.content != b"an earlier version's render"
