@@ -27,6 +27,7 @@ from sqlmodel import select
 
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.routes.pictures import _import as import_routes
+from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
 from pixlstash.tasks import picture_import_task
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -862,6 +863,25 @@ def test_direct_import_counts_a_repeated_unreadable_file_once(owner_server, capl
         if "stage=deduplicated" in record.getMessage()
     ]
     assert deduplicated.endswith("processed=3/3"), deduplicated
+
+
+def test_an_error_that_is_not_the_files_stops_the_import(owner_server):
+    """Only a file's own write or read failure is filed against the file."""
+    srv, _client = owner_server
+    failed = []
+
+    def _broken_progress():
+        raise RuntimeError("progress bug")
+
+    with pytest.raises(RuntimeError, match="progress bug"):
+        _create_picture_imports(
+            srv,
+            [(_png_bytes((10, 20, 30)), ".png", "a.png")],
+            srv.vault.image_root,
+            progress_callback=_broken_progress,
+            on_file_failed=lambda index, exc: failed.append(index),
+        )
+    assert failed == []
 
 
 def test_reaper_evicts_stale_session_and_dir(owner_server):

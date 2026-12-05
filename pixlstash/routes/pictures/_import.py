@@ -85,7 +85,6 @@ _STAGING_MAX_ZIP_DECOMPRESSED_BYTES = 50 * 1024**3  # 50 GB total decompressed
 # text can name a server path, so it goes to the server log instead.
 FILE_UNREADABLE_REASON = "Not a picture or video this library can read."
 FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
-FILE_FAILED_REASON = "The file could not be imported; the server log has the details."
 
 # Reaper bounds. An opened-but-never-committed session leaks its .staging/ dir
 # and memory; a finished session is never popped otherwise. The reaper (run
@@ -148,13 +147,11 @@ def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
         )
 
 
-def _file_failure_reason(exc: BaseException) -> str:
+def _file_failure_reason(exc: OSError | ValueError) -> str:
     """The sentence an import status gives for a file that raised *exc*."""
     if isinstance(exc, ValueError):
         return FILE_UNREADABLE_REASON
-    if isinstance(exc, OSError):
-        return FILE_NOT_WRITTEN_REASON
-    return FILE_FAILED_REASON
+    return FILE_NOT_WRITTEN_REASON
 
 
 class StagingOpenRequest(BaseModel):
