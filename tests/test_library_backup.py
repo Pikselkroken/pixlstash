@@ -530,6 +530,8 @@ class TestOrphanedFiles:
         # Not pictures, so never counted: our own thumbnail and cache files.
         with open(os.path.join(folder, "0_thumb.webp"), "wb") as handle:
             handle.write(b"thumb")
+        with open(os.path.join(folder, "0_oriented-v2.png"), "wb") as handle:
+            handle.write(b"render")
         os.makedirs(os.path.join(folder, "tmp"), exist_ok=True)
         with open(os.path.join(folder, "tmp", "cache.png"), "wb") as handle:
             handle.write(b"cache")
