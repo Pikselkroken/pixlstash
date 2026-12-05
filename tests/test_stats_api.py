@@ -344,6 +344,26 @@ def test_stats_cache_holds_at_most_its_cap_dropping_the_oldest(monkeypatch):
         clear_stats_cache()
 
 
+def test_a_result_computed_across_a_clear_is_not_cached(monkeypatch):
+    """A clear during the compute may follow a change the result predates."""
+    computed = []
+
+    def compute(vault, params):
+        computed.append(params)
+        if len(computed) == 1:
+            clear_stats_cache()
+        return {"for": params}
+
+    monkeypatch.setattr(picture_stats_module, "compute_picture_stats", compute)
+    clear_stats_cache()
+    try:
+        for _ in range(2):
+            assert get_cached_picture_stats(None, "a", "a") == {"for": "a"}
+        assert computed == ["a", "a"]
+    finally:
+        clear_stats_cache()
+
+
 def test_stats_cache_expires_after_ttl(monkeypatch):
     """After the TTL elapses the result is recomputed from the database."""
     temp_dir, client, server = _setup()
