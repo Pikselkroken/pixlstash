@@ -216,6 +216,18 @@ describe("several pictures' tags", () => {
     expect(document.activeElement).toBe(input.element);
   });
 
+  it("leave an input method's Tab to it", async () => {
+    const wrapper = await mountTags([1, 2, 3]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("fil");
+    await flush();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await input.trigger("keydown", { key: "Tab", ...init });
+      expect(input.element.value).toBe("fil");
+    }
+  });
+
   it("take Esc a layer at a time: the completions, then the field", async () => {
     const wrapper = await mountTags([1, 2, 3]);
     const input = wrapper.find(".rail-tags__input");

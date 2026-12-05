@@ -222,6 +222,17 @@ describe("the base-model completion list", () => {
     expect(wrapper.emitted("confirm")).toBeUndefined();
   });
 
+  it("leaves an input method's Tab to it", async () => {
+    const wrapper = await field();
+    const input = wrapper.find("input");
+    await input.setValue("clem");
+    await wrapper.vm.$nextTick();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await input.trigger("keydown", { key: "Tab", ...init });
+      expect(wrapper.emitted("pick")).toBeUndefined();
+    }
+  });
+
   it("leaves an input method's Enter and Escape to it, still kept from the dialog", async () => {
     // The stop stays: the dialog under the menu closes on a window Escape.
     const wrapper = await field();
