@@ -19,6 +19,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
+from pixlstash.utils.query.predicate_filter import PredicateFilter
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
     share_copies_root,
@@ -226,6 +227,9 @@ def register_routes(router, server):
         ),
     ):
         principal = require_export_principal(request)
+        # The task reads the filter too late to answer: a malformed one is a
+        # 422 here, not an export that fails.
+        PredicateFilter.from_query_params(request)
         discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
@@ -379,6 +383,7 @@ def register_routes(router, server):
             )
 
         principal = require_export_principal(request)
+        PredicateFilter.from_query_params(request)
         discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease

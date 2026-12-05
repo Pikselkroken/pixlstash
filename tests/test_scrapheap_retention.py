@@ -3183,6 +3183,23 @@ def test_export_reads_only_deleted_1_as_the_scrapheap(server, tmp_path):
         assert zf.namelist() == ["binned.png"]
 
 
+def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
+    server, tmp_path
+):
+    """A bad flag is the caller's 422, not an export task that fails."""
+    client = _client(server)
+    started = set(server.export_tasks)
+
+    resp = client.get("/pictures/export", params={"favourite": "maybe"})
+    assert resp.status_code == 422, resp.text
+    resp = client.post(
+        "/pictures/export/folder",
+        params={"destination": str(tmp_path), "unscored": "maybe"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert set(server.export_tasks) == started
+
+
 def test_listing_exposes_purge_at_and_auto_purge_exempt(server, tmp_path):
     client = _client(server)
     unprot_id, _ = _make_reference_picture(
