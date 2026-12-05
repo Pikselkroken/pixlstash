@@ -26,6 +26,7 @@ from pixlstash.services import face_clusters, import_dedup_service, scrapheap_se
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
@@ -108,7 +109,7 @@ def _face_cluster_ids(
 
 
 def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
-    if request.query_params.get("apply_tag_filter", "").lower() != "true":
+    if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
         return []
     try:
         user = server.auth.get_user_for_request(request)

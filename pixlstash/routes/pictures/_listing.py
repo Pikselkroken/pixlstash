@@ -736,9 +736,6 @@ def select_pictures_for_listing(
             )
             if impossible_sources_param:
                 query_params["impossible_sources"] = impossible_sources_param
-            shared_only_param = request.query_params.get("shared_only")
-            if shared_only_param == "true":
-                query_params["shared_only"] = True
         return format, query_params
 
     def _character_id(value):
@@ -752,10 +749,7 @@ def select_pictures_for_listing(
     if project_id is not None:
         query_params["project_id"] = project_id
     sort = query_params.pop("sort", sort)
-    desc_val = query_params.pop("descending", descending)
-    descending = (
-        desc_val.lower() == "true" if isinstance(desc_val, str) else bool(desc_val)
-    )
+    descending = is_truthy_flag(query_params.pop("descending", descending))
     # Popped so they never reach ``Picture.find(**query_params)`` as filters,
     # and discarded: the caller's typed, validated ``offset``/``limit`` are the
     # ones used. Re-reading them raw here let a URL override what the route
@@ -835,7 +829,7 @@ def select_pictures_for_listing(
         # so every ``**query_params`` site gets it; the branches that name each
         # filter instead pass it explicitly.
         query_params["workflow_structural_hashes"] = workflow_structural_hashes
-    shared_only = bool(query_params.pop("shared_only", False))
+    shared_only = is_truthy_flag(query_params.pop("shared_only", None))
     query_params.pop(
         "guest_session_id", None
     )  # handled separately; must not leak into **query_params

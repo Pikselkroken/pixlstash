@@ -28,7 +28,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
     text_search_arguments,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
 
 from ._helpers import (
     MAX_LISTING_PAGINATION,
@@ -111,12 +111,7 @@ def register_routes(router, server):
             base_set_id_raw = query_params.pop("base_set_id", None)
             project_id = query_params.pop("project_id", None)
             sort = query_params.pop("sort", None)
-            desc_val = query_params.pop("descending", descending)
-            descending = (
-                desc_val.lower() == "true"
-                if isinstance(desc_val, str)
-                else bool(desc_val)
-            )
+            descending = is_truthy_flag(query_params.pop("descending", descending))
             # Intrinsic list params are parsed by the shared parser; the membership
             # and pagination params keep their bespoke ``query_params`` pop handling.
             _predicate_filter = PredicateFilter.from_query_params(request)

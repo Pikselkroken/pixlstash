@@ -48,6 +48,7 @@ from pixlstash.services.project_membership_service import (
 )
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_project_assignments,
@@ -738,7 +739,7 @@ def create_router(server) -> APIRouter:
                 ) from exc
 
         hidden_tags = []
-        if request.query_params.get("apply_tag_filter", "").lower() == "true":
+        if is_truthy_flag(request.query_params.get("apply_tag_filter")):
             try:
                 user = server.auth.get_user_for_request(request)
             except HTTPException:
