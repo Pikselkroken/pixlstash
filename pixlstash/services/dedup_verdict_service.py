@@ -452,12 +452,22 @@ def apply_metadata_union_in_session(
                 )
             ).all()
         }
-        for pic in pictures:
-            if int(pic.id) in assigned or pic.pending_character_id == character_id:
-                continue
+        needing = [
+            pic
+            for pic in pictures
+            if int(pic.id) not in assigned and pic.pending_character_id != character_id
+        ]
+        faces_by_picture = {int(pic.id): [] for pic in needing}
+        for face in session.exec(
+            select(Face).where(Face.picture_id.in_(list(faces_by_picture)))
+        ).all():
+            faces_by_picture[int(face.picture_id)].append(face)
+        for pic in needing:
             # Here, not after the commit: the caller captures the operation's
             # after-state from this session, and undo restores only what it holds.
-            if add_person(session, pic, character_id):
+            if add_person(
+                session, pic, character_id, faces=faces_by_picture[int(pic.id)]
+            ):
                 characters_pending += 1
     elif len(character_ids) > 1:
         logger.info(

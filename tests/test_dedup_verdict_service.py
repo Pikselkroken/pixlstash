@@ -19,6 +19,7 @@ Covers:
 import gc
 import json
 import os
+import re
 import sqlite3
 import tempfile
 
@@ -585,6 +586,68 @@ def test_auto_stack_names_no_one_on_a_picture_with_no_face_and_one_undo_reverts(
 
     _run(server, operation_log_service.undo_batch_in_session, report["batch_id"])
     assert _run(server, state) == (None, None)
+
+
+def test_auto_stack_reads_its_copies_faces_in_one_query(server):
+    """Giving the group's person to its copies reads their faces together,
+    not one query per copy, so a large group costs the same few reads."""
+
+    def insert(session):
+        alice = Character(name="Alice")
+        session.add(alice)
+        session.flush()
+        ids = []
+        for index in range(5):
+            picture = Picture(
+                file_path=f"/vault/pic_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bytes=500,
+                pixel_sha="aaa",
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        session.add(
+            Face(
+                picture_id=ids[0],
+                face_index=0,
+                character_id=alice.id,
+                bbox=[0, 0, 40, 40],
+            )
+        )
+        session.commit()
+        return int(alice.id), ids[1:]
+
+    alice, copies = _run(server, insert)
+    _scan(server)
+
+    statements = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    one_picture_face_reads = [
+        s
+        for s in statements
+        if re.search(r"FROM face\b.*\bface\.picture_id = \?", s, re.DOTALL)
+    ]
+    assert one_picture_face_reads == []
+    pending = _run(
+        server,
+        lambda session: [
+            session.get(Picture, pid).pending_character_id for pid in copies
+        ],
+    )
+    assert pending == [alice] * 4
 
 
 # ── keep separate, and the memory ─────────────────────────────────────────────
