@@ -18,6 +18,7 @@ const {
   handleMessage,
   isReadOnly,
   isFullRestoreRequestInFlight,
+  markFullRestoreSocketClosed,
   prepareForFullRestoreTransition,
   reloadAfterFullRestore,
 } = vi.hoisted(() => ({
@@ -27,6 +28,7 @@ const {
   // without dragging Vue into the hoisted block.
   isReadOnly: { value: false },
   isFullRestoreRequestInFlight: vi.fn(() => false),
+  markFullRestoreSocketClosed: vi.fn(),
   prepareForFullRestoreTransition: vi.fn(),
   reloadAfterFullRestore: vi.fn(),
 }));
@@ -50,6 +52,7 @@ vi.mock("./useGridRealtimeSync", () => ({
 
 vi.mock("../utils/fullRestoreTransition", () => ({
   isFullRestoreRequestInFlight,
+  markFullRestoreSocketClosed,
   prepareForFullRestoreTransition,
   reloadAfterFullRestore,
 }));
@@ -160,6 +163,7 @@ beforeEach(() => {
   handleMessage.mockClear();
   reloadAfterFullRestore.mockClear();
   prepareForFullRestoreTransition.mockClear();
+  markFullRestoreSocketClosed.mockClear();
   isFullRestoreRequestInFlight.mockReset();
   isFullRestoreRequestInFlight.mockReturnValue(false);
   vi.stubGlobal("WebSocket", FakeWebSocket);
@@ -424,6 +428,8 @@ describe("useUpdatesSocket: connection lifecycle", () => {
 
     expect(reloadAfterFullRestore).not.toHaveBeenCalled();
     expect(socketCount).toBe(1);
+    // The request's failure path reloads on this mark.
+    expect(markFullRestoreSocketClosed).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 
@@ -446,6 +452,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       expect(reload).not.toHaveBeenCalled();
       expect(reloadAfterFullRestore).not.toHaveBeenCalled();
       expect(socketCount).toBe(1);
+      expect(markFullRestoreSocketClosed).toHaveBeenCalledTimes(1);
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

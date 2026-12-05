@@ -28,6 +28,7 @@ import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import {
   isFullRestoreRequestInFlight,
+  markFullRestoreSocketClosed,
   prepareForFullRestoreTransition,
   reloadAfterFullRestore,
 } from "../utils/fullRestoreTransition";
@@ -729,6 +730,7 @@ export function useUpdatesSocket({
           // other tab immediately clears session stores and bootstraps afresh.
           if (isFullRestoreRequestInFlight()) {
             reconnectEnabled = false;
+            markFullRestoreSocketClosed();
             return;
           }
           transitionAfterFullRestore();
@@ -743,6 +745,7 @@ export function useUpdatesSocket({
           // restore runs. Its request reloads it when it settles; reloading
           // now would abandon that request, as with the restore close above.
           reconnectEnabled = false;
+          markFullRestoreSocketClosed();
           return;
         }
         if (fullRestorePending) {

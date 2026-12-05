@@ -21,6 +21,7 @@ import { errorDetail } from "../../utils/apiError";
 import {
   beginFullRestoreRequest,
   endFullRestoreRequest,
+  isFullRestoreSocketClosed,
   reloadAfterFullRestore,
 } from "../../utils/fullRestoreTransition";
 import AppButton from "./AppButton.vue";
@@ -220,10 +221,14 @@ async function handleRestore(opts = {}) {
       (typeof detail === "string" ? detail : null) ||
       err?.message ||
       "Restore failed.";
-    if (closeOnDispatch && err?.response?.status === 503) {
-      // The restore gate is still closed. Reloading re-runs authentication
-      // once the backend is available instead of issuing stale incremental
-      // reads from this app instance.
+    if (
+      closeOnDispatch &&
+      (err?.response?.status === 503 || isFullRestoreSocketClosed())
+    ) {
+      // A 503 means the restore gate is still closed. Reloading re-runs
+      // authentication once the backend is available instead of issuing
+      // stale incremental reads from this app instance. A socket closed
+      // during the request left this tab with no live updates to recover.
       reloadAfterFullRestore();
       return;
     }

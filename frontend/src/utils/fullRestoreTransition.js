@@ -21,6 +21,20 @@ export function isFullRestoreRequestInFlight() {
   return fullRestoreRequestInFlight;
 }
 
+// Set when the socket closes while this tab's restore request is out and is
+// left closed for that request to settle. Whatever the request then returns,
+// this tab has no live updates and must reload. Never cleared: every way the
+// request settles with this set ends in a reload.
+let fullRestoreSocketClosed = false;
+
+export function markFullRestoreSocketClosed() {
+  fullRestoreSocketClosed = true;
+}
+
+export function isFullRestoreSocketClosed() {
+  return fullRestoreSocketClosed;
+}
+
 /** Drop data read under the pre-restore credential before the DB cutover. */
 export function prepareForFullRestoreTransition() {
   if (fullRestoreStateInvalidated) return;
