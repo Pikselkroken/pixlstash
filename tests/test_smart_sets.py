@@ -18,7 +18,13 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from pixlstash.db_models import Face, Picture, PictureSetMember, Tag
+from pixlstash.db_models import (
+    Face,
+    Picture,
+    PictureProjectMember,
+    PictureSetMember,
+    Tag,
+)
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
@@ -333,6 +339,50 @@ def test_a_face_cluster_rule_is_refreshed(env):
     server.vault.db.run_task(add_faces)
     set_id = _smart(client, "One look", f"character_id={person}&face_cluster=1")
     assert _members(client, set_id) == {a, b, c}
+
+
+def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch):
+    """A pass reads a set's projects before it runs the rule. When the set is
+    moved to another project before the pass writes, what the rule matched in
+    the old project must not join the set, or the new project with it."""
+    server, client = env
+    (late,) = _pictures(server, "smart-moved", [1])
+    old, new = (
+        client.post("/projects", json={"name": f"Moved set {n}"}).json()["id"]
+        for n in (1, 2)
+    )
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [late], "project_id": old}
+    )
+    assert r.status_code == 200, r.text
+    set_id = _smart(client, "Moved", "tag=smart-moved&min_score=4", project_ids=[old])
+    assert _members(client, set_id) == set()
+    _set_score(server, late, 5)
+
+    evaluate = smart_set_refresher.rule_picture_ids
+    moved = []
+
+    def evaluate_then_move(server_, query, project_ids):
+        found = evaluate(server_, query, project_ids)
+        if not moved:
+            moved.append(True)
+            r = client.patch(f"/picture_sets/{set_id}", json={"project_ids": [new]})
+            assert r.status_code == 200, r.text
+        return found
+
+    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_then_move)
+    refresh_smart_sets(server, [set_id])
+
+    def projects_of_late(session):
+        return {
+            int(row.project_id)
+            for row in session.query(PictureProjectMember).filter(
+                PictureProjectMember.picture_id == late
+            )
+        }
+
+    assert _members(client, set_id) == set()
+    assert server.vault.db.run_task(projects_of_late) == {old}
 
 
 def test_a_library_event_refreshes_smart_sets(env, monkeypatch):

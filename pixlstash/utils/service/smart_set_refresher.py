@@ -121,6 +121,7 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
                     apply_members_in_session,
                     set_id,
                     ids,
+                    project_ids,
                     priority=DBPriority.IMMEDIATE,
                 )
             except Exception as exc:
