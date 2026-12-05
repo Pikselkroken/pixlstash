@@ -40,12 +40,12 @@ from pixlstash.services.folder_structure_commit_service import _build_managed_pi
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.vault import Vault
-from tests.test_migrations import (
-    _MIGRATIONS_DIR,
-    _insert_minimal_row,
-    _run_alembic,
+from tests.utils import (
+    MIGRATIONS_DIR,
+    insert_minimal_row,
+    run_alembic,
+    upload_pictures_and_wait,
 )
-from tests.utils import upload_pictures_and_wait
 
 
 class _FakeVideoCapture:
@@ -235,8 +235,8 @@ def backfilled_is_video():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        stepped = _run_alembic(
-            ["upgrade", _REVISION_BEFORE_IS_VIDEO], db_url, _MIGRATIONS_DIR
+        stepped = run_alembic(
+            ["upgrade", _REVISION_BEFORE_IS_VIDEO], db_url, MIGRATIONS_DIR
         )
         assert stepped.returncode == 0, (
             f"upgrade to {_REVISION_BEFORE_IS_VIDEO} failed:\n"
@@ -246,8 +246,8 @@ def backfilled_is_video():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("PRAGMA foreign_keys = OFF")
             for row_id, file_path in enumerate(_BACKFILL_CASES, start=1):
-                _insert_minimal_row(conn, "picture", id=row_id, file_path=file_path)
-            _insert_minimal_row(
+                insert_minimal_row(conn, "picture", id=row_id, file_path=file_path)
+            insert_minimal_row(
                 conn,
                 "picture",
                 id=99,
@@ -264,7 +264,7 @@ def backfilled_is_video():
             _RUNTIME_CLASSIFIED_PATH: 1,
         }, f"seed state is not pre-migration: {seeded}"
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"alembic upgrade head failed:\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"

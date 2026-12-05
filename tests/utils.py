@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -715,3 +716,42 @@ def remote_host_ops(server, enabled):
             cfg.pop("allow_remote_host_ops", None)
         else:
             cfg["allow_remote_host_ops"] = prev
+
+
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+MIGRATIONS_DIR = os.path.join(os.path.dirname(__file__), "..", "pixlstash")
+
+
+def run_alembic(args, db_url, cwd):
+    """Run ``alembic`` with *args* against *db_url* from *cwd*; returns the result."""
+    env = {**os.environ, "PIXLSTASH_DB_URL": db_url, "PYTHONPATH": _PROJECT_ROOT}
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini"] + args,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return result
+
+
+def insert_minimal_row(conn, table, **overrides):
+    """Insert one row into *table*, filling every NOT NULL column it declares.
+
+    Driven off ``PRAGMA table_info`` rather than a hand-written column list, so
+    it does not go stale the next time a NOT NULL column is added.
+    """
+    columns, values = [], []
+    for _cid, name, col_type, notnull, default, pk in conn.execute(
+        f"PRAGMA table_info({table})"
+    ):
+        if name in overrides:
+            columns.append(name)
+            values.append(overrides[name])
+        elif notnull and not pk and default is None:
+            columns.append(name)
+            values.append(0 if "INT" in col_type.upper() else "")
+    placeholders = ", ".join("?" for _ in values)
+    conn.execute(
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", values
+    )
