@@ -11,6 +11,7 @@ let fullRestoreStateInvalidated = false;
 
 export function beginFullRestoreRequest() {
   fullRestoreRequestInFlight = true;
+  fullRestoreSocketClosed = false;
 }
 
 export function endFullRestoreRequest() {
@@ -23,8 +24,8 @@ export function isFullRestoreRequestInFlight() {
 
 // Set when the socket closes while this tab's restore request is out and is
 // left closed for that request to settle. Whatever the request then returns,
-// this tab has no live updates and must reload. Never cleared: every way the
-// request settles with this set ends in a reload.
+// this tab has no live updates and must reload. Cleared when a request
+// begins, so it only ever describes the request in flight.
 let fullRestoreSocketClosed = false;
 
 export function markFullRestoreSocketClosed() {

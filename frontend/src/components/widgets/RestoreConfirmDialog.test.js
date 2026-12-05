@@ -47,8 +47,26 @@ const stubs = {
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  executeRestore.mockReset();
   reloadAfterFullRestore.mockClear();
 });
+
+/** Open the dialog on a full restore, acknowledge it and press Restore. */
+async function runFullRestore() {
+  const wrapper = mount(RestoreConfirmDialog, {
+    props: { open: false, snapshotId: 7, resources: null },
+    global: { stubs },
+  });
+  await wrapper.setProps({ open: true });
+  await flushPromises();
+  await wrapper.find("input.ack").trigger("change");
+
+  const restore = wrapper
+    .findAllComponents(AppButton)
+    .find((button) => button.text().includes("Restore"));
+  await restore.trigger("click");
+  await flushPromises();
+}
 
 describe("RestoreConfirmDialog: a full restore that fails", () => {
   it("reloads when the updates socket was closed during the request", async () => {
@@ -56,22 +74,23 @@ describe("RestoreConfirmDialog: a full restore that fails", () => {
       markFullRestoreSocketClosed();
       throw { response: { status: 500, data: { detail: "Restore failed." } } };
     });
-    const wrapper = mount(RestoreConfirmDialog, {
-      props: { open: false, snapshotId: 7, resources: null },
-      global: { stubs },
-    });
-    await wrapper.setProps({ open: true });
-    await flushPromises();
-    await wrapper.find("input.ack").trigger("change");
-
-    const restore = wrapper
-      .findAllComponents(AppButton)
-      .find((button) => button.text().includes("Restore"));
-    await restore.trigger("click");
-    await flushPromises();
+    await runFullRestore();
 
     expect(executeRestore).toHaveBeenCalledTimes(1);
     expect(reloadAfterFullRestore).toHaveBeenCalledTimes(1);
     expect(useSnapshotsStore().error).toBeFalsy();
+  });
+
+  it("shows the failure and stays when the socket stayed open", async () => {
+    // A mark left by an earlier request does not decide this one.
+    markFullRestoreSocketClosed();
+    executeRestore.mockRejectedValue({
+      response: { status: 500, data: { detail: "The archive is damaged." } },
+    });
+    await runFullRestore();
+
+    expect(executeRestore).toHaveBeenCalledTimes(1);
+    expect(reloadAfterFullRestore).not.toHaveBeenCalled();
+    expect(useSnapshotsStore().error).toBe("The archive is damaged.");
   });
 });
