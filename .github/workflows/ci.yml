@@ -668,6 +668,7 @@ jobs:
           tests/test_security_supported_versions.py
           tests/test_server.py
           tests/test_server_config_encoding.py
+          tests/test_server_external_listener.py
           tests/test_share_copies.py
           tests/test_share_link_library_pin.py
           tests/test_sidebar_counts_query_cost.py
