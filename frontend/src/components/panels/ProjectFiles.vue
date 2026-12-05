@@ -142,7 +142,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted, nextTick } from "vue";
+import { ref, computed, watch, onMounted, nextTick } from "vue";
 import { VProgressCircular } from "vuetify/components";
 import {
   listProjectAttachments,
@@ -166,7 +166,10 @@ const props = defineProps({
 const expanded = ref(false);
 const files = ref([]);
 const dragOver = ref(false);
-const uploading = ref(false);
+// The project an upload is running for, so a switch does not carry its
+// spinner to the next project.
+const uploadingTo = ref(null);
+const uploading = computed(() => uploadingTo.value === props.projectId);
 const uploadError = ref(null);
 const showUrlForm = ref(false);
 const urlInput = ref("");
@@ -242,7 +245,7 @@ async function onDrop(e) {
       }
     } catch (err) {
       if (projectId === props.projectId) {
-        uploadError.value = errorDetail(err) ?? "Could not save URL.";
+        uploadError.value = errorDetail(err) || "Could not save URL.";
       }
     }
     return;
@@ -259,7 +262,7 @@ async function onDrop(e) {
   if (!droppedFiles.length) return;
 
   uploadError.value = null;
-  uploading.value = true;
+  uploadingTo.value = projectId;
   try {
     for (const file of droppedFiles) {
       await uploadProjectAttachment(projectId, file);
@@ -268,10 +271,10 @@ async function onDrop(e) {
   } catch (err) {
     if (projectId === props.projectId) {
       uploadError.value =
-        errorDetail(err) ?? "Upload failed. Please try again.";
+        errorDetail(err) || "Upload failed. Please try again.";
     }
   } finally {
-    uploading.value = false;
+    if (uploadingTo.value === projectId) uploadingTo.value = null;
   }
 }
 
@@ -325,7 +328,7 @@ async function submitUrl() {
     showUrlForm.value = false;
   } catch (err) {
     if (projectId === props.projectId) {
-      uploadError.value = errorDetail(err) ?? "Could not save URL.";
+      uploadError.value = errorDetail(err) || "Could not save URL.";
     }
   }
 }
