@@ -144,10 +144,7 @@ def register_routes(router, server):
                 status_code=400, detail="Query parameter is required for search"
             )
 
-        only_deleted = (
-            request.query_params.get("only_deleted") == "true"
-            or character_id == "SCRAPHEAP"
-        )
+        only_deleted = only_deleted or character_id == "SCRAPHEAP"
         candidate_ids = None
         sort_mech = None
         normalized_set_mode = normalize_set_mode(set_mode)
