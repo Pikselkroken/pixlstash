@@ -139,8 +139,9 @@ def test_unwatch_releases_the_lock_before_calling_the_observer(tmp_path):
 def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
     """Every thumbnail lands under ``.pixlstash-thumbnails`` inside the library
     root, and the set/face caches under ``tmp``; a face pass would otherwise
-    wake a root rescan every couple of seconds. A reference-folder watch has
-    no such folders and keeps reporting everything."""
+    wake a root rescan every couple of seconds. The picture route caches its
+    renders beside the pictures. A reference-folder watch has no such files and
+    keeps reporting everything."""
     from types import SimpleNamespace
 
     seen: list = []
@@ -150,11 +151,12 @@ def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
         ".staging/b.png",
         "snapshots/2026/c.png",
         "tmp/set_thumbnails/d.webp",
+        "Mira/e_watermarked-v3.png",
     ):
         root_handler.dispatch(
             SimpleNamespace(is_directory=False, src_path=str(tmp_path / relative))
         )
-    assert seen == [], "internal folders must not wake the root scan"
+    assert seen == [], "PixlStash's own files must not wake the root scan"
 
     root_handler.dispatch(
         SimpleNamespace(is_directory=False, src_path=str(tmp_path / "Mira" / "e.png"))

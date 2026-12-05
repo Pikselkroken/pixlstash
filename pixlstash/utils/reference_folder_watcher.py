@@ -28,7 +28,7 @@ from watchdog.events import (
 from watchdog.observers import Observer
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
+from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS, is_cached_render
 
 logger = get_logger(__name__)
 
@@ -228,17 +228,20 @@ class _ChangeHandler(FileSystemEventHandler):
         self._extensions = extensions
 
     def _is_internal(self, path: str) -> bool:
-        """Whether *path* lies in a folder PixlStash writes itself (root only).
+        """Whether *path* is a file PixlStash writes itself (root only).
 
         Every thumbnail write lands under ``.pixlstash-thumbnails``, so without
         this a face pass or an import would wake a root rescan every couple of
-        seconds for nothing the owner did.
+        seconds for nothing the owner did. The picture route caches its renders
+        beside the pictures, so viewing one would wake it too.
         """
         if self._root is None:
             return False
         relative = os.path.relpath(path, self._root)
         top = relative.split(os.sep, 1)[0]
-        return top.startswith(".") or top in ROOT_INTERNAL_DIRS
+        return (
+            top.startswith(".") or top in ROOT_INTERNAL_DIRS or is_cached_render(path)
+        )
 
     def dispatch(self, event) -> None:
         if event.is_directory or getattr(event, "event_type", None) in (
