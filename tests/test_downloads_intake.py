@@ -1,6 +1,7 @@
 """The watched Downloads folder: what is taken, where it goes, what stays."""
 
 import json
+import logging
 import os
 import sqlite3
 import struct
@@ -22,6 +23,7 @@ from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.tasks import downloads_intake_finder
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
+from pixlstash.utils import reference_folder_validator
 
 
 def _write_safetensors(path, tensors, payload=b""):
@@ -221,6 +223,58 @@ def test_the_finder_waits_for_a_file_to_settle_then_moves_it(hub, folders, monke
     # The flag is what raises the "arrived from Downloads" notice.
     assert events[0][1]["from_downloads"] is True
     assert finder.find_task() is None
+
+
+def test_a_downloads_folder_the_path_rules_now_refuse_is_left_alone(
+    hub, folders, monkeypatch, caplog
+):
+    """The add route checks the rules once, so a folder saved before a rule
+    existed would otherwise be emptied into the default folder; one warning
+    names it, and once the rules allow it the file is taken."""
+    downloads, _, _ = folders
+    monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
+    monkeypatch.setattr(DownloadsIntakeFinder, "SETTLE_SECONDS", 0.0)
+    finder = DownloadsIntakeFinder(hub)
+    write_adapter(downloads / "Settled.safetensors")
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(downloads)}),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=downloads_intake_finder.__name__):
+        assert finder.find_task() is None
+        assert finder.find_task() is None
+    assert sum(str(downloads) in record.getMessage() for record in caplog.records) == 1
+
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+    assert finder.find_task() is None, "the first sighting only starts the clock"
+    assert finder.find_task() is not None
+
+
+def test_a_default_folder_the_path_rules_now_refuse_takes_in_nothing(
+    hub, folders, monkeypatch
+):
+    """Retried, as for an unplugged default folder, so the file goes once the
+    rules allow the folder."""
+    downloads, default, default_id = folders
+    source = write_adapter(downloads / "Jimmy.safetensors")
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(default)}),
+    )
+
+    assert take_in(hub, source) == (OUTCOME_RETRY, None)
+    assert os.path.exists(source)
+    assert _located(hub, default_id) == set()
+
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+    assert take_in(hub, source)[0] == OUTCOME_MOVED
+    assert (default / "Jimmy.safetensors").is_file()
 
 
 def test_the_finder_never_hands_out_a_file_still_changing(hub, folders, monkeypatch):

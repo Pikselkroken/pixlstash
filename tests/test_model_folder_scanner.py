@@ -36,6 +36,7 @@ from pixlstash.services.model_folder_scanner import (
 )
 from pixlstash.hub.schema import _backfill_base_model_canonical
 from pixlstash.services.model_shelf_service import update_models
+from pixlstash.utils import reference_folder_validator
 from tests.utils import named_pipe
 
 SKIP_AS_ROOT = pytest.mark.skipif(
@@ -2001,6 +2002,70 @@ class TestModelFolderScanFinder:
             )
         finder.find_task()
         assert watcher.watched == {own: str(renamed)}
+
+    def test_a_folder_the_path_rules_now_refuse_is_neither_scanned_nor_watched(
+        self, hub, tmp_path, monkeypatch, caplog
+    ):
+        """A row saved before a path rule existed, or whose link has come to lead
+        where the rules refuse, is left alone; one warning names it, not one per
+        check, and the folder beside it is still scanned and watched."""
+        from pixlstash.tasks import model_folder_scan_finder as finder_module
+
+        refused_dir = tmp_path / "refused"
+        allowed_dir = tmp_path / "allowed"
+        refused_dir.mkdir()
+        allowed_dir.mkdir()
+        register_folder(hub, refused_dir)
+        allowed = register_folder(hub, allowed_dir)
+        # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(refused_dir)}),
+        )
+        watcher = _FakeWatcher()
+        finder = self._finder(hub, watcher)
+
+        with caplog.at_level(logging.WARNING, logger=finder_module.logger.name):
+            task = finder.find_task()
+            assert task.folder_id == allowed
+            self._finish(task)
+            assert finder.find_task() is None
+
+        assert watcher.watched == {allowed: str(allowed_dir)}
+        warned = [
+            record
+            for record in caplog.records
+            if str(refused_dir) in record.getMessage()
+        ]
+        assert len(warned) == 1
+
+    def test_the_managed_store_is_scanned_where_the_path_rules_refuse(
+        self, hub, tmp_path, monkeypatch
+    ):
+        """It sits beside the server config, which the operator may keep under a
+        refused prefix such as ``/etc``; PixlStash chose that path, not a
+        request."""
+        from pixlstash.services.managed_model_store import ensure_managed_folder
+
+        store = ensure_managed_folder(hub, str(tmp_path))
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(tmp_path)}),
+        )
+        watcher = _FakeWatcher()
+
+        task = self._finder(hub, watcher).find_task()
+
+        assert task.folder_id == store["id"]
+        assert watcher.watched == {store["id"]: str(tmp_path / "models")}
 
     def test_the_managed_store_is_walked_not_redeclared(self, hub, tmp_path):
         """It shares PixlStash's owner with the declared roots but holds plain

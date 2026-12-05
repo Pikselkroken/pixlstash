@@ -104,6 +104,7 @@ from pixlstash.services.managed_model_store import (
     deletes_unclaimed_files,
     find_default_folder,
     find_download_folder,
+    refused_by_path_rules,
     relocatable_identity,
 )
 from pixlstash.services.model_folder_scanner import (
@@ -2066,7 +2067,11 @@ def create_router(server) -> APIRouter:
         }
         if not names:
             return ModelFolderPickUpResponse(files=[])
-        folders = [(int(row["id"]), row["path"]) for row in scanned_folders(server.hub)]
+        folders = [
+            (int(row["id"]), row["path"])
+            for row in scanned_folders(server.hub)
+            if refused_by_path_rules(row) is None
+        ]
         scanner = ModelFolderScanner(server.hub)
         found = [
             hit for hit in scanner.find_unregistered(folders, names) if _settled(hit[1])

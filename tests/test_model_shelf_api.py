@@ -83,6 +83,7 @@ from pixlstash.services import civitai_lookup
 from pixlstash.services import model_downloads
 from pixlstash.services import model_shelf_service, model_workflow_sets
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services import workflow_set_verdicts as verdicts
@@ -3477,6 +3478,43 @@ def test_pick_up_registers_a_late_file_only_when_asked(shelf_env, tmp_path):
     )
     assert (row["model_id"], row["state"]) == (file["model_id"], "present")
     assert shelf_env.owner.post(url, json=body).json()["files"] == []
+
+
+def test_pick_up_does_not_look_in_a_folder_the_path_rules_now_refuse(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The rules are checked when a folder is saved, so a row saved before a rule
+    existed, or whose link has come to lead where they refuse, would otherwise
+    be walked; the folder beside it is still looked in."""
+    hub = shelf_env.server.hub
+    folder_ids = {}
+    for name in ("refused", "allowed"):
+        folder = tmp_path / name
+        folder.mkdir()
+        late = write_adapter(folder / "Late.safetensors", name="Late")
+        os.utime(late, (time.time() - 60,) * 2)
+        with hub.transaction() as conn:
+            folder_ids[name] = conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-09T00:00:00Z')",
+                (str(folder),),
+            ).lastrowid
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(tmp_path / "refused")}),
+    )
+
+    looked = shelf_env.owner.post(
+        f"{API}/model-folders/pick-up", json={"files": ["late.safetensors"]}
+    )
+
+    assert looked.status_code == 200, looked.text
+    assert [file["folder_id"] for file in looked.json()["files"]] == [
+        folder_ids["allowed"]
+    ]
 
 
 def test_a_path_that_is_not_a_directory_is_refused(shelf_env, tmp_path):
@@ -8871,6 +8909,44 @@ def test_add_file_lands_in_the_folder_marked_default(shelf_env, loose_file, tmp_
     )
     rows = shelf_env.owner.get(f"{API}/model-folders").json()["folders"]
     assert [row["id"] for row in rows if row["is_default"]] == [loose_file.store_id]
+
+
+def test_add_file_refuses_a_default_folder_the_path_rules_now_refuse(
+    shelf_env, loose_file, tmp_path, monkeypatch
+):
+    """The default folder's path was checked when it was saved, so a rule added
+    since, or a link swapped in, would otherwise be written through; once the
+    rules allow it the file is added."""
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    chosen_id = shelf_env.owner.post(
+        f"{API}/model-folders", json={"path": str(chosen)}
+    ).json()["id"]
+    r = shelf_env.owner.patch(
+        f"{API}/model-folders/{chosen_id}", json={"is_default": True}
+    )
+    assert r.status_code == 200, r.text
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(chosen)}),
+    )
+
+    r = shelf_env.owner.post(
+        f"{API}/model-files", json={"path": str(loose_file.source)}
+    )
+    assert r.status_code == 409, r.text
+    assert "not allowed now" in r.text
+    assert list(chosen.iterdir()) == []
+
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+    r = shelf_env.owner.post(
+        f"{API}/model-files", json={"path": str(loose_file.source)}
+    )
+    assert r.status_code == 200, r.text
+    assert (chosen / "loose.safetensors").exists()
 
 
 def test_a_file_in_the_downloads_folder_can_still_be_added(shelf_env, loose_file):
