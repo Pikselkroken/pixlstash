@@ -119,19 +119,24 @@ export async function executeRestore(id) {
  * `confirmRestoreDependencies` is the caller's answer to the dependency prompt
  * the preview raises; sending it false means "fail rather than pull in extra
  * resources I did not pick".
+ * The route answers only when the restore has finished, which can take
+ * minutes, so the request has no client timeout.
  *
  * @param {number|string} id
  * @param {Array<Object>} resources - the resource refs to restore.
  * @param {boolean} [confirmRestoreDependencies=false]
- * @returns {Promise<Object>} the response body (the started restore job).
+ * @returns {Promise<Object>} the response body (the restore report).
  */
 export async function executeRestoreBatch(
   id,
   resources,
   confirmRestoreDependencies = false,
 ) {
-  return unwrap(apiClient.post(`${SNAPSHOTS_URL}/${id}/restore/batch`, {
-    resources,
-    confirm_restore_dependencies: confirmRestoreDependencies,
-  }));
+  return unwrap(
+    apiClient.post(
+      `${SNAPSHOTS_URL}/${id}/restore/batch`,
+      { resources, confirm_restore_dependencies: confirmRestoreDependencies },
+      { timeout: 0 },
+    ),
+  );
 }
