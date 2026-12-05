@@ -1,7 +1,9 @@
 import contextlib
 import functools
+import json
 import os
 import stat
+import struct
 import sys
 import threading
 import time
@@ -612,3 +614,39 @@ def serve_bytes(
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def tensor_entry(shape):
+    """A safetensors header entry for an F16 tensor of *shape*, with no data."""
+    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
+
+
+def write_safetensors(path, tensors, metadata=None):
+    """Write a header-only safetensors file. The payload is never read."""
+    header = dict(tensors)
+    if metadata is not None:
+        header["__metadata__"] = metadata
+    blob = json.dumps(header).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(blob)) + blob)
+    return str(path)
+
+
+def write_adapter(path, *, name=None, base_model=None, triggers=None, pad=0):
+    """A file with LoRA tensor markers, so it is *proven* to be an adapter."""
+    tensors = {
+        f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2 + pad)
+    }
+    tensors["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
+    metadata = {"format": "pt"}
+    if name:
+        metadata["ss_output_name"] = name
+    if base_model:
+        metadata["ss_base_model_version"] = base_model
+    if triggers:
+        metadata["ss_tag_frequency"] = json.dumps({"1_set": {t: 1 for t in triggers}})
+    return write_safetensors(path, tensors, metadata)
+
+
+def write_checkpoint(path):
+    """Marker-free and far over the checkpoint parameter threshold."""
+    return write_safetensors(path, {"model.weight": tensor_entry([40000, 40000])})
