@@ -1669,7 +1669,9 @@ def create_router(server) -> APIRouter:
                 )
                 if scope_clause is not None:
                     query = query.where(scope_clause)
-                return session.exec(query.order_by(*best_first).limit(1)).first()
+                return session.exec(
+                    query.order_by(*best_first, Face.id).limit(1)
+                ).first()
 
             if not best_pic or not best_face:
                 row = server.vault.db.run_immediate_read_task(fetch_best_croppable_face)
