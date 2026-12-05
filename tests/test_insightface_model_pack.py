@@ -1011,6 +1011,50 @@ def test_refresh_no_detection_preserves_manual_face(tmp_path):
     assert faces[0].bbox == [200, 200, 240, 240]
 
 
+def test_a_refresh_that_cannot_read_the_file_keeps_its_faces(tmp_path, monkeypatch):
+    """A file on an unplugged drive is not a picture with no faces: recording
+    it as one would delete its faces and the person on them."""
+    path = str(tmp_path / "unplugged" / "p.jpg")
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            char = Character(name="Alice")
+            pic = Picture(file_path=path)
+            session.add(char)
+            session.add(pic)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=0,
+                    face_index=0,
+                    bbox=[10, 10, 30, 30],
+                    features=np.ones(512, dtype="float32").tobytes(),
+                    model_pack="buffalo_l",
+                    character_id=char.id,
+                )
+            )
+            session.commit()
+            return pic.id, char.id
+
+        pic_id, char_id = vault.db.run_task(seed)
+        task = FaceModelRefreshTask(
+            vault.db,
+            _make_engine("auraface"),
+            [types.SimpleNamespace(id=pic_id, file_path=path)],
+        )
+        monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+        task._run_task()
+
+        faces = vault.db.run_immediate_read_task(
+            lambda s: s.exec(select(Face).where(Face.picture_id == pic_id)).all()
+        )
+        assert [(f.character_id, f.model_pack) for f in faces] == [
+            (char_id, "buffalo_l")
+        ]
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
 # --------------------------------------------------------------------------- #
 # §5c - "Detect faces again" (redetect=True) never takes a person off a picture
 # --------------------------------------------------------------------------- #
