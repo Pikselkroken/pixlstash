@@ -94,7 +94,6 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from typing import Annotated, BinaryIO, Iterator, Literal, Optional
-from urllib.parse import quote
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -102,6 +101,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import content_disposition
 from pixlstash.services.comfyui_service import probe_comfyui
 from pixlstash.services.model_kind_suggestions import (
     REFILEABLE_KINDS,
@@ -2503,14 +2503,9 @@ def create_router(server) -> APIRouter:
         # `attachment`, and not because a browser is expected here. Nothing sets
         # X-Content-Type-Options on this app, so a served file is sniffable; a
         # disposition of `attachment` is what stops any of these bytes being
-        # rendered as a document on our own origin. Spelled as Starlette's
-        # FileResponse spells it.
-        filename = row["filename"] or os.path.basename(path)
-        quoted = quote(filename)
-        disposition = (
-            f"attachment; filename*=utf-8''{quoted}"
-            if quoted != filename
-            else f'attachment; filename="{filename}"'
+        # rendered as a document on our own origin.
+        disposition = content_disposition(
+            "attachment", row["filename"] or os.path.basename(path)
         )
         return StreamingResponse(
             _read_chunks(handle),
