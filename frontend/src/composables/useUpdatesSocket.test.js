@@ -328,6 +328,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     socket.onclose({ code: 1006 });
     await vi.advanceTimersByTimeAsync(2000);
     expect(socketCount).toBe(2);
+    expect(markFullRestoreSocketClosed).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
 
@@ -392,6 +393,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     await vi.advanceTimersByTimeAsync(2500);
 
     expect(reloadAfterFullRestore).toHaveBeenCalledTimes(1);
+    expect(markFullRestoreSocketClosed).not.toHaveBeenCalled();
     expect(socketCount).toBe(1);
     vi.useRealTimers();
   });
