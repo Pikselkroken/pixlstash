@@ -834,6 +834,33 @@ def test_a_served_png_turned_by_its_xmp_carries_the_xmp_without_the_turn(
         assert (xmp.lang, xmp.tkey) == ("x-default", "XMP")
 
 
+def test_a_served_png_turned_by_a_text_exif_chunk_keeps_that_exif(client, server):
+    """Pillow hands a tEXt chunk keyed ``exif`` over as bytes, not text."""
+    _counter[0] += 1
+    image = Image.new("RGB", (64, 48), color=(_counter[0] * 7 % 256, 44, 55))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    exif[0x0110] = "PixlCam 9000"  # Model
+    info = PngInfo()
+    info.add_text("exif", exif.tobytes())
+    buf = io.BytesIO()
+    image.save(buf, format="PNG", pnginfo=info)
+    result = upload_pictures_and_wait(
+        client, [("file", ("exif-text.png", buf.getvalue(), "image/png"))]
+    )
+    picture_id = result["results"][0]["picture_id"]
+
+    resp = client.get(f"{API}/pictures/{picture_id}.png")
+    assert resp.status_code == 200, resp.text
+    with Image.open(io.BytesIO(resp.content)) as served:
+        served.load()
+        assert served.size == (48, 64), "expected the turned render"
+        assert served.getexif().get(0x0110) == "PixlCam 9000"
+        assert served.getexif().get(0x0112, 1) == 1, (
+            "the served copy kept the orientation it was turned by"
+        )
+
+
 def test_the_grid_projection_carries_the_orientation(client, server):
     """The lightbox's cache-buster is built from a grid row, so it has to be in one.
 
