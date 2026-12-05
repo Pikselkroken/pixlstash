@@ -31,9 +31,10 @@
     "local run (2026-12-03): tests/test_camera_filter_plugin.py, which this branch newly gates, --force-cpu --fast-captions to match CI",
     "local run (2026-11-01): tests/test_tag_groups.py and tests/test_default_tag_groups.py after the Character, Copyright, Artist and Adult extension, --force-cpu --fast-captions to match CI",
     "GitHub Actions CI run 46980090866 (fix/sidecars-outside-edits @ 0934942b7f279f6eca23165f157f3a24b61f14e8), backend gate shards: tests/test_reference_folder_sidecars.py, which this branch newly gates",
-    "local run (2026-12-03): tests/test_saturation_match_plugin.py, which this branch newly gates, --force-cpu --fast-captions to match CI. Stubbed parser, no model load."
+    "local run (2026-12-03): tests/test_saturation_match_plugin.py, which this branch newly gates, --force-cpu --fast-captions to match CI. Stubbed parser, no model load.",
+    "local run (2026-12-05): tests/test_snapshot_compression.py, which this branch newly gates, --force-cpu --fast-captions to match CI"
   ],
-  "test_count": 6439,
+  "test_count": 6443,
   "total_seconds": 8441.9,
   "durations": {
     "tests/db_models/test_training_models.py::test_config_ai_toolkit_keys_clearable": 0.0,
@@ -4542,6 +4543,10 @@
     "tests/test_sidebar_counts_query_cost.py::test_project_scoped_token_counts_match_its_own_summaries": 9.18,
     "tests/test_smart_score_consistency.py::test_builtin_anchors_load_from_package_data": 0.0,
     "tests/test_smart_score_consistency.py::test_smart_score_consistency": 6.37,
+    "tests/test_snapshot_compression.py::test_a_changed_byte_in_an_archive_is_refused": 0.0,
+    "tests/test_snapshot_compression.py::test_compress_decompress_roundtrip": 0.0,
+    "tests/test_snapshot_compression.py::test_is_compressed_suffix": 0.0,
+    "tests/test_snapshot_compression.py::test_materialize_handles_compressed_and_plain": 0.0,
     "tests/test_snapshots.py::test_create_manual_snapshot_creates_files_and_row": 3.94,
     "tests/test_snapshots.py::test_create_snapshot_drops_likeness_pipeline_tables": 2.05,
     "tests/test_snapshots.py::test_create_snapshot_keeps_regenerable_picture_columns": 2.01,

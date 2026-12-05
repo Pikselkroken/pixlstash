@@ -608,6 +608,9 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
         # Nested past the interpreter's recursion limit: json.load raises
         # RecursionError, not a ValueError.
         ("nested", b"[" * 100_000, "unreadable manifest.json"),
+        ("count", b'{"library_uuid": "u", "picture_count": "x"}', "malformed"),
+        ("huge", b'{"library_uuid": "u", "picture_count": 1e400}', "malformed"),
+        ("folders", b'{"library_uuid": "u", "reference_folders": 5}', "malformed"),
     ],
 )
 def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(

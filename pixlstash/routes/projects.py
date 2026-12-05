@@ -6,6 +6,7 @@ import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timezone
+from functools import partial
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -1045,8 +1046,10 @@ def create_router(server) -> APIRouter:
 
         buf.seek(0)
         safe_filename = re.sub(r"[^\w\-.]", "_", project_data["name"] or "project")
+        # A file iterates by lines, about one per 256 bytes of compressed data,
+        # and Starlette makes a thread hop per item.
         return StreamingResponse(
-            buf,
+            iter(partial(buf.read, 64 * 1024), b""),
             media_type="application/zip",
             headers={
                 "Content-Disposition": content_disposition(
