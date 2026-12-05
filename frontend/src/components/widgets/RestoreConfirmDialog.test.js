@@ -21,7 +21,10 @@ vi.mock("../../utils/fullRestoreTransition", async (importOriginal) => ({
   reloadAfterFullRestore,
 }));
 
-import { markFullRestoreSocketClosed } from "../../utils/fullRestoreTransition";
+import {
+  markFullRestoreSocketClosed,
+  takeFullRestoreFailure,
+} from "../../utils/fullRestoreTransition";
 import { useSnapshotsStore } from "../../stores/useSnapshotsStore";
 import RestoreConfirmDialog from "./RestoreConfirmDialog.vue";
 import AppButton from "./AppButton.vue";
@@ -47,6 +50,7 @@ const stubs = {
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  window.sessionStorage.clear();
   executeRestore.mockReset();
   reloadAfterFullRestore.mockClear();
 });
@@ -72,13 +76,20 @@ describe("RestoreConfirmDialog: a full restore that fails", () => {
   it("reloads when the updates socket was closed during the request", async () => {
     executeRestore.mockImplementation(async () => {
       markFullRestoreSocketClosed();
-      throw { response: { status: 500, data: { detail: "Restore failed." } } };
+      throw {
+        response: {
+          status: 500,
+          data: { detail: "The archived hub is not readable." },
+        },
+      };
     });
     await runFullRestore();
 
     expect(executeRestore).toHaveBeenCalledTimes(1);
     expect(reloadAfterFullRestore).toHaveBeenCalledTimes(1);
     expect(useSnapshotsStore().error).toBeFalsy();
+    // Kept for the reloaded tab to show.
+    expect(takeFullRestoreFailure()).toBe("The archived hub is not readable.");
   });
 
   it("shows the failure and stays when the socket stayed open", async () => {
@@ -92,5 +103,6 @@ describe("RestoreConfirmDialog: a full restore that fails", () => {
     expect(executeRestore).toHaveBeenCalledTimes(1);
     expect(reloadAfterFullRestore).not.toHaveBeenCalled();
     expect(useSnapshotsStore().error).toBe("The archive is damaged.");
+    expect(takeFullRestoreFailure()).toBeNull();
   });
 });

@@ -63,6 +63,7 @@ import { useSearchBarSync } from "./composables/useSearchBarSync";
 import { libraryDocumentTitle } from "./utils/libraryChrome";
 import { markEnd, markStart } from "./utils/perfMarks";
 import { LIGHTBOX_HOST_ID } from "./utils/dom";
+import { takeFullRestoreFailure } from "./utils/fullRestoreTransition";
 
 import SideBar from "./components/panels/SideBar.vue";
 import WorkflowsSidebar from "./components/panels/WorkflowsSidebar.vue";
@@ -1019,6 +1020,13 @@ watch(
 // --- Lifecycle ---
 onMounted(async () => {
   markStart("pixlstash:app-mounted-to-interactive");
+  // A full restore that failed after its socket closed reloaded this tab.
+  const restoreFailure = takeFullRestoreFailure();
+  if (restoreFailure) {
+    noticeStore.error(`Restore failed: ${restoreFailure}`, {
+      key: "full-restore-failure",
+    });
+  }
   // Start the app-wide tasks poll so the title bar's Tasks pill is live
   // everywhere, not only while its list is open. The store self-throttles when idle and pauses on a hidden tab.
   tasksStore.startPolling();

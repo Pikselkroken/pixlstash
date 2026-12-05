@@ -36,6 +36,41 @@ export function isFullRestoreSocketClosed() {
   return fullRestoreSocketClosed;
 }
 
+const FULL_RESTORE_FAILURE_KEY = "pixlstash:full-restore-failure";
+
+/**
+ * Keep a failed full restore's message for the tab after its reload.
+ * Storage that refuses (private mode, quota) loses only the message: the
+ * reload still has to happen, so this warns instead of throwing.
+ * @param {string} message - the failure text to show after the reload.
+ */
+export function keepFullRestoreFailure(message) {
+  try {
+    window.sessionStorage.setItem(FULL_RESTORE_FAILURE_KEY, message);
+  } catch (err) {
+    console.warn(
+      "pixlstash: could not keep the restore failure across the reload",
+      err,
+    );
+  }
+}
+
+/**
+ * Return the message kept by keepFullRestoreFailure and forget it, so it is
+ * shown once.
+ * @returns {string|null}
+ */
+export function takeFullRestoreFailure() {
+  try {
+    const message = window.sessionStorage.getItem(FULL_RESTORE_FAILURE_KEY);
+    window.sessionStorage.removeItem(FULL_RESTORE_FAILURE_KEY);
+    return message;
+  } catch (err) {
+    console.warn("pixlstash: could not read a kept restore failure", err);
+    return null;
+  }
+}
+
 /** Drop data read under the pre-restore credential before the DB cutover. */
 export function prepareForFullRestoreTransition() {
   if (fullRestoreStateInvalidated) return;
