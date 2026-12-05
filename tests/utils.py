@@ -678,3 +678,13 @@ def insert_model_folder(hub, path, kind, is_default=0):
             (str(path), kind, is_default),
         )
         return int(cursor.lastrowid)
+
+
+def queued(hub, model_id, path):
+    """The batch entry the checkpoint hash finder hands out for *model_id* at *path*."""
+    row = hub.fetchone(
+        "SELECT m.file_size, mf.file_mtime FROM model m "
+        "JOIN model_file mf ON mf.model_id = m.id WHERE m.id = ?",
+        (model_id,),
+    )
+    return (model_id, str(path), row["file_size"], row["file_mtime"])
