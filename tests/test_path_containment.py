@@ -583,6 +583,24 @@ def test_a_legacy_thumbnail_is_never_looked_for_outside_the_library(tmp_path):
     ]
 
 
+def test_a_cached_render_is_never_deleted_outside_the_library(tmp_path):
+    """A render cached beside a picture goes with it, but a row climbing out
+    with `..` names no render of the library's. Positive control: an
+    in-library picture's cached render is still removed."""
+    image_root = tmp_path / "library"
+    (image_root / "a").mkdir(parents=True)
+    outside = tmp_path / f"victim{WATERMARK_CACHE_SUFFIX}.png"
+    outside.write_bytes(b"precious")
+    inside = image_root / "a" / f"b{ORIENTED_CACHE_SUFFIX}.png"
+    inside.write_bytes(b"cached render")
+
+    ImageUtils.remove_thumbnail(str(image_root), "../victim.png")
+    ImageUtils.remove_thumbnail(str(image_root), "a/b.png")
+
+    assert outside.read_bytes() == b"precious"
+    assert not inside.exists()
+
+
 def test_vault_supplies_the_reference_roots_the_purge_needs(server, tmp_path):
     """The wiring: the roots the purge is handed come from the folder table."""
     ref_root = str(tmp_path / "vault-refs")
