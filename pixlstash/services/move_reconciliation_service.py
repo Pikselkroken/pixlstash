@@ -438,7 +438,9 @@ def add_person(
     them in one query instead of one per picture.
     """
     if faces is None:
-        faces = session.exec(select(Face).where(Face.picture_id == picture.id)).all()
+        faces = session.exec(
+            select(Face).where(Face.picture_id == picture.id).order_by(Face.id)
+        ).all()
     real = [f for f in faces if f.face_index != -1]
     if real:
         unassigned = [f for f in real if f.character_id is None]
@@ -456,6 +458,13 @@ def add_person(
         return False
     if picture.pending_character_id is not None:
         # The one face the pending id will name is already spoken for.
+        if picture.pending_character_id != character_id:
+            logger.info(
+                "Picture %s: pending person %s keeps it, so person %s is not added.",
+                picture.id,
+                picture.pending_character_id,
+                character_id,
+            )
         return False
     # Extraction has not run yet: defer, the same way a drop-to-person import
     # and POST /characters/{id}/faces already do (Picture.pending_character_id

@@ -2023,6 +2023,25 @@ def test_add_person_prefers_an_unassigned_face_and_never_steals_one(library):
     assert free_face.character_id == mira.id
 
 
+def test_add_person_gives_the_first_of_two_equal_faces(library):
+    """However the database returns them, the earlier face is taken."""
+    from pixlstash.services.move_reconciliation_service import add_person
+
+    session = library["session"]
+    mira = Character(name="Mira (tie)")
+    picture = Picture(file_path="tie.png", original_file_name="tie.png")
+    session.add_all([mira, picture])
+    session.commit()
+    first = Face(picture_id=picture.id, face_index=0, bbox=[0, 0, 30, 30])
+    second = Face(picture_id=picture.id, face_index=1, bbox=[50, 0, 80, 30])
+    session.add_all([first, second])
+    session.commit()
+
+    session.connection().exec_driver_sql("PRAGMA reverse_unordered_selects = ON")
+    assert add_person(session, picture, mira.id) is True
+    assert (first.character_id, second.character_id) == (mira.id, None)
+
+
 def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(library):
     from pixlstash.services.move_reconciliation_service import add_person
 
@@ -2043,7 +2062,8 @@ def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(librar
     assert [f.character_id for f in faces] == [sara.id]
 
 
-def test_add_person_keeps_a_different_pending_person(library):
+def test_add_person_keeps_a_different_pending_person(library, caplog):
+    """The person left out is logged; the pending person itself is not."""
     from pixlstash.services.move_reconciliation_service import add_person
 
     session = library["session"]
@@ -2060,8 +2080,15 @@ def test_add_person_keeps_a_different_pending_person(library):
     session.add(picture)
     session.commit()
 
-    assert add_person(session, picture, alice.id) is False
+    name = "pixlstash.services.move_reconciliation_service"
+    with caplog.at_level("INFO", logger=name):
+        assert add_person(session, picture, alice.id) is False
+        assert add_person(session, picture, bob.id) is False
     assert picture.pending_character_id == bob.id
+    assert [r.getMessage() for r in caplog.records if r.name == name] == [
+        f"Picture {picture.id}: pending person {bob.id} keeps it, so person "
+        f"{alice.id} is not added."
+    ]
 
 
 def test_remove_person_clears_only_that_characters_face(library):

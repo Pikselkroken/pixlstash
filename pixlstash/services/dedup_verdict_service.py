@@ -459,7 +459,9 @@ def apply_metadata_union_in_session(
         ]
         faces_by_picture = {int(pic.id): [] for pic in needing}
         for face in session.exec(
-            select(Face).where(Face.picture_id.in_(list(faces_by_picture)))
+            select(Face)
+            .where(Face.picture_id.in_(list(faces_by_picture)))
+            .order_by(Face.id)
         ).all():
             faces_by_picture[int(face.picture_id)].append(face)
         for pic in needing:
