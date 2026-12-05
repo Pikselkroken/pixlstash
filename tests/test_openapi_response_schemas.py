@@ -115,6 +115,17 @@ def test_no_operation_has_duplicate_tags():
     )
 
 
+def test_search_lists_only_deleted():
+    # The Scrapheap view searches with ``only_deleted=true``, as it lists.
+    schema = _build_schema()
+    (search,) = [
+        item["get"]
+        for path, item in schema["paths"].items()
+        if path.endswith("/pictures/search")
+    ]
+    assert "only_deleted" in {p["name"] for p in search.get("parameters", [])}
+
+
 def test_scalar_bundle_is_pinned_by_hash():
     # The Guide frames /scalar same-origin, so the CDN script it loads must be
     # one exact file checked by its hash, not a floating version range.

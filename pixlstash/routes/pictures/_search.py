@@ -72,6 +72,11 @@ def register_routes(router, server):
         limit: int = Query(sys.maxsize, ge=0, le=MAX_LISTING_PAGINATION),
         threshold: float = Query(0.0),
         unassigned_by: Literal["character", "set"] | None = Query(None),
+        only_deleted: bool = Query(
+            False,
+            description="Search only deleted (scrapheap) pictures. "
+            "Replaces the deprecated character_id=SCRAPHEAP.",
+        ),
     ):
         query_params = {}
         format = None
