@@ -41,10 +41,6 @@ from sqlmodel import delete, select
 from pixlstash.db_models import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
-from pixlstash.routes.pictures._serving import (
-    ORIENTED_CACHE_SUFFIX,
-    WATERMARK_CACHE_SUFFIX,
-)
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
@@ -58,6 +54,10 @@ from pixlstash.services.scrapheap_service import (
 from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    WATERMARK_CACHE_SUFFIX,
+)
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
