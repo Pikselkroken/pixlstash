@@ -349,6 +349,14 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         ) from exc
     if not isinstance(manifest, dict) or not manifest.get("library_uuid"):
         raise RestoreError(f"{archive} has a {_MANIFEST_NAME} without a library uuid.")
+    try:
+        manifest["picture_count"] = int(manifest.get("picture_count") or 0)
+        manifest["reference_folders"] = list(manifest.get("reference_folders") or [])
+    # json.load accepts 1e400 and Infinity, which int() refuses with OverflowError.
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RestoreError(
+            f"{archive} has a malformed {_MANIFEST_NAME}: {exc}"
+        ) from exc
     return manifest
 
 
@@ -552,11 +560,11 @@ def plan_restore(
         archive=archive,
         library_name=str(manifest.get("library_name") or "(unnamed)"),
         library_uuid=str(manifest["library_uuid"]),
-        picture_count=int(manifest.get("picture_count") or 0),
+        picture_count=manifest["picture_count"],
         created_at=str(manifest.get("created_at") or "unknown"),
         source_path=str(manifest.get("source_path") or "unknown"),
         metadata_only=bool(manifest.get("metadata_only")),
-        reference_folders=list(manifest.get("reference_folders") or []),
+        reference_folders=manifest["reference_folders"],
         library_folder=folder,
         config_dir=config_dir,
         preserved_dir=os.path.join(config_dir, f"pre-restore-{stamp}"),
