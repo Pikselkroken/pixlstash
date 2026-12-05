@@ -296,7 +296,9 @@ def _extract(archive: str, scratch: str) -> int:
                     count += 1
     except RestoreError:
         raise
-    except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:
+    # ValueError: tarfile raises it, not a TarError, on a malformed pax sparse
+    # header.
+    except (OSError, tarfile.TarError, ValueError, zstandard.ZstdError) as exc:
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
     return count
 
@@ -311,7 +313,8 @@ def _read_manifest(scratch: str, archive: str) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             manifest = json.load(handle)
-    except (OSError, ValueError) as exc:
+    # RecursionError, not ValueError, is what a deeply nested document raises.
+    except (OSError, ValueError, RecursionError) as exc:
         raise RestoreError(
             f"{archive} has an unreadable {_MANIFEST_NAME}: {exc}"
         ) from exc
@@ -460,9 +463,12 @@ def _peek(archive: str) -> tuple[dict, str, str]:
                         # Everything needed is at the front; stop rather than
                         # stream past every picture in the archive.
                         break
-    except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:
+    except (OSError, tarfile.TarError, ValueError, zstandard.ZstdError) as exc:
         remove_scratch(peek_dir)
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
+    except BaseException:
+        remove_scratch(peek_dir)
+        raise
 
     missing = wanted - found
     if missing:
@@ -471,7 +477,11 @@ def _peek(archive: str) -> tuple[dict, str, str]:
             f"{archive} is missing {', '.join(sorted(missing))}; it is not a "
             "PixlStash backup this can restore."
         )
-    manifest = _read_manifest(peek_dir, archive)
+    try:
+        manifest = _read_manifest(peek_dir, archive)
+    except BaseException:
+        remove_scratch(peek_dir)
+        raise
     return manifest, os.path.join(peek_dir, _HUB_NAME), peek_dir
 
 
@@ -560,7 +570,9 @@ def _count_other_libraries(hub_copy: str, library_uuid: str) -> int:
             "SELECT COUNT(*) FROM library WHERE uuid != ?", (library_uuid,)
         ).fetchone()
         return int(row[0]) if row else 0
-    except sqlite3.Error as exc:
+    # sqlite3 raises UnicodeDecodeError when its message quotes damaged schema
+    # text that is not UTF-8.
+    except (sqlite3.Error, UnicodeDecodeError) as exc:
         raise RestoreError(f"The archived hub is not readable: {exc}") from exc
     finally:
         conn.close()

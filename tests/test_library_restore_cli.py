@@ -18,6 +18,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import tarfile
@@ -527,6 +528,152 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
     destination = os.path.join(temp_root, "foreign-restored")
     assert _restore(source, archive, destination) == 1
     assert "not a PixlStash backup" in capsys.readouterr().err
+    assert not os.path.exists(destination)
+
+
+@pytest.mark.parametrize(
+    ("case", "manifest", "reason"),
+    [
+        ("no-uuid", b"{}", "without a library uuid"),
+        # Nested past the interpreter's recursion limit: json.load raises
+        # RecursionError, not a ValueError.
+        ("nested", b"[" * 100_000, "unreadable manifest.json"),
+    ],
+)
+def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
+    temp_root, capsys, monkeypatch, case, manifest, reason
+):
+    """The manifest is checked after the archive's hub.db, with its users and
+    tokens, is copied to a temporary directory; a refusal removes that copy."""
+    source = _install(temp_root, case)
+    system_tmp = os.path.join(temp_root, f"{case}-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    archive = os.path.join(temp_root, f"{case}.tar")
+    with tarfile.open(archive, "w") as tar:
+        for name, data in (("manifest.json", manifest), ("hub.db", b"hub")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    destination = os.path.join(temp_root, f"{case}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert reason in capsys.readouterr().err
+    assert [
+        entry
+        for entry in os.listdir(system_tmp)
+        if entry.startswith("pixlstash-restore-peek-")
+    ] == []
+
+
+def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(
+    temp_root, capsys, monkeypatch
+):
+    """Ctrl-C just after the peek copies the archive's hub.db raises
+    KeyboardInterrupt, which no refusal names; the copy goes all the same."""
+    source = _install(temp_root, "interrupted")
+    archive = os.path.join(temp_root, "interrupted.tar.zst")
+    assert _backup(source, archive) == 0
+    system_tmp = os.path.join(temp_root, "interrupted-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    copy = shutil.copyfileobj
+
+    def copy_then_interrupt_after_the_hub(src, dst, *args):
+        copy(src, dst, *args)
+        if dst.name.endswith("hub.db"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_then_interrupt_after_the_hub)
+    capsys.readouterr()
+    destination = os.path.join(temp_root, "interrupted-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Stopped." in capsys.readouterr().err
+    assert os.listdir(system_tmp) == []
+
+
+@pytest.mark.parametrize("case", ["peek", "unpack"])
+def test_an_archive_with_a_malformed_header_is_refused(
+    temp_root, capsys, monkeypatch, case
+):
+    """tarfile raises ValueError, not a TarError, on a malformed pax sparse
+    header, which escaped as a traceback whether met while peeking or while
+    unpacking."""
+    source = _install(temp_root, f"sparse-{case}")
+    system_tmp = os.path.join(temp_root, f"sparse-{case}-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    backup = os.path.join(temp_root, f"sparse-{case}-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+
+    bad = tarfile.TarInfo("images/bad.png")
+    bad.pax_headers = {"GNU.sparse.size": "x"}
+    archive = os.path.join(temp_root, f"sparse-{case}.tar")
+    with (
+        tarfile.open(backup) as good,
+        tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar,
+    ):
+        members = good.getmembers()
+        if case == "peek":
+            members.sort(key=lambda member: member.name != "hub.db")
+            members.insert(1, bad)
+        else:
+            members.append(bad)
+        for member in members:
+            tar.addfile(member, None if member is bad else good.extractfile(member))
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, f"sparse-{case}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert os.listdir(system_tmp) == []
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
+def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
+    """sqlite3 raises UnicodeDecodeError, not a DatabaseError, when its message
+    quotes schema text that is not UTF-8, so such a hub escaped as a traceback."""
+    source = _install(temp_root, "damaged-hub")
+    backup = os.path.join(temp_root, "damaged-hub-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+    hub_copy = os.path.join(temp_root, "damaged-hub.db")
+    with (
+        tarfile.open(backup) as good,
+        good.extractfile("hub.db") as src,
+        open(hub_copy, "wb") as dst,
+    ):
+        shutil.copyfileobj(src, dst)
+    conn = sqlite3.connect(hub_copy)
+    try:
+        conn.execute("PRAGMA writable_schema=ON")
+        conn.execute(
+            "UPDATE sqlite_master SET sql = sql || ' ' || CAST(x'd4' AS TEXT) "
+            "WHERE name = 'library'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    archive = os.path.join(temp_root, "damaged-hub.tar")
+    with (
+        tarfile.open(backup) as good,
+        tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar,
+        open(hub_copy, "rb") as damaged,
+    ):
+        for member in good.getmembers():
+            if member.name == "hub.db":
+                member.size = os.path.getsize(hub_copy)
+                tar.addfile(member, damaged)
+            else:
+                tar.addfile(member, good.extractfile(member))
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "damaged-hub-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "The archived hub is not readable" in capsys.readouterr().err
     assert not os.path.exists(destination)
 
 
