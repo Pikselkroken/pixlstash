@@ -195,6 +195,7 @@ from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
+from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
 from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
@@ -738,6 +739,9 @@ class Server(
         # Share copies from earlier runs that a receiving app has had hours to
         # read (utils/service/share_copies.py).
         sweep_share_copies(share_copies_root(os.path.dirname(self._server_config_path)))
+        # Before the library opens, so no capture or restore of this process can
+        # be using its scratch (utils/snapshot_compression.py).
+        sweep_snapshot_scratch(self._hub_bootstrap.library.path)
         _log_stage("hub bootstrap (open/migrate hub.db)")
         # The three roots PixlStash's models live in, declared rather than
         # scanned. Off in the test suite: they are machine-global, so a Server

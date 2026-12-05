@@ -17,6 +17,7 @@ has to be held in memory.
 
 import os
 import shutil
+import time
 
 import zstandard
 
@@ -45,6 +46,16 @@ _CHUNK_SIZE = 1 << 20
 # restore/preview.
 _SCRATCH_DIRNAME = ".tmp"
 
+# What each writer names its directory under the scratch dir: a snapshot's
+# capture, and the upgraded copy a restore or preview reads.
+SNAPSHOT_SCRATCH_PREFIX = "pixlstash_snapshot_"
+RESTORE_SCRATCH_PREFIX = "pixlstash_restore_"
+
+# Longer than any capture or restore can leave its directory unwritten. A
+# restore reads its copy without writing the directory for as long as its work
+# takes, and nothing bounds that: a batch restore takes any number of items.
+SNAPSHOT_SCRATCH_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+
 
 def snapshot_scratch_dir(vault_root: str) -> str:
     """Return (creating if needed) the on-vault scratch dir for snapshot work.
@@ -66,6 +77,42 @@ def snapshot_scratch_dir(vault_root: str) -> str:
     path = os.path.join(vault_root, "snapshots", _SCRATCH_DIRNAME)
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def sweep_snapshot_scratch(vault_root: str) -> None:
+    """Remove scratch directories that a capture or restore never removed.
+
+    Only directories named by one of the writers and untouched for
+    :data:`SNAPSHOT_SCRATCH_MAX_AGE_SECONDS` go: nothing stops a second process
+    from working on the same library, so a newer one may still be in use. The
+    scratch dir is not created here, since the library's drive may be absent.
+
+    Args:
+        vault_root: The vault image root.
+    """
+    root = os.path.join(vault_root, "snapshots", _SCRATCH_DIRNAME)
+    try:
+        entries = list(os.scandir(root))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.warning("Could not list snapshot scratch in %s: %s", root, exc)
+        return
+    cutoff = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS
+    prefixes = (SNAPSHOT_SCRATCH_PREFIX, RESTORE_SCRATCH_PREFIX)
+    for entry in entries:
+        if not entry.name.startswith(prefixes) or not entry.is_dir(
+            follow_symlinks=False
+        ):
+            continue
+        try:
+            if entry.stat().st_mtime >= cutoff:
+                continue
+            shutil.rmtree(entry.path)
+        except OSError as exc:
+            logger.warning("Could not remove snapshot scratch %s: %s", entry.path, exc)
+            continue
+        logger.info("Removed snapshot scratch %s left by an earlier run", entry.path)
 
 
 def is_compressed(path: str) -> bool:
