@@ -80,7 +80,7 @@ from pixlstash.utils.training_run_folder import read_output_root, read_run
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.known_base_models import training_base_tile
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
-from pixlstash.utils.service.export_utils import ExportUtils, _safe_archive_stem
+from pixlstash.utils.service.export_utils import ExportUtils, safe_archive_stem
 from pixlstash.utils.service.user_settings_utils import (
     apply_user_config_patch,
     validate_ai_toolkit_settings,
@@ -2491,7 +2491,7 @@ def create_router(server) -> APIRouter:
                     name = item["file_name"]
                     # The hub row may come from a restored backup, so the name
                     # is reduced to one component before it names a member.
-                    member = _safe_archive_stem(name, "item")
+                    member = safe_archive_stem(name, "item")
                     source = os.path.join(dataset_dir, name)
                     included = (
                         bool(dataset_dir)

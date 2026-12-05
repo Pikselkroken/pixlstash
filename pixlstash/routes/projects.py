@@ -55,8 +55,8 @@ from pixlstash.utils.service.filter_helpers import (
     visible_project_ids,
 )
 from pixlstash.utils.service.export_utils import (
-    _safe_archive_stem,
     _WatermarkSink,
+    safe_archive_stem,
 )
 
 logger = get_logger(__name__)
@@ -838,7 +838,7 @@ def create_router(server) -> APIRouter:
         def _safe(name: str) -> str:
             """Slugify a name for use as a directory component."""
             slug = re.sub(r"[^\w\-. ]", "_", name or "unnamed")[:64]
-            return _safe_archive_stem(slug, "unnamed")
+            return safe_archive_stem(slug, "unnamed")
 
         def _unique_name(used: set, name: str) -> str:
             """Return a deduplicated variant of name, updating used in-place."""
@@ -1037,7 +1037,7 @@ def create_router(server) -> APIRouter:
                         continue
                     fname = _unique_name(
                         used_attachment_names,
-                        _safe_archive_stem(att["original_filename"], "attachment"),
+                        safe_archive_stem(att["original_filename"], "attachment"),
                     )
                     try:
                         zf.write(full, f"{root}/attachments/{fname}")

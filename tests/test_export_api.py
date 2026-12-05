@@ -21,7 +21,7 @@ from pixlstash.services import share_service
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils import watermark as watermark_utils
 from pixlstash.utils.service.export_utils import (
-    _safe_archive_stem,
+    safe_archive_stem,
     _unique_export_stem,
 )
 from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
@@ -420,7 +420,7 @@ def test_safe_archive_stem_cannot_escape(hostile):
     as a zip member name when exporting with original names. A member name is a
     relative path to the extracting tool, so traversal in it writes outside the
     recipient's extraction directory."""
-    out = _safe_archive_stem(hostile, "fallback")
+    out = safe_archive_stem(hostile, "fallback")
     assert "/" not in out and "\\" not in out
     assert not out.startswith(".")
     assert out not in ("", ".", "..")
@@ -431,10 +431,10 @@ def test_safe_archive_stem_cannot_escape(hostile):
 
 def test_safe_archive_stem_preserves_legitimate_names():
     """Over-sanitising is its own regression: non-ASCII names must survive."""
-    assert _safe_archive_stem("holiday_photo", "fb") == "holiday_photo"
-    assert _safe_archive_stem("café shot", "fb") == "café shot"
-    assert _safe_archive_stem("日本語", "fb") == "日本語"
-    assert _safe_archive_stem("a-b_c.1", "fb") == "a-b_c.1"
+    assert safe_archive_stem("holiday_photo", "fb") == "holiday_photo"
+    assert safe_archive_stem("café shot", "fb") == "café shot"
+    assert safe_archive_stem("日本語", "fb") == "日本語"
+    assert safe_archive_stem("a-b_c.1", "fb") == "a-b_c.1"
 
 
 # The MS-DOS device names Win32 resolves ahead of the filesystem. Only the
@@ -455,18 +455,18 @@ def test_safe_archive_stem_rewrites_windows_device_names(device):
     what the Windows shards then prove is sufficient.
     """
     for spelling in (device, device.lower(), device.title()):
-        assert _safe_archive_stem(spelling, "fallback") == f"{spelling}_"
+        assert safe_archive_stem(spelling, "fallback") == f"{spelling}_"
         # An extension does not rescue the name - Win32 compares up to the
         # first dot - so the rewrite has to land on that first segment.
-        assert _safe_archive_stem(f"{spelling}.tar", "fallback") == f"{spelling}_.tar"
+        assert safe_archive_stem(f"{spelling}.tar", "fallback") == f"{spelling}_.tar"
         # Trailing dots and spaces are stripped before the comparison.
-        assert _safe_archive_stem(f"{spelling}. ", "fallback") == f"{spelling}_"
-        assert _safe_archive_stem(f"{spelling} .tar", "fallback") == f"{spelling}_.tar"
+        assert safe_archive_stem(f"{spelling}. ", "fallback") == f"{spelling}_"
+        assert safe_archive_stem(f"{spelling} .tar", "fallback") == f"{spelling}_.tar"
     # Not a device, and must not be mangled: the name only matches whole.
-    assert _safe_archive_stem(f"{device}sole", "fb") == f"{device}sole"
-    assert _safe_archive_stem(f"my {device}", "fb") == f"my {device}"
+    assert safe_archive_stem(f"{device}sole", "fb") == f"{device}sole"
+    assert safe_archive_stem(f"my {device}", "fb") == f"my {device}"
     # An extension is never the reserved part: `report.aux` is an ordinary file.
-    assert _safe_archive_stem(device, "fb", is_extension=True) == device
+    assert safe_archive_stem(device, "fb", is_extension=True) == device
 
 
 @pytest.mark.skipif(
@@ -495,7 +495,7 @@ def test_windows_really_loses_a_device_named_member_and_keeps_the_rewrite(
         "reserved device name here and does not belong in WINDOWS_DEVICE_NAMES."
     )
 
-    rewritten = _safe_archive_stem(device, "fallback")
+    rewritten = safe_archive_stem(device, "fallback")
     (tmp_path / f"{rewritten}.jpg").write_bytes(b"picture")
     assert f"{rewritten}.jpg" in os.listdir(tmp_path)
 
