@@ -2624,6 +2624,46 @@ def test_a_re_attached_run_leaves_a_later_runs_backend_in_the_slot(
     assert service._active_backend is None and service._active_job_uuid is None
 
 
+@pytest.mark.parametrize(
+    "status_at_failure, expected", [("running", "error"), ("stopped", "stopped")]
+)
+def test_a_re_attached_runs_failed_poll_keeps_a_stop(
+    hub, repo_dir, monkeypatch, status_at_failure, expected
+):
+    """A re-attached run whose poll fails ends in error, unless a Stop ended
+    it first."""
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="re-attached",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+    monkeypatch.setattr(service, "_check_released", lambda *args, **kwargs: None)
+
+    def poll_then_fail(*args, **kwargs):
+        service._update_job(job["uuid"], status=status_at_failure)
+        raise RuntimeError("the trainer's log could not be read")
+
+    monkeypatch.setattr(service, "_poll_until_done", poll_then_fail)
+    service._poll_and_finalize_reattached(
+        service._make_backend(),
+        SimpleNamespace(work_dir=repo_dir),
+        training_runs.get_run(hub, _LIBRARY_UUID, job["id"]),
+        _StubLease(),
+    )
+
+    assert _job_status(hub, job["uuid"]).status == expected
+
+
 def test_a_finished_run_leaves_the_slot_to_a_later_run(hub, repo_dir, monkeypatch):
     """The worker's end clears the slot only if it still holds its own backend."""
     importer = _RecordingImport()
