@@ -1115,6 +1115,9 @@ describe("useGridRealtimeSync - a rotate's pixels changed", () => {
   // is the bug this covers.
   it("own-origin undo echo -> refreshes the thumbnail URL, not just metadata", () => {
     const h = makeHarness();
+    // ImageGrid still exposes refreshThumbnailUrls, so a call put back into the
+    // sync would run in production; this spy is here only to catch that.
+    h.grid.refreshThumbnailUrls = vi.fn();
     const res = h.sync.handleMessage({
       type: "pictures_changed",
       source: "ui",
@@ -1130,6 +1133,7 @@ describe("useGridRealtimeSync - a rotate's pixels changed", () => {
     // turns twice on screen. Asserting the old pair is asserting the bug.
     expect(h.grid.applyRotatedCards).toHaveBeenCalledWith([11, 12]);
     expect(h.grid.refreshGridImage).not.toHaveBeenCalled();
+    expect(h.grid.refreshThumbnailUrls).not.toHaveBeenCalled();
   });
 
   it("a foreign tab's rotate also repaints here", () => {
