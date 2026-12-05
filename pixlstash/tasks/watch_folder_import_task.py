@@ -106,6 +106,9 @@ class WatchFolderImportTask(BaseTask):
         # which keeps a transient hash/import error (e.g. a momentary
         # PermissionError on a just-copied file) from dropping the file forever.
         failed_paths: list[str] = []
+        # Sampled hashes of this pass's new pictures. They are saved after the
+        # loop, so the library lookup below cannot see them.
+        pass_shas: set[str] = set()
 
         for candidate in self._candidate_files:
             if self._stop_event.is_set():
@@ -174,7 +177,7 @@ class WatchFolderImportTask(BaseTask):
                 ).first()
 
             existing = self._db.run_task(find_existing, pixel_sha)
-            if existing:
+            if existing or pixel_sha in pass_shas:
                 logger.debug("Already have picture with sha %s, skipping", pixel_sha)
                 self._processed_count += 1
                 continue
@@ -203,6 +206,7 @@ class WatchFolderImportTask(BaseTask):
                 attach_sidecars(pic, file_path)
 
                 new_pictures.append(pic)
+                pass_shas.add(pixel_sha)
 
                 # A manual workflow's run tags its output's name (#1688).
                 pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
