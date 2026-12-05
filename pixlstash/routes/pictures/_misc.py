@@ -60,7 +60,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
 
 from ._helpers import (
     _face_cluster_ids,
@@ -543,7 +543,7 @@ def register_routes(router, server):
     ):
         candidate_ids = None
         only_deleted = (
-            request.query_params.get("only_deleted") == "true"
+            is_truthy_flag(request.query_params.get("only_deleted"))
             or character_id == "SCRAPHEAP"
         )
         set_filter_ids = collect_set_filter_ids(
@@ -1284,7 +1284,7 @@ def register_routes(router, server):
         include = set(request.query_params.getlist("include"))
 
         only_deleted = (
-            request.query_params.get("only_deleted") == "true"
+            is_truthy_flag(request.query_params.get("only_deleted"))
             or character_id_raw == "SCRAPHEAP"
         )
         if character_id_raw == "SCRAPHEAP":

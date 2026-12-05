@@ -21,7 +21,9 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 
 import pytest
 from PIL import Image
@@ -3136,6 +3138,49 @@ def test_listing_reads_only_deleted_1_as_the_scrapheap(server, tmp_path):
     resp = client.get("/pictures", params={"only_deleted": "1"})
     assert resp.status_code == 200, resp.text
     assert [row["id"] for row in resp.json()] == [binned_id]
+
+
+def test_stats_read_only_deleted_1_as_the_scrapheap(server, tmp_path):
+    """The stats read ``only_deleted=1`` as the listing does."""
+    client = _client(server)
+    for name in ("live", "live_b"):
+        _make_reference_picture(
+            server, str(tmp_path / name), f"{name}.png", allow_delete=True
+        )
+    binned_id, _ = _make_reference_picture(
+        server, str(tmp_path / "binned"), "binned.png", allow_delete=True
+    )
+    assert client.delete(f"/pictures/{binned_id}").status_code == 200
+
+    resp = client.get("/pictures/stats", params={"only_deleted": "1"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["total"] == 1
+
+
+def test_export_reads_only_deleted_1_as_the_scrapheap(server, tmp_path):
+    """The export reads ``only_deleted=1`` as the listing does."""
+    client = _client(server)
+    _make_reference_picture(
+        server, str(tmp_path / "live"), "live.png", allow_delete=True
+    )
+    binned_id, _ = _make_reference_picture(
+        server, str(tmp_path / "binned"), "binned.png", allow_delete=True
+    )
+    assert client.delete(f"/pictures/{binned_id}").status_code == 200
+
+    resp = client.get(
+        "/pictures/export",
+        params={
+            "only_deleted": "1",
+            "caption_mode": "none",
+            "use_original_file_names": "true",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.get(f"/pictures/export/download/{resp.json()['task_id']}")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        assert zf.namelist() == ["binned.png"]
 
 
 def test_listing_exposes_purge_at_and_auto_purge_exempt(server, tmp_path):
