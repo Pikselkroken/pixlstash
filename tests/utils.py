@@ -621,13 +621,13 @@ def tensor_entry(shape):
     return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
 
 
-def write_safetensors(path, tensors, metadata=None):
-    """Write a header-only safetensors file. The payload is never read."""
+def write_safetensors(path, tensors, metadata=None, payload=b""):
+    """Write a safetensors file whose tensor data is *payload*, none by default."""
     header = dict(tensors)
     if metadata is not None:
         header["__metadata__"] = metadata
     blob = json.dumps(header).encode("utf-8")
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob)
+    path.write_bytes(struct.pack("<Q", len(blob)) + blob + payload)
     return str(path)
 
 
@@ -650,3 +650,31 @@ def write_adapter(path, *, name=None, base_model=None, triggers=None, pad=0):
 def write_checkpoint(path):
     """Marker-free and far over the checkpoint parameter threshold."""
     return write_safetensors(path, {"model.weight": tensor_entry([40000, 40000])})
+
+
+def write_complete_adapter(path):
+    """A LoRA whose header states 16 bytes of tensor data, and has them."""
+    tensors = {
+        "blocks.0.lora_A.weight": {
+            "dtype": "F16",
+            "shape": [2, 2],
+            "data_offsets": [0, 8],
+        },
+        "blocks.0.lora_B.weight": {
+            "dtype": "F16",
+            "shape": [2, 2],
+            "data_offsets": [8, 16],
+        },
+    }
+    return write_safetensors(path, tensors, payload=b"\x00" * 16)
+
+
+def insert_model_folder(hub, path, kind, is_default=0):
+    """Insert *path* into *hub* as a model folder of *kind*; returns its id."""
+    with hub.transaction() as conn:
+        cursor = conn.execute(
+            "INSERT INTO model_folder (path, kind, movable, is_default, created_at) "
+            "VALUES (?, ?, 'per_item', ?, '2026-10-14T00:00:00+00:00')",
+            (str(path), kind, is_default),
+        )
+        return int(cursor.lastrowid)
