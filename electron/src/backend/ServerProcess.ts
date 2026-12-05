@@ -337,6 +337,11 @@ export class ServerProcess {
     recovery: StartupRecovery = {},
   ): Promise<RunningServer> {
     const python = isDevBackend() ? devInterpreter() : bundledInterpreter();
+    // On macOS and Linux nothing else tells the backend this process has died: a
+    // crash or SIGKILL skips the quit handlers, and a detached backend is not in
+    // our process group. The kernel closes our end of this pipe however we end,
+    // and the backend stops itself when it sees that (listeners.py).
+    const shellPipe = process.platform !== 'win32';
     if (!existsSync(python)) {
       throw new Error(`Backend interpreter not found: ${python}`);
     }
@@ -392,6 +397,9 @@ export class ServerProcess {
       // Force the inference device to match this runtime (the bundled env is
       // CPU-only); overrides default_device in the shared on-disk config.
       ...(device ? { PIXLSTASH_DEFAULT_DEVICE: device } : {}),
+      // Explicitly empty without the pipe, so a parent-shell value never names
+      // a file descriptor the backend was not given.
+      PIXLSTASH_DESKTOP_SHELL_FD: shellPipe ? '3' : '',
     };
 
     // The desktop app always runs its OWN config (under the pixlstash-desktop
@@ -413,11 +421,16 @@ export class ServerProcess {
     this.child = spawn(python, args, {
       env,
       detached: this.detached,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: shellPipe
+        ? ['ignore', 'pipe', 'pipe', 'pipe']
+        : ['ignore', 'pipe', 'pipe'],
     });
     this.exited = false;
     this.child.stdout?.pipe(this.logStream, { end: false });
     this.child.stderr?.pipe(this.logStream, { end: false });
+    // Nothing is sent over the shell pipe, but an 'error' on its socket with no
+    // listener would throw in the main process.
+    this.child.stdio[3]?.on('error', (e) => console.warn(`[backend] shell pipe: ${e.message}`));
 
     // Keep the tail of the backend's output so a startup crash (e.g. an
     // incompatible server-config.json that fails a startup check) reports its

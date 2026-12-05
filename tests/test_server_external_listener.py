@@ -3,11 +3,14 @@
 The desktop shell runs the backend as a private loopback service on an ephemeral
 HTTP port, and can *optionally* expose a second, external listener (fixed port,
 optional HTTPS) for remote devices. These tests cover the config defaulting and
-the listener-config construction without binding any sockets.
+the listener-config construction without binding any sockets, except one that
+runs a loopback listener in a child process to see it stop with the shell.
 """
 
 import json
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -315,3 +318,104 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     assert closed == ["vault", "hub"], (
         "an interrupted server must still close the vault and the hub"
     )
+
+
+_DESKTOP_LISTENER = """
+import uvicorn
+from types import SimpleNamespace
+from pixlstash.listeners import ListenersMixin
+
+async def app(scope, receive, send):
+    pass
+
+stand_in = SimpleNamespace(
+    _build_electron_configs=lambda host, port: (
+        [uvicorn.Config(app, host=host, port=port, lifespan="off")],
+        [("Window", "test")],
+    ),
+    _print_banner=lambda *args: None,
+)
+ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
+def test_the_desktop_backend_stops_when_the_shell_is_gone(tmp_path):
+    """A shell killed outright runs no quit handler; its pipe closing is the signal."""
+    script = tmp_path / "desktop_listener.py"
+    script.write_text(_DESKTOP_LISTENER)
+    read_end, write_end = os.pipe()
+    backend = subprocess.Popen(
+        [sys.executable, str(script)],
+        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_FD": str(read_end)},
+        pass_fds=(read_end,),
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    os.close(read_end)
+    os.close(write_end)
+    try:
+        # It stops in under a second here; the rest is margin for a slow runner.
+        _, stderr = backend.communicate(timeout=15)
+    finally:
+        backend.kill()
+        backend.wait()
+    assert "Uvicorn running on" in stderr
+    assert backend.returncode == 0, stderr
+
+
+class _ListenerUntilTheWatchEnds:
+    """Stands in for ``uvicorn.Server``: serves until the shell-pipe watch ends."""
+
+    def __init__(self, config):
+        self.config = config
+        self.should_exit = False
+
+    async def serve(self):
+        import asyncio
+        import threading
+
+        for thread in threading.enumerate():
+            if thread.name == "desktop-shell-watch":
+                await asyncio.to_thread(thread.join, 10)
+
+
+def _run_desktop_listeners(monkeypatch):
+    import uvicorn
+
+    from pixlstash.listeners import ListenersMixin
+
+    monkeypatch.setattr(uvicorn, "Server", _ListenerUntilTheWatchEnds)
+    stand_in = SimpleNamespace(
+        _build_electron_configs=lambda host, port: (
+            [SimpleNamespace(host=host, port=port)],
+            [("Window", "test")],
+        ),
+        _print_banner=lambda *args: None,
+    )
+    ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
+def test_a_shell_pipe_the_backend_cannot_read_is_logged(monkeypatch, tmp_path, caplog):
+    """Without the watch the backend outlives the shell, so the log must say why."""
+    import logging
+
+    not_a_pipe = os.open(tmp_path, os.O_RDONLY)  # read() on a folder fails
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", str(not_a_pipe))
+    try:
+        with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+            _run_desktop_listeners(monkeypatch)
+    finally:
+        os.close(not_a_pipe)
+    assert f"(fd {not_a_pipe})" in caplog.text
+
+
+def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, caplog):
+    """A malformed value leaves the backend serving, and the log says what it was."""
+    import logging
+
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", "three")
+    with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+        _run_desktop_listeners(monkeypatch)
+    assert "PIXLSTASH_DESKTOP_SHELL_FD='three'" in caplog.text

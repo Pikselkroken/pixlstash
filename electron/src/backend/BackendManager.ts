@@ -768,7 +768,9 @@ export class BackendManager {
         log.end();
         reject(e);
       });
-      child.on('exit', (code) => {
+      // 'close', not 'exit', for the reason given on capture(): pip's last
+      // chunk (usually the error) can arrive after 'exit', past log.end().
+      child.on('close', (code) => {
         log.end();
         if (code === 0) {
           resolve();
