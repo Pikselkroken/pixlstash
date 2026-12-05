@@ -15,7 +15,7 @@ snapshotted, every other file hard-linked, which costs no disk space but needs
 the copy on the library's own filesystem. A picture is
 rewritten by writing a new file and renaming it over the old one, so that never
 reaches the original; the few caches written in place instead (``tmp/`` and the
-``_watermarked-v2``/``_oriented`` twins) are left out, and the dev run regenerates
+``_watermarked-v3``/``_oriented-v2`` twins) are left out, and the dev run regenerates
 them. Symlinks are copied as symlinks. The copied hub's registrations are
 relocated onto the copies; a library that is unreachable, mid-import or inside
 another library is forgotten in the copy rather than left pointing at the real
@@ -84,8 +84,15 @@ _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 # ponytail: a list of today's writers; a new in-place writer into the library
 # writes through until it is added here.
 _IN_PLACE_CACHE_DIR = "tmp"  # set and face thumbnails
-# routes/pictures/_serving.py; "_watermarked" is the pre-#3047 watermark cache.
-_IN_PLACE_TWINS = ("_watermarked-v2", "_watermarked", "_oriented")
+# routes/pictures/_serving.py, with the names it used before, which a branch
+# from before a rename still writes.
+_IN_PLACE_TWINS = (
+    "_watermarked-v3",
+    "_watermarked-v2",
+    "_watermarked",
+    "_oriented-v2",
+    "_oriented",
+)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS_DIR = Path(pixlstash.__file__).resolve().parent / "migrations"
 

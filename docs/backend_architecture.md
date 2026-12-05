@@ -6912,7 +6912,7 @@ outside `BROWSER_ORIENTED_FORMATS` **already transposed**, and JPEG untouched
 because transposing it too would turn it twice on screen. Three consequences
 worth knowing:
 
-- The render is disk-cached beside the original as `{stem}_oriented{ext}`, on
+- The render is disk-cached beside the original as `{stem}_oriented-v2{ext}`, on
   the same validity rule as the watermark cache — the cached file must be at
   least as new as the source, so the next rotate invalidates it by rewriting the
   original. Reference-folder pictures are rendered per request instead: this

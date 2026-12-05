@@ -45,9 +45,13 @@ logger = get_logger(__name__)
 # matching table in `utils/image_processing/orientation.py`.
 BROWSER_ORIENTED_FORMATS = {"jpg", "jpeg"}
 
-# Before #3047 a server with no watermark wrote UNMARKED renders under the old
-# "_watermarked" suffix. A new name means none of those is ever served.
-WATERMARK_CACHE_SUFFIX = "_watermarked-v2"
+# A cached render is valid by mtime alone, so a cache takes a new name whenever
+# what its renders hold changes, and none written by an earlier version is
+# served. "_watermarked" renders could be unmarked (#3047); "_watermarked-v2"
+# and "_oriented" ones could keep an orientation in their XMP or EXIF text, or
+# drop the EXIF (#3023, #3117).
+WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
+ORIENTED_CACHE_SUFFIX = "_oriented-v2"
 
 
 def register_routes(router, server):
@@ -173,7 +177,7 @@ def register_routes(router, server):
         cacheable = not (pic.file_path and os.path.isabs(pic.file_path))
         if not is_heic and cacheable and (apply_wm or needs_transpose):
             file_stem, file_ext = os.path.splitext(file_path)
-            suffix = WATERMARK_CACHE_SUFFIX if apply_wm else "_oriented"
+            suffix = WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX
             wm_cache_path = f"{file_stem}{suffix}{file_ext}"
             if os.path.isfile(wm_cache_path):
                 try:
