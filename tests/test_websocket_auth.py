@@ -432,7 +432,7 @@ def test_broadcast_closes_a_peer_that_stopped_reading_without_holding_the_rest(
     server, monkeypatch
 ):
     """A send that has not returned within the per-socket bound closes that
-    socket with the reason that makes the tab reload, while a live socket after
+    socket with the reason that makes the tab refetch, while a live socket after
     it gets each event at once."""
     limit = 0.25
     monkeypatch.setattr(broadcaster_module, "_SEND_TIMEOUT_SECONDS", limit)

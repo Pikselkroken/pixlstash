@@ -99,7 +99,7 @@ describe("updates socket close lifecycle", () => {
     expect(reconnect).not.toHaveBeenCalled();
   });
 
-  it("reloads a client the server stopped sending to", () => {
+  it("reconnects and refetches a client the server stopped sending to", () => {
     const reload = vi.fn();
     const reconnect = vi.fn();
 
@@ -108,8 +108,9 @@ describe("updates socket close lifecycle", () => {
       { reload, reconnect },
     );
 
-    expect(reload).toHaveBeenCalledOnce();
-    expect(reconnect).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(reconnect).toHaveBeenCalledOnce();
+    expect(reconnect).toHaveBeenCalledWith({ refetch: true });
   });
 
   it("reconnects after an ordinary transport close", () => {
@@ -330,6 +331,37 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(socketCount).toBe(2);
     expect(markFullRestoreSocketClosed).not.toHaveBeenCalled();
     vi.useRealTimers();
+  });
+
+  it("refetches the grid and sidebar once a socket that missed updates reopens", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      const refreshSidebar = vi.fn();
+      connect({ refreshSidebar });
+      const gridStore = useGridStore();
+
+      socket.onclose({ code: 1012, reason: "Missed updates" });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reload).not.toHaveBeenCalled();
+      expect(socketCount).toBe(2);
+      expect(gridStore.gridVersion).toBe(0);
+
+      socket.onopen();
+      expect(gridStore.gridVersion).toBe(1);
+      expect(refreshSidebar).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      vi.useRealTimers();
+    }
   });
 
   it("reconnects without reloading when the server stops", async () => {

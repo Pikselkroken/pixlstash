@@ -55,10 +55,12 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * Apply the server's WebSocket close contract.
  *
  * Code 1012 with the switch reason is not a transient disconnect: every id and
- * store value in this SPA belongs to the retired library. With the
- * missed-updates reason the tab has missed an event a reconnect would not
- * replay. Either way, reload the document instead of reconnecting the socket
- * underneath stale client state.
+ * store value in this SPA belongs to the retired library, so reload the
+ * document instead of reconnecting the socket underneath stale client state.
+ *
+ * Code 1012 with the missed-updates reason means the server dropped events this
+ * tab was too slow to take, and a reconnect does not replay them. Reconnect,
+ * and have the new socket refetch the grid and sidebar.
  *
  * Code 1008 with one of the credential reasons means the session or token
  * that opened the socket no longer admits it. The session check decides what
@@ -67,12 +69,12 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * reconnects, since the cookie may be a newer sign-in from another tab.
  */
 export function handleUpdatesSocketClose(event, { reload, reconnect }) {
-  if (
-    event?.code === 1012 &&
-    (event?.reason === LIBRARY_SWITCH_CLOSE_REASON ||
-      event?.reason === MISSED_UPDATES_CLOSE_REASON)
-  ) {
+  if (event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON) {
     reload();
+    return;
+  }
+  if (event?.code === 1012 && event?.reason === MISSED_UPDATES_CLOSE_REASON) {
+    reconnect({ refetch: true });
     return;
   }
   if (event?.code === 1008 && CREDENTIAL_CLOSE_REASONS.has(event?.reason)) {
@@ -198,6 +200,7 @@ export function useUpdatesSocket({
   let reconnectEnabled = false;
   let gridWsCoalesceTimer = null;
   let fullRestorePending = false;
+  let refetchOnOpen = false;
   // "A sidebar strip a few seconds after the moves stop" (release plan §4
   // Phase 5): reorganising a folder queues one EXTERNAL_MOVES_PENDING event
   // per scan, and a scan runs once per batch rather than once per file, but
@@ -372,6 +375,13 @@ export function useUpdatesSocket({
 
     ws.onopen = () => {
       sendUpdatesFilters();
+      // Refetch once open, not at the close, so the events sent while the
+      // socket was down are covered too.
+      if (refetchOnOpen) {
+        refetchOnOpen = false;
+        fullGridReload();
+        refreshSidebar();
+      }
     };
 
     ws.onmessage = (event) => {
@@ -742,8 +752,8 @@ export function useUpdatesSocket({
           isFullRestoreRequestInFlight()
         ) {
           // A socket that fell behind can be dropped while this tab's own
-          // restore runs. Its request reloads it when it settles; reloading
-          // now would abandon that request, as with the restore close above.
+          // restore runs. Leave the tab to that request, which reloads it
+          // when it settles, as with the restore close above.
           reconnectEnabled = false;
           markFullRestoreSocketClosed();
           return;
@@ -762,10 +772,11 @@ export function useUpdatesSocket({
       }
       handleUpdatesSocketClose(event, {
         reload: () => window.location.reload(),
-        reconnect: () => {
+        reconnect: ({ refetch = false } = {}) => {
           // After a credential close this runs once the session check
           // answers, and the tab may have been torn down by then.
           if (!reconnectEnabled) return;
+          if (refetch) refetchOnOpen = true;
           updatesReconnectTimer = setTimeout(() => {
             updatesReconnectTimer = null;
             connectUpdatesSocket();

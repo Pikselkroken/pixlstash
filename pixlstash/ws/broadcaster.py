@@ -113,7 +113,7 @@ class WsBroadcasterMixin:
         The close itself carries on past that bound
         (``AuthService.close_websocket``): it waits behind the peer's full
         buffer and goes out when the peer reads again, so the tab still gets
-        the reason that makes it reload.
+        the reason it acts on.
         """
 
         async def close_within_bound(client) -> None:
@@ -468,7 +468,7 @@ class WsBroadcasterMixin:
 
         async def send(client) -> None:
             # A socket that falls behind is closed with the reason that makes
-            # the tab reload: it has missed this event, and a plain reconnect
+            # the tab refetch: it has missed this event, and a plain reconnect
             # would not fetch it again.
             pending = client.get("pending_sends", 0)
             if pending >= _MAX_PENDING_SENDS:
