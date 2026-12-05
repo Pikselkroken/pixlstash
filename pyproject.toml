@@ -36,6 +36,10 @@ dependencies = [
     # Hard floor: route_inventory.py needs fastapi.routing.iter_route_contexts,
     # added in 0.138.0. Below that the server fails to import at startup.
     "fastapi>=0.138.0",
+    # Ceiling: opentelemetry-api 1.46.0 made get_logger's arguments after the
+    # name keyword-only, and FastAPI 0.165.1 still passes them by position, so
+    # every request fails. Lift it once a FastAPI release calls it by keyword.
+    "opentelemetry-api<1.46",
     # Floor: on 0.50 to 0.52.0 uvicorn's default WebSocket protocol never
     # makes a send wait for a peer that stopped reading, so a stalled tab's
     # updates pile up in server memory without bound.
