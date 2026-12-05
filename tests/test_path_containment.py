@@ -33,6 +33,10 @@ from sqlmodel import delete, select
 from pixlstash.db_models import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
+from pixlstash.routes.pictures._serving import (
+    ORIENTED_CACHE_SUFFIX,
+    WATERMARK_CACHE_SUFFIX,
+)
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.services.scrapheap_service import (
@@ -854,7 +858,8 @@ def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_p
 @pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
 def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     """A cached render is valid by mtime alone, so one cached under a name an
-    earlier version wrote, with that version's metadata, is rendered again."""
+    earlier version wrote, with that version's metadata, is rendered again and
+    cached under today's name."""
     rel = os.path.join("render-cache", earlier.lstrip("_"), "turned.png")
     path = os.path.join(server.vault.image_root, rel)
     _write_png(path)
@@ -887,3 +892,8 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
 
     assert served.status_code == 200, served.text
     assert served.content != b"an earlier version's render"
+    if earlier.startswith("_watermarked"):
+        current = WATERMARK_CACHE_SUFFIX
+    else:
+        current = ORIENTED_CACHE_SUFFIX
+    assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")

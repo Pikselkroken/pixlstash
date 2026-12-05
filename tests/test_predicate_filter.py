@@ -691,12 +691,29 @@ def test_from_query_params_empty_leaves_defaults():
 
 @pytest.mark.parametrize(
     "raw,expected",
-    [("1", True), ("true", True), ("True", True), ("0", False), ("false", False)],
+    [
+        ("1", True),
+        ("true", True),
+        ("True", True),
+        ("t", True),
+        ("y", True),
+        ("0", False),
+        ("false", False),
+    ],
 )
 def test_from_query_params_unscored_flag_spellings(raw, expected):
     """``unscored=1`` is the contract; ``0``/``false`` must not switch it on."""
     flt = PredicateFilter.from_query_params(_FakeRequest([("unscored", raw)]))
     assert flt.unscored is expected
+
+
+@pytest.mark.parametrize("raw", ["", "maybe"])
+def test_from_query_params_refuses_a_flag_no_declared_bool_accepts(raw):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter.from_query_params(_FakeRequest([("unscored", raw)]))
+    assert caught.value.status_code == 422
 
 
 def test_from_query_params_children_only_override():
