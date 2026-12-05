@@ -94,10 +94,31 @@ class WsBroadcasterMixin:
         coro = self._broadcast_ws_event(event_type, data)
         try:
             logger.debug("Got the following event from vault: %s", event_type)
-            asyncio.run_coroutine_threadsafe(coro, self._ws_loop)
+            future = asyncio.run_coroutine_threadsafe(coro, self._ws_loop)
         except Exception as exc:
             logger.warning("Failed to dispatch websocket event: %s", exc)
             coro.close()  # prevent 'coroutine never awaited' ResourceWarning
+            return
+        future.add_done_callback(
+            lambda done: self._log_broadcast_failure(event_type, done)
+        )
+
+    @staticmethod
+    def _log_broadcast_failure(event_type: EventType, future) -> None:
+        """Log what a broadcast raised, since nothing reads its future.
+
+        A broadcast cancelled with its loop, as at shutdown, is not a failure.
+        """
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            logger.error(
+                "Broadcasting websocket event %s failed: %s",
+                event_type.name,
+                exc,
+                exc_info=exc,
+            )
 
     async def _close_all_websockets(self) -> None:
         """Close and forget every connection after publishing a new library."""
@@ -496,7 +517,12 @@ class WsBroadcasterMixin:
                 )
             except TimeoutError:
                 await self._drop_stalled_websocket(client)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Dropped a websocket client: sending %s failed: %s",
+                    event_type.name,
+                    exc,
+                )
                 stale.append(client)
             finally:
                 client["pending_sends"] -= 1
