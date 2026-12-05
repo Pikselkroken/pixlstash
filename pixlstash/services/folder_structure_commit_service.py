@@ -98,6 +98,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.media_files import (
     LIBRARY_OWN_FOLDERS,
+    is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
 )
@@ -871,7 +872,13 @@ def local_import_pictures(
             and os.path.realpath(os.path.join(dirpath, name)) not in own
         ]
         for name in filenames:
-            if not is_hidden_entry(name) and is_supported_media_file(name):
+            # root_path is always in the library's own folder, where the
+            # picture route caches its renders beside the pictures.
+            if (
+                not is_hidden_entry(name)
+                and is_supported_media_file(name)
+                and not is_cached_render(name)
+            ):
                 file_paths.append(os.path.join(dirpath, name))
     rel_by_abs = {
         path: os.path.relpath(path, image_root).replace(os.sep, "/")

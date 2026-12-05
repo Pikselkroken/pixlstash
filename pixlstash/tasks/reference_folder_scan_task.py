@@ -45,6 +45,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_E
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import (
     has_hidden_component,
+    is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
 )
@@ -403,7 +404,7 @@ class ReferenceFolderScanTask(BaseTask):
                     # so a link whose target is missing lands here even when it
                     # is a folder on an unplugged drive.
                     unscanned_roots.append(full_path)
-                if _is_supported_file(full_path):
+                if self._lists(full_path):
                     disk_paths.add(full_path)
                     if self._is_root:
                         try:
@@ -511,16 +512,17 @@ class ReferenceFolderScanTask(BaseTask):
             removed_paths -= hidden_kept
         # Same again for a file this walk would never list: an import path that
         # accepts more formats than the scan (GIF and TIFF did, until #1349)
-        # leaves rows whose files are on disk but absent from disk_paths.
+        # leaves rows whose files are on disk but absent from disk_paths, and
+        # so does a cached render a root scan indexed as a picture.
         # An unsupported extension is only evidence that this walk would not
         # list the file.  It does not mean the file still exists: retain a
         # legacy row only after confirming its path is still on disk.
         unlisted_kept = {
-            p for p in removed_paths if not _is_supported_file(p) and os.path.exists(p)
+            p for p in removed_paths if not self._lists(p) and os.path.exists(p)
         }
         if unlisted_kept:
             logger.info(
-                "Reference folder %s: %d indexed pictures have a file type this "
+                "Reference folder %s: %d indexed pictures have a file this "
                 "scan does not list, so their records are kept rather than "
                 "removed.",
                 self._folder_path,
@@ -1040,6 +1042,16 @@ class ReferenceFolderScanTask(BaseTask):
         if not self._is_root:
             return path
         return os.path.relpath(path, self._resolved_path).replace(os.sep, "/")
+
+    def _lists(self, path: str) -> bool:
+        """Whether this walk lists *path* as a picture.
+
+        At the library root the picture route caches its renders beside the
+        pictures, and indexing one would make it a picture of its own.
+        """
+        return _is_supported_file(path) and not (
+            self._is_root and is_cached_render(path)
+        )
 
     def _fetch_folder_tags(self, folder_id: int) -> dict[int, list[str]]:
         """Return ``{picture_id: [tag, ...]}`` for this folder's pictures.
