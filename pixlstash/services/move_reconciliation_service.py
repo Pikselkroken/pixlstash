@@ -406,7 +406,13 @@ def _remove_person(session: Session, picture: Picture, character_id: int) -> boo
     return changed
 
 
-def add_person(session: Session, picture: Picture, character_id: int) -> bool:
+def add_person(
+    session: Session,
+    picture: Picture,
+    character_id: int,
+    *,
+    faces: list[Face] | None = None,
+) -> bool:
     """Assign *character_id* to the picture's largest UNASSIGNED real face.
 
     Mirrors the no-reference-faces fallback ``POST /characters/{id}/faces``
@@ -426,10 +432,16 @@ def add_person(session: Session, picture: Picture, character_id: int) -> bool:
     ponytail: likeness-ranked selection among the unassigned faces, add if the
     largest-unassigned-face fallback turns out to pick the wrong person often
     enough to matter.
+
+    *faces*, when given, is every ``Face`` row of the picture, the no-face
+    sentinel included, so a caller adding one person to many pictures reads
+    them in one query instead of one per picture.
     """
-    faces = Face.find(session, picture_id=picture.id)
-    if faces:
-        unassigned = [f for f in faces if f.character_id is None]
+    if faces is None:
+        faces = session.exec(select(Face).where(Face.picture_id == picture.id)).all()
+    real = [f for f in faces if f.face_index != -1]
+    if real:
+        unassigned = [f for f in real if f.character_id is None]
         if not unassigned:
             # Every real face already names someone. Nothing here is spare to
             # give to a new person, and an addition must not take one that is
@@ -439,13 +451,11 @@ def add_person(session: Session, picture: Picture, character_id: int) -> bool:
         best.character_id = character_id
         session.add(best)
         return True
-    any_face_id = session.exec(
-        select(Face.id).where(Face.picture_id == picture.id).limit(1)
-    ).first()
-    if any_face_id is not None:
+    if faces:
         # Extraction ran and found no real face in this picture at all.
         return False
-    if picture.pending_character_id == character_id:
+    if picture.pending_character_id is not None:
+        # The one face the pending id will name is already spoken for.
         return False
     # Extraction has not run yet: defer, the same way a drop-to-person import
     # and POST /characters/{id}/faces already do (Picture.pending_character_id
