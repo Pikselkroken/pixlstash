@@ -182,6 +182,28 @@ describe("Project Files across a scope switch", () => {
     ).toEqual([3, 3, 3]);
   });
 
+  it("an upload that ends for one project leaves the next project's spinner up", async () => {
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    const pending = [];
+    api.uploadProjectAttachment
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve) => pending.push(resolve)),
+      );
+    const wrapper = renderPanel(3);
+    await flushPromises();
+
+    wrapper.find(".pf-header").element.dispatchEvent(documentDrop(["a.pdf"]));
+    await flushPromises();
+    await wrapper.setProps({ projectId: 4 });
+    wrapper.find(".pf-header").element.dispatchEvent(documentDrop(["b.pdf"]));
+    await flushPromises();
+    pending.shift()({});
+    await flushPromises();
+
+    expect(wrapper.find(".pf-uploading").exists()).toBe(true);
+  });
+
   it("a list read for one project never shows under the next", async () => {
     let answerForThree;
     api.listProjectAttachments
@@ -363,12 +385,9 @@ describe("Project Files across a scope switch", () => {
 });
 
 describe("a Project Files failure the server gave no reason for", () => {
-  it("still shows an error", async () => {
+  async function mountPanel() {
     setActivePinia(createPinia());
     api.listProjectAttachments.mockReset().mockResolvedValue([]);
-    api.addProjectAttachmentUrl
-      .mockReset()
-      .mockRejectedValue(new Error("Network Error"));
     const wrapper = mount(ProjectFiles, {
       props: { projectId: 3, backendUrl: "/api/v1" },
       global: {
@@ -380,6 +399,14 @@ describe("a Project Files failure the server gave no reason for", () => {
       },
     });
     await flushPromises();
+    return wrapper;
+  }
+
+  it("on a typed link still shows an error", async () => {
+    api.addProjectAttachmentUrl
+      .mockReset()
+      .mockRejectedValue(new Error("Network Error"));
+    const wrapper = await mountPanel();
     await wrapper.find(".pf-header").trigger("click");
     await wrapper.find(".pf-add-url-btn--empty").trigger("click");
     const input = wrapper.find(".pf-url-input");
@@ -388,5 +415,38 @@ describe("a Project Files failure the server gave no reason for", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("Could not save URL.");
+  });
+
+  it("on a dropped link still shows an error", async () => {
+    api.addProjectAttachmentUrl
+      .mockReset()
+      .mockRejectedValue(new Error("Network Error"));
+    const wrapper = await mountPanel();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    drop.dataTransfer = {
+      types: ["text/uri-list"],
+      files: [],
+      items: [],
+      getData: (type) =>
+        type === "text/uri-list" ? "https://example.com/brief" : "",
+    };
+
+    wrapper.find(".pf-header").element.dispatchEvent(drop);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Could not save URL.");
+  });
+
+  it("on an upload still shows an error", async () => {
+    api.uploadProjectAttachment
+      .mockReset()
+      .mockRejectedValue(new Error("Network Error"));
+    const wrapper = await mountPanel();
+    const file = new File(["x"], "a.pdf", { type: "application/pdf" });
+
+    wrapper.find(".pf-header").element.dispatchEvent(fileDrop([file]));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Upload failed. Please try again.");
   });
 });
