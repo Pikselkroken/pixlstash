@@ -166,6 +166,7 @@ def _fake_lifespan_server(config, password_set=True):
         # tests only exercise the ready/remote-access logging, so the ping is a
         # no-op here - consent and payload are covered by the telemetry suite.
         _maybe_send_telemetry_ping=lambda: None,
+        _sweep_video_copies=lambda: None,
     )
 
 
