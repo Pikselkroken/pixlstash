@@ -9,7 +9,6 @@ function makeHarness(overrides = {}) {
     insertGridImagesById: vi.fn(),
     refreshGridImage: vi.fn(),
     refreshStackFacets: vi.fn(),
-    refreshThumbnailUrls: vi.fn(),
     applyRotatedCards: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
@@ -809,7 +808,6 @@ function makeCoalescingHarness(overrides = {}) {
     insertGridImagesById: vi.fn(),
     refreshGridImage: vi.fn(),
     refreshStackFacets: vi.fn(),
-    refreshThumbnailUrls: vi.fn(),
     applyRotatedCards: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
@@ -1117,6 +1115,9 @@ describe("useGridRealtimeSync - a rotate's pixels changed", () => {
   // is the bug this covers.
   it("own-origin undo echo -> refreshes the thumbnail URL, not just metadata", () => {
     const h = makeHarness();
+    // ImageGrid still exposes refreshThumbnailUrls, so a call put back into the
+    // sync would run in production; this spy is here only to catch that.
+    h.grid.refreshThumbnailUrls = vi.fn();
     const res = h.sync.handleMessage({
       type: "pictures_changed",
       source: "ui",
