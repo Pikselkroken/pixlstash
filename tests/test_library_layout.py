@@ -2043,6 +2043,27 @@ def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(librar
     assert [f.character_id for f in faces] == [sara.id]
 
 
+def test_add_person_keeps_a_different_pending_person(library):
+    from pixlstash.services.move_reconciliation_service import add_person
+
+    session = library["session"]
+    bob = Character(name="Bob (pending)")
+    alice = Character(name="Alice (pending)")
+    session.add_all([bob, alice])
+    session.commit()
+
+    picture = Picture(
+        file_path="pending-bob.png",
+        original_file_name="pending-bob.png",
+        pending_character_id=bob.id,
+    )
+    session.add(picture)
+    session.commit()
+
+    assert add_person(session, picture, alice.id) is False
+    assert picture.pending_character_id == bob.id
+
+
 def test_remove_person_clears_only_that_characters_face(library):
     from pixlstash.services.move_reconciliation_service import _remove_person
 

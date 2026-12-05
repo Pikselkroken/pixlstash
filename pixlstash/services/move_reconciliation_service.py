@@ -445,7 +445,8 @@ def add_person(session: Session, picture: Picture, character_id: int) -> bool:
     if any_face_id is not None:
         # Extraction ran and found no real face in this picture at all.
         return False
-    if picture.pending_character_id == character_id:
+    if picture.pending_character_id is not None:
+        # The one face the pending id will name is already spoken for.
         return False
     # Extraction has not run yet: defer, the same way a drop-to-person import
     # and POST /characters/{id}/faces already do (Picture.pending_character_id
