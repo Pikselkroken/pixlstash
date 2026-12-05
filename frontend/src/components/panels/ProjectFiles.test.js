@@ -279,3 +279,32 @@ describe("Project Files across a scope switch", () => {
     expect(wrapper.text()).not.toContain("older.pdf");
   });
 });
+
+describe("a Project Files failure the server gave no reason for", () => {
+  it("still shows an error", async () => {
+    setActivePinia(createPinia());
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    api.addProjectAttachmentUrl
+      .mockReset()
+      .mockRejectedValue(new Error("Network Error"));
+    const wrapper = mount(ProjectFiles, {
+      props: { projectId: 3, backendUrl: "/api/v1" },
+      global: {
+        stubs: {
+          Tooltip: true,
+          "v-icon": { template: "<i />" },
+          AppButton: { template: '<button type="button"><slot /></button>' },
+        },
+      },
+    });
+    await flushPromises();
+    await wrapper.find(".pf-header").trigger("click");
+    await wrapper.find(".pf-add-url-btn--empty").trigger("click");
+    const input = wrapper.find(".pf-url-input");
+    await input.setValue("https://example.com/brief");
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Could not save URL.");
+  });
+});
