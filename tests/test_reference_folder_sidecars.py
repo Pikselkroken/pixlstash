@@ -1082,7 +1082,9 @@ def test_a_tag_edit_committed_while_a_scan_reads_its_tags_file_is_kept(
     monkeypatch.setattr(
         "pixlstash.tasks.reference_folder_scan_task.read_caption_text", read_then_tag
     )
-    _run_scan(server, folder_id, folder_dir)
+    result = _run_scan(server, folder_id, folder_dir)
+    # Left for the next scan, so not announced as changed.
+    assert result["caption_updated_picture_ids"] == []
     sync_picture_sidecar(server, pic_id, edited_tags=["tabby"])
     assert _picture_tags(server, pic_id) == ["black", "cat", "tabby"]
     assert _split(_read(paths["tags"])) == ["black", "cat", "tabby"]
