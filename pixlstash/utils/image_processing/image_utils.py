@@ -550,10 +550,6 @@ class ImageUtils:
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
         ]
-        candidates += [
-            ImageUtils.render_cache_path(image_root, file_path, suffix)
-            for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
-        ]
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue
@@ -562,6 +558,24 @@ class ImageUtils:
                 removed += 1
             except OSError as exc:
                 logger.warning("Failed to delete thumbnail %s: %s", path, exc)
+        return removed + ImageUtils.remove_renders(image_root, file_path)
+
+    @staticmethod
+    def remove_renders(image_root: Optional[str], file_path: Optional[str]) -> int:
+        """Delete the renders the picture route cached for *file_path*; count removed.
+
+        Failures are logged, not raised, as :meth:`remove_thumbnail` does.
+        """
+        removed = 0
+        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
+            path = ImageUtils.render_cache_path(image_root, file_path, suffix)
+            if not path or not os.path.isfile(path):
+                continue
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError as exc:
+                logger.warning("Failed to delete cached render %s: %s", path, exc)
         return removed
 
     @staticmethod
