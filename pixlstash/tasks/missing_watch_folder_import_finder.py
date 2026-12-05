@@ -12,7 +12,9 @@ from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import (
+    ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL,
     ROOTS_UNAVAILABLE_DETAIL,
+    added_folder_overlaps_folder_detail,
     library_folders,
     overlapping_folder,
 )
@@ -75,18 +77,9 @@ def watch_folder_refusal(
     if found is None:
         return resolved, None
     root, is_library = found
-    # Said of a folder already added, on a row every owner can read: a
-    # library's path is kept from a remote owner (GET /libraries), while watch
-    # and reference folders are listed to every owner.
     if is_library:
-        return resolved, (
-            "This folder overlaps a library's folder. A watch folder must not "
-            "be inside a library or contain one."
-        )
-    return resolved, (
-        f"This folder overlaps another watch or reference folder ({root}). "
-        "Two of them must not cover the same files."
-    )
+        return resolved, ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL
+    return resolved, added_folder_overlaps_folder_detail(root)
 
 
 class MissingWatchFolderImportFinder(BaseTaskFinder):
