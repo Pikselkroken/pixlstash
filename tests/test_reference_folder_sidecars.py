@@ -321,6 +321,20 @@ def test_a_caption_linked_out_of_its_folder_is_not_read(tmp_path):
     assert read_caption_text(str(folder / "dog_tags.txt"), refs) == "dog"
 
 
+def test_a_caption_linked_into_a_system_directory_is_not_read(tmp_path):
+    """A folder can hold a system directory (a folder read rooted at ``/``),
+    so a link into one stays inside it: it is still not read, and an ordinary
+    caption under the same folder still is."""
+    if not os.path.isfile("/etc/hosts"):
+        pytest.skip("no /etc/hosts on this platform")
+    os.symlink("/etc/hosts", tmp_path / "a_tags.txt")
+    _write(str(tmp_path / "b_tags.txt"), "dog")
+
+    assert read_caption_text(str(tmp_path / "a_tags.txt"), "/") is None
+    assert sniff_caption(str(tmp_path / "a_tags.txt"), "/") is None
+    assert read_caption_text(str(tmp_path / "b_tags.txt"), "/") == "dog"
+
+
 # ---------------------------------------------------------------------------
 # Server-backed scan / export / write-back tests
 # ---------------------------------------------------------------------------

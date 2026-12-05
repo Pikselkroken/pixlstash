@@ -25,6 +25,7 @@ from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
 
@@ -157,19 +158,23 @@ def classify_sidecar(path: str, folder: str) -> str | None:
 
 
 def _out_of_bounds(path: str, folder: str) -> bool:
-    """Whether *path*, through any link on it, resolves outside *folder*; logged.
+    """Whether *path*, through any link on it, resolves outside *folder* or into
+    a restricted system directory (`validate_reference_folder_path`); logged.
 
     A caption is text, so nothing in a file tells a caption from any other file
-    a link may lead to: the folder the caption was found in is the bound.
+    a link may lead to: the folder the caption was found in is the bound, and
+    the blocklist too, because a folder can hold a system directory (a folder
+    read rooted at ``/``).
     """
     try:
-        resolve_path_within(folder, path)
+        resolved = resolve_path_within(folder, path)
     except ValueError:
-        logger.warning(
-            "Not reading caption file %s: it leads outside the folder %s", path, folder
-        )
-        return True
-    return False
+        refusal = f"it leads outside the folder {folder}"
+    else:
+        refusal = validate_reference_folder_path(resolved)
+    if refusal:
+        logger.warning("Not reading caption file %s: %s", path, refusal)
+    return bool(refusal)
 
 
 #: How much of a caption file the sniff reads. A caption is a line or a
@@ -193,7 +198,7 @@ def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
     ``.caption`` ...) decides before the content does, an empty file
     included; a bare ``.txt`` is decided by `_looks_like_tags`. ``None``
     without reading it, too, when *path* leads outside *folder*, the folder
-    being read.
+    being read, or into a restricted system directory.
     """
     name = os.path.basename(path)
     if _out_of_bounds(path, folder):
@@ -387,7 +392,8 @@ def read_caption_text(path: str, folder: str) -> str | None:
 
     An empty file reads as ``""``, so callers can tell the owner clearing a
     caption from a read that failed. ``None`` without reading it when *path*
-    leads outside *folder*, the folder being read.
+    leads outside *folder*, the folder being read, or into a restricted system
+    directory.
     """
     if _out_of_bounds(path, folder):
         return None
