@@ -1,7 +1,9 @@
 """Path validation helpers for reference folders."""
 
+import ipaddress
 import ntpath
 import os
+import socket
 import sys
 from typing import TYPE_CHECKING
 
@@ -151,6 +153,21 @@ _CONTAINER_REFUSAL = (
 )
 
 
+def _is_this_machine(host: str) -> bool:
+    """Whether a UNC host name (already case-folded) is this machine."""
+    if host in {
+        "localhost",
+        ".",
+        "0--1.ipv6-literal.net",
+        socket.gethostname().lower(),
+    }:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def whole_disk_refusal(
     path: str, pathmod=os.path, system_drive: str | None = None
 ) -> str | None:
@@ -159,7 +176,8 @@ def whole_disk_refusal(
     A string check, nothing is read from disk, so a test can hand it ``ntpath``
     on any platform. POSIX: ``/``, ``/home`` and ``/Users``. Windows: the system
     drive's root and its ``Users``, case-insensitively and through a ``\\?\``
-    prefix. Any other drive root (``E:\``) and any share root
+    prefix, an admin share on this machine (``\\localhost\C$``) and trailing
+    dots and spaces. Any other drive root (``E:\``) and any share root
     (``\\nas\photos``) is allowed: a photo drive or a whole NAS share is an
     ordinary reference folder there.
 
@@ -184,7 +202,14 @@ def whole_disk_refusal(
         norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
     elif norm.startswith(("\\\\?\\", "\\\\.\\")):
         norm = norm[len("\\\\?\\") :]
+    # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
+    norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
     drive, tail = ntpath.splitdrive(norm)
+    # An admin share on this machine (`\\localhost\c$`) is that drive.
+    if drive.startswith("\\\\"):
+        host, _, share = drive[2:].partition("\\")
+        if _is_this_machine(host) and len(share) == 2 and share.endswith("$"):
+            drive = share[0] + ":"
     system = ntpath.normcase(
         system_drive or os.environ.get("SystemDrive") or "C:"
     ).rstrip("\\")

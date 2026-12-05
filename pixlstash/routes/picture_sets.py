@@ -61,9 +61,14 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
     filter_visible_project_ids,
+    narrow_cross_object_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
     visible_project_ids,
+)
+from pixlstash.utils.field_allowlist import (
+    CHARACTER_CROSS_OBJECT_FIELDS,
+    PICTURE_SET_CROSS_OBJECT_FIELDS,
 )
 from pixlstash.scoring import (
     find_pictures_by_character_likeness,
@@ -641,6 +646,21 @@ def create_router(server) -> APIRouter:
             return result
 
         result = safe_model_dict(server.vault.db.run_immediate_read_task(fetch_sets))
+        # The reference character rides along whole: a scoped token sees it only
+        # when the character is in its scope, and then narrowed like any
+        # character payload.
+        narrow_cross_object_ids(
+            server, request, result, PICTURE_SET_CROSS_OBJECT_FIELDS
+        )
+        nested = [row.get("reference_character") for row in result]
+        nested = [character for character in nested if character]
+        narrow_cross_object_ids(server, request, nested, CHARACTER_CROSS_OBJECT_FIELDS)
+        if visible_projects is not None:
+            for character in nested:
+                primary = character.get("project_id")
+                narrow_project_fields(
+                    character, [primary] if primary else [], visible_projects
+                )
         logger.debug(f"Fetched picture set {result}")
         return result
 

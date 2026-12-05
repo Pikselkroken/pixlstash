@@ -303,7 +303,10 @@ def test_finder_dependencies_resolve_to_registered_finders():
         from pixlstash.utils.path_mapper import PathMapper
 
         finders_dict = WorkPlanner.work_finders(
-            database=None, engine_getter=lambda: None, path_mapper=PathMapper()
+            database=None,
+            engine_getter=lambda: None,
+            path_mapper=PathMapper(),
+            library_picture_path=lambda stored: None,
         )
         for task_type in all_task_types:
             assert task_type in finders_dict, (
@@ -316,6 +319,19 @@ def test_finder_dependencies_resolve_to_registered_finders():
         warnings.warn(
             f"Skipped runtime finder-resolution check: {exc!r}",
             stacklevel=2,
+        )
+
+
+def test_work_finders_refuse_to_build_without_the_contained_resolver():
+    """The thumbnail sweep renders a bitmap anyone with scope is served, so it
+    reads only through ``Vault.library_picture_path``. A caller that forgets it
+    must fail here, not leave every thumbnail failing one picture at a time."""
+    from pixlstash.utils.path_mapper import PathMapper
+    from pixlstash.work_planner import WorkPlanner
+
+    with pytest.raises(TypeError, match="library_picture_path"):
+        WorkPlanner.work_finders(
+            database=None, engine_getter=lambda: None, path_mapper=PathMapper()
         )
 
 

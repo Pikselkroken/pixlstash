@@ -101,6 +101,10 @@ CHARACTER_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
 }
 #: A face of an in-scope picture can name a character outside the scope.
 FACE_CROSS_OBJECT_FIELDS: dict[str, str | None] = {"character_id": "character"}
+#: ``GET /picture_sets`` embeds the set's reference character whole.
+PICTURE_SET_CROSS_OBJECT_FIELDS: dict[str, str | None] = {
+    "reference_character": "character"
+}
 
 
 def servable_field_names(model, extra_servable: Iterable[str] = ()) -> frozenset[str]:

@@ -932,7 +932,11 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
     _set_columns(
         server, Picture, pic_a, source_picture_id=pic_b, pending_character_id=char_d
     )
-    # C names pic B and the set; D names pic A (in the project) and the set (not).
+    # C names pic B and the set S; D names pic A (in the project) and a set
+    # outside it. One set per character: a set has one reference character.
+    r = owner.post(f"{API}/picture_sets", json={"name": "S2"})
+    assert r.status_code in (200, 201), r.text
+    other_set = r.json()["picture_set"]["id"]
     _set_columns(
         server,
         Character,
@@ -944,7 +948,7 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
         server,
         Character,
         char_d,
-        reference_picture_set_id=set_id,
+        reference_picture_set_id=other_set,
         thumbnail_picture_id=pic_a,
     )
     set_tok = _bearer(env["tokens"]["set"])
@@ -962,6 +966,12 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
         return {key: row[key] for key in cross}
 
     pic_keys = ("source_picture_id", "pending_character_id")
+
+    def reference_character(response):
+        assert response.status_code == 200, response.text
+        row = next(r for r in response.json() if r["id"] == set_id)
+        return row["reference_character"]
+
     with _enforcing(server):
         metadata = f"{API}/pictures/{pic_a}/metadata"
         assert picked(owner.get(metadata), pic_keys) == {
@@ -994,6 +1004,13 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
             "source_picture_id": None,
             "pending_character_id": None,
         }
+        # The set list embeds the set's reference character (C) whole. No face
+        # of C is in the set yet, so C is outside the set token's scope.
+        assert reference_character(owner.get(f"{API}/picture_sets"))[
+            "thumbnail_picture_id"
+        ] == (pic_b)
+        r = anon.get(f"{API}/picture_sets", headers=set_tok)
+        assert reference_character(r) is None
 
         owner_c = {"reference_picture_set_id": set_id, "thumbnail_picture_id": pic_b}
         assert picked(owner.get(f"{API}/characters/{char_id}"), cross) == owner_c
@@ -1078,6 +1095,36 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
         r = anon.post(membership, json=body, headers=proj_tok)
         assert r.status_code == 200, r.text
         assert set(r.json()["character_assignments"]) == {str(char_d)}
+        # With C's face on a set picture, C is in the set token's scope: the
+        # nested character is shown, narrowed like any character payload.
+        nested = reference_character(anon.get(f"{API}/picture_sets", headers=set_tok))
+        assert nested["id"] == char_id
+        assert nested["thumbnail_picture_id"] is None
+        assert nested["reference_picture_set_id"] == set_id
+
+
+def test_cross_object_narrowing_fails_closed_when_a_scope_read_answers_none(
+    monkeypatch, caplog
+):
+    """A scope read that answers None for a scoped token (unrestricted, which
+    only an unscoped request should get) withholds the id and says so."""
+    from pixlstash.utils.service import filter_helpers
+
+    monkeypatch.setitem(
+        filter_helpers._SCOPE_VISIBLE_IDS, "picture", lambda server, request: None
+    )
+    request = types.SimpleNamespace(
+        state=types.SimpleNamespace(
+            token_scope=types.SimpleNamespace(resource_type="picture_set")
+        )
+    )
+    row = {"source_picture_id": 7}
+    with caplog.at_level("ERROR"):
+        filter_helpers.narrow_cross_object_ids(
+            None, request, [row], {"source_picture_id": "picture"}
+        )
+    assert row == {"source_picture_id": None}
+    assert "answered None for a scoped token" in caplog.text
 
 
 def test_integration_stack_pictures_does_not_leak_out_of_scope_members(

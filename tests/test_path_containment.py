@@ -25,6 +25,7 @@ import os
 import shutil
 import tempfile
 import time
+import types
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -1011,6 +1012,18 @@ def test_reference_root_still_accepts_an_ordinary_folder_and_its_children(tmp_pa
         "c:/users/",
         "C:/Users\\",
         "\\\\?\\c:\\USERS",
+        # Admin shares of this machine are the drive itself.
+        "\\\\localhost\\C$",
+        "\\\\127.0.0.1\\c$\\",
+        "\\\\127.0.0.2\\c$",
+        "\\\\?\\UNC\\localhost\\c$",
+        "\\\\LOCALHOST\\c$\\Users",
+        "//localhost/c$/users/",
+        # Windows drops trailing dots and spaces from a name.
+        "C:\\Users.",
+        "C:\\Users ",
+        "C:\\Users. .",
+        "\\\\localhost\\c$.\\Users.",
     ],
 )
 def test_reference_root_refuses_the_windows_system_drive_and_its_users(path):
@@ -1031,12 +1044,29 @@ def test_reference_root_refuses_the_windows_system_drive_and_its_users(path):
         "C:\\Users\\me",
         "C:\\Photos",
         "D:\\Users",
+        "\\\\localhost\\D$",
+        "\\\\localhost\\photos",
+        "\\\\nas\\c$",
+        "C:\\Users.\\me",
     ],
 )
 def test_reference_root_accepts_other_windows_drives_and_shares(path):
     """N5 over-blocking control: a photo drive or a whole NAS share is an
     ordinary reference folder on Windows, and so is one account's folder."""
     assert whole_disk_refusal(path, ntpath, "C:") is None
+
+
+def test_reference_root_maps_this_machines_own_name_to_its_drives(monkeypatch):
+    from pixlstash.utils import reference_folder_validator
+
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "socket",
+        types.SimpleNamespace(gethostname=lambda: "MyBox"),
+    )
+    assert whole_disk_refusal("\\\\MYBOX\\c$", ntpath, "C:") is not None
+    assert whole_disk_refusal("\\\\mybox\\C$\\Users", ntpath, "C:") is not None
+    assert whole_disk_refusal("\\\\otherbox\\c$", ntpath, "C:") is None
 
 
 def test_reference_root_reads_the_system_drive_from_the_environment(monkeypatch):

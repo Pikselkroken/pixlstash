@@ -679,18 +679,34 @@ def narrow_cross_object_ids(
             ``"set"``, ``"character"``), or ``None`` for a kind no scoped token
             can see. ``PICTURE_CROSS_OBJECT_FIELDS`` and
             ``CHARACTER_CROSS_OBJECT_FIELDS`` in ``utils/field_allowlist.py``.
+            The value is an id, or a nested object whose ``id`` is checked and
+            which is withheld whole.
     """
     if not is_resource_scoped_request(request):
         return
     visible: dict[str, set[int] | None] = {}
     for row in payloads:
         for field, kind in fields.items():
-            if row.get(field) is None:
+            value = row.get(field)
+            if value is None:
                 continue
-            if kind is not None and kind not in visible:
+            if kind is None:
+                row[field] = None
+                continue
+            if kind not in visible:
                 visible[kind] = _SCOPE_VISIBLE_IDS[kind](server, request)
-            allowed = visible.get(kind)
-            if kind is None or (allowed is not None and int(row[field]) not in allowed):
+                if visible[kind] is None:
+                    # The scope reads answer None only for an unscoped request,
+                    # which returned above. Refuse rather than disclose.
+                    logger.error(
+                        "narrow_cross_object_ids: the %s scope read answered None "
+                        "for a scoped token; withholding every %s id it names",
+                        kind,
+                        kind,
+                    )
+            allowed = visible[kind]
+            ident = value.get("id") if isinstance(value, dict) else value
+            if allowed is None or ident is None or int(ident) not in allowed:
                 row[field] = None
 
 

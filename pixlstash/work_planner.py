@@ -54,7 +54,8 @@ class WorkPlanner:
         notifier=None,
         revoke_share_links=None,
         reference_folder_roots=None,
-        library_picture_path=None,
+        *,
+        library_picture_path,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
