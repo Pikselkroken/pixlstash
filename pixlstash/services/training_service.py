@@ -929,8 +929,17 @@ class TrainingService:
                 self._finalize(backend, handle, info, progress)
         except Exception:
             logger.exception("Re-attached job %s failed during polling", info["uuid"])
+            # Every status but stopped, as in _run_job: a Stop that landed
+            # first is the run's end.
             self._update_job(
-                info["uuid"], status="error", error="Polling failed after re-attach"
+                info["uuid"],
+                status="error",
+                error="Polling failed after re-attach",
+                only_if_status=(
+                    *training_runs.UNFINISHED_STATUSES,
+                    "completed",
+                    "error",
+                ),
             )
         finally:
             with self._active_lock:
