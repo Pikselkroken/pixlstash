@@ -1559,13 +1559,13 @@ _CONFIG_OPEN = f"{API}/server-config/open"
 
 def test_server_config_open_loopback_owner_only_carve_out():
     """CSO Condition 1: ``POST /server-config/open`` spawns the host file browser
-    via the byte-identical ``_open_in_os`` mechanism as the other 3 red-line
+    through the same ``open_in_file_manager`` as the other 3 red-line
     routes, but shipped ``owner_only`` with NO locality check. It is reclassified
     LOOPBACK_OWNER_ONLY. Same carve-out proof: loopback allowed; RFC1918 /
     Tailscale / public 403 EVEN with ``allow_remote_host_ops=True``.
 
     The loopback-allow path reaches the handler, which would spawn a real file
-    browser - patch the config module's ``subprocess.run`` so the test never
+    browser - patch ``host_open``'s ``subprocess.run`` so the test never
     launches a GUI (the gate, which runs before the handler, is what we assert)."""
     from unittest import mock
 
@@ -1580,7 +1580,7 @@ def test_server_config_open_loopback_owner_only_carve_out():
                     f"allow_remote_host_ops=true; got {r.status_code}: {r.text}"
                 )
             # POSITIVE: a loopback owner passes the gate (handler spawn stubbed).
-            with mock.patch("pixlstash.routes.config.subprocess.run"):
+            with mock.patch("pixlstash.utils.host_open.subprocess.run"):
                 r = owner.post(_CONFIG_OPEN)
             assert not _is_loopback_403(r), (
                 f"loopback owner must reach server-config/open; "
@@ -1590,6 +1590,45 @@ def test_server_config_open_loopback_owner_only_carve_out():
                 f"expected the handler to run past the gate for a loopback owner, "
                 f"got {r.status_code}: {r.text}"
             )
+
+
+def test_the_open_routes_report_an_opener_that_refused(monkeypatch):
+    """``xdg-open`` and macOS ``open`` exit non-zero on a host with no desktop to
+    hand the path to, so a route that discards the status reports a window that
+    never opened. The opener is stubbed, so nothing opens on this machine."""
+    exit_status = [3]
+    real_run = subprocess.run
+
+    def _run(argv, **kw):
+        if argv[0] in ("open", "xdg-open"):
+            return subprocess.CompletedProcess(argv, exit_status[0])
+        return real_run(argv, **kw)
+
+    def _startfile(path):
+        if exit_status[0]:
+            raise OSError("no application is associated with this folder")
+
+    with _owner_env() as env:
+        server, owner = env["server"], env["owner"]
+        folder = os.path.join(env["tmp"].name, "reference")
+        os.makedirs(folder)
+        folder_id = server.vault.db.run_task(_insert_reference_folder, folder)
+        folder_open = f"{API}/reference-folders/{folder_id}/open"
+        monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(os, "startfile", _startfile, raising=False)
+        try:
+            with _enforcing(server):
+                refused_config = owner.post(_CONFIG_OPEN)
+                refused_folder = owner.post(folder_open)
+                exit_status[0] = 0
+                opened_config = owner.post(_CONFIG_OPEN)
+                opened_folder = owner.post(folder_open)
+        finally:
+            monkeypatch.undo()
+    assert refused_config.json() == {"status": "failed"}
+    assert refused_folder.status_code == 500, refused_folder.text
+    assert opened_config.json() == {"status": "success"}
+    assert opened_folder.json() == {"status": "ok"}
 
 
 # ---- Reverse-proxy: trusted_proxies surfaces the real client IP ------------

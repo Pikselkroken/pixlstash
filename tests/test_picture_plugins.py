@@ -1143,6 +1143,45 @@ def test_loading_image_plugins_does_not_wait_for_a_model_load():
         assert type(manager.get_plugin("grain")).__name__ == "Grain"
 
 
+def test_pixelate_debug_output_goes_to_a_folder_only_its_owner_can_read(
+    tmp_path, monkeypatch
+):
+    """The debug overlay is the picture itself, tinted: it must not land at a
+    fixed name in the shared temp folder."""
+    import cv2
+
+    from pixlstash.image_plugins.registry import ImagePluginManager
+
+    system_tmp = tmp_path / "systmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+    written = []
+    real_imwrite = cv2.imwrite
+
+    def recording_imwrite(path, image):
+        written.append(path)
+        return real_imwrite(path, image)
+
+    monkeypatch.setattr(cv2, "imwrite", recording_imwrite)
+    built_in = os.path.join(
+        os.path.dirname(plugin_service.__file__), "..", "image_plugins", "built-in"
+    )
+    manager = ImagePluginManager(built_in, str(tmp_path / "user"))
+    manager.reload()
+    picture = Image.new("RGB", (16, 16), (200, 120, 40))
+
+    manager.get_plugin("pixelate").run([picture], {"debug": True})
+
+    assert len(written) == 2
+    for path in written:
+        folder = os.path.dirname(path)
+        assert os.path.dirname(folder) == str(system_tmp)
+        if os.name != "nt":
+            # Windows synthesises st_mode (0o777 for any folder); its ACL is
+            # not visible here.
+            assert os.stat(folder).st_mode & 0o077 == 0
+
+
 def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
     """A reload runs every plugin module and get_plugin waits for a reload in
     another thread; on the loop either stalls every request."""

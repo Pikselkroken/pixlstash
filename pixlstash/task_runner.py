@@ -20,6 +20,9 @@ from .utils.vram_utils import empty_device_cache
 
 logger = get_logger(__name__)
 
+# How long stop() waits for all of its workers together, not for each in turn.
+_STOP_TIMEOUT_S = 60
+
 
 class TaskCancelledError(RuntimeError):
     """Raised by ``TaskRunner.submit_and_wait`` when a task is cancelled
@@ -504,8 +507,9 @@ class TaskRunner:
         for _ in range(self._num_workers):
             self._queue.put((TaskPriority.HIGH, next(self._queue_seq), _StopTask()))
         self._gpu_queue.put((TaskPriority.HIGH, next(self._queue_seq), _StopTask()))
+        deadline = time.monotonic() + _STOP_TIMEOUT_S
         for t in self._threads:
-            t.join(timeout=60)
+            t.join(timeout=max(0.0, deadline - time.monotonic()))
             if t.is_alive():
                 logger.warning(
                     "TaskRunner %s worker %s did not stop within timeout.",

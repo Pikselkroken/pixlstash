@@ -450,7 +450,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("POST", "/api/v1/server-config/open"): RoutePolicy(
         _LOOPBACK,
-        justification="§16.3.1 RED LINE: opens the server config path in the host file browser (_open_in_os → os.startfile/open/xdg-open - same host-GUI spawn as pictures/open-location and reference-folders/open); loopback-only, allow_remote_host_ops can NOT loosen it",
+        justification="§16.3.1 RED LINE: opens the server config path in the host file browser (open_in_file_manager → os.startfile/open/xdg-open - same host-GUI spawn as pictures/open-location and reference-folders/open); loopback-only, allow_remote_host_ops can NOT loosen it",
     ),
     # ── libraries.py (the hub/vault split; multi-library plan §11 q3/q4) ─────
     ("GET", "/api/v1/libraries"): RoutePolicy(

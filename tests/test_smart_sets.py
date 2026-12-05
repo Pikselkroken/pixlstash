@@ -4,12 +4,13 @@ One server for the module. Every test makes its own pictures and sets and
 asserts on their ids, and each rule names a tag no other test uses, so what
 earlier tests left behind does not matter. Background workers are off so no
 tagger rewrites the seeded tags; the refresh is called directly, except in the
-one test that proves a library event schedules it.
+tests of when a library event schedules it.
 """
 
 import json
 import os
 import tempfile
+import threading
 import time
 import uuid
 
@@ -17,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash.db_models import Picture, PictureSetMember, Tag
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
 from pixlstash.utils.service import smart_set_refresher
@@ -301,6 +303,37 @@ def test_a_library_event_refreshes_smart_sets(env, monkeypatch):
         }
 
     assert server.vault.db.run_task(rule_rows) == {a, b}
+
+
+def test_events_during_a_refresh_wait_for_it_then_refresh_once(monkeypatch):
+    monkeypatch.setattr(smart_set_refresher, "REFRESH_WINDOW_S", 0.01)
+    started = threading.Semaphore(0)
+    release = threading.Event()
+    calls = []
+
+    def refresh(server):
+        calls.append(server)
+        started.release()
+        release.wait(10)
+
+    monkeypatch.setattr(smart_set_refresher, "refresh_smart_sets", refresh)
+    refresher = smart_set_refresher.SmartSetRefresher("server")
+    try:
+        refresher.on_event(EventType.CHANGED_TAGS)
+        assert started.acquire(timeout=10)
+        for _ in range(5):
+            refresher.on_event(EventType.CHANGED_TAGS)
+        # Twenty windows: a refresh started beside the first would show here.
+        time.sleep(0.2)
+        assert len(calls) == 1
+
+        release.set()
+        assert started.acquire(timeout=10)
+        time.sleep(0.2)
+        assert len(calls) == 2
+    finally:
+        release.set()
+        refresher.close()
 
 
 def test_a_scoped_caller_does_not_see_the_rule():

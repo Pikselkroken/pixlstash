@@ -1,6 +1,3 @@
-import os
-import sys
-import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -27,6 +24,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import read_json_object, require_hub
 from pixlstash.routes.model_folders import register_comfyui_model_folders
+from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import (
@@ -119,22 +117,6 @@ def create_router(server) -> APIRouter:
 
     def _ensure_secure_when_required(request: Request):
         server.auth.ensure_secure_when_required(request)
-
-    def _open_in_os(path: str) -> bool:
-        if not path or not os.path.exists(path):
-            return False
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(path)
-                return True
-            if sys.platform == "darwin":
-                subprocess.run(["open", path], check=False)
-                return True
-            subprocess.run(["xdg-open", path], check=False)
-            return True
-        except Exception as exc:
-            logger.warning("Failed to open path %s: %s", path, exc)
-            return False
 
     class ChangePasswordRequest(BaseModel):
         current_password: Optional[str] = None
@@ -1678,7 +1660,7 @@ def create_router(server) -> APIRouter:
     def open_server_config(request: Request):
         _ensure_secure_when_required(request)
         config_path = getattr(server, "_server_config_path", None)
-        opened = _open_in_os(config_path)
+        opened = open_in_file_manager(config_path)
         return {"status": "success" if opened else "failed"}
 
     return router
