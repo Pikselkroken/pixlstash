@@ -90,6 +90,11 @@ import ImageGrid from "./components/views/ImageGrid.vue";
 import { useFolderMappingStore } from "./stores/useFolderMappingStore";
 import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
+import { useNoticeStore } from "./stores/useNoticeStore";
+import {
+  keepFullRestoreFailure,
+  takeFullRestoreFailure,
+} from "./utils/fullRestoreTransition";
 
 const STORAGE_KEY = "pixlstash.pendingFolderMapping";
 
@@ -243,5 +248,21 @@ describe("the location draw's focus", () => {
     expect(document.activeElement).toBe(row);
     wrapper.unmount();
     row.remove();
+  });
+});
+
+describe("a full restore that failed before the reload", () => {
+  it("says why once the app is back", async () => {
+    keepFullRestoreFailure("The archived hub is not readable.");
+    await mountApp();
+
+    expect(useNoticeStore().notices).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        text: "Restore failed: The archived hub is not readable.",
+      }),
+    );
+    // Shown once: the next reload finds nothing.
+    expect(takeFullRestoreFailure()).toBeNull();
   });
 });

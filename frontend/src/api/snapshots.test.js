@@ -103,10 +103,14 @@ describe("api/snapshots", () => {
     expect(result).toEqual({ identical_ids: [1] });
   });
 
-  it("executeRestore POSTs an empty body for a whole-vault restore", async () => {
+  it("executeRestore POSTs an empty body with no client timeout", async () => {
     apiClient.post.mockResolvedValue({ data: { job: 1 } });
     await executeRestore(5);
-    expect(apiClient.post).toHaveBeenCalledWith("/snapshots/5/restore", {});
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/snapshots/5/restore",
+      {},
+      { timeout: 0 },
+    );
   });
 
   it("executeRestoreBatch defaults the dependency confirmation to false", async () => {
