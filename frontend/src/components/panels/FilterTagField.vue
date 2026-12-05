@@ -412,8 +412,10 @@ function onTab(event) {
 }
 
 // A first Esc empties the field; only an empty field lets the menu close.
+// An input method's Esc never lets it close: `query` lags the composition,
+// so the field can read empty while it is not.
 function onEsc(event) {
-  if (!query.value) return;
+  if (!query.value && !isImeKey(event)) return;
   event.stopPropagation();
   if (isImeKey(event)) return;
   query.value = "";
