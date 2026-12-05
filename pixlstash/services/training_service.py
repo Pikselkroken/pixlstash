@@ -1098,8 +1098,23 @@ class TrainingService:
                 self._finalize(backend, handle, info, progress)
         except Exception:
             logger.exception("Job %s failed during training", job_uuid)
-            self._update_job(job_uuid, status="error", error="Training run failed")
-            self._emit_progress(job_uuid, status="error", message="Training run failed")
+            # Every status but stopped: a Stop that landed first is the run's
+            # end, as in _fail. The row holds completed while the run draws its
+            # previews and imports, so a failure there still ends it.
+            if self._update_job(
+                job_uuid,
+                status="error",
+                error="Training run failed",
+                only_if_status=(
+                    "queued",
+                    *training_runs.UNFINISHED_STATUSES,
+                    "completed",
+                    "error",
+                ),
+            ):
+                self._emit_progress(
+                    job_uuid, status="error", message="Training run failed"
+                )
         finally:
             with self._active_lock:
                 # Only the run that holds the slot clears it, as a re-attached
