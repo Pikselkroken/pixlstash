@@ -8,7 +8,9 @@ moved home on first read, and deleted with their picture.
 import os
 
 from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
     THUMBNAIL_DIR_NAME,
+    WATERMARK_CACHE_SUFFIX,
     ImageUtils,
 )
 
@@ -80,6 +82,27 @@ def test_remove_thumbnail_clears_the_legacy_home_too(tmp_path):
     assert not os.path.exists(legacy)
     assert not os.path.exists(home)
     assert ImageUtils.remove_thumbnail(root, "Mira/c.png") == 0
+
+
+def test_remove_thumbnail_clears_the_renders_beside_a_picture(tmp_path):
+    root = str(tmp_path)
+    _touch(os.path.join(root, "Mira", "e.png"))
+    renders = [
+        _touch(os.path.join(root, "Mira", f"e{suffix}.png"))
+        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
+    ]
+
+    assert ImageUtils.remove_thumbnail(root, "Mira/e.png") == 2
+    assert [path for path in renders if os.path.exists(path)] == []
+
+
+def test_remove_thumbnail_leaves_files_beside_a_reference_picture(tmp_path):
+    """Nothing is cached beside a reference picture, so a file there is the owner's."""
+    picture = _touch(str(tmp_path / "refs" / "f.png"))
+    own = _touch(str(tmp_path / "refs" / f"f{ORIENTED_CACHE_SUFFIX}.png"))
+
+    assert ImageUtils.remove_thumbnail(str(tmp_path / "library"), picture) == 0
+    assert os.path.exists(own)
 
 
 def test_write_lands_in_the_hidden_folder(tmp_path):
