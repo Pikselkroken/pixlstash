@@ -11,12 +11,15 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from pixlstash.server import Server
 from pixlstash.startup_checks import StartupChecks
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _write_config(tmp_path, **overrides):
@@ -340,13 +343,14 @@ ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
-def test_the_desktop_backend_stops_when_the_shell_is_gone(tmp_path):
+def test_the_desktop_backend_stops_when_the_shell_is_gone():
     """A shell killed outright runs no quit handler; its pipe closing is the signal."""
-    script = tmp_path / "desktop_listener.py"
-    script.write_text(_DESKTOP_LISTENER)
     read_end, write_end = os.pipe()
     backend = subprocess.Popen(
-        [sys.executable, str(script)],
+        # With -c the child puts its cwd first on sys.path, so it imports this
+        # checkout's pixlstash rather than whichever one is installed.
+        [sys.executable, "-c", _DESKTOP_LISTENER],
+        cwd=REPO_ROOT,
         env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_FD": str(read_end)},
         pass_fds=(read_end,),
         stderr=subprocess.PIPE,
