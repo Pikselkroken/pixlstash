@@ -2636,13 +2636,14 @@ def test_a_re_attached_run_leaves_a_later_runs_backend_in_the_slot(
 def test_a_re_attached_runs_failed_poll_keeps_a_stop(
     hub, repo_dir, monkeypatch, status_at_failure, expected
 ):
-    """A re-attached run whose poll fails ends in error, unless a Stop ended
-    it first."""
+    """A re-attached run whose poll fails ends in error and sends an error
+    event, unless a Stop ended it first."""
+    notify = _CapturingNotify()
     service = _make_service(
         hub,
         repo_dir,
         lease=_StubLease(),
-        notify=_CapturingNotify(),
+        notify=notify,
         dataset_builder=_make_dataset_builder(),
     )
     job = service.enqueue(
@@ -2668,6 +2669,8 @@ def test_a_re_attached_runs_failed_poll_keeps_a_stop(
     )
 
     assert _job_status(hub, job["uuid"]).status == expected
+    errors = [p["run_id"] for p in notify.plugin_progress() if p["status"] == "error"]
+    assert errors == ([job["uuid"]] if expected == "error" else [])
 
 
 def test_a_finished_run_leaves_the_slot_to_a_later_run(hub, repo_dir, monkeypatch):
