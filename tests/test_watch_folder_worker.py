@@ -960,9 +960,9 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
         reads = []
         read_roots = server.vault.reference_folder_roots
 
-        def count_reads():
+        def count_reads(**kwargs):
             reads.append(1)
-            return read_roots()
+            return read_roots(**kwargs)
 
         monkeypatch.setattr(server.vault, "reference_folder_roots", count_reads)
         finder = server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]

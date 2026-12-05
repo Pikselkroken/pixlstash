@@ -48,6 +48,9 @@ from pixlstash.routes.pictures._serving import (
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.missing_watch_folder_import_finder import (
+    watch_folder_overlap_roots,
+)
 from pixlstash.services.scrapheap_service import (
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
@@ -1463,6 +1466,7 @@ def test_the_blocklists_keep_an_invalid_root_row_that_the_allowlists_drop(
     assert "/" not in server.vault.reference_folder_roots()
     assert "/" in server.vault.reference_folder_roots(validated=False)
     assert "/" in watch_and_reference_folders(server.vault), "export blocklist"
+    assert "/" in watch_folder_overlap_roots(server.vault)[1], "watch-folder blocklist"
 
 
 class _RecordingWatcher:
