@@ -1302,8 +1302,8 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
 
 
 def test_likeness_groups_in_the_scrapheap_group_only_the_heap():
-    """``only_deleted=true`` (what the Scrapheap view sends) groups the heap's
-    pictures; without it the groups are the live library's.
+    """``only_deleted=true`` (what the Scrapheap view sends) or ``1`` groups
+    the heap's pictures; without it the groups are the live library's.
     """
     with tempfile.TemporaryDirectory() as temp_dir:
         server_config_path = os.path.join(temp_dir, "server_config.json")
@@ -1351,6 +1351,7 @@ def test_likeness_groups_in_the_scrapheap_group_only_the_heap():
                 return sorted(row["id"] for row in resp.json())
 
             assert grouped(only_deleted="true") == sorted((ids["gone"], ids["gone_b"]))
+            assert grouped(only_deleted="1") == sorted((ids["gone"], ids["gone_b"]))
             assert grouped() == sorted((ids["live"], ids["live_b"]))
 
 
