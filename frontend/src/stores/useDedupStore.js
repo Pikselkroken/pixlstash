@@ -2981,6 +2981,10 @@ export const useDedupStore = defineStore("dedup", () => {
   const mixedThreshold = ref(null);
   const mixedNextOffset = ref(null);
   const mixedLoading = ref(false);
+  // Bumped every time the mixed list is REPLACED (a reload, a reset): a read
+  // still in flight from before must discard its answer rather than land rows
+  // read at another threshold, or before a split, on the list that replaced it.
+  let mixedEpoch = 0;
   const mixedLoaded = ref(false);
   const mixedError = ref(null);
   const mixedBusyStackId = ref(null);
@@ -3021,6 +3025,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * @returns {Promise<void>}
    */
   async function loadMixedStacks() {
+    mixedEpoch += 1;
+    const epoch = mixedEpoch;
     mixedLoading.value = true;
     mixedError.value = null;
     try {
@@ -3031,6 +3037,7 @@ export const useDedupStore = defineStore("dedup", () => {
         offset: 0,
         limit: MIXED_STACK_PAGE_SIZE,
       });
+      if (epoch !== mixedEpoch) return;
       mixedStacks.value = Array.isArray(data?.stacks) ? data.stacks : [];
       mixedTotal.value = Number(data?.total) || mixedStacks.value.length;
       mixedKeptTotal.value = Number(data?.kept_total) || 0;
@@ -3043,6 +3050,13 @@ export const useDedupStore = defineStore("dedup", () => {
       mixedNextOffset.value = normalisedNextOffset(data);
       mixedLoaded.value = true;
     } catch (err) {
+      if (epoch !== mixedEpoch) {
+        console.warn(
+          "[dedup] discarding a superseded mixed-stacks read's failure",
+          err,
+        );
+        return;
+      }
       mixedError.value = err;
       mixedStacks.value = [];
       mixedTotal.value = 0;
@@ -3051,7 +3065,7 @@ export const useDedupStore = defineStore("dedup", () => {
       mixedLoaded.value = false;
       console.warn("[dedup] failed to load the mixed stacks", err);
     } finally {
-      mixedLoading.value = false;
+      if (epoch === mixedEpoch) mixedLoading.value = false;
     }
   }
 
@@ -3080,6 +3094,7 @@ export const useDedupStore = defineStore("dedup", () => {
    */
   async function loadMoreMixedStacks() {
     if (mixedLoading.value || mixedNextOffset.value === null) return;
+    const epoch = mixedEpoch;
     mixedLoading.value = true;
     try {
       const data = await listMixedStacks({
@@ -3089,6 +3104,7 @@ export const useDedupStore = defineStore("dedup", () => {
         offset: mixedNextOffset.value,
         limit: MIXED_STACK_PAGE_SIZE,
       });
+      if (epoch !== mixedEpoch) return;
       const page = Array.isArray(data?.stacks) ? data.stacks : [];
       // De-duped by stack id: an offset over a list that a split just shortened
       // can re-serve a row the client already holds.
@@ -3100,10 +3116,17 @@ export const useDedupStore = defineStore("dedup", () => {
       mixedTotal.value = Number(data?.total) || mixedTotal.value;
       mixedNextOffset.value = page.length ? normalisedNextOffset(data) : null;
     } catch (err) {
+      if (epoch !== mixedEpoch) {
+        console.warn(
+          "[dedup] discarding a superseded mixed-stacks page's failure",
+          err,
+        );
+        return;
+      }
       mixedError.value = err;
       console.warn("[dedup] failed to load more mixed stacks", err);
     } finally {
-      mixedLoading.value = false;
+      if (epoch === mixedEpoch) mixedLoading.value = false;
     }
   }
 
@@ -3450,6 +3473,7 @@ export const useDedupStore = defineStore("dedup", () => {
     selectionAnchor = null;
 
     showingMixed.value = false;
+    mixedEpoch += 1;
     mixedStacks.value = [];
     mixedTotal.value = 0;
     mixedKeptTotal.value = 0;
