@@ -2157,6 +2157,7 @@ export const useDedupStore = defineStore("dedup", () => {
     if (doomed.length) {
       openCount.value = Math.max(0, openCount.value - doomed.length);
       invalidateScopeCounts();
+      reconcileCounts();
     }
     if (!touched) return { action: "ignored", reason: "removed-untouched" };
     return { action: "targeted", reason: "removed", dropped: doomed };
