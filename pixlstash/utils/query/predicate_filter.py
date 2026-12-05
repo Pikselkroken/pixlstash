@@ -263,16 +263,28 @@ def parse_colour_entry(entry: str) -> tuple[int, float]:
     return index, bound
 
 
-def is_truthy_flag(raw) -> bool:
-    """Return ``True`` for the boolean query-param spellings the frontend sends.
+# The spellings a route's declared ``bool`` query parameter accepts, in any case.
+_FLAG_SPELLINGS = {
+    **dict.fromkeys(("1", "true", "t", "yes", "y", "on"), True),
+    **dict.fromkeys(("0", "false", "f", "no", "n", "off"), False),
+}
 
-    ``unscored=1`` is the contract, but ``true``/``yes``/``on`` are accepted too so
-    a hand-written URL behaves the same. Anything else (including an absent param
-    and the explicit ``unscored=0``) is False.
+
+def is_truthy_flag(raw) -> bool:
+    """Read a boolean query parameter as a route's declared ``bool`` would.
+
+    ``unscored=1`` is the contract. An absent parameter is False, and a value
+    that is none of ``_FLAG_SPELLINGS`` is a 422, so a hand-written URL reads
+    the same here as on a route that declares the parameter.
     """
+    if raw is None:
+        return False
     if isinstance(raw, bool):
         return raw
-    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+    flag = _FLAG_SPELLINGS.get(str(raw).lower())
+    if flag is None:
+        raise HTTPException(status_code=422, detail=f"Invalid boolean {raw!r}")
+    return flag
 
 
 # Tag-group terms travel inside the ordinary ``tag`` / ``rejected_tag`` params:
