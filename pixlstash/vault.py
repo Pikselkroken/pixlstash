@@ -469,6 +469,8 @@ class Vault:
             revoke_share_links=self.revoke_share_links,
             # The purge judges a missing file by the library folder holding it.
             reference_folder_roots=lambda: self.reference_folder_roots(validated=False),
+            # A regenerated thumbnail is served, so it reads only contained files.
+            library_picture_path=self.library_picture_path,
         )
         from pixlstash.tasks import (
             TaskType,

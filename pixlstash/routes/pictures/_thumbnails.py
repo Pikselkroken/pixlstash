@@ -46,7 +46,11 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
-from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.service.filter_helpers import (
+    fetch_scope_allowed_picture_ids,
+    narrow_cross_object_ids,
+)
 from pixlstash.utils.watermark import (
     VIDEO_WATERMARK_REFUSAL,
     request_requires_watermark,
@@ -164,7 +168,14 @@ def register_routes(router, server):
     server._clear_thumbnail_runtime_cache = clear_thumbnail_runtime_cache
 
     def picture_file_path(picture_id: int) -> str:
-        """The picture's stored path, or 404."""
+        """The picture's stored path, or 404.
+
+        Also 404 when the library refuses the path (it resolves outside the
+        library and its reference folders): every bitmap these routes serve is
+        cached under the stored path, so a refused source must not reach its
+        cache either. A missing file inside the library still answers its path,
+        so an offline drive keeps its thumbnails.
+        """
 
         def fetch(session: Session):
             pics = Picture.find(
@@ -177,7 +188,7 @@ def register_routes(router, server):
             return pics[0].file_path if pics else None
 
         file_path = server.vault.db.run_immediate_read_task(fetch)
-        if not file_path:
+        if not file_path or server.vault.library_picture_path(file_path) is None:
             raise HTTPException(status_code=404, detail="Picture not found")
         return file_path
 
@@ -248,32 +259,17 @@ def register_routes(router, server):
         vault = server.vault
         generation = getattr(server, "library_generation", 0)
 
-        def fetch_picture(session: Session, picture_id: int):
-            pics = Picture.find(
-                session,
-                id=picture_id,
-                select_fields=[
-                    "id",
-                    "file_path",
-                ],
-                include_deleted=True,
-                include_unimported=True,
-            )
-            return pics[0] if pics else None
-
-        pic = vault.db.run_immediate_read_task(fetch_picture, id)
-        if not pic or not getattr(pic, "file_path", None):
-            raise HTTPException(status_code=404, detail="Picture not found")
+        file_path = picture_file_path(id)
 
         # Where the bitmap belongs, kept for the in-lock re-check below: a
         # concurrent request that generated it while this one waited writes
         # exactly here. `find_thumbnail` is the read that also brings a
         # pre-#1164 bitmap home, and may answer a legacy path if that move
         # failed, so the two are deliberately separate variables.
-        thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, pic.file_path)
-        existing = ImageUtils.find_thumbnail(vault.image_root, pic.file_path)
+        thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
+        existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
         if existing:
-            if not discard_stale_thumbnail(id, pic.file_path, existing):
+            if not discard_stale_thumbnail(id, file_path, existing):
                 elapsed_ms = (
                     datetime.now(timezone.utc) - started_at
                 ).total_seconds() * 1000.0
@@ -294,7 +290,7 @@ def register_routes(router, server):
             if thumb_path and os.path.exists(thumb_path):
                 # Re-check staleness inside the lock: another request may have
                 # regenerated it while this one waited.
-                if not discard_stale_thumbnail(id, pic.file_path, thumb_path):
+                if not discard_stale_thumbnail(id, file_path, thumb_path):
                     elapsed_ms = (
                         datetime.now(timezone.utc) - started_at
                     ).total_seconds() * 1000.0
@@ -313,7 +309,7 @@ def register_routes(router, server):
             def build_thumbnail_blocking() -> tuple[
                 str, str | None, bytes | None, str | None
             ]:
-                resolved = vault.library_picture_path(pic.file_path)
+                resolved = vault.library_picture_path(file_path)
                 if not resolved or not os.path.exists(resolved):
                     return "missing-source", resolved, None, None
 
@@ -329,7 +325,7 @@ def register_routes(router, server):
                     return "encode-failed", resolved, None, None
 
                 saved_thumb_path = ImageUtils.write_thumbnail_bytes(
-                    vault.image_root, pic.file_path, thumbnail_bytes
+                    vault.image_root, file_path, thumbnail_bytes
                 )
                 if saved_thumb_path and os.path.exists(saved_thumb_path):
                     return "saved", resolved, None, saved_thumb_path
@@ -1015,6 +1011,11 @@ def register_routes(router, server):
             for face in getattr(pic, "faces", []):
                 if getattr(face, "character_id", None) is not None:
                     character_ids.add(face.character_id)
+        # A face can name a character outside a scoped token's grant: neither
+        # its id nor its name is shown then.
+        named = [{"character_id": char_id} for char_id in character_ids]
+        narrow_cross_object_ids(server, request, named, FACE_CROSS_OBJECT_FIELDS)
+        character_ids = {row["character_id"] for row in named} - {None}
         if character_ids:
 
             def fetch_character_names(session: Session):
@@ -1047,7 +1048,11 @@ def register_routes(router, server):
                             {
                                 "id": face.id,
                                 "bbox": list(bbox),
-                                "character_id": face.character_id,
+                                "character_id": (
+                                    face.character_id
+                                    if face.character_id in character_ids
+                                    else None
+                                ),
                                 "character_name": character_name_map.get(
                                     face.character_id
                                 ),

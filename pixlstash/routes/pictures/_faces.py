@@ -23,8 +23,10 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 
 
 logger = get_logger(__name__)
@@ -142,7 +144,9 @@ def register_routes(router, server):
             ).all()
             return [face.to_public_dict() for face in rows]
 
-        return {"faces": server.vault.db.run_immediate_read_task(fetch_faces)}
+        faces = server.vault.db.run_immediate_read_task(fetch_faces)
+        narrow_cross_object_ids(server, request, faces, FACE_CROSS_OBJECT_FIELDS)
+        return {"faces": faces}
 
     @router.post(
         "/pictures/{id}/face",

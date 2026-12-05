@@ -1581,6 +1581,11 @@ def remove_picture_files(
 
     for pic_id, rel_path, was_reference_protected, pixel_sha in targets:
         file_path = ImageUtils.resolve_picture_path(image_root, rel_path)
+        if file_path:
+            # Normalised once, so the path checked below is the path removed: a
+            # `..` after a symlinked component means one file to the lexical
+            # check and another to the kernel.
+            file_path = os.path.normpath(file_path)
         if file_path and not any(
             path_is_within(file_path, root) for root in allowed_roots if root
         ):

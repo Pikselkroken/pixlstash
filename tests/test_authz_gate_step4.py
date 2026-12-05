@@ -36,11 +36,12 @@ import types
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, Request
+from sqlmodel import select
 from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.authz.policy import AccessPolicy, RoutePolicy
-from pixlstash.db_models import Character, Picture
+from pixlstash.db_models import Character, Face, Picture
 from pixlstash.server import Server
 from tests.authz_guard import (  # noqa: F401
     assert_real_route,
@@ -907,6 +908,176 @@ def test_integration_cross_object_fields_are_null_for_scoped_tokens(env):
         # The gate still refuses the out-of-grant object before any field is read.
         r = anon.get(f"{API}/pictures/{pic_b}/source_picture_id", headers=set_tok)
         assert r.status_code == 403, r.text
+
+
+def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
+    """AZ-3 / N4. Every payload that carries another object's id shows it to a
+    scoped token only when that object is in the token's scope, and nulls it
+    otherwise: the picture detail, the character detail, the by-name character
+    route and the character listing, not only the by-name readers. The owner
+    reads every real value."""
+    server, owner, anon = env["server"], env["owner"], env["anon"]
+    pic_a, pic_b, set_id, char_id, proj_id = (
+        env["pic_a"],
+        env["pic_b"],
+        env["set_id"],
+        env["char_id"],
+        env["proj_id"],
+    )
+    r = owner.post(f"{API}/characters", json={"name": "D", "project_ids": [proj_id]})
+    assert r.status_code == 200, r.text
+    char_d = r.json()["character"]["id"]
+    # pic A: its source (pic B) is outside the project, its pending character
+    # (D) inside it.
+    _set_columns(
+        server, Picture, pic_a, source_picture_id=pic_b, pending_character_id=char_d
+    )
+    # C names pic B and the set; D names pic A (in the project) and the set (not).
+    _set_columns(
+        server,
+        Character,
+        char_id,
+        reference_picture_set_id=set_id,
+        thumbnail_picture_id=pic_b,
+    )
+    _set_columns(
+        server,
+        Character,
+        char_d,
+        reference_picture_set_id=set_id,
+        thumbnail_picture_id=pic_a,
+    )
+    set_tok = _bearer(env["tokens"]["set"])
+    char_tok = _bearer(env["tokens"]["char"])
+    proj_tok = _bearer(env["tokens"]["proj"])
+    cross = ("reference_picture_set_id", "thumbnail_picture_id")
+
+    def picked(response, keys):
+        assert response.status_code == 200, response.text
+        return {key: response.json()[key] for key in keys}
+
+    def listed(response, character):
+        assert response.status_code == 200, response.text
+        row = next(c for c in response.json() if c["id"] == character)
+        return {key: row[key] for key in cross}
+
+    pic_keys = ("source_picture_id", "pending_character_id")
+    with _enforcing(server):
+        metadata = f"{API}/pictures/{pic_a}/metadata"
+        assert picked(owner.get(metadata), pic_keys) == {
+            "source_picture_id": pic_b,
+            "pending_character_id": char_d,
+        }
+        assert picked(anon.get(metadata, headers=set_tok), pic_keys) == {
+            "source_picture_id": None,
+            "pending_character_id": None,
+        }
+        assert picked(anon.get(metadata, headers=proj_tok), pic_keys) == {
+            "source_picture_id": None,
+            "pending_character_id": char_d,
+        }
+        r = anon.get(f"{API}/pictures/{pic_a}/pending_character_id", headers=proj_tok)
+        assert r.json() == {"pending_character_id": char_d}, r.text
+        # A listing of picture rows: the set's members.
+        members = f"{API}/picture_sets/{set_id}"
+
+        def member(response):
+            assert response.status_code == 200, response.text
+            row = next(p for p in response.json()["pictures"] if p["id"] == pic_a)
+            return {key: row[key] for key in pic_keys}
+
+        assert member(owner.get(members)) == {
+            "source_picture_id": pic_b,
+            "pending_character_id": char_d,
+        }
+        assert member(anon.get(members, headers=set_tok)) == {
+            "source_picture_id": None,
+            "pending_character_id": None,
+        }
+
+        owner_c = {"reference_picture_set_id": set_id, "thumbnail_picture_id": pic_b}
+        assert picked(owner.get(f"{API}/characters/{char_id}"), cross) == owner_c
+        assert listed(owner.get(f"{API}/characters"), char_id) == owner_c
+        nulled = {"reference_picture_set_id": None, "thumbnail_picture_id": None}
+        r = anon.get(f"{API}/characters/{char_id}", headers=char_tok)
+        assert picked(r, cross) == nulled
+        assert listed(anon.get(f"{API}/characters", headers=char_tok), char_id) == (
+            nulled
+        )
+
+        in_project = {"reference_picture_set_id": None, "thumbnail_picture_id": pic_a}
+        r = anon.get(f"{API}/characters/{char_d}", headers=proj_tok)
+        assert picked(r, cross) == in_project
+        r = anon.get(f"{API}/projects/P/characters/D", headers=proj_tok)
+        assert picked(r, cross) == in_project
+        assert listed(anon.get(f"{API}/characters", headers=proj_tok), char_d) == (
+            in_project
+        )
+        r = anon.get(
+            f"{API}/characters/{char_d}/thumbnail_picture_id", headers=proj_tok
+        )
+        assert r.json() == {"thumbnail_picture_id": pic_a}, r.text
+
+    # Faces on pic A naming C (outside the project) and D (inside it). High
+    # face_index values keep them clear of whatever extraction wrote.
+    def add_faces(session):
+        for index, character in ((90, char_id), (91, char_d)):
+            session.add(
+                Face(
+                    picture_id=pic_a,
+                    face_index=index,
+                    character_id=character,
+                    bbox=[1, 1, 20, 20],
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+
+    def face_names(response):
+        assert response.status_code == 200, response.text
+        body = response.json()
+        faces = body["faces"] if "faces" in body else body[str(pic_a)]["faces"]
+        return sorted(
+            (f["character_id"] or 0, f.get("character_name", "-"))
+            for f in faces
+            if f["id"] in seeded
+        )
+
+    def fetch_seeded(session):
+        return {
+            int(f.id)
+            for f in session.exec(
+                select(Face).where(Face.picture_id == pic_a, Face.face_index >= 90)
+            ).all()
+        }
+
+    seeded = server.vault.db.run_task(fetch_seeded)
+    assert len(seeded) == 2
+    with _enforcing(server):
+        faces = f"{API}/pictures/{pic_a}/faces"
+        assert face_names(owner.get(faces)) == [(char_id, "-"), (char_d, "-")]
+        assert face_names(anon.get(faces, headers=proj_tok)) == [
+            (0, "-"),
+            (char_d, "-"),
+        ]
+        thumbs = f"{API}/pictures/thumbnails"
+        body = {"ids": [pic_a]}
+        assert face_names(owner.post(thumbs, json=body)) == [
+            (char_id, "C"),
+            (char_d, "D"),
+        ]
+        assert face_names(anon.post(thumbs, json=body, headers=proj_tok)) == [
+            (0, None),
+            (char_d, "D"),
+        ]
+        membership = f"{API}/characters/membership"
+        body = {"picture_ids": [pic_a]}
+        r = owner.post(membership, json=body)
+        assert {str(char_id), str(char_d)} <= set(r.json()["character_assignments"])
+        r = anon.post(membership, json=body, headers=proj_tok)
+        assert r.status_code == 200, r.text
+        assert set(r.json()["character_assignments"]) == {str(char_d)}
 
 
 def test_integration_stack_pictures_does_not_leak_out_of_scope_members(

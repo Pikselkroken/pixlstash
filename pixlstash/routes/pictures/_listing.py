@@ -38,11 +38,13 @@ from pixlstash.scoring import (
     find_pictures_by_character_likeness_sql,
 )
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
     fetch_set_candidate_ids,
+    narrow_cross_object_ids,
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
@@ -1921,6 +1923,7 @@ def register_routes(router, server):
             scope_picture_id=scope_picture_id,
         )
         _narrow_stack_fields(server, request, pictures)
+        narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
         return pictures
 
     @router.get(
@@ -2040,6 +2043,7 @@ def register_routes(router, server):
             stream_state=stream_state,
         )
         _narrow_stack_fields(server, request, pictures)
+        narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
         sql_count = int(stream_state.get("sql_count", 0))
         oneshot = bool(stream_state.get("oneshot", False))
         # `done` is decided purely on the pre-post-filter SQL row count. This

@@ -3434,7 +3434,15 @@ class AuthService:
             paused_until = max(lockout_until, self._login_floor_until)
             inflight = self._login_inflight.get(source, 0)
             remaining = paused_until - now
-            if remaining <= 0 and failures + inflight >= _LOGIN_SOURCE_FAILURES:
+            # Past an expired lockout the stored count stays at the limit, so the
+            # next failure re-arms it at once; it must not also hold the door
+            # shut, or the lockout never ends. Count at most one under the limit.
+            counted = (
+                failures
+                if lockout_until > now
+                else min(failures, _LOGIN_SOURCE_FAILURES - 1)
+            )
+            if remaining <= 0 and counted + inflight >= _LOGIN_SOURCE_FAILURES:
                 # Enough checks are already running for this source to reach the
                 # limit: refuse until they settle, rather than run one more.
                 remaining = 1.0

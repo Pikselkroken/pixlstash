@@ -255,7 +255,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
 
         # The finder selects it (thumbnail_width is NULL) and builds a task,
         # and the "Upgrading thumbnails" progress count sees it as remaining.
-        finder = MissingThumbnailFinder(vault.db)
+        finder = MissingThumbnailFinder(vault.db, vault.library_picture_path)
         task = finder.find_task()
         assert task is not None
         assert task.params["picture_ids"] == [pic_id]

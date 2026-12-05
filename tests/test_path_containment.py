@@ -20,6 +20,7 @@ so a false refusal is limited to a file that really lies outside them.
 """
 
 import json
+import ntpath
 import os
 import shutil
 import tempfile
@@ -45,6 +46,7 @@ from pixlstash.routes.pictures._serving import (
 )
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
+from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.services.scrapheap_service import (
     remove_picture_files,
     remove_picture_files_and_reconcile_ledger,
@@ -60,6 +62,7 @@ from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_path,
     validate_reference_root,
+    whole_disk_refusal,
 )
 from tests.utils import bearer_client, mint_read_token
 
@@ -526,6 +529,56 @@ def test_scrapheap_purge_still_removes_reference_folder_files(tmp_path):
     assert unconfirmed == []
 
 
+def test_scrapheap_purge_removes_the_path_it_checked_not_the_one_a_link_reaches(
+    tmp_path,
+):
+    """N2: a row `nas/../x.png` with `nas` an owner's symlink out of the library
+    is checked as `<library>/x.png`, so that is the file removed, thumbnail
+    included. The kernel's reading, through the link, is never followed."""
+    image_root = tmp_path / "library"
+    outside = tmp_path / "outside"
+    (outside / "photos").mkdir(parents=True)
+    image_root.mkdir()
+    os.symlink(outside / "photos", image_root / "nas")
+    victim = outside / "victim.png"
+    victim.write_bytes(b"precious")
+    victim_thumb = outside / "victim_thumb.webp"
+    victim_thumb.write_bytes(b"precious thumb")
+    checked = image_root / "victim.png"
+    _write_png(str(checked))
+    checked_thumb = image_root / "victim_thumb.webp"
+    checked_thumb.write_bytes(b"legacy thumb")
+
+    unconfirmed = remove_picture_files(
+        str(image_root), [(1, "nas/../victim.png", False, None)]
+    )
+
+    assert victim.read_bytes() == b"precious"
+    assert victim_thumb.read_bytes() == b"precious thumb"
+    assert not checked.exists(), "the path the check passed is the one removed"
+    assert not checked_thumb.exists()
+    assert unconfirmed == []
+
+
+def test_a_legacy_thumbnail_is_never_looked_for_outside_the_library(tmp_path):
+    """The legacy sibling of a row that climbs out with `..` is not the
+    library's: no delete (the start-up missing-file sweep) or move (the
+    thumbnail route) may follow it."""
+    image_root = tmp_path / "library"
+    image_root.mkdir()
+    outside_thumb = tmp_path / "victim_thumb.webp"
+    outside_thumb.write_bytes(b"precious thumb")
+
+    assert ImageUtils.legacy_thumbnail_paths(str(image_root), "../victim.png") == []
+    ImageUtils.remove_thumbnail(str(image_root), "../victim.png")
+    assert ImageUtils.find_thumbnail(str(image_root), "../victim.png") is None
+
+    assert outside_thumb.read_bytes() == b"precious thumb"
+    assert ImageUtils.legacy_thumbnail_paths(str(image_root), "a/b.png") == [
+        str(image_root / "a" / "b_thumb.webp")
+    ]
+
+
 def test_vault_supplies_the_reference_roots_the_purge_needs(server, tmp_path):
     """The wiring: the roots the purge is handed come from the folder table."""
     ref_root = str(tmp_path / "vault-refs")
@@ -948,6 +1001,53 @@ def test_reference_root_still_accepts_an_ordinary_folder_and_its_children(tmp_pa
     assert validate_reference_root(os.path.join(os.sep, "home", "x", "Photos")) is None
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\",
+        "c:/",
+        "\\\\?\\C:\\",
+        "C:\\Users",
+        "c:/users/",
+        "C:/Users\\",
+        "\\\\?\\c:\\USERS",
+    ],
+)
+def test_reference_root_refuses_the_windows_system_drive_and_its_users(path):
+    """N5: the system drive's root and its Users folder, in any case, separator
+    or extended-path spelling, are the whole disk or every account's files."""
+    assert whole_disk_refusal(path, ntpath, "C:") is not None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "E:\\",
+        "e:/",
+        "\\\\nas\\photos",
+        "\\\\nas\\photos\\",
+        "//nas/photos",
+        "\\\\?\\UNC\\nas\\photos",
+        "C:\\Users\\me",
+        "C:\\Photos",
+        "D:\\Users",
+    ],
+)
+def test_reference_root_accepts_other_windows_drives_and_shares(path):
+    """N5 over-blocking control: a photo drive or a whole NAS share is an
+    ordinary reference folder on Windows, and so is one account's folder."""
+    assert whole_disk_refusal(path, ntpath, "C:") is None
+
+
+def test_reference_root_reads_the_system_drive_from_the_environment(monkeypatch):
+    monkeypatch.setenv("SystemDrive", "D:")
+    assert whole_disk_refusal("D:\\", ntpath) is not None
+    assert whole_disk_refusal("d:\\users", ntpath) is not None
+    assert whole_disk_refusal("C:\\", ntpath) is None
+    monkeypatch.delenv("SystemDrive")
+    assert whole_disk_refusal("C:\\", ntpath) is not None
+
+
 def test_vault_drops_a_stored_root_row_naming_the_filesystem_root(server, tmp_path):
     ordinary = tmp_path / "photos"
     ordinary.mkdir()
@@ -969,7 +1069,8 @@ def test_scrapheap_purge_does_not_delete_under_a_restored_root_of_slash(
     image_root = str(tmp_path / "library")
     os.makedirs(image_root)
     victim = tmp_path / "restored-victim.png"
-    victim.write_bytes(b"precious")
+    _write_distinct_png(victim)
+    victim_bytes = victim.read_bytes()
     ordinary = tmp_path / "photos"
     doomed = ordinary / "doomed.png"
     _write_png(str(doomed))
@@ -979,7 +1080,14 @@ def test_scrapheap_purge_does_not_delete_under_a_restored_root_of_slash(
     unconfirmed = remove_picture_files(
         image_root,
         [
-            (1, str(victim), False, None),
+            # The row's own hash, so the hash guard would let it go: only the
+            # refused root keeps it.
+            (
+                1,
+                str(victim),
+                False,
+                ImageUtils.calculate_hash_from_file_path(str(victim)),
+            ),
             (
                 2,
                 str(doomed),
@@ -990,7 +1098,7 @@ def test_scrapheap_purge_does_not_delete_under_a_restored_root_of_slash(
         server.vault.reference_folder_roots(),
     )
 
-    assert victim.read_bytes() == b"precious"
+    assert victim.read_bytes() == victim_bytes
     assert len(unconfirmed) == 1, "the refused row is unconfirmed; the other is gone"
     assert not doomed.exists(), "the validated folder is still purged"
 
@@ -1194,6 +1302,78 @@ def test_thumbnails_are_built_for_a_reference_picture_and_never_for_an_outside_o
     assert served.status_code == 200
     assert served.content[:4] == b"RIFF"
     assert refused.status_code != 200
+
+
+def test_the_thumbnail_sweep_never_renders_an_outside_file(server, tmp_path):
+    """N3: the start-up pass and the background sweep (off in this module, so
+    run here by hand) render the reference picture and write nothing for the
+    outside one, and after them the thumbnail route still refuses it."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    secret = tmp_path / "outside" / "secret.png"
+    _write_distinct_png(secret)
+    rf_id = _add_reference_folder(server, str(folder))
+    _add_picture(server, str(ok), rf_id)
+    outside_id = _add_picture(server, str(secret))
+    image_root = server.vault.image_root
+
+    # The start-up pass renders whatever has no bitmap; same rule.
+    server._generate_missing_thumbnails()
+    assert os.path.isfile(ImageUtils.get_thumbnail_path(image_root, str(ok)))
+    assert not os.path.exists(ImageUtils.get_thumbnail_path(image_root, str(secret)))
+
+    finder = MissingThumbnailFinder(server.vault.db, server.vault.library_picture_path)
+    task = finder.find_task()
+    assert task is not None and outside_id in task.params["picture_ids"]
+    try:
+        task._run_task()
+    finally:
+        finder.on_task_complete(task, None)
+
+    assert os.path.isfile(ImageUtils.get_thumbnail_path(image_root, str(ok)))
+    assert not os.path.exists(ImageUtils.get_thumbnail_path(image_root, str(secret)))
+    owner = _log_in(server)
+    try:
+        refused = owner.get(f"/pictures/thumbnails/{outside_id}.webp")
+    finally:
+        owner.close()
+    assert refused.status_code == 404
+
+
+def test_a_cached_bitmap_of_an_outside_file_is_never_served(server, tmp_path):
+    """N3: whatever put it there (an older sweep, a restored archive), a bitmap
+    cached under a refused row's path is not served: the thumbnail and the
+    storyboard answer 404. Positive control: a reference video's cached
+    storyboard is served."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.mp4"
+    ok.write_bytes(b"not decoded: the cache is served first")
+    secret = tmp_path / "outside" / "secret.mp4"
+    secret.parent.mkdir()
+    secret.write_bytes(b"outside")
+    rf_id = _add_reference_folder(server, str(folder))
+    ok_id = _add_picture(server, str(ok), rf_id)
+    outside_id = _add_picture(server, str(secret))
+    image_root = server.vault.image_root
+    cached = b"RIFF-cached-bitmap-of-the-outside-file"
+    ImageUtils.write_thumbnail_bytes(image_root, str(secret), cached)
+    for stored in (str(secret), str(ok)):
+        ImageUtils.write_derived_media_bytes(image_root, stored, "storyboard", cached)
+
+    owner = _log_in(server)
+    try:
+        thumb = owner.get(f"/pictures/thumbnails/{outside_id}.webp")
+        board = owner.get(f"/pictures/storyboards/{outside_id}.webp")
+        served = owner.get(f"/pictures/storyboards/{ok_id}.webp")
+    finally:
+        owner.close()
+    assert thumb.status_code == 404
+    assert board.status_code == 404
+    assert served.status_code == 200
+    assert served.content == cached
 
 
 def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(

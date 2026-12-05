@@ -62,7 +62,7 @@ from pixlstash.utils.service.caption_utils import (
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
-    is_resource_scoped_request,
+    narrow_cross_object_ids,
     narrow_picture_project_ids,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -1248,9 +1248,13 @@ def register_routes(router, server):
             payload = {"id": int(pic.id), field: getattr(pic, field)}
             _narrow_stack_fields(server, request, [payload])
             return {field: payload[field]}
-        if field in PICTURE_CROSS_OBJECT_FIELDS and is_resource_scoped_request(request):
-            # The value names another object the token has no grant to learn.
-            return {field: None}
+        if field in PICTURE_CROSS_OBJECT_FIELDS:
+            # The value names another object, shown only if it is in scope.
+            payload = {field: getattr(pic, field)}
+            narrow_cross_object_ids(
+                server, request, [payload], PICTURE_CROSS_OBJECT_FIELDS
+            )
+            return payload
         return {field: safe_model_dict(getattr(pic, field))}
 
     @router.patch(

@@ -71,6 +71,7 @@ from pixlstash.routes.pictures._helpers import _token_scope_clause
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.field_allowlist import (
     CHARACTER_CROSS_OBJECT_FIELDS,
+    FACE_CROSS_OBJECT_FIELDS,
     CHARACTER_EXTRA_SERVABLE_FIELDS,
     require_servable_field,
 )
@@ -92,7 +93,7 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
     filter_visible_project_ids,
-    is_resource_scoped_request,
+    narrow_cross_object_ids,
     narrow_project_fields,
     VALID_COMBINE_MODES,
     visible_project_ids,
@@ -1344,7 +1345,17 @@ def create_router(server) -> APIRouter:
                 "pictures_with_faces": sorted(pictures_with_faces),
             }
 
-        return server.vault.db.run_immediate_read_task(fetch, picture_ids)
+        result = server.vault.db.run_immediate_read_task(fetch, picture_ids)
+        # The keys name characters; a scoped token sees only those in its scope.
+        named = [{"character_id": key} for key in result["character_assignments"]]
+        narrow_cross_object_ids(server, request, named, FACE_CROSS_OBJECT_FIELDS)
+        visible = {row["character_id"] for row in named}
+        result["character_assignments"] = {
+            key: ids
+            for key, ids in result["character_assignments"].items()
+            if key in visible
+        }
+        return result
 
     @router.get(
         "/characters/{id}",
@@ -1368,7 +1379,12 @@ def create_router(server) -> APIRouter:
                 )
                 return payload
 
-            return server.vault.db.run_immediate_read_task(fetch)
+            payload = server.vault.db.run_immediate_read_task(fetch)
+            if payload is not None:
+                narrow_cross_object_ids(
+                    server, request, [payload], CHARACTER_CROSS_OBJECT_FIELDS
+                )
+            return payload
         except KeyError:
             raise HTTPException(status_code=404, detail="Character not found")
 
@@ -1418,6 +1434,9 @@ def create_router(server) -> APIRouter:
         # Scope guard (BOLA): a resource-scoped token may only read its own
         # character - the id-based twin (get_character_by_id) already does this.
         _require_scope_allows_character(request, int(result["id"]))
+        narrow_cross_object_ids(
+            server, request, [result], CHARACTER_CROSS_OBJECT_FIELDS
+        )
         return result
 
     @router.get(
@@ -1805,11 +1824,13 @@ def create_router(server) -> APIRouter:
             if not char:
                 raise KeyError("Character not found")
             char = char[0]
-            if field in CHARACTER_CROSS_OBJECT_FIELDS and is_resource_scoped_request(
-                request
-            ):
-                # The value names another object the token has no grant to learn.
-                return {field: None}
+            if field in CHARACTER_CROSS_OBJECT_FIELDS:
+                # The value names another object, shown only if it is in scope.
+                payload = {field: getattr(char, field)}
+                narrow_cross_object_ids(
+                    server, request, [payload], CHARACTER_CROSS_OBJECT_FIELDS
+                )
+                return payload
             logger.debug(
                 "Data type for Character field {}: {}".format(field, type(char))
             )
@@ -1985,7 +2006,11 @@ def create_router(server) -> APIRouter:
                     )
                 return rows
 
-            return server.vault.db.run_immediate_read_task(fetch)
+            rows = server.vault.db.run_immediate_read_task(fetch)
+            narrow_cross_object_ids(
+                server, request, rows, CHARACTER_CROSS_OBJECT_FIELDS
+            )
+            return rows
         except HTTPException:
             raise
         except KeyError:

@@ -54,6 +54,7 @@ class WorkPlanner:
         notifier=None,
         revoke_share_links=None,
         reference_folder_roots=None,
+        library_picture_path=None,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -201,6 +202,7 @@ class WorkPlanner:
             ),
             TaskType.THUMBNAIL_GENERATION: MissingThumbnailFinder(
                 database=database,
+                resolve_source=library_picture_path,
                 notifier=notifier,
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(

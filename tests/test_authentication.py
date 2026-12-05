@@ -1276,6 +1276,44 @@ def test_login_lockout_is_per_source_address(server):
         server.auth.reset_login_failures()
 
 
+def test_login_lockout_ends_after_its_minute(server, monkeypatch):
+    """AN-3. Five failures lock a source for 60 s, not until restart.
+
+    Past the lockout the source gets one check: a wrong password is a 401 that
+    re-arms the lockout, and the right password is a 200 that clears the count.
+    """
+    setup = TestClient(server.api).post(
+        f"{API_PREFIX}/login",
+        json={"username": "owner", "password": "ownerpassword"},
+    )
+    assert setup.status_code == 200, setup.text
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(
+        auth_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock["now"], time=time.time),
+    )
+    bad = {"username": "owner", "password": "wrong-password-for-lockout"}
+    good = {"username": "owner", "password": "ownerpassword"}
+    client = TestClient(server.api)
+    server.auth.reset_login_failures()
+    try:
+        for _ in range(5):
+            assert client.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+        assert client.post(f"{API_PREFIX}/login", json=good).status_code == 429
+
+        clock["now"] += 61
+        assert client.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+        assert client.post(f"{API_PREFIX}/login", json=good).status_code == 429
+
+        clock["now"] += 61
+        assert client.post(f"{API_PREFIX}/login", json=good).status_code == 200
+        assert "testclient" not in server.auth._login_failures
+        assert client.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+    finally:
+        server.auth.reset_login_failures()
+
+
 def test_login_lockout_denies_cors_to_a_disallowed_origin(server):
     """Forwarding exc.headers must not become a way to widen CORS.
 
