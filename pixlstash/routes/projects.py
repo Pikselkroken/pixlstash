@@ -1,8 +1,8 @@
-import io
 import json
 import mimetypes
 import os
 import re
+import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import delete, exists, func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
+from starlette.background import BackgroundTask
 
 from pixlstash.authz.membership import (
     enforce_project_path_scope,
@@ -36,6 +37,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import content_disposition
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
@@ -51,7 +53,10 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_project_fields,
     visible_project_ids,
 )
-from pixlstash.utils.service.export_utils import _WatermarkSink
+from pixlstash.utils.service.export_utils import (
+    _safe_archive_stem,
+    _WatermarkSink,
+)
 
 logger = get_logger(__name__)
 
@@ -831,8 +836,8 @@ def create_router(server) -> APIRouter:
 
         def _safe(name: str) -> str:
             """Slugify a name for use as a directory component."""
-            slug = re.sub(r"[^\w\-. ]", "_", name or "unnamed").strip()
-            return slug[:64] or "unnamed"
+            slug = re.sub(r"[^\w\-. ]", "_", name or "unnamed")[:64]
+            return _safe_archive_stem(slug, "unnamed")
 
         def _unique_name(used: set, name: str) -> str:
             """Return a deduplicated variant of name, updating used in-place."""
@@ -941,7 +946,10 @@ def create_router(server) -> APIRouter:
         ) = server.vault.db.run_immediate_read_task(gather, project_id)
 
         root = _safe(project_data["name"])
-        buf = io.BytesIO()
+        # On disk, not in memory: the archive holds every picture the project
+        # reaches. Closing a TemporaryFile deletes it, and it has no name to
+        # leave behind if the export fails.
+        buf = tempfile.TemporaryFile()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             pictures_sink = (
                 _WatermarkSink(zf, watermark_bytes) if watermark_required else zf
@@ -1027,7 +1035,8 @@ def create_router(server) -> APIRouter:
                     if not os.path.isfile(full):
                         continue
                     fname = _unique_name(
-                        used_attachment_names, att["original_filename"]
+                        used_attachment_names,
+                        _safe_archive_stem(att["original_filename"], "attachment"),
                     )
                     try:
                         zf.write(full, f"{root}/attachments/{fname}")
@@ -1040,8 +1049,11 @@ def create_router(server) -> APIRouter:
             buf,
             media_type="application/zip",
             headers={
-                "Content-Disposition": f'attachment; filename="{safe_filename}.zip"'
+                "Content-Disposition": content_disposition(
+                    "attachment", f"{safe_filename}.zip"
+                )
             },
+            background=BackgroundTask(buf.close),
         )
 
     # -------------------------------------------------------------------------

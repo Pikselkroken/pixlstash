@@ -814,3 +814,36 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
     assert served_unknown.headers["content-type"] == "application/octet-stream"
     for served in (served_tif, served_unknown):
         assert served.headers["x-content-type-options"] == "nosniff"
+
+
+def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
+    """Header values are Latin-1, so the suggested name is sent percent-encoded
+    as ``filename*`` instead of failing the response."""
+    folder = tmp_path / "refs"
+    picture = folder / "写真.png"
+    _write_png(str(picture))
+    pic_id = _add_picture(
+        server, str(picture), _add_reference_folder(server, str(folder))
+    )
+
+    def _name(session):
+        pic = session.get(Picture, pic_id)
+        pic.original_file_name = picture.name
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_name)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        served = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+
+    assert (served.status_code, served.content) == (200, picture.read_bytes())
+    assert served.headers["content-disposition"] == (
+        "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
+    )

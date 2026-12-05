@@ -3,7 +3,9 @@
 import gc
 import json
 import os
+import re
 import tempfile
+import tracemalloc
 import zipfile
 from io import BytesIO
 
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from pixlstash.db_models.project import ProjectAttachment
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from tests.utils import API_PREFIX, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -176,6 +178,75 @@ def test_project_export_is_valid_zip():
         with zipfile.ZipFile(buf) as zf:
             names = zf.namelist()
         assert any("project.json" in n for n in names)
+
+        # Header values are Latin-1: a name outside it is sent percent-encoded.
+        other = client.post("/projects", json={"name": "写真"}).json()["id"]
+        resp = client.get(f"/projects/{other}/export")
+        assert resp.status_code == 200
+        assert resp.headers["content-disposition"] == (
+            "attachment; filename*=utf-8''%E5%86%99%E7%9C%9F.zip"
+        )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_member_names_stay_inside_the_archive_root():
+    """Project and attachment names become member paths, and whoever extracts
+    the archive resolves `..` in them, so each must be one plain component."""
+    temp_dir, client, server = _setup()
+    try:
+        project_id = client.post("/projects", json={"name": ".."}).json()["id"]
+        _attach(client, project_id, "../../../evil.txt")
+        _attach(client, project_id, "..\\..\\..\\win.txt")
+        _attach(client, project_id, "CON.txt")
+        _attach(client, project_id, "Report (final).pdf")
+
+        resp = client.get(f"/projects/{project_id}/export")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            names = zf.namelist()
+        for name in names:
+            parts = re.split(r"[/\\]", name)
+            assert not {"", ".", ".."} & set(parts), names
+        assert {n.split("/")[0] for n in names} == {"unnamed"}, names
+        assert {n.split("/attachments/")[1] for n in names if "/attachments/" in n} == {
+            "evil.txt",
+            "win.txt",
+            "CON_.txt",
+            "Report (final).pdf",
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_does_not_hold_the_archive_in_memory():
+    """The archive holds every picture the project reaches, so it is built on
+    disk: memory stays far below its size."""
+    temp_dir, client, server = _setup()
+    try:
+        resp = client.post("/projects", json={"name": "LargeExport"})
+        project_id = resp.json()["id"]
+        size = 4 << 20
+        _attach(client, project_id, "noise.bin", os.urandom(size))
+
+        received = 0
+        tracemalloc.start()
+        try:
+            # The suite's TestClient adds API_PREFIX to get/post/..., not to stream.
+            url = f"{API_PREFIX}/projects/{project_id}/export"
+            with client.stream("GET", url) as resp:
+                assert resp.status_code == 200
+                for chunk in resp.iter_raw():
+                    received += len(chunk)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert received > size
+        assert peak < size // 2, f"{peak} bytes allocated for a {received}-byte zip"
     finally:
         server.close()
         temp_dir.cleanup()
