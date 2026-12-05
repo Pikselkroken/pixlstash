@@ -688,3 +688,30 @@ def queued(hub, model_id, path):
         (model_id,),
     )
     return (model_id, str(path), row["file_size"], row["file_mtime"])
+
+
+@contextlib.contextmanager
+def authz_enforcing(server):
+    """Turn the authorization gate on for the block, and back as it was after."""
+    prev = server.authz._enforcing
+    server.authz._enforcing = True
+    try:
+        yield
+    finally:
+        server.authz._enforcing = prev
+
+
+@contextlib.contextmanager
+def remote_host_ops(server, enabled):
+    """Toggle the live ``allow_remote_host_ops`` flag (the property reads the
+    config dict live, so mutating it is enough)."""
+    cfg = server.auth._server_config
+    prev = cfg.get("allow_remote_host_ops")
+    cfg["allow_remote_host_ops"] = enabled
+    try:
+        yield
+    finally:
+        if prev is None:
+            cfg.pop("allow_remote_host_ops", None)
+        else:
+            cfg["allow_remote_host_ops"] = prev
