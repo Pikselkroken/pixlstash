@@ -611,6 +611,34 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
         ("count", b'{"library_uuid": "u", "picture_count": "x"}', "malformed"),
         ("huge", b'{"library_uuid": "u", "picture_count": 1e400}', "malformed"),
         ("folders", b'{"library_uuid": "u", "reference_folders": 5}', "malformed"),
+        # A value of the wrong type is refused, not converted.
+        (
+            "text-count",
+            b'{"library_uuid": "u", "picture_count": "12"}',
+            "picture_count",
+        ),
+        (
+            "true-count",
+            b'{"library_uuid": "u", "picture_count": true}',
+            "picture_count",
+        ),
+        ("fraction", b'{"library_uuid": "u", "picture_count": 3.9}', "picture_count"),
+        ("negative", b'{"library_uuid": "u", "picture_count": -1}', "picture_count"),
+        (
+            "text-folders",
+            b'{"library_uuid": "u", "reference_folders": "abc"}',
+            "reference_folders",
+        ),
+        (
+            "folder-entry",
+            b'{"library_uuid": "u", "reference_folders": [5]}',
+            "reference_folders",
+        ),
+        (
+            "text-flag",
+            b'{"library_uuid": "u", "metadata_only": "false"}',
+            "metadata_only",
+        ),
     ],
 )
 def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
