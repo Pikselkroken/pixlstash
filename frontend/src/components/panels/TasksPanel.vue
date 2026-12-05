@@ -1763,7 +1763,7 @@ function barWidth(run) {
 function tmFormatProgress(snapshot) {
   const current = Number(snapshot?.current || 0);
   const total = Number(snapshot?.total || 0);
-  if (!total) return `${current}`;
+  if (!total) return current ? `${current}` : "";
   return `${current} / ${total}`;
 }
 
