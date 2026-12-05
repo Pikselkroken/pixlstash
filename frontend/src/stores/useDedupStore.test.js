@@ -3527,17 +3527,45 @@ describe("useDedupStore: the mixed-stack list is bound to the threshold", () => 
     );
     const loadingMore = store.loadMoreMixedStacks();
 
-    listMixedStacks.mockResolvedValueOnce(
-      mixedPage([mixedStack({ stack_id: 5 })], { threshold: 0.65 }),
+    let answerReload;
+    listMixedStacks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerReload = resolve;
+      }),
     );
-    await store.loadMixedStacks();
+    const reloading = store.loadMixedStacks();
     answerOldPage(
       mixedPage([mixedStack({ stack_id: 2 })], { total: 2, next_offset: 2 }),
     );
     await loadingMore;
+    expect(store.mixedStacks.map((s) => s.stack_id)).toEqual([1]);
+    expect(store.mixedLoading).toBe(true);
 
+    answerReload(mixedPage([mixedStack({ stack_id: 5 })], { threshold: 0.65 }));
+    await reloading;
     expect(store.mixedStacks.map((s) => s.stack_id)).toEqual([5]);
     expect(store.hasMoreMixed).toBe(false);
+    expect(store.mixedLoading).toBe(false);
+  });
+
+  it("drops a reload overtaken by a newer one and keeps its spinner", async () => {
+    const answers = [];
+    listMixedStacks.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const store = useDedupStore();
+    const first = store.loadMixedStacks();
+    const second = store.loadMixedStacks();
+
+    answers[0](mixedPage([mixedStack({ stack_id: 1 })]));
+    await first;
+    expect(store.mixedStacks).toEqual([]);
+    expect(store.mixedLoading).toBe(true);
+
+    answers[1](mixedPage([mixedStack({ stack_id: 2 })]));
+    await second;
+    expect(store.mixedStacks.map((s) => s.stack_id)).toEqual([2]);
+    expect(store.mixedLoading).toBe(false);
   });
 
   it("drops a read that answers after a reset", async () => {

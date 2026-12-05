@@ -432,17 +432,13 @@ def test_storyboard_route_refuses_a_still(server, owner):
     assert r.json()["detail"] == "Picture is not a video"
 
 
-def test_library_switch_clears_the_storyboard_locks(server, tmp_path):
-    pic = _library_clip(server, tmp_path, frames=8)
+def test_library_switch_clears_the_storyboard_locks(server):
     clear = server._clear_thumbnail_runtime_cache
-    cells = dict(
-        zip(clear.__code__.co_freevars, (c.cell_contents for c in clear.__closure__))
-    )
-    locks = cells["storyboard_generation_locks"]
+    locks = _closure(clear)["storyboard_generation_locks"]
     # The map keeps a lock only while a request holds it, as a build in flight
     # during the switch would.
     held = asyncio.Lock()
-    locks[pic] = held
+    locks[1] = held
     clear()
     assert not locks
 

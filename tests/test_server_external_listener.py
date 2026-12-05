@@ -7,16 +7,25 @@ the listener-config construction without binding any sockets, except one that
 runs a loopback listener in a child process to see it stop with the shell.
 """
 
+import asyncio
 import json
+import logging
 import os
+import socket
 import subprocess
 import sys
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
 
+from pixlstash.listeners import ListenersMixin
 from pixlstash.server import Server
-from pixlstash.startup_checks import StartupChecks
+from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _write_config(tmp_path, **overrides):
@@ -171,8 +180,6 @@ def _fake_lifespan_server(config, password_set=True):
 
 
 def _drive_lifespan(server):
-    import asyncio
-
     async def _run():
         async with Server.lifespan(server, app=object()):
             pass
@@ -182,7 +189,6 @@ def _drive_lifespan(server):
 
 def test_lifespan_reports_remote_access_active_with_password(monkeypatch, caplog):
     """With an owner password set, the ready log reports remote access active."""
-    import logging
 
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
     server = _fake_lifespan_server(
@@ -209,7 +215,6 @@ def test_lifespan_warns_remote_access_inactive_without_password(monkeypatch, cap
     startup log previously printed "Remote access enabled", which read as working
     while the host was unreachable from the LAN.
     """
-    import logging
 
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
     server = _fake_lifespan_server(
@@ -233,7 +238,6 @@ def _run_startup_port_check(server_config, server_config_path, logger):
         server_config_path=server_config_path,
         logger=logger,
     )
-    from pixlstash.startup_checks import StartupCheckOutcome
 
     outcome = StartupCheckOutcome()
     checks._check_port_bindable(outcome)
@@ -246,8 +250,6 @@ def test_port_check_skipped_for_disabled_electron_external(tmp_path, monkeypatch
     The loopback uses an ephemeral port, so a busy configured port must not fail
     startup. We bind the configured port first, then assert the check passes.
     """
-    import logging
-    import socket
 
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -285,7 +287,6 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     The ``finally`` cleanup still has to run: an interrupted server closes its
     vault and hub like any other exit.
     """
-    import uvicorn
 
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
     monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
@@ -341,13 +342,14 @@ ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
-def test_the_desktop_backend_stops_when_the_shell_is_gone(tmp_path):
+def test_the_desktop_backend_stops_when_the_shell_is_gone():
     """A shell killed outright runs no quit handler; its pipe closing is the signal."""
-    script = tmp_path / "desktop_listener.py"
-    script.write_text(_DESKTOP_LISTENER)
     read_end, write_end = os.pipe()
     backend = subprocess.Popen(
-        [sys.executable, str(script)],
+        # With -c the child puts its cwd first on sys.path, so it imports this
+        # checkout's pixlstash rather than whichever one is installed.
+        [sys.executable, "-c", _DESKTOP_LISTENER],
+        cwd=REPO_ROOT,
         env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_FD": str(read_end)},
         pass_fds=(read_end,),
         stderr=subprocess.PIPE,
@@ -373,19 +375,12 @@ class _ListenerUntilTheWatchEnds:
         self.should_exit = False
 
     async def serve(self):
-        import asyncio
-        import threading
-
         for thread in threading.enumerate():
             if thread.name == "desktop-shell-watch":
                 await asyncio.to_thread(thread.join, 10)
 
 
 def _run_desktop_listeners(monkeypatch):
-    import uvicorn
-
-    from pixlstash.listeners import ListenersMixin
-
     monkeypatch.setattr(uvicorn, "Server", _ListenerUntilTheWatchEnds)
     stand_in = SimpleNamespace(
         _build_electron_configs=lambda host, port: (
@@ -400,8 +395,6 @@ def _run_desktop_listeners(monkeypatch):
 @pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
 def test_a_shell_pipe_the_backend_cannot_read_is_logged(monkeypatch, tmp_path, caplog):
     """Without the watch the backend outlives the shell, so the log must say why."""
-    import logging
-
     not_a_pipe = os.open(tmp_path, os.O_RDONLY)  # read() on a folder fails
     monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", str(not_a_pipe))
     try:
@@ -414,8 +407,6 @@ def test_a_shell_pipe_the_backend_cannot_read_is_logged(monkeypatch, tmp_path, c
 
 def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, caplog):
     """A malformed value leaves the backend serving, and the log says what it was."""
-    import logging
-
     monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", "three")
     with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
         _run_desktop_listeners(monkeypatch)

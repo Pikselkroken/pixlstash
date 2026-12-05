@@ -79,4 +79,6 @@ def test_a_stop_waits_for_its_stuck_workers_once_not_once_each(monkeypatch):
         gate.set()
         runner.stop()
 
-    assert elapsed < 1.5, f"stop() took {elapsed:.2f} s on a 1 s budget"
+    # A wait per stuck worker takes 2 s or more; under 1.9 leaves a loaded
+    # runner 0.9 s over the budget.
+    assert elapsed < 1.9, f"stop() took {elapsed:.2f} s on a 1 s budget"

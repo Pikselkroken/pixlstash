@@ -866,19 +866,46 @@ def test_direct_import_counts_a_repeated_unreadable_file_once(owner_server, capl
 
 
 def test_an_error_that_is_not_the_files_stops_the_import(owner_server):
-    """Only a file's own write or read failure is filed against the file."""
+    """Only a file's own write or read failure is filed against the file.
+
+    The progress report runs outside the file's try, so even an OSError from
+    it stops the import.
+    """
     srv, _client = owner_server
     failed = []
 
     def _broken_progress():
-        raise RuntimeError("progress bug")
+        raise OSError("progress bug")
 
-    with pytest.raises(RuntimeError, match="progress bug"):
+    with pytest.raises(OSError, match="progress bug"):
         _create_picture_imports(
             srv,
             [(_png_bytes((10, 20, 30)), ".png", "a.png")],
             srv.vault.image_root,
             progress_callback=_broken_progress,
+            on_file_failed=lambda index, exc: failed.append(index),
+        )
+    assert failed == []
+
+
+def test_a_failure_that_is_not_a_read_or_write_stops_the_import(
+    owner_server, monkeypatch
+):
+    """A bug in the import code is not filed against the file it was reading."""
+    srv, _client = owner_server
+    failed = []
+
+    def _import_bug(**_kwargs):
+        raise RuntimeError("import bug")
+
+    monkeypatch.setattr(
+        ImageUtils, "create_picture_from_bytes", staticmethod(_import_bug)
+    )
+    with pytest.raises(RuntimeError, match="import bug"):
+        _create_picture_imports(
+            srv,
+            [(_png_bytes((10, 20, 30)), ".png", "a.png")],
+            srv.vault.image_root,
             on_file_failed=lambda index, exc: failed.append(index),
         )
     assert failed == []
