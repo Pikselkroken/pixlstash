@@ -139,11 +139,15 @@ class DrawnFaceTask(BaseTask):
         return {"changed_count": len(gained), "picture_ids": gained}
 
     def _mark_unreadable(self, pic, path: str, why: str) -> None:
-        """Skip the picture until its file changes, and say why."""
+        """Skip the picture until its file changes, and say why.
+
+        A file whose folder is gone or empty is held until the folder is back.
+        """
         registry = getattr(self._db, "unprocessable_images", None)
         reason = f"{why} in the drawn-face pass"
         if registry is not None:
-            registry.mark_unprocessable(pic.id, path, reason=reason)
+            if not registry.mark_unreachable(pic.id, path):
+                registry.mark_unprocessable(pic.id, path, reason=reason)
             return
         logger.warning(
             "DrawnFaceTask: picture %s (%s) %s; it will be tried again",
