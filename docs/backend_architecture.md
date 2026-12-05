@@ -7511,10 +7511,12 @@ Stacking applies the metadata union onto every member:
 **Characters are the one honest limitation.** A face carries a bbox and an
 embedding that belong to one specific picture, so a true face-to-character union
 would mean fabricating `Face` rows. Instead, when the group's members between them
-reference exactly **one** character, members that do not already carry it get
-`Picture.pending_character_id` (the shipped deferred-assignment mechanism the face
-extraction task consumes). A group spanning several characters is left alone and
-logged.
+reference exactly **one** character, members that do not already carry it give it
+to their largest unnamed face (`move_reconciliation_service.add_person`) in the
+verdict's own transaction, so the operation log records it and undo takes it back,
+or, if their faces have not been read yet, get `Picture.pending_character_id` (the
+shipped deferred-assignment mechanism the face extraction task consumes). A group
+spanning several characters is left alone and logged.
 
 The union writes tags and scores, which are curation state, so it calls
 `enforce_pictures_not_locked` first: a locked-set member makes the union a 423
@@ -8055,8 +8057,9 @@ soft-deleted to the Scrapheap.
   the worst outcome available. `character_only_on_copy`, the union refuses to
   guess across several characters, which is right when *stacking* (nothing is
   lost) but here would **destroy** a link whose only carrier leaves; the single
-  unambiguous character is propagated onto the cover as `pending_character_id`
-  and is therefore not a skip. `single_member`: fewer than two live members.
+  unambiguous character is propagated onto the cover's largest unnamed face, or
+  as `pending_character_id` until its faces are read, and is therefore not a
+  skip. `single_member`: fewer than two live members.
   Siblings in the same request still proceed, matching the shipped bulk
   soft-delete's skip-and-report behaviour. A defence-in-depth
   `enforce_pictures_not_locked` runs over the eligible members before any write,
@@ -8841,6 +8844,21 @@ this commit indexes is brand new, so this is *always* the deferred path, never
 the immediate one — the existing background pipeline reconciles the assignment
 against a real detected face once extraction runs, on its own schedule, with no
 new code here to do it.
+
+**A mapping that sets a person on a picture whose faces already exist resolves
+it after its commit**, because extraction resolves a pending person only for the
+pictures it has just extracted. Both passes (`apply_mapping`,
+`apply_local_mapping`) call `resolve_pending_people_with_faces(server,
+picture_ids)`, which hands those of their pictures that hold a
+`pending_character_id` and at least one face row to
+`Vault._process_pending_character_assignments`, after `run_task` returns; a
+picture with no face row is left for extraction. The resolver gives the person
+the largest face that names nobody: a face naming someone else is never taken,
+and a picture with a face already naming the person is left as it is. An undo
+or redo restores `pending_character_id` as recorded and leaves it pending: a
+face named after its commit would be in neither state of the operation, so no
+undo could take it back. A duplicate merge's metadata union names the face
+itself, inside the verdict's transaction, so that the operation records it.
 
 #### Nearest-ancestor-wins, tags are not exclusive
 

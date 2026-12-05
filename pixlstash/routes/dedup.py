@@ -1256,7 +1256,10 @@ class VerdictResponse(BaseModel):
             "What the metadata union changed: `tags_added`, `scores_lifted`, "
             "`characters_pending`, `membership_changed`. Stacking unions tags, "
             "project and set membership onto every member and lifts every member "
-            "to the highest score. Nothing is overwritten or lost."
+            "to the highest score. Nothing is overwritten or lost. "
+            "`characters_pending` counts the members given the group's one "
+            "person: on their largest unnamed face, or pending until their "
+            "faces are read."
         ),
     )
     skipped: list[LockedSkipModel] = Field(

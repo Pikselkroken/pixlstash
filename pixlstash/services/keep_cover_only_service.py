@@ -539,10 +539,10 @@ def _character_loss(
     in either direction is a bug: predicting a loss the union prevents skips a
     stack for nothing, and missing one destroys a character link.
 
-    * The union assigns a character to the cover: through
-      ``pending_character_id``, never a fabricated ``Face`` row, only when the
-      stack references **exactly one** character. That case therefore loses
-      nothing and is not reported here.
+    * The union assigns a character to the cover: to its largest unnamed face,
+      or through ``pending_character_id`` until its faces are read, never a
+      fabricated ``Face`` row, only when the stack references **exactly one**
+      character. That case therefore loses nothing and is not reported here.
     * With more than one character the union writes nothing, so every character
       the cover does not already hold walks out with its copy.
 

@@ -2238,8 +2238,10 @@ class Vault:
         When POST /characters/{id}/faces is called before face extraction has run
         for a picture, the endpoint stores the target character id in
         Picture.pending_character_id.  This method is called after
-        FaceExtractionTask completes and assigns the largest detected face for
-        each such picture to the stored character, then clears the field.
+        FaceExtractionTask completes and gives the stored character the
+        picture's largest face that names nobody, then clears the field. A face
+        that names someone else is never taken, and a picture with a face
+        already naming the character is left as it is.
 
         A picture of several people (a run loading their LoRAs) waits in
         ``PicturePendingPerson`` rows instead; its faces are matched to them
@@ -2264,14 +2266,16 @@ class Vault:
                         Face.face_index != -1,
                     )
                 ).all()
-                if not faces:
-                    # Extraction ran but found no real faces; discard pending.
+                if any(face.character_id == character_id for face in faces):
                     continue
-                best_face = max(faces, key=lambda f: (f.width or 0) * (f.height or 0))
-                if best_face.character_id != character_id:
-                    best_face.character_id = character_id
-                    session.add(best_face)
-                    assigned_any = True
+                unnamed = [face for face in faces if face.character_id is None]
+                if not unnamed:
+                    # No real face, or every one names someone; discard pending.
+                    continue
+                best_face = max(unnamed, key=lambda f: (f.width or 0) * (f.height or 0))
+                best_face.character_id = character_id
+                session.add(best_face)
+                assigned_any = True
             people_by_picture: dict[int, list[int]] = {}
             for row in session.exec(
                 select(PicturePendingPerson).where(
