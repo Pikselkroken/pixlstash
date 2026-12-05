@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
 from pixlstash.db_models.face import Face
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 from .base_task_finder import BaseTaskFinder
 from .face_model_refresh_task import FaceModelRefreshTask
@@ -54,8 +55,11 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
         if not current_pack:
             return None
 
+        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
         pictures = self._db.run_immediate_read_task(
-            lambda session: self._fetch_stale_pack_pictures(session, current_pack)
+            lambda session: self._fetch_stale_pack_pictures(
+                session, current_pack, suppressed_ids
+            )
         )
         if not pictures:
             return None
@@ -71,7 +75,9 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def _fetch_stale_pack_pictures(session: Session, current_pack: str):
+    def _fetch_stale_pack_pictures(
+        session: Session, current_pack: str, suppressed_ids=None
+    ):
         # A picture is stale if any of its faces *carries an embedding* produced by
         # a different pack (or has no recorded pack - defensive; the 0053 migration
         # backfills pre-existing rows to buffalo_l so NULL should not normally
@@ -92,10 +98,13 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
             )
             .distinct()
         )
+        stmt = select(Picture).where(Picture.id.in_(stale_face_subq))
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         return session.exec(
-            select(Picture)
-            .where(Picture.id.in_(stale_face_subq))
-            .options(selectinload(Picture.faces))
+            stmt.options(selectinload(Picture.faces))
             .order_by(Picture.id)
             .limit(FACE_EXTRACTION_BATCH_LIMIT)
         ).all()
