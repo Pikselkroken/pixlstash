@@ -866,6 +866,7 @@ class ExportUtils:
                 descending=True,
                 offset=0,
                 limit=sys.maxsize,
+                only_deleted=only_deleted,
                 metadata_fields=select_fields,
                 return_ids_only=True,
                 exclude_query_params={

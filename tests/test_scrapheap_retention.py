@@ -3121,6 +3121,23 @@ def _scrapheap_listing(client):
     return {row["id"]: row for row in resp.json()}
 
 
+def test_listing_reads_only_deleted_1_as_the_scrapheap(server, tmp_path):
+    """``only_deleted`` is a declared boolean, so "1" lists the heap as
+    "true" does."""
+    client = _client(server)
+    live_id, _ = _make_reference_picture(
+        server, str(tmp_path / "live"), "live.png", allow_delete=True
+    )
+    binned_id, _ = _make_reference_picture(
+        server, str(tmp_path / "binned"), "binned.png", allow_delete=True
+    )
+    assert client.delete(f"/pictures/{binned_id}").status_code == 200
+
+    resp = client.get("/pictures", params={"only_deleted": "1"})
+    assert resp.status_code == 200, resp.text
+    assert [row["id"] for row in resp.json()] == [binned_id]
+
+
 def test_listing_exposes_purge_at_and_auto_purge_exempt(server, tmp_path):
     client = _client(server)
     unprot_id, _ = _make_reference_picture(
