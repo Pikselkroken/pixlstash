@@ -1356,9 +1356,9 @@ def test_thumbnails_are_built_for_a_reference_picture_and_never_for_an_outside_o
 
 
 def test_the_thumbnail_sweep_never_renders_an_outside_file(server, tmp_path):
-    """N3: the start-up pass and the background sweep (off in this module, so
-    run here by hand) render the reference picture and write nothing for the
-    outside one, and after them the thumbnail route still refuses it."""
+    """N3: the background sweep (off in this module, so run here by hand)
+    renders the reference picture and writes nothing for the outside one, and
+    after it the thumbnail route still refuses it."""
     folder = tmp_path / "refs"
     folder.mkdir()
     ok = folder / "ok.png"
@@ -1369,13 +1369,6 @@ def test_the_thumbnail_sweep_never_renders_an_outside_file(server, tmp_path):
     _add_picture(server, str(ok), rf_id)
     outside_id = _add_picture(server, str(outside_file))
     image_root = server.vault.image_root
-
-    # The start-up pass renders whatever has no bitmap; same rule.
-    server._generate_missing_thumbnails()
-    assert os.path.isfile(ImageUtils.get_thumbnail_path(image_root, str(ok)))
-    assert not os.path.exists(
-        ImageUtils.get_thumbnail_path(image_root, str(outside_file))
-    )
 
     finder = MissingThumbnailFinder(server.vault.db, server.vault.library_picture_path)
     task = finder.find_task()

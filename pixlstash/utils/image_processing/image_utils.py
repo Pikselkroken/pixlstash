@@ -481,9 +481,8 @@ class ImageUtils:
 
         Looks at :meth:`get_thumbnail_path` first. A bitmap still at a legacy
         location is MOVED home and the new path returned, so the library
-        migrates itself one picture at a time - the startup pass in
-        ``maintenance.py`` visits every row, the thumbnail route catches the
-        rest - and no thumbnail is ever re-rendered for having moved house. A
+        migrates itself one picture at a time as thumbnails are read, and no
+        thumbnail is ever re-rendered for having moved house. A
         move that fails is logged and the legacy path is served from where it
         is; the next read tries again.
         """
