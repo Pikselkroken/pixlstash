@@ -175,14 +175,21 @@ const urlInputEl = ref(null);
 
 let dragLeaveTimer = null;
 
+// Each read, and each scope switch, takes the next number, and only the read
+// holding the latest one writes. Comparing project ids is not enough: after a
+// switch away and back, an older read for the same project could land last.
+let filesRead = 0;
+
 async function fetchFiles() {
+  const read = (filesRead += 1);
   try {
-    files.value = await listProjectAttachments(props.projectId);
+    const list = await listProjectAttachments(props.projectId);
+    if (read === filesRead) files.value = list;
   } catch (e) {
     // The panel renders empty rather than broken; log so a failing fetch is
     // not indistinguishable from a project with no files.
     console.warn("Failed to load the project's attachments", e);
-    files.value = [];
+    if (read === filesRead) files.value = [];
   }
 }
 
@@ -210,6 +217,9 @@ function onDragLeave() {
 
 async function onDrop(e) {
   dragOver.value = false;
+  // The panel outlives a scope switch, so the project is the one dropped on,
+  // read before the first await rather than on each file.
+  const projectId = props.projectId;
 
   // Auto-expand when something is dropped onto the collapsed header
   if (!expanded.value) expanded.value = true;
@@ -227,15 +237,13 @@ async function onDrop(e) {
     uploadError.value = null;
     try {
       for (const url of droppedUrls) {
-        const created = await addProjectAttachmentUrl(
-          props.projectId,
-          url,
-          url,
-        );
-        files.value.push(created);
+        const created = await addProjectAttachmentUrl(projectId, url, url);
+        if (projectId === props.projectId) files.value.push(created);
       }
     } catch (err) {
-      uploadError.value = errorDetail(err) ?? "Could not save URL.";
+      if (projectId === props.projectId) {
+        uploadError.value = errorDetail(err) ?? "Could not save URL.";
+      }
     }
     return;
   }
@@ -254,11 +262,14 @@ async function onDrop(e) {
   uploading.value = true;
   try {
     for (const file of droppedFiles) {
-      await uploadProjectAttachment(props.projectId, file);
+      await uploadProjectAttachment(projectId, file);
     }
     await fetchFiles();
   } catch (err) {
-    uploadError.value = errorDetail(err) ?? "Upload failed. Please try again.";
+    if (projectId === props.projectId) {
+      uploadError.value =
+        errorDetail(err) ?? "Upload failed. Please try again.";
+    }
   } finally {
     uploading.value = false;
   }
@@ -288,12 +299,15 @@ function downloadFile(file) {
 
 async function deleteFile(file) {
   if (!window.confirm(`Remove "${file.original_filename}"?`)) return;
+  const projectId = props.projectId;
   try {
-    await deleteProjectAttachment(props.projectId, file.id);
+    await deleteProjectAttachment(projectId, file.id);
     files.value = files.value.filter((f) => f.id !== file.id);
   } catch (e) {
     console.error("Failed to delete the project attachment", e);
-    uploadError.value = "Could not delete file. Please try again.";
+    if (projectId === props.projectId) {
+      uploadError.value = "Could not delete file. Please try again.";
+    }
   }
 }
 
@@ -302,14 +316,17 @@ async function submitUrl() {
   if (!url) return;
   const title = urlTitle.value.trim() || url;
   uploadError.value = null;
+  const projectId = props.projectId;
   try {
-    const created = await addProjectAttachmentUrl(props.projectId, url, title);
-    files.value.push(created);
+    const created = await addProjectAttachmentUrl(projectId, url, title);
+    if (projectId === props.projectId) files.value.push(created);
     urlInput.value = "";
     urlTitle.value = "";
     showUrlForm.value = false;
   } catch (err) {
-    uploadError.value = errorDetail(err) ?? "Could not save URL.";
+    if (projectId === props.projectId) {
+      uploadError.value = errorDetail(err) ?? "Could not save URL.";
+    }
   }
 }
 
@@ -386,6 +403,7 @@ watch(
 watch(
   () => props.projectId,
   () => {
+    filesRead += 1;
     files.value = [];
     uploadError.value = null;
     if (expanded.value) fetchFiles();
