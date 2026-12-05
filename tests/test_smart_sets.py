@@ -104,6 +104,31 @@ def test_the_rule_keeps_only_what_says_which_pictures():
             normalise_filter(nothing)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "favourite=maybe",
+        "unscored=%201",
+        "min_score=high",
+        "max_score=4.5",
+        "inbox=soon",
+        "set_mode=maybe",
+    ],
+)
+def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad):
+    """Saved, it would fail every refresh, with only a warning logged."""
+    with pytest.raises(SmartFilterError):
+        normalise_filter(f"tag=portrait&{bad}")
+
+
+def test_a_rule_keeps_the_values_the_grid_sends():
+    rule = (
+        "tag=portrait&favourite=1&unscored=1&min_score=2&max_score=4"
+        "&inbox=7d&set_ids=3&set_ids=4&set_mode=intersection"
+    )
+    assert normalise_filter(rule) == rule
+
+
 def test_a_smart_set_holds_what_its_filter_matches_and_follows_it(env):
     server, client = env
     low, high, top = _pictures(server, "smart-follow", [2, 4, 5])

@@ -38,7 +38,13 @@ from pixlstash.services.project_membership_service import (
     reconcile_entity_projects_change,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.utils.query.predicate_filter import parse_colour_entry, parse_instant
+from pixlstash.utils.query.predicate_filter import (
+    inbox_cutoff,
+    is_truthy_flag,
+    parse_colour_entry,
+    parse_instant,
+)
+from pixlstash.utils.service.filter_helpers import normalize_set_mode
 
 logger = get_logger(__name__)
 
@@ -97,7 +103,7 @@ MAX_SUMMARY_CHARS = 500
 
 
 class SmartFilterError(ValueError):
-    """A rule that cannot be saved: empty, or too large."""
+    """A rule that cannot be saved: empty, too large, or a value the listing refuses."""
 
 
 def normalise_filter(query: str) -> str:
@@ -107,9 +113,10 @@ def normalise_filter(query: str) -> str:
 
     Raises:
         SmartFilterError: Nothing that narrows the library is left, the
-            rule is larger than :data:`MAX_FILTER_CHARS`, or a ``colour``
-            entry or a date bound is malformed (it would fail every refresh,
-            quietly).
+            rule is larger than :data:`MAX_FILTER_CHARS`, or it holds a value
+            the listing refuses: a ``colour`` entry, a date bound, a flag, a
+            score, an ``inbox`` period or a ``set_mode`` (it would fail every
+            refresh, quietly).
     """
     if not isinstance(query, str):
         raise SmartFilterError("smart_filter must be a query string")
@@ -128,6 +135,19 @@ def normalise_filter(query: str) -> str:
                 parse_colour_entry(value)
             elif key in ("created_from", "created_before"):
                 parse_instant(key, value)
+            elif key in ("unscored", "favourite"):
+                is_truthy_flag(value)
+            elif key in ("min_score", "max_score"):
+                try:
+                    int(value)
+                except ValueError as exc:
+                    raise SmartFilterError(
+                        f"Invalid {key}: must be an integer"
+                    ) from exc
+            elif key == "inbox":
+                inbox_cutoff(value)
+            elif key == "set_mode":
+                normalize_set_mode(value)
         except HTTPException as exc:
             raise SmartFilterError(str(exc.detail)) from exc
     encoded = urlencode(pairs)
