@@ -663,6 +663,42 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         gc.collect()
 
 
+def test_a_selection_exports_in_the_order_it_names_its_pictures():
+    """``Picture.find`` answers in database order. Wrong if the archive lists
+    a selection in import order, or a stack's cover after the loose pictures."""
+    from tests.utils import API_PREFIX
+
+    def archive_names(selection):
+        resp = client.get(
+            "/pictures/export",
+            params=[("id", pid) for pid in selection]
+            + [("caption_mode", "none"), ("use_original_file_names", "true")],
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        _wait_for_export(client, task_id)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            return zf.namelist()
+
+    temp_dir, client, server = _setup()
+    try:
+        cover = _upload_picture(client, "Bad1.png")
+        member = _upload_picture(client, "Bad2.png")
+        first = _upload_picture(client, "Reference1.png")
+        second = _upload_picture(client, "Reference2.png")
+        resp = client.post("/stacks", json={"picture_ids": [cover, member]})
+        assert resp.status_code == 200, resp.text
+
+        assert archive_names([second, first]) == ["Reference2.png", "Reference1.png"]
+        assert archive_names([cover, first]) == ["Bad1.png", "Reference1.png"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_a_selection_in_the_scrapheap_exports_the_selected_pictures():
     """A selection names its pictures with ``id=`` alone, without the
     Scrapheap view's ``character_id``; the named pictures are exported whether
