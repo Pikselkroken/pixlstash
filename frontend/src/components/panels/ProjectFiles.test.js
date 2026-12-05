@@ -182,6 +182,28 @@ describe("Project Files across a scope switch", () => {
     ).toEqual([3, 3, 3]);
   });
 
+  it("an upload that ends for one project leaves the next project's spinner up", async () => {
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    const pending = [];
+    api.uploadProjectAttachment
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve) => pending.push(resolve)),
+      );
+    const wrapper = renderPanel(3);
+    await flushPromises();
+
+    wrapper.find(".pf-header").element.dispatchEvent(documentDrop(["a.pdf"]));
+    await flushPromises();
+    await wrapper.setProps({ projectId: 4 });
+    wrapper.find(".pf-header").element.dispatchEvent(documentDrop(["b.pdf"]));
+    await flushPromises();
+    pending.shift()({});
+    await flushPromises();
+
+    expect(wrapper.find(".pf-uploading").exists()).toBe(true);
+  });
+
   it("a list read for one project never shows under the next", async () => {
     let answerForThree;
     api.listProjectAttachments
