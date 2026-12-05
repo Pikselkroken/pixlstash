@@ -21,7 +21,7 @@ from pixlstash.routes.resources import LeaseAnswer
 from pixlstash.routes.workflows import RunOpening, RunPreflight, RunResult, RunsCleared
 from pixlstash.services import run_log
 from pixlstash.services import workflow_run_service as run_service
-from tests.test_resource_arbiter import CARD, make
+from tests.arbiter_fakes import CARD, make
 
 FAKES = json.loads(
     (
