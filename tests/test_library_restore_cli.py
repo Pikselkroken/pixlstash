@@ -515,6 +515,76 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    "damage", ["bad-header", "cut-short", "zeroed-header", "zeroed-tail"]
+)
+def test_a_damaged_archive_is_refused_rather_than_partly_restored(
+    temp_root, capsys, damage
+):
+    """Past the first member, tarfile ends the member list quietly at a damaged
+    header, where a file cut short between members ends, or at an all-zero
+    block, which it reads as the end-of-archive marker. Taken for the end of
+    the archive, that restored the pictures before it and exited 0."""
+    source = _install(temp_root, f"damaged-{damage}")
+    archive = os.path.join(temp_root, f"damaged-{damage}.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, archive, "--no-compress"]) == 0
+    with tarfile.open(archive) as tar:
+        pictures = [m for m in tar.getmembers() if m.name.startswith("images/")]
+    offset = pictures[-1].offset  # where the last picture's header starts
+    with open(archive, "r+b") as handle:
+        if damage == "bad-header":
+            handle.seek(offset + 148)  # the header's checksum field
+            digit = handle.read(1)[0]
+            handle.seek(offset + 148)
+            handle.write(bytes([digit ^ 1]))
+        elif damage == "cut-short":
+            handle.truncate(offset)
+        elif damage == "zeroed-header":
+            handle.seek(offset)
+            handle.write(bytes(tarfile.BLOCKSIZE))
+        else:
+            # Longer than any end-of-archive padding, as when a file was
+            # allocated in full and the end of it never written.
+            handle.seek(offset)
+            handle.write(bytes(2 * tarfile.RECORDSIZE))
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, f"damaged-{damage}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
+def test_a_compressed_archive_with_a_changed_byte_is_refused(temp_root, capsys):
+    """Tar keeps no checksum of a file's contents, so a byte changed inside a
+    picture restored that picture wrong and exited 0."""
+    source = _install(temp_root, "corrupted")
+    picture = os.urandom(64 * 1024)
+    with open(os.path.join(source["library_dir"], "picture-1.jpg"), "wb") as fh:
+        fh.write(picture)
+    archive = os.path.join(temp_root, "corrupted.tar.zst")
+    assert _backup(source, archive) == 0
+    with open(archive, "rb") as fh:
+        data = bytearray(fh.read())
+    # Random bytes do not compress, so zstd stores them as they are.
+    at = data.find(picture[32768:32832])
+    assert at > 0, "zstd no longer stores incompressible bytes as they are"
+    data[at] ^= 1
+    with open(archive, "wb") as fh:
+        fh.write(data)
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, "corrupted-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
 def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
     """A foreign tar is refused whole rather than partially unpacked."""
     source = _install(temp_root, "foreign")

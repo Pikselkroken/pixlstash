@@ -97,7 +97,7 @@ def compress_snapshot(src_sqlite_path: str, dst_zst_path: str) -> int:
         OSError: If the source cannot be read or the destination written.
         zstandard.ZstdError: If compression fails.
     """
-    cctx = zstandard.ZstdCompressor(level=_COMPRESSION_LEVEL)
+    cctx = zstandard.ZstdCompressor(level=_COMPRESSION_LEVEL, write_checksum=True)
     with open(src_sqlite_path, "rb") as src, open(dst_zst_path, "wb") as dst:
         cctx.copy_stream(src, dst, read_size=_CHUNK_SIZE, write_size=_CHUNK_SIZE)
     size = os.path.getsize(dst_zst_path)

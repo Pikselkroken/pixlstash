@@ -900,7 +900,7 @@ def _write_archive(
                 raw.flush()
                 os.fsync(raw.fileno())
         else:
-            compressor = zstandard.ZstdCompressor(level=3)
+            compressor = zstandard.ZstdCompressor(level=3, write_checksum=True)
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
                 with compressor.stream_writer(raw, closefd=False) as stream:
