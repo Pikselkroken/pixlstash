@@ -437,7 +437,11 @@ export class ServerProcess {
     this.child.stderr?.pipe(this.logStream, { end: false });
     // Nothing is sent over the shell pipe, but an 'error' on its socket with no
     // listener would throw in the main process.
-    this.child.stdio[3]?.on('error', (e) => console.warn(`[backend] shell pipe: ${e.message}`));
+    if (shellFd) {
+      this.child.stdio[Number(shellFd)]?.on('error', (e) =>
+        console.warn(`[backend] shell pipe: ${e.message}`),
+      );
+    }
 
     // Keep the tail of the backend's output so a startup crash (e.g. an
     // incompatible server-config.json that fails a startup check) reports its
