@@ -42,8 +42,7 @@ from pixlstash.services.workflow_run_service import (
 )
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.path_utils import real_path, resolve_path_within
-from tests.test_downloads_intake import _register, write_adapter
-from tests.utils import serve_bytes
+from tests.utils import insert_model_folder, serve_bytes, write_complete_adapter
 
 
 @pytest.fixture(autouse=True)
@@ -82,8 +81,8 @@ def target(hub, tmp_path):
     chosen = tmp_path / "chosen"
     for path in (default, chosen, chosen / "loras"):
         path.mkdir()
-    _register(hub, default, "user", is_default=1)
-    chosen_id = _register(hub, chosen, "user")
+    insert_model_folder(hub, default, "user", is_default=1)
+    chosen_id = insert_model_folder(hub, chosen, "user")
     with hub.transaction() as conn:
         conn.execute(
             "UPDATE model_folder SET is_download_target = 1 WHERE id = ?",
@@ -95,7 +94,7 @@ def target(hub, tmp_path):
 @pytest.fixture
 def adapter_bytes(tmp_path):
     source = tmp_path / "src.safetensors"
-    write_adapter(source)
+    write_complete_adapter(source)
     return source.read_bytes()
 
 
@@ -279,7 +278,7 @@ def test_with_no_marked_folder_the_default_folder_takes_it(
 ):
     default = tmp_path / "default"
     default.mkdir()
-    _register(hub, default, "user", is_default=1)
+    insert_model_folder(hub, default, "user", is_default=1)
     with serve_bytes(adapter_bytes) as url:
         linked(url)
         done = _wait(start_download(hub, "a.safetensors")["id"])
