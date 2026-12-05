@@ -652,7 +652,7 @@ class FolderStructureRead:
                 votes: Counter = Counter()
                 excerpts: dict[str, str] = {}
                 for path in entry["samples"]:
-                    sniffed = sniff_caption(path)
+                    sniffed = sniff_caption(path, self._root)
                     if sniffed is None:
                         continue
                     votes[sniffed[0]] += 1

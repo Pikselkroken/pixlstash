@@ -200,7 +200,7 @@ class WatchFolderImportTask(BaseTask):
                 # Import folders have no per-folder suffix config, so probe the
                 # known conventions; any tags are stashed on the row for the
                 # inserter below.
-                attach_sidecars(pic, file_path)
+                attach_sidecars(pic, file_path, folder)
 
                 new_pictures.append(pic)
 

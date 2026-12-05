@@ -171,8 +171,10 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
     picture follows the library's own (`LibrarySettings`).
 
     Returns:
-        ``(owner, image_path, tags_suffix, description_suffix)``, or ``None``
-        when the picture has no file or both of the owner's toggles are off.
+        ``(owner, image_path, folder, tags_suffix, description_suffix)``, with
+        *folder* the one its sidecars are read inside (the reference folder or
+        the library's), or ``None`` when the picture has no file or both of the
+        owner's toggles are off.
     """
     from pixlstash.db_models.library_settings import LibrarySettings
     from pixlstash.db_models.reference_folder import ReferenceFolder
@@ -200,7 +202,14 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
         ) or DEFAULT_DESCRIPTION_SUFFIX
     if rf is None or not (rf.sync_tags or rf.sync_descriptions) or not image_path:
         return None
-    return rf, image_path, tags_suffix, description_suffix
+    # Under a path map the folder is saved by its host path, its pictures by
+    # their container paths.
+    folder = (
+        server.path_mapper.resolve(rf.folder)
+        if pic_db.reference_folder_id
+        else server.vault.image_root
+    )
+    return rf, image_path, folder, tags_suffix, description_suffix
 
 
 def read_in_outside_description(server, pic_id: int) -> bool:
@@ -235,7 +244,7 @@ def read_in_outside_description(server, pic_id: int) -> bool:
         if locked_picture_ids(session, [_pic_id]):
             return False
         mtime = get_sidecar_mtime(recorded)
-        raw = read_caption_text(recorded)
+        raw = read_caption_text(recorded, owner[2])
         if raw is None:
             return False
         content = raw.strip() or None
@@ -322,7 +331,7 @@ def sync_picture_sidecar(
         owner = _sidecar_owner(server, session, pic_db)
         if owner is None:
             return fresh_tags
-        rf, image_path, tags_suffix, description_suffix = owner
+        rf, image_path, folder, tags_suffix, description_suffix = owner
 
         dirty = False
 
@@ -337,7 +346,7 @@ def sync_picture_sidecar(
                 and not locked_picture_ids(session, [_pic_id])
             ):
                 mtime = get_sidecar_mtime(recorded)
-                raw = read_caption_text(recorded)
+                raw = read_caption_text(recorded, folder)
                 if raw is not None:
                     # The file's tags are read in `normalise_tag` form and the
                     # picture's keep the spelling they were added with, so

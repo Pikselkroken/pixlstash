@@ -1104,11 +1104,11 @@ class ReferenceFolderScanTask(BaseTask):
 
         current_path = recorded_sidecar(
             file_path, stored_path
-        ) or resolve_typed_sidecar(file_path, sidecar_type, suffix)
+        ) or resolve_typed_sidecar(file_path, sidecar_type, suffix, self._resolved_path)
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
             if current_path != stored_path or current_mtime != stored_mtime:
-                raw = read_caption_text(current_path)
+                raw = read_caption_text(current_path, self._resolved_path)
                 if raw is None:
                     return
                 content = raw.strip()
@@ -1499,6 +1499,7 @@ class ReferenceFolderScanTask(BaseTask):
         attach_sidecars(
             pic,
             file_path,
+            self._resolved_path,
             [self._tags_suffix] if self._tags_suffix else None,
             [self._description_suffix] if self._description_suffix else None,
         )

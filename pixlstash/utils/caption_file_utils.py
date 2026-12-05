@@ -24,7 +24,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
-from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -150,10 +150,26 @@ def sidecar_path(image_path: str, suffix: str) -> str:
     return os.path.splitext(image_path)[0] + suffix
 
 
-def classify_sidecar(path: str) -> str | None:
+def classify_sidecar(path: str, folder: str) -> str | None:
     """The kind `sniff_caption` reads out of *path*, or ``None`` for a non-caption."""
-    sniffed = sniff_caption(path)
+    sniffed = sniff_caption(path, folder)
     return sniffed and sniffed[0]
+
+
+def _out_of_bounds(path: str, folder: str) -> bool:
+    """Whether *path*, through any link on it, resolves outside *folder*; logged.
+
+    A caption is text, so nothing in a file tells a caption from any other file
+    a link may lead to: the folder the caption was found in is the bound.
+    """
+    try:
+        resolve_path_within(folder, path)
+    except ValueError:
+        logger.warning(
+            "Not reading caption file %s: it leads outside the folder %s", path, folder
+        )
+        return True
+    return False
 
 
 #: How much of a caption file the sniff reads. A caption is a line or a
@@ -162,7 +178,7 @@ _SNIFF_BYTES = 4096
 _EXCERPT_CHARS = 100
 
 
-def sniff_caption(path: str) -> tuple[str, str] | None:
+def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
     """Classify one caption file and say what it starts with.
 
     The one place a kind is decided from a file: the folder read's caption
@@ -175,9 +191,13 @@ def sniff_caption(path: str) -> tuple[str, str] | None:
     head), JSON or markup (a generator's metadata, an XMP sidecar), or empty
     without a name that says what it is. An unambiguous name (``_tags.txt``,
     ``.caption`` ...) decides before the content does, an empty file
-    included; a bare ``.txt`` is decided by `_looks_like_tags`.
+    included; a bare ``.txt`` is decided by `_looks_like_tags`. ``None``
+    without reading it, too, when *path* leads outside *folder*, the folder
+    being read.
     """
     name = os.path.basename(path)
+    if _out_of_bounds(path, folder):
+        return None
     try:
         require_regular_file(path)
         with open(path, "rb") as fh:
@@ -213,7 +233,7 @@ def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
 
 
 def resolve_typed_sidecar(
-    image_path: str, sidecar_type: str, configured_suffix: str | None
+    image_path: str, sidecar_type: str, configured_suffix: str | None, folder: str
 ) -> str | None:
     """Return the existing sidecar path of *sidecar_type* for *image_path*.
 
@@ -222,6 +242,7 @@ def resolve_typed_sidecar(
     the first existing file that *classifies* as the requested type is returned
     (so a bare ``.txt`` is only treated as tags when its content looks like
     tags, and as a description otherwise).  Returns ``None`` when nothing exists.
+    *folder* is the folder being read (see `sniff_caption`).
     """
     if configured_suffix:
         try:
@@ -241,7 +262,7 @@ def resolve_typed_sidecar(
             continue
         # Unambiguous suffixes classify by name; the trailing ".txt" needs the
         # content check so it is only claimed by the matching type.
-        if classify_sidecar(candidate) == sidecar_type:
+        if classify_sidecar(candidate, folder) == sidecar_type:
             return candidate
     return None
 
@@ -361,12 +382,15 @@ def writeback_path(
         return None
 
 
-def read_caption_text(path: str) -> str | None:
+def read_caption_text(path: str, folder: str) -> str | None:
     """The raw text of a caption file, or ``None`` when it could not be read.
 
     An empty file reads as ``""``, so callers can tell the owner clearing a
-    caption from a read that failed.
+    caption from a read that failed. ``None`` without reading it when *path*
+    leads outside *folder*, the folder being read.
     """
+    if _out_of_bounds(path, folder):
+        return None
     try:
         with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
             return fh.read()
@@ -392,15 +416,15 @@ def parse_caption_tags(raw_text: str) -> list[str]:
     return result
 
 
-def read_tags_sidecar(path: str) -> list[str]:
+def read_tags_sidecar(path: str, folder: str) -> list[str]:
     """Read a tags sidecar into a normalised, de-duplicated list of tags."""
-    raw = read_caption_text(path)
+    raw = read_caption_text(path, folder)
     return parse_caption_tags(raw) if raw is not None else []
 
 
-def read_description_sidecar(path: str) -> str | None:
+def read_description_sidecar(path: str, folder: str) -> str | None:
     """Read a description sidecar into stripped text, or ``None`` when empty."""
-    raw = read_caption_text(path)
+    raw = read_caption_text(path, folder)
     if raw is None:
         return None
     text = raw.strip()
@@ -408,7 +432,7 @@ def read_description_sidecar(path: str) -> str | None:
 
 
 def _first_existing_sidecar(
-    image_path: str, sidecar_type: str, suffixes: list[str] | None
+    image_path: str, sidecar_type: str, suffixes: list[str] | None, folder: str
 ) -> str | None:
     """The sidecar of *sidecar_type* beside *image_path*, by the owner's rule.
 
@@ -417,7 +441,7 @@ def _first_existing_sidecar(
     nothing of that kind.
     """
     if suffixes is None:
-        return resolve_typed_sidecar(image_path, sidecar_type, None)
+        return resolve_typed_sidecar(image_path, sidecar_type, None, folder)
     for suffix in suffixes:
         try:
             candidate = sidecar_path(image_path, suffix)
@@ -432,6 +456,7 @@ def _first_existing_sidecar(
 def attach_sidecars(
     pic,
     file_path: str,
+    folder: str,
     tags_suffixes: list[str] | None = None,
     description_suffixes: list[str] | None = None,
 ) -> list[str]:
@@ -448,24 +473,29 @@ def attach_sidecars(
     Tags cannot be set on an unsaved `Picture` (they are a relationship), so
     they are stashed on ``pic._sidecar_tags`` for the inserter to persist.
 
+    *folder* is the folder being read: a sidecar that leads outside it is not
+    read (`read_caption_text`).
+
     *tags_suffixes* / *description_suffixes*: ``None`` probes the known
     conventions; a list is the suffixes the owner confirmed for that kind, in
     order of preference; ``[]`` reads nothing of that kind.
     """
     tags: list[str] = []
-    tags_path = _first_existing_sidecar(file_path, SIDECAR_TYPE_TAGS, tags_suffixes)
+    tags_path = _first_existing_sidecar(
+        file_path, SIDECAR_TYPE_TAGS, tags_suffixes, folder
+    )
     if tags_path:
-        text = read_caption_text(tags_path)
+        text = read_caption_text(tags_path, folder)
         if text is not None:
             pic.tags_file = tags_path
             pic.tags_file_mtime = get_sidecar_mtime(tags_path)
             tags = parse_caption_tags(text)
 
     description_path = _first_existing_sidecar(
-        file_path, SIDECAR_TYPE_DESCRIPTION, description_suffixes
+        file_path, SIDECAR_TYPE_DESCRIPTION, description_suffixes, folder
     )
     if description_path:
-        raw = read_caption_text(description_path)
+        raw = read_caption_text(description_path, folder)
         if raw is not None:
             pic.description_file = description_path
             pic.description_file_mtime = get_sidecar_mtime(description_path)
@@ -573,7 +603,7 @@ def detect_folder_suffixes(
         suffix = _suffix_for_sidecar(sidecar, image_stems)
         if suffix is None:
             continue
-        kind = classify_sidecar(sidecar)
+        kind = classify_sidecar(sidecar, folder)
         if kind == SIDECAR_TYPE_TAGS:
             tag_suffixes[suffix] += 1
         elif kind == SIDECAR_TYPE_DESCRIPTION:

@@ -1631,9 +1631,11 @@ def create_router(server) -> APIRouter:
                 dirty = False
                 if SIDECAR_TYPE_TAGS in requested_types:
                     tags_path = resolve_typed_sidecar(
-                        pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix
+                        pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, rf.folder
                     )
-                    raw_tags = read_caption_text(tags_path) if tags_path else None
+                    raw_tags = (
+                        read_caption_text(tags_path, rf.folder) if tags_path else None
+                    )
                     # Only after a successful read: the `[]` an unreadable file
                     # would parse to deletes the picture's tags.
                     if raw_tags is not None:
@@ -1657,9 +1659,10 @@ def create_router(server) -> APIRouter:
                         pic.file_path,
                         SIDECAR_TYPE_DESCRIPTION,
                         rf.description_suffix,
+                        rf.folder,
                     )
                     raw_description = (
-                        read_caption_text(description_path)
+                        read_caption_text(description_path, rf.folder)
                         if description_path
                         else None
                     )

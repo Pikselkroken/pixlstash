@@ -806,7 +806,7 @@ def _build_managed_picture(
     # A caption file the owner already has beside the picture beats the
     # tagger's guess: the same read the reference-folder scan does, at the
     # suffixes the owner confirmed (or the known conventions, unanswered).
-    attach_sidecars(pic, abs_path, tags_suffixes, description_suffixes)
+    attach_sidecars(pic, abs_path, image_root, tags_suffixes, description_suffixes)
     return pic
 
 
