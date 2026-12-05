@@ -628,6 +628,7 @@ def select_pictures_for_listing(
     scope_picture_id: int | None = None,
     stream_state: dict | None = None,
     count_only: bool = False,
+    only_deleted: bool = False,
 ):
     """List pictures for a request.
 
@@ -848,8 +849,8 @@ def select_pictures_for_listing(
         # nothing.
         query_params.pop("stack_id", None)
         query_params.pop("stack_position", None)
-    _only_deleted_raw = query_params.pop("only_deleted", None)
-    only_deleted = _only_deleted_raw == "true" or _only_deleted_raw is True
+    # The routes parse it as the boolean they declare and pass it in.
+    query_params.pop("only_deleted", None)
     # What is left reaches ``Picture.find``'s generic ``column == value`` filter.
     # A Picture attribute that is not a column (``tags`` is a relationship, a
     # natural typo for ``tag``) makes SQLAlchemy raise there, a 500 (#3034).
@@ -1916,6 +1917,7 @@ def register_routes(router, server):
             descending=descending,
             offset=offset,
             limit=limit,
+            only_deleted=only_deleted,
             metadata_fields=metadata_fields,
             return_ids_only=False,
             stack_leaders_only=(fields == "grid"),
@@ -2033,6 +2035,7 @@ def register_routes(router, server):
             descending=descending,
             offset=offset,
             limit=batch_limit,
+            only_deleted=only_deleted,
             metadata_fields=metadata_fields,
             return_ids_only=False,
             stack_leaders_only=effective_stack_leaders_only,
@@ -2135,6 +2138,7 @@ def register_routes(router, server):
             descending=descending,
             offset=0,
             limit=sys.maxsize,
+            only_deleted=only_deleted,
             metadata_fields=[],
             count_only=True,
             stack_leaders_only=stack_leaders_only,

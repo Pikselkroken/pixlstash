@@ -396,12 +396,14 @@ def test_search_in_the_scrapheap_returns_only_the_heap(server, client, pictures)
 
     server.vault.db.run_task(bin_receipt)
 
-    response = client.get(
-        "/pictures/search",
-        params={"query": "coffee", "threshold": 0.01, "only_deleted": "true"},
-    )
-    assert response.status_code == 200, response.text
-    assert [row["id"] for row in response.json()] == [pictures["receipt"]]
+    # "1" is as true as "true" to the declared boolean parameter.
+    for flag in ("true", "1"):
+        response = client.get(
+            "/pictures/search",
+            params={"query": "coffee", "threshold": 0.01, "only_deleted": flag},
+        )
+        assert response.status_code == 200, response.text
+        assert [row["id"] for row in response.json()] == [pictures["receipt"]]
 
     rows = _search(client, "coffee")
     assert pictures["receipt"] not in rows
