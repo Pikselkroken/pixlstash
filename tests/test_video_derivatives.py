@@ -10,6 +10,8 @@ The playable copy is not: one per picture, named by its id, with a
 ``video_copy`` row saying whether it is still fresh (#2807).
 """
 
+import asyncio
+import gc
 import io
 import json
 import logging
@@ -430,16 +432,28 @@ def test_storyboard_route_refuses_a_still(server, owner):
     assert r.json()["detail"] == "Picture is not a video"
 
 
-def test_library_switch_clears_the_storyboard_locks(server, owner, tmp_path):
-    owner.get(STORYBOARD.format(id=_library_clip(server, tmp_path, frames=8)))
+def test_library_switch_clears_the_storyboard_locks(server, tmp_path):
+    pic = _library_clip(server, tmp_path, frames=8)
     clear = server._clear_thumbnail_runtime_cache
     cells = dict(
         zip(clear.__code__.co_freevars, (c.cell_contents for c in clear.__closure__))
     )
     locks = cells["storyboard_generation_locks"]
-    assert locks
+    # The map keeps a lock only while a request holds it, as a build in flight
+    # during the switch would.
+    held = asyncio.Lock()
+    locks[pic] = held
     clear()
     assert not locks
+
+
+def test_a_finished_storyboard_build_keeps_no_lock(server, owner, tmp_path):
+    pic = _library_clip(server, tmp_path, frames=8)
+    assert owner.get(STORYBOARD.format(id=pic)).status_code == 200
+    clear = server._clear_thumbnail_runtime_cache
+    locks = _closure(clear)["storyboard_generation_locks"]
+    gc.collect()
+    assert pic not in locks
 
 
 def _mint(owner, **body) -> str:
@@ -930,6 +944,14 @@ def test_waveform_route_reads_and_caches_the_peaks(copier, server, tmp_path):
             server.vault.image_root, _file_path(server, pic), "waveform"
         )
     )
+
+
+def test_a_finished_waveform_build_keeps_no_lock(copier, server, tmp_path):
+    pic = _sound_clip(server, tmp_path)
+    assert copier.get(WAVEFORM.format(id=pic)).status_code == 200
+    locks = _closure(server._clear_thumbnail_runtime_cache)["waveform_generation_locks"]
+    gc.collect()
+    assert pic not in locks
 
 
 def test_a_silent_clip_answers_null_cached_without_a_warning(

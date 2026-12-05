@@ -708,6 +708,28 @@ def test_the_thumbnail_route_regenerates_a_turned_bitmap_on_the_next_request(
     )
 
 
+def test_the_thumbnail_route_keeps_no_lock_for_a_build_that_has_finished(
+    client, server
+):
+    """A build's lock leaves the route's lock map once no request holds it."""
+    clear = server._clear_thumbnail_runtime_cache
+    cells = dict(
+        zip(clear.__code__.co_freevars, (c.cell_contents for c in clear.__closure__))
+    )
+    locks = cells["thumbnail_generation_locks"]
+    picture_ids = [_upload(client) for _ in range(3)]
+    for picture_id in picture_ids:
+        row = _picture_row(server, picture_id)
+        os.remove(
+            ImageUtils.get_thumbnail_path(server.vault.image_root, row["file_path"])
+        )
+        resp = client.get(f"{API}/pictures/thumbnails/{picture_id}.webp")
+        assert resp.status_code == 200, resp.text
+
+    gc.collect()
+    assert [i for i in picture_ids if i in locks] == []
+
+
 def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, server):
     """The bug that made the whole feature look broken on a ComfyUI library.
 
