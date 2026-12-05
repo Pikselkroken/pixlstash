@@ -2625,7 +2625,13 @@ def test_a_re_attached_run_leaves_a_later_runs_backend_in_the_slot(
 
 
 @pytest.mark.parametrize(
-    "status_at_failure, expected", [("running", "error"), ("stopped", "stopped")]
+    "status_at_failure, expected",
+    [
+        ("running", "error"),
+        ("stopping", "error"),
+        ("completed", "error"),
+        ("stopped", "stopped"),
+    ],
 )
 def test_a_re_attached_runs_failed_poll_keeps_a_stop(
     hub, repo_dir, monkeypatch, status_at_failure, expected
