@@ -529,6 +529,64 @@ def test_undoing_a_redo_leaves_a_face_found_since_the_merge_unnamed(server):
     assert _person_state(server, ids) == (None, None)
 
 
+def test_auto_stack_names_no_one_on_a_picture_with_no_face_and_one_undo_reverts(
+    server,
+):
+    """A bulk auto-stack gives the group's person to a copy's unnamed face, but
+    leaves a copy whose extraction found no face (only the sentinel row) with
+    no pending person, since no face will ever take it. One batch undo
+    reverts the run."""
+
+    def insert(session):
+        alice = Character(name="Alice")
+        session.add(alice)
+        session.flush()
+        ids = []
+        for index in range(3):
+            picture = Picture(
+                file_path=f"/vault/pic_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bytes=500,
+                pixel_sha="aaa",
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        unnamed = Face(picture_id=ids[2], face_index=0, bbox=[0, 0, 30, 30])
+        session.add_all(
+            [
+                Face(
+                    picture_id=ids[0],
+                    face_index=0,
+                    character_id=alice.id,
+                    bbox=[0, 0, 40, 40],
+                ),
+                Face(picture_id=ids[1], frame_index=0, face_index=-1, bbox=None),
+                unnamed,
+            ]
+        )
+        session.commit()
+        return int(alice.id), ids[1], int(unnamed.id)
+
+    alice, no_face, unnamed_face = _run(server, insert)
+    _scan(server)
+
+    def state(session):
+        return (
+            session.get(Picture, no_face).pending_character_id,
+            session.get(Face, unnamed_face).character_id,
+        )
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    assert report["groups"] == 1
+    assert _run(server, state) == (None, alice)
+
+    _run(server, operation_log_service.undo_batch_in_session, report["batch_id"])
+    assert _run(server, state) == (None, None)
+
+
 # ── keep separate, and the memory ─────────────────────────────────────────────
 
 
