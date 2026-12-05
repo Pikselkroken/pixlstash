@@ -225,7 +225,7 @@ def test_project_export_member_names_stay_inside_the_archive_root():
 
 def test_project_export_does_not_hold_the_archive_in_memory():
     """The archive holds every picture the project reaches, so it is built on
-    disk: memory stays far below its size."""
+    disk: memory stays far below its size. It is sent in blocks, not lines."""
     temp_dir, client, server = _setup()
     try:
         resp = client.post("/projects", json={"name": "LargeExport"})
@@ -233,7 +233,7 @@ def test_project_export_does_not_hold_the_archive_in_memory():
         size = 4 << 20
         _attach(client, project_id, "noise.bin", os.urandom(size))
 
-        received = 0
+        received = chunks = 0
         tracemalloc.start()
         try:
             # The suite's TestClient adds API_PREFIX to get/post/..., not to stream.
@@ -242,11 +242,13 @@ def test_project_export_does_not_hold_the_archive_in_memory():
                 assert resp.status_code == 200
                 for chunk in resp.iter_raw():
                     received += len(chunk)
+                    chunks += 1
             _current, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
         assert received > size
         assert peak < size // 2, f"{peak} bytes allocated for a {received}-byte zip"
+        assert received / chunks >= 16 * 1024, f"{chunks} chunks for {received} bytes"
     finally:
         server.close()
         temp_dir.cleanup()
