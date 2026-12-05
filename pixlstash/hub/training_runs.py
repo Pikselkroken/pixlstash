@@ -212,16 +212,26 @@ def busy_runs(hub: HubDatabase) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def update_run(hub: HubDatabase, run_uuid: str, **fields) -> bool:
+def update_run(
+    hub: HubDatabase,
+    run_uuid: str,
+    *,
+    only_if_status: Optional[tuple[str, ...]] = None,
+    **fields,
+) -> bool:
     """Set mutable columns on one run, by uuid.
 
     Args:
         hub: The open hub.
         run_uuid: The run's uuid.
+        only_if_status: Write only while the run's status is one of these,
+            checked in the same statement as the write. None writes whatever
+            the status.
         **fields: Column names to set. Names outside the mutable set raise.
 
     Returns:
-        True when a row was updated, False when no run has that uuid.
+        True when a row was updated. False when no field is given, no run has
+        that uuid, or its status is not in *only_if_status*.
 
     Raises:
         ValueError: A field is not a mutable column.
@@ -232,10 +242,14 @@ def update_run(hub: HubDatabase, run_uuid: str, **fields) -> bool:
     if not fields:
         return False
     assignments = ", ".join(f"{column} = ?" for column in fields)
+    where, params = "uuid = ?", [run_uuid]
+    if only_if_status is not None:
+        where += f" AND status IN ({', '.join('?' for _ in only_if_status)})"
+        params.extend(only_if_status)
     with hub.transaction() as conn:
         cursor = conn.execute(
-            f"UPDATE training_run SET {assignments} WHERE uuid = ?",
-            (*fields.values(), run_uuid),
+            f"UPDATE training_run SET {assignments} WHERE {where}",
+            (*fields.values(), *params),
         )
         return cursor.rowcount > 0
 

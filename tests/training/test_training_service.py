@@ -766,6 +766,93 @@ def test_a_cancel_that_read_queued_stops_a_run_launched_meanwhile(
     assert cancelled == [4242]
 
 
+def test_a_cancel_that_read_running_leaves_a_run_that_ended_meanwhile(
+    hub, repo_dir, monkeypatch
+):
+    """cancel() reads the run before taking the lock; if the run ended in
+    between, nothing is left to stop, and ``stopping`` must not be written
+    over its end state, where no poll would ever clear it."""
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="ended",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+    )
+    training_runs.update_run(hub, job["uuid"], status="running", pid=4242)
+    stale = training_runs.get_run(hub, _LIBRARY_UUID, job["id"])
+    training_runs.update_run(
+        hub, job["uuid"], status="completed", completed_at=now_iso()
+    )
+    cancelled = []
+
+    class _Backend:
+        def cancel(self, handle):
+            cancelled.append(handle.pid)
+
+    service._active_backend = _Backend()
+    service._active_job_uuid = job["uuid"]
+    reads = iter([stale])
+    real_get_run = training_runs.get_run
+    monkeypatch.setattr(
+        training_service_module.training_runs,
+        "get_run",
+        lambda *args: next(reads, None) or real_get_run(*args),
+    )
+
+    assert service.cancel(job["id"]) is False
+
+    assert _job_status(hub, job["uuid"]).status == "completed"
+    assert cancelled == []
+
+
+def test_a_stop_whose_flag_meets_a_busy_hub_still_stops_the_trainer(
+    hub, repo_dir, monkeypatch
+):
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="busy",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+    )
+    training_runs.update_run(hub, job["uuid"], status="running", pid=4242)
+    cancelled = []
+
+    class _Backend:
+        def cancel(self, handle):
+            cancelled.append(handle.pid)
+
+    service._active_backend = _Backend()
+    service._active_job_uuid = job["uuid"]
+    real_update_run = training_runs.update_run
+
+    def update_run(hub_, run_uuid, **fields):
+        if fields.get("status") == "stopping":
+            raise sqlite3.OperationalError("database is locked")
+        return real_update_run(hub_, run_uuid, **fields)
+
+    monkeypatch.setattr(training_service_module.training_runs, "update_run", update_run)
+
+    assert service.cancel(job["id"]) is True
+
+    assert cancelled == [4242]
+
+
 def test_shutdown_mid_run_leaves_the_live_job_running(hub, repo_dir, monkeypatch):
     """Stopping the service while a trainer runs must not mark it errored.
 
@@ -857,6 +944,39 @@ def test_zero_image_dataset_marks_error_no_lease_leak(hub, repo_dir):
     # The lease was never taken (we bailed before acquire) → no leak.
     assert lease.acquire_count == 0
     assert lease.release_count == 0
+
+
+def test_a_stop_while_the_dataset_builds_is_not_overwritten_by_its_failure(
+    hub, repo_dir
+):
+    """A run stopped while its dataset is built, which then fails, stays
+    stopped, not error."""
+    stopped = []
+
+    def builder(**_):
+        stopped.append(service.cancel(job["id"]))
+        raise OSError("the set's pictures could not be read")
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=builder,
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="stopped while building",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert stopped == [True]
+    assert _job_status(hub, job["uuid"]).status == "stopped"
 
 
 def test_a_rebuilt_dataset_starts_from_an_empty_folder(hub, repo_dir, tmp_path):
@@ -1953,6 +2073,36 @@ def test_a_loader_error_stops_the_search(hub, repo_dir, watched, monkeypatch):
     assert row.status == "error"
     assert row.error.startswith("Checking memory and speed failed: Error loading model")
     assert len(watched()) == 1
+
+
+def test_a_stop_as_the_memory_check_fails_is_not_overwritten(
+    hub, repo_dir, watched, monkeypatch
+):
+    """A Stop that lands after the probe's trainer failed, before the failure
+    is written, is the run's end: the run stays stopped, not error."""
+    monkeypatch.setenv("FAKE_RUN_FAIL", "Error loading model: unexpected tensor")
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = _enqueue_resolved(
+        service, _resolve_small(hub), _write_template(repo_dir, steps=4, save_every=2)
+    )
+    watch_pass = service._watch_pass
+
+    def stopped_as_it_ended(*args):
+        ended = watch_pass(*args)
+        assert service.cancel(job["id"]) is True
+        return ended
+
+    service._watch_pass = stopped_as_it_ended
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert _job_status(hub, job["uuid"]).status == "stopped"
 
 
 def test_the_ram_guard_stops_a_probe(hub, repo_dir, watched, monkeypatch):

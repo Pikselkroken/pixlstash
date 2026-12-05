@@ -717,9 +717,20 @@ class TrainingService:
         # terminal status; writing 'stopping' after that would clobber the
         # terminal state. Marking it first lets the worker's _finalize win. Under
         # the lock _persist_progress reads and writes under, so a poll cannot
-        # read "running" and then write it over this flag.
+        # read "running" and then write it over this flag. Written only while
+        # unfinished: _finalize writes the end state outside this lock, so a
+        # run that ended since the read keeps it. A flag lost to a busy hub
+        # still stops the trainer.
         with self._active_lock:
-            self._update_job(info["uuid"], status="stopping")
+            marked = self._update_job(
+                info["uuid"],
+                status="stopping",
+                only_if_status=training_runs.UNFINISHED_STATUSES,
+            )
+        if not marked and (
+            self._job_status(info["uuid"]) not in training_runs.UNFINISHED_STATUSES
+        ):
+            return False
         logger.info("cancel: job %s asked to stop (status=stopping).", info["uuid"])
 
         with self._active_lock:
@@ -983,9 +994,9 @@ class TrainingService:
 
         need = self._lease_need(info)
         if need is None:
-            msg = "Queued before training recipes existed; queue it again."
-            self._update_job(job_uuid, status="error", error=msg)
-            self._emit_progress(job_uuid, status="error", message=msg)
+            self._fail(
+                job_uuid, "Queued before training recipes existed; queue it again."
+            )
             return
         try:
             registry.for_run(info)
@@ -1012,9 +1023,7 @@ class TrainingService:
             try:
                 training_folder, dataset_dir = self._run_folders(info)
             except RuntimeError as exc:
-                logger.error("Job %s: %s", job_uuid, exc)
-                self._update_job(job_uuid, status="error", error=str(exc))
-                self._emit_progress(job_uuid, status="error", message=str(exc))
+                self._fail(job_uuid, str(exc))
                 return
 
             # 1. Build the dataset snapshot.
@@ -1022,10 +1031,7 @@ class TrainingService:
             if manifest is None:
                 return  # dataset error already recorded
             if int(manifest.get("image_count") or 0) <= 0:
-                msg = "Training dataset is empty (no eligible images)."
-                logger.warning("Job %s: %s", job_uuid, msg)
-                self._update_job(job_uuid, status="error", error=msg)
-                self._emit_progress(job_uuid, status="error", message=msg)
+                self._fail(job_uuid, "Training dataset is empty (no eligible images).")
                 return
 
             self._update_job(
@@ -1973,10 +1979,16 @@ class TrainingService:
         return reading.name if reading is not None else None
 
     def _fail(self, job_uuid: str, message: str) -> None:
-        """End a run that never trained as ``error`` with *message*."""
+        """End a run that never trained as ``error`` with *message*.
+
+        Written only while the run is queued: a Stop that landed first is the
+        run's end.
+        """
         logger.warning("Job %s: %s", job_uuid, message)
-        self._update_job(job_uuid, status="error", error=message)
-        self._emit_progress(job_uuid, status="error", message=message)
+        if self._update_job(
+            job_uuid, status="error", error=message, only_if_status=("queued",)
+        ):
+            self._emit_progress(job_uuid, status="error", message=message)
 
     # ------------------------------------------------------------------
     # Finalization
@@ -2206,18 +2218,43 @@ class TrainingService:
         run = training_runs.get_run_by_uuid(self._hub, job_uuid)
         return run["status"] if run is not None else None
 
-    def _update_job(self, job_uuid: str, **fields) -> None:
+    def _update_job(
+        self,
+        job_uuid: str,
+        *,
+        only_if_status: tuple[str, ...] | None = None,
+        **fields,
+    ) -> bool:
         """Update columns on a training run by uuid.
 
         Args:
             job_uuid: The job uuid.
+            only_if_status: Write only while the run's status is one of
+                these (see ``training_runs.update_run``).
             **fields: Column names → values to set.
+
+        Returns:
+            True when the row was written. False, after logging why, when no
+            run has that uuid, its status is not in *only_if_status*, or the
+            write failed.
         """
         try:
-            if not training_runs.update_run(self._hub, job_uuid, **fields):
+            if training_runs.update_run(
+                self._hub, job_uuid, only_if_status=only_if_status, **fields
+            ):
+                return True
+            if only_if_status is None:
                 logger.warning("_update_job: no job with uuid=%s", job_uuid)
+            else:
+                logger.info(
+                    "_update_job: job %s is gone or no longer %s; %s not written",
+                    job_uuid,
+                    "/".join(only_if_status),
+                    list(fields),
+                )
         except Exception:
             logger.exception("Failed to update job %s with %s", job_uuid, list(fields))
+        return False
 
     def _persist_progress(
         self, job_uuid: str, progress: TrainingProgress, handle
@@ -2438,10 +2475,7 @@ class TrainingService:
             )
         except Exception:
             logger.exception("Job %s: dataset build failed", info["uuid"])
-            self._update_job(info["uuid"], status="error", error="Dataset build failed")
-            self._emit_progress(
-                info["uuid"], status="error", message="Dataset build failed"
-            )
+            self._fail(info["uuid"], "Dataset build failed")
             return None
         # Enqueue refused a motion run with no clips, but they can be removed
         # while it waits; it must not then train its motion on stills alone.
@@ -2451,8 +2485,7 @@ class TrainingService:
             logger.warning(
                 "Job %s: %s (%d stills built)", info["uuid"], msg, len(items)
             )
-            self._update_job(info["uuid"], status="error", error=msg)
-            self._emit_progress(info["uuid"], status="error", message=msg)
+            self._fail(info["uuid"], msg)
             return None
         return manifest
 
@@ -2489,9 +2522,7 @@ class TrainingService:
                 info["uuid"],
                 manifest.get("dest_dir"),
             )
-            msg = "Dataset snapshot could not be recorded"
-            self._update_job(info["uuid"], status="error", error=msg)
-            self._emit_progress(info["uuid"], status="error", message=msg)
+            self._fail(info["uuid"], "Dataset snapshot could not be recorded")
             return False
 
     def _make_backend(self, info: dict | None = None) -> TrainerBackend:
