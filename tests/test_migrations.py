@@ -2609,3 +2609,67 @@ def test_0157_gives_a_video_with_no_format_its_extension():
             "clip.flv": None,
             "kept.mp4": "MOV",
         }
+
+
+def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
+    """A TIFF with an orientation of 2-8 loses its thumbnail size and square
+    crop, so the thumbnail sweep renders it again; an upright TIFF and a turned
+    JPEG keep theirs.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        rendered = dict(
+            thumbnail_width=256,
+            thumbnail_height=192,
+            square_crop_x=32,
+            square_crop_y=0,
+            square_crop_side=192,
+        )
+        seeded = (
+            ("turned.tif", "TIFF", 6),
+            ("mirrored.tif", "TIF", 2),
+            ("transverse.tif", "TIFF", 8),
+            ("upright.tif", "TIFF", 1),
+            ("unread.tif", "TIFF", None),
+            ("turned.jpg", "JPEG", 6),
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            for path, fmt, orientation in seeded:
+                _insert_minimal_row(
+                    conn,
+                    "picture",
+                    file_path=path,
+                    format=fmt,
+                    orientation=orientation,
+                    **rendered,
+                )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0157_backfill_video_format'"
+            )
+            conn.commit()
+
+        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, thumbnail_width, thumbnail_height, "
+                    "square_crop_x, square_crop_y, square_crop_side FROM picture"
+                )
+            }
+        cleared = (None,) * 5
+        kept = (256, 192, 32, 0, 192)
+        assert rows == {
+            "turned.tif": cleared,
+            "mirrored.tif": cleared,
+            "transverse.tif": cleared,
+            "upright.tif": kept,
+            "unread.tif": kept,
+            "turned.jpg": kept,
+        }
