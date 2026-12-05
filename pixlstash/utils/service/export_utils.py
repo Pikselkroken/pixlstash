@@ -82,7 +82,7 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
 
 
-def _safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -> str:
+def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -> str:
     """Reduce *name* to a single, safe zip member name component.
 
     Args:
@@ -119,7 +119,7 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
     """Return a member-name stem no earlier member of this export has taken.
 
     Args:
-        stem: The candidate stem, already through :func:`_safe_archive_stem`.
+        stem: The candidate stem, already through :func:`safe_archive_stem`.
         claimed: Case-folded stem -> highest suffix tried for it. Updated in
             place, so one dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
@@ -169,7 +169,7 @@ class _FolderSink:
     ``ExportUtils._write_export_pictures`` runs unchanged whether it is
     packaging a ZIP (:meth:`ExportUtils.generate_zip`) or writing straight
     into a folder (:meth:`ExportUtils.generate_folder_export`). Member names
-    are always bare filenames (``_safe_archive_stem``), so no subdirectory
+    are always bare filenames (``safe_archive_stem``), so no subdirectory
     ever needs creating.
     """
 
@@ -1054,8 +1054,8 @@ class ExportUtils:
                         # The stored name is attacker-influenced; keep
                         # only a safe bare component so the member name
                         # cannot escape the extraction directory.
-                        orig_stem = _safe_archive_stem(orig_stem, f"image_{idx:05d}")
-                        file_ext = _safe_archive_stem(
+                        orig_stem = safe_archive_stem(orig_stem, f"image_{idx:05d}")
+                        file_ext = safe_archive_stem(
                             orig_ext or ext,
                             ext.lstrip(".") or "bin",
                             is_extension=True,
