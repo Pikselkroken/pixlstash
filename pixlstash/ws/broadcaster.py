@@ -630,7 +630,13 @@ class WsBroadcasterMixin:
                 # A restore or a switch can close the socket while the handler
                 # is between receives; a receive after that raises.
                 while websocket.application_state == WebSocketState.CONNECTED:
-                    message = await websocket.receive_text()
+                    try:
+                        message = await websocket.receive_text()
+                    except KeyError:
+                        # receive_text reads the frame's "text"; a binary
+                        # frame carries "bytes" instead.
+                        logger.debug("Ignoring binary websocket message.")
+                        continue
                     if not message:
                         continue
                     try:

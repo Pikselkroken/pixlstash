@@ -165,11 +165,17 @@ def test_updates_accepts_owner_cookie(owner_client):
         ws.send_json({"type": "set_filters"})
 
 
-def test_updates_ignores_a_message_that_is_not_an_object(server, owner_client):
-    """A frame that parses to JSON other than an object is ignored like an
-    unparseable one, and the filter message after it still applies."""
+@pytest.mark.parametrize(
+    "frame",
+    [{"text": "[1, 2]"}, {"bytes": b"\x00\x01"}],
+    ids=["json-list", "binary"],
+)
+def test_updates_ignores_a_message_that_is_not_an_object(server, owner_client, frame):
+    """A frame that parses to JSON other than an object, or a binary frame, is
+    ignored like an unparseable one, and the filter message after it still
+    applies."""
     with owner_client.websocket_connect(WS_UPDATES) as ws:
-        ws.send_text("[1, 2]")
+        ws.send({"type": "websocket.receive", **frame})
         ws.send_json({"type": "set_filters", "client_id": "after-a-list"})
         deadline = time.monotonic() + 5
         client_ids = set()
