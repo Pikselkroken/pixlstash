@@ -431,6 +431,21 @@ def test_a_resized_copy_is_turned_upright_rather_than_tagged(library):
         assert img.getexif().get(0x0112) is None
 
 
+def test_a_resized_copy_of_a_picture_whose_exif_does_not_parse_is_made(library):
+    """Pillow's ``getexif()`` raises on such a block. Wrong if the picture is
+    left out of the copies as unreadable."""
+    buffer = BytesIO()
+    _pattern().save(buffer, format="PNG", exif=b"XX*\x00\x08\x00\x00\x00")
+    library["add"](buffer.getvalue(), "damaged.png")
+
+    result = _copy(library, max_long_edge=24, keep_generation_data=True)
+
+    assert result["skipped"] == []
+    (entry,) = result["files"]
+    with Image.open(entry["path"]) as img:
+        assert img.size == (24, 16)
+
+
 ORIENTED_XMP = XMP.replace(
     b"<rdf:Description>",
     b'<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '

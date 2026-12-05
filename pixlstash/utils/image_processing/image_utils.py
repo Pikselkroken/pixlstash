@@ -18,7 +18,7 @@ from io import BytesIO
 from typing import Optional
 
 import numpy as np
-from PIL import ExifTags, Image, ImageOps
+from PIL import ExifTags, Image
 
 try:
     from PIL.TiffImagePlugin import IFDRational
@@ -30,7 +30,9 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
+    exif_transposed,
     opens_upright,
+    readable_exif,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.path_utils import require_regular_file
@@ -609,7 +611,7 @@ class ImageUtils:
             return img
         try:
             with Image.open(file_path) as pil_img:
-                pil_img = ImageOps.exif_transpose(pil_img)
+                pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
                     pil_img = pil_img.convert("RGB")
                 rgb = np.array(pil_img)
@@ -793,7 +795,7 @@ class ImageUtils:
         try:
             try:
                 with Image.open(file_path) as img:
-                    img = ImageOps.exif_transpose(img)
+                    img = exif_transposed(img)
                     return np.array(img.convert("RGB"))
             except Exception as exc:
                 logger.debug(
@@ -826,7 +828,7 @@ class ImageUtils:
                 with Image.open(file_path) as img:
                     # Must be called before load()/convert(); no-op for non-JPEG.
                     img.draft("RGB", (max_side, max_side))
-                    img = ImageOps.exif_transpose(img)
+                    img = exif_transposed(img)
                     arr = np.array(img.convert("RGB"))
             except Exception as exc:
                 logger.debug(
@@ -913,7 +915,7 @@ class ImageUtils:
                 # small bitmap at the end instead of to the full frame up front.
                 if not opens_upright(pil_img.format):
                     transpose = _EXIF_TRANSPOSE.get(
-                        pil_img.getexif().get(ORIENTATION_TAG, 1)
+                        readable_exif(pil_img).get(ORIENTATION_TAG, 1)
                     )
             else:
                 pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
@@ -1269,7 +1271,7 @@ class ImageUtils:
                 # `None` as the prior state and its undo would have nothing to
                 # write back.
                 try:
-                    raw_orientation = int((img.getexif() or {}).get(ORIENTATION_TAG, 1))
+                    raw_orientation = int(readable_exif(img).get(ORIENTATION_TAG, 1))
                 except (TypeError, ValueError):
                     raw_orientation = 1
                 orientation = raw_orientation if 1 <= raw_orientation <= 8 else 1
@@ -1470,7 +1472,7 @@ class ImageUtils:
                 # draft() tells the JPEG decoder to use DCT subsampling - a no-op
                 # for other formats.  Must be called before load()/convert().
                 img.draft("RGB", (max_side, max_side))
-                img = ImageOps.exif_transpose(img)
+                img = exif_transposed(img)
                 arr = np.array(img.convert("RGB"))
 
             h, w = arr.shape[:2]

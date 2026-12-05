@@ -35,10 +35,14 @@ from typing import Annotated, Literal
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 
-from pixlstash.utils.image_processing.orientation import opens_upright
+from pixlstash.utils.image_processing.orientation import (
+    exif_transposed,
+    opens_upright,
+    readable_exif,
+)
 
 MAX_STEPS = 200
 MAX_POINTS = 20000
@@ -281,7 +285,7 @@ def upright_size(path: str) -> tuple[int, int]:
     with Image.open(path) as image:
         width, height = image.size
         # Orientations 5-8 turn the picture a quarter.
-        quarter = image.getexif().get(0x0112) in (5, 6, 7, 8)
+        quarter = readable_exif(image).get(0x0112) in (5, 6, 7, 8)
         if quarter and not opens_upright(image.format):
             return height, width
         return width, height
@@ -299,7 +303,7 @@ def _load_upright(path: str, mtime_ns: int) -> np.ndarray:
     """The picture as the browser shows it: EXIF-rotated RGB. Cached because
     the Edit tab asks again after every gesture."""
     with Image.open(path) as image:
-        return np.array(ImageOps.exif_transpose(image).convert("RGB"))
+        return np.array(exif_transposed(image).convert("RGB"))
 
 
 def load_upright(path: str) -> np.ndarray:
@@ -346,7 +350,7 @@ def write_reference_picture(path: str, out_path: str) -> bool:
             return False
         scale = (REFERENCE_MAX_PIXELS / (width * height)) ** 0.5
         has_alpha = "A" in image.getbands() or "transparency" in image.info
-        upright = ImageOps.exif_transpose(image).convert("RGBA" if has_alpha else "RGB")
+        upright = exif_transposed(image).convert("RGBA" if has_alpha else "RGB")
         size = (
             max(1, round(upright.width * scale)),
             max(1, round(upright.height * scale)),
