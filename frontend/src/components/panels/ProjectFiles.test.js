@@ -254,6 +254,87 @@ describe("Project Files across a scope switch", () => {
     expect(wrapper.find(".pf-error").exists()).toBe(false);
   });
 
+  it("a dropped link that fails for one project shows no error under the next", async () => {
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    let failAdd;
+    api.addProjectAttachmentUrl
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve, reject) => (failAdd = reject)),
+      );
+    const wrapper = renderPanel(3);
+    await flushPromises();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    drop.dataTransfer = {
+      types: ["text/uri-list"],
+      files: [],
+      items: [],
+      getData: (type) =>
+        type === "text/uri-list" ? "https://example.com/brief" : "",
+    };
+
+    wrapper.find(".pf-header").element.dispatchEvent(drop);
+    await flushPromises();
+    await wrapper.setProps({ projectId: 4 });
+    failAdd({ response: { data: { detail: "Project not found" } } });
+    await flushPromises();
+
+    expect(wrapper.find(".pf-error").exists()).toBe(false);
+  });
+
+  it("an upload that fails for one project shows no error under the next", async () => {
+    api.listProjectAttachments.mockReset().mockResolvedValue([]);
+    let failUpload;
+    api.uploadProjectAttachment
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve, reject) => (failUpload = reject)),
+      );
+    const wrapper = renderPanel(3);
+    await flushPromises();
+
+    wrapper.find(".pf-header").element.dispatchEvent(documentDrop(["a.pdf"]));
+    await flushPromises();
+    await wrapper.setProps({ projectId: 4 });
+    failUpload({ response: { data: { detail: "Project not found" } } });
+    await flushPromises();
+
+    expect(wrapper.find(".pf-error").exists()).toBe(false);
+  });
+
+  it("a delete that fails for one project shows no error under the next", async () => {
+    api.listProjectAttachments
+      .mockReset()
+      .mockImplementation((projectId) =>
+        Promise.resolve(
+          projectId === 3 ? [{ id: 1, original_filename: "brief.pdf" }] : [],
+        ),
+      );
+    let failDelete;
+    api.deleteProjectAttachment
+      .mockReset()
+      .mockImplementation(
+        () => new Promise((resolve, reject) => (failDelete = reject)),
+      );
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      const wrapper = renderPanel(3);
+      await flushPromises();
+      await wrapper.find(".pf-header").trigger("click");
+      await flushPromises();
+
+      await wrapper.find(".pf-file-delete").trigger("click");
+      await wrapper.setProps({ projectId: 4 });
+      failDelete(new Error("Network Error"));
+      await flushPromises();
+
+      expect(api.deleteProjectAttachment).toHaveBeenCalledWith(3, 1);
+      expect(wrapper.find(".pf-error").exists()).toBe(false);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it("an older read never lands after a switch away and back", async () => {
     let answerFirstForThree;
     let readsForThree = 0;
