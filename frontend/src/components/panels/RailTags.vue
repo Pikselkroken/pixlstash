@@ -634,21 +634,14 @@
 </template>
 
 <script>
-// What every mount completes against and marks as anomalies, read at most
-// every 30 s and shared, so a rail that remounts per selection reads it once.
-const libraryCache = { tags: [], fetchedAt: 0 };
-const anomalyCache = { tags: new Set(), fetchedAt: 0 };
 const listSerial = { n: 0 };
 </script>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
-import { listTags } from "../../api/tags";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
-import { getUserConfig } from "../../api/config";
-import { getPenalisedTags } from "../../api/users";
 import { confirmRetag } from "../../composables/confirmRetag";
 import {
   MAX_TAG_FETCH,
@@ -658,6 +651,7 @@ import {
   splitTagText,
   useTagClipboardStore,
 } from "../../stores/useTagClipboardStore";
+import { useFilterListsStore } from "../../stores/useFilterListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -756,39 +750,25 @@ const {
 });
 
 // ── Reads ────────────────────────────────────────────────────────────────────
-const anomalies = ref(anomalyCache.tags);
+// What every mount completes against and marks as anomalies, shared with the
+// search field.
+const filterLists = useFilterListsStore();
+const library = computed(() => filterLists.lists.tags);
+const anomalies = computed(
+  () => new Set(filterLists.lists.anomalies.map(fold).filter(Boolean)),
+);
 
 async function fetchAnomalies() {
-  if (Date.now() - anomalyCache.fetchedAt < 30_000) return;
   try {
-    // A READ share session cannot read the whole config, so it asks the
-    // narrower endpoint for the same list.
-    const body = isReadOnly.value
-      ? await getPenalisedTags()
-      : await getUserConfig();
-    const raw = body?.smart_score_penalised_tags;
-    const list = Array.isArray(raw) ? raw : Object.keys(raw || {});
-    anomalyCache.tags = new Set(
-      list.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean),
-    );
-    anomalyCache.fetchedAt = Date.now();
-    anomalies.value = anomalyCache.tags;
+    await filterLists.load("anomalies");
   } catch (e) {
     console.warn("Couldn't read the anomaly tags; none are marked", e);
   }
 }
 
-const library = ref(libraryCache.tags);
-
 async function fetchLibrary({ force = false } = {}) {
-  if (!force && Date.now() - libraryCache.fetchedAt < 30_000) return;
   try {
-    const rows = await listTags();
-    if (Array.isArray(rows)) {
-      libraryCache.tags = rows;
-      libraryCache.fetchedAt = Date.now();
-      library.value = rows;
-    }
+    await filterLists.load("tags", { force });
   } catch (e) {
     console.warn("Couldn't read the tag list; completions stay as they were", e);
   }

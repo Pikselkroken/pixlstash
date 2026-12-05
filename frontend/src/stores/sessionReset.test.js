@@ -41,10 +41,17 @@ vi.mock("../api/characters", async (importOriginal) => ({
   listCharacters,
 }));
 
+const { listTags } = vi.hoisted(() => ({ listTags: vi.fn() }));
+vi.mock("../api/tags", async (importOriginal) => ({
+  ...(await importOriginal()),
+  listTags,
+}));
+
 import { notifySessionReset } from "../utils/apiClient";
 import { useLockedSetsStore } from "./useLockedSetsStore";
 import { useEntityNamesStore } from "./useEntityNamesStore";
 import { useEntityListsStore } from "./useEntityListsStore";
+import { useFilterListsStore } from "./useFilterListsStore";
 import { useImportArrivalsStore } from "./useImportArrivalsStore";
 import { useProjectStore } from "./useProjectStore";
 import { useSelectionStore } from "./useSelectionStore";
@@ -364,6 +371,23 @@ const STORES = [
       s.projects.length === 0,
   },
   {
+    // What the search field and the tag rail pick from: GET /tags and the
+    // ComfyUI model and LoRA lists answer within the credential's scope, with
+    // a picture count per tag. The anomaly tags are the user's own.
+    name: "useFilterListsStore",
+    use: useFilterListsStore,
+    seed: (s) => {
+      s.lists = {
+        tags: [{ tag: "red hood", count: 3 }],
+        models: [{ value: "a.safetensors", name: null }],
+        loras: [{ value: "b.safetensors", name: null }],
+        workflows: [{ id: 1, name: "Portrait" }],
+        anomalies: ["watermark"],
+      };
+    },
+    isEmpty: (s) => Object.values(s.lists).every((rows) => rows.length === 0),
+  },
+  {
     name: "useProjectStore",
     use: useProjectStore,
     seed: (s) => {
@@ -592,6 +616,18 @@ describe("the caches repopulate for the next credential", () => {
     expect(store.isLocked(11)).toBe(false);
   });
 
+  it("useFilterListsStore reads the tags again within the 30 s", async () => {
+    const store = useFilterListsStore();
+    listTags.mockResolvedValue([{ tag: "red hood", count: 3 }]);
+    await store.load("tags");
+
+    notifySessionReset("test");
+    listTags.mockResolvedValue([{ tag: "blue sky", count: 1 }]);
+    await store.load("tags");
+
+    expect(store.lists.tags).toEqual([{ tag: "blue sky", count: 1 }]);
+  });
+
   it("useEntityNamesStore resolves names again after the reset", () => {
     const store = useEntityNamesStore();
     store.mergeCharacterNames([{ id: 1, name: "Ada" }]);
@@ -640,6 +676,40 @@ describe("a response in flight across the reset is discarded", () => {
     await pending;
 
     expect(store.characters).toEqual([]);
+  });
+
+  it("useFilterListsStore drops a tag read that started before the change", async () => {
+    const store = useFilterListsStore();
+    let release;
+    listTags.mockReturnValue(
+      new Promise((resolve) => {
+        release = () => resolve([{ tag: "red hood", count: 3 }]);
+      }),
+    );
+
+    const pending = store.load("tags");
+    notifySessionReset("test");
+    release();
+    await pending;
+
+    expect(store.lists.tags).toEqual([]);
+  });
+
+  it("useFilterListsStore keeps the read that started after the change", async () => {
+    const store = useFilterListsStore();
+    const answers = [];
+    const answerLater = () => new Promise((resolve) => answers.push(resolve));
+    listTags.mockImplementationOnce(answerLater).mockImplementationOnce(answerLater);
+
+    const before = store.load("tags");
+    notifySessionReset("test");
+    const after = store.load("tags");
+    answers[0]([{ tag: "red hood", count: 3 }]);
+    await before;
+    answers[1]([{ tag: "blue sky", count: 1 }]);
+    await after;
+
+    expect(store.lists.tags).toEqual([{ tag: "blue sky", count: 1 }]);
   });
 });
 

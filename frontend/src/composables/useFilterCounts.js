@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { getPictureCount } from "../api/pictures";
+import { onSessionReset } from "../utils/apiClient";
 
 // At most this many count requests in flight. Opening the model or LoRA menu
 // asks for a count per visible row, and the rest wait their turn.
@@ -47,6 +48,10 @@ export function resetFilterCounts() {
   waiting.length = 0;
   for (const key of Object.keys(counts)) delete counts[key];
 }
+
+// `/pictures/count` answers within the credential's scope, so the counts go
+// with it (frontend_architecture.md §4.6).
+onSessionReset(resetFilterCounts);
 
 /**
  * Counts for the filter menu's rows: how many pictures the current view holds

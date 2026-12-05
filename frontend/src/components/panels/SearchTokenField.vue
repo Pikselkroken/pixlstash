@@ -209,26 +209,11 @@
   </div>
 </template>
 
-<script>
-// What the list searches, shared by every mount for ~30 s, as RailTags
-// shares its tag list: the tag vocabulary, the checkpoints and LoRAs pictures
-// record, and the owner's workflows.
-const catalogCache = {
-  tags: [],
-  models: [],
-  loras: [],
-  workflows: [],
-  fetchedAt: 0,
-};
-</script>
-
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
-import { listTags } from "../../api/tags";
-import { listComfyuiLoras, listComfyuiModels } from "../../api/pictures";
-import { listWorkflowCards } from "../../api/workflows";
 import { isReadOnly } from "../../utils/apiClient";
+import { useFilterListsStore } from "../../stores/useFilterListsStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useImportFoldersStore } from "../../stores/useImportFoldersStore";
 import { useSearchStore } from "../../stores/useSearchStore";
@@ -268,9 +253,9 @@ const emit = defineEmits(["update:open"]);
 // A short query can match a lot: each kind shows at most this many rows.
 const MAX_TAG_ROWS = 6;
 const MAX_KIND_ROWS = 4;
-const CATALOG_TTL_MS = 30_000;
 const COPIED_FLASH_MS = 1200;
 
+const filterLists = useFilterListsStore();
 const filters = useFilterStore();
 const importFoldersStore = useImportFoldersStore();
 const searchStore = useSearchStore();
@@ -285,7 +270,9 @@ const listDismissedFor = ref(null);
 const copiedKey = ref(null);
 let copiedTimer = null;
 
-const catalog = ref({ ...catalogCache });
+// What the list searches: the tag vocabulary, the checkpoints and LoRAs
+// pictures record, and the owner's workflows.
+const catalog = computed(() => filterLists.lists);
 
 // The pointed-at swatch's count over the view, as the Filters menu counts a
 // row: the view plus that one filter.
@@ -297,28 +284,16 @@ function colourCount(id) {
 }
 
 async function loadCatalog() {
-  if (Date.now() - catalogCache.fetchedAt < CATALOG_TTL_MS) return;
   try {
-    const [tags, models, loras] = await Promise.all([
-      listTags(),
-      listComfyuiModels(),
-      listComfyuiLoras(),
-    ]);
-    catalogCache.tags = Array.isArray(tags) ? tags : [];
-    catalogCache.models = Array.isArray(models) ? models : [];
-    catalogCache.loras = Array.isArray(loras) ? loras : [];
-    // The Workflows grid is the owner's: a share token cannot read it.
-    // Hidden and one-off workflows too: their pictures are still here.
-    catalogCache.workflows = isReadOnly.value
-      ? []
-      : (await listWorkflowCards({ includeHidden: true, includeOneOffs: true }))
-          .cards;
-    catalogCache.fetchedAt = Date.now();
+    await Promise.all(
+      ["tags", "models", "loras", "workflows"].map((kind) =>
+        filterLists.load(kind),
+      ),
+    );
   } catch (e) {
     // The list keeps what it had; the words search still works.
     console.warn("Couldn't load the filter names for search suggestions", e);
   }
-  catalog.value = { ...catalogCache };
 }
 
 // ── Tokens: every active filter, as the strip shows it ──────────────────────
