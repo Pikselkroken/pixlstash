@@ -438,7 +438,9 @@ def add_person(
     them in one query instead of one per picture.
     """
     if faces is None:
-        faces = session.exec(select(Face).where(Face.picture_id == picture.id)).all()
+        faces = session.exec(
+            select(Face).where(Face.picture_id == picture.id).order_by(Face.id)
+        ).all()
     real = [f for f in faces if f.face_index != -1]
     if real:
         unassigned = [f for f in real if f.character_id is None]

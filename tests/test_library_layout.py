@@ -2023,6 +2023,25 @@ def test_add_person_prefers_an_unassigned_face_and_never_steals_one(library):
     assert free_face.character_id == mira.id
 
 
+def test_add_person_gives_the_first_of_two_equal_faces(library):
+    """However the database returns them, the earlier face is taken."""
+    from pixlstash.services.move_reconciliation_service import add_person
+
+    session = library["session"]
+    mira = Character(name="Mira (tie)")
+    picture = Picture(file_path="tie.png", original_file_name="tie.png")
+    session.add_all([mira, picture])
+    session.commit()
+    first = Face(picture_id=picture.id, face_index=0, bbox=[0, 0, 30, 30])
+    second = Face(picture_id=picture.id, face_index=1, bbox=[50, 0, 80, 30])
+    session.add_all([first, second])
+    session.commit()
+
+    session.connection().exec_driver_sql("PRAGMA reverse_unordered_selects = ON")
+    assert add_person(session, picture, mira.id) is True
+    assert (first.character_id, second.character_id) == (mira.id, None)
+
+
 def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(library):
     from pixlstash.services.move_reconciliation_service import add_person
 

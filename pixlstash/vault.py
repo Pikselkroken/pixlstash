@@ -2261,10 +2261,12 @@ class Vault:
                 pic.pending_character_id = None
                 session.add(pic)
                 faces = session.exec(
-                    select(Face).where(
+                    select(Face)
+                    .where(
                         Face.picture_id == pic.id,
                         Face.face_index != -1,
                     )
+                    .order_by(Face.id)
                 ).all()
                 if any(face.character_id == character_id for face in faces):
                     continue

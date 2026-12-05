@@ -608,6 +608,13 @@ def _group(session, *faces):
     return rows
 
 
+def test_find_returns_faces_in_id_order(library):
+    first, second = _group(library, (ALONG_X, SMALL_BBOX), (ALONG_Y, SMALL_BBOX))
+    library.connection().exec_driver_sql("PRAGMA reverse_unordered_selects = ON")
+    found = Face.find(library, picture_id=first.picture_id)
+    assert [face.id for face in found] == [first.id, second.id]
+
+
 def test_two_peoples_faces_are_matched_by_likeness_not_size(library):
     a = _person(library, "a", ALONG_X)
     b = _person(library, "b", ALONG_Y)

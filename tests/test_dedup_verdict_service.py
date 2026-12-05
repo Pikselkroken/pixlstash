@@ -498,6 +498,29 @@ def test_a_stack_verdict_gives_its_person_to_the_face_already_found_undoably(ser
     assert _person_state(server, ids) == (None, ids["alice"])
 
 
+def test_a_stack_verdict_gives_its_person_to_the_first_of_two_equal_faces(server):
+    """However the database returns them, the copy's earlier face is taken."""
+    ids = _seed_person_pair(server)
+
+    def second_face(session):
+        session.add(Face(picture_id=ids["other"], face_index=1, bbox=[50, 0, 80, 30]))
+        session.commit()
+
+    _run(server, second_face)
+    _scan(server)
+
+    def reverse(dbapi_connection, _record, _proxy):
+        dbapi_connection.execute("PRAGMA reverse_unordered_selects = ON")
+
+    engine = server.vault.db._engine
+    event.listen(engine, "checkout", reverse)
+    try:
+        verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    finally:
+        event.remove(engine, "checkout", reverse)
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+
 def test_keep_cover_only_gives_its_person_to_the_face_already_found_undoably(server):
     ids = _seed_person_pair(server, stacked=True)
 

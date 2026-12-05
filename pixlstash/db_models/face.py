@@ -167,6 +167,8 @@ class Face(LibraryScoped, table=True):
         """
         Find faces by picture_id, frame_index, and/or face_index.
         Supports passing a list for picture_id (uses IN_ if so).
+        Faces come in id order, so a caller that takes the first of equal
+        faces always takes the same one.
         """
         query = select(cls).where(cls.face_index != -1)
         for attr, value in filters.items():
@@ -177,7 +179,7 @@ class Face(LibraryScoped, table=True):
                 else:
                     query = query.where(col == value)
 
-        return session.exec(query).all()
+        return session.exec(query.order_by(cls.id)).all()
 
     @staticmethod
     def expand_face_bbox(
