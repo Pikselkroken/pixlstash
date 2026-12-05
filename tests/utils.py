@@ -1,12 +1,16 @@
 import contextlib
+import functools
 import os
 import stat
 import sys
 import threading
 import time
 import types
+from io import BytesIO
 
+import numpy as np
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import func, update
 from sqlmodel import delete, select, text
 
@@ -537,3 +541,15 @@ def named_pipe(path):
             fd = os.open(path, os.O_RDWR)
             os.unlink(path)
             os.close(fd)
+
+
+@functools.cache
+def random_png(index: int) -> bytes:
+    """A 1024x1024 PNG of random pixels, the same bytes for *index* within a run.
+
+    Built on first use, so a module that needs two pictures builds two.
+    """
+    pixels = np.random.randint(0, 256, (1024, 1024, 3), dtype=np.uint8)
+    buf = BytesIO()
+    Image.fromarray(pixels).save(buf, format="PNG")
+    return buf.getvalue()
