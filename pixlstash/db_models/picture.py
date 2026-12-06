@@ -1378,6 +1378,7 @@ class Picture(LibraryScoped, table=True):
                 # it. The PK join is one-to-one and cannot duplicate pictures.
                 stack_join = PictureStack.id == cls.stack_id
                 loose = cls.stack_id.is_(None)
+                changed_at = PictureStack.updated_at
                 if stack_scope is not None:
                     # For a link, only a stack it sees ranks as one. Imported
                     # here because stack_membership imports this module.
@@ -1385,12 +1386,13 @@ class Picture(LibraryScoped, table=True):
 
                     stack_join &= in_a_live_stack(stack_scope)
                     loose = PictureStack.id.is_(None)
+                    # updated_at also moves for members outside the link's
+                    # grant; created_at is fixed when the stack is made.
+                    changed_at = PictureStack.created_at
                 query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
                     loose.asc(),
-                    PictureStack.updated_at.desc()
-                    if sort_mech.descending
-                    else PictureStack.updated_at.asc(),
+                    changed_at.desc() if sort_mech.descending else changed_at.asc(),
                     cls.id.desc() if sort_mech.descending else cls.id.asc(),
                 )
             elif sort_mech.key == SortMechanism.Keys.SCORE and guest_session_id:
@@ -1735,17 +1737,17 @@ class Picture(LibraryScoped, table=True):
             elif sort_mech.key == SortMechanism.Keys.STACK_UPDATED_AT:
                 stack_join = PictureStack.id == Picture.stack_id
                 loose = Picture.stack_id.is_(None)
+                changed_at = PictureStack.updated_at
                 if stack_scope is not None:
                     from pixlstash.services.stack_membership import in_a_live_stack
 
                     stack_join &= in_a_live_stack(stack_scope)
                     loose = PictureStack.id.is_(None)
+                    changed_at = PictureStack.created_at
                 query = query.outerjoin(PictureStack, stack_join)
                 query = query.order_by(
                     loose.asc(),
-                    PictureStack.updated_at.desc()
-                    if sort_mech.descending
-                    else PictureStack.updated_at.asc(),
+                    changed_at.desc() if sort_mech.descending else changed_at.asc(),
                     Picture.id.desc() if sort_mech.descending else Picture.id.asc(),
                 )
             elif sort_mech.key == SortMechanism.Keys.SCORE and guest_session_id:
