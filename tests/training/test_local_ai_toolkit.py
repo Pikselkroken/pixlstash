@@ -662,6 +662,224 @@ def test_the_trainer_writes_the_allocator_peak_a_poll_would_miss(tmp_path):
     assert not list(peaks.iterdir())
 
 
+# Stand-ins for the ai-toolkit modules the preview-LoRA patch reaches, enough
+# to show what it loads and that the previews are drawn either way.
+_FAKE_AI_TOOLKIT = {
+    "torch.py": "class nn:\n    class Parameter:\n        pass\n",
+    "toolkit/__init__.py": "",
+    "toolkit/models/__init__.py": "",
+    "toolkit/models/base_model.py": """
+class BaseModel:
+    def generate_images(self, configs):
+        # As ai-toolkit: the preview LoRA is on only while previews are drawn.
+        if self.model_config.inference_lora_path is not None:
+            self.assistant_lora.is_active = True
+        drawn = "turbo" if getattr(self.assistant_lora, "is_active", False) else "raw"
+        if self.model_config.inference_lora_path is not None:
+            self.assistant_lora.is_active = False
+        return drawn
+""",
+    "toolkit/config_modules.py": (
+        "class NetworkConfig:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        self.__dict__.update(kwargs)\n"
+    ),
+    "toolkit/lora_special.py": """
+from types import SimpleNamespace
+
+
+class LoRASpecialNetwork:
+    made = []
+
+    def __init__(self, unet, lora_dim, transformer_only, **kwargs):
+        self.root, self.rank, self.transformer_only = unet, lora_dim, transformer_only
+        self.is_active = True
+        LoRASpecialNetwork.made.append(self)
+
+    def apply_to(self, *args, **kwargs):
+        self.root.hooked = True
+
+    def get_all_modules(self):
+        # What undoing apply_to reaches, as on ai-toolkit's LoRA layers.
+        unhook = SimpleNamespace(forward=None)
+        self.root.unhooked = unhook
+        return [SimpleNamespace(org_module=[unhook], org_forward="original")]
+
+    def force_to(self, *args, **kwargs):
+        if getattr(self.root, "card_full", False):
+            raise RuntimeError("CUDA out of memory")
+
+    def _update_torch_multiplier(self):
+        pass
+
+    def eval(self):
+        pass
+
+    def load_weights(self, state):
+        self.loaded = sorted(state)
+        layers = vars(self.root)
+        return {k: v for k, v in state.items() if k.split(".")[1] not in layers} or None
+""",
+    "safetensors/__init__.py": "",
+    "safetensors/torch.py": """
+import json
+
+
+class _Tensor:
+    def __init__(self, shape):
+        self.shape = shape
+
+
+def load_file(path):
+    with open(path) as handle:
+        return {k: _Tensor(v) for k, v in json.load(handle).items()}
+""",
+    "huggingface_hub.py": """
+import os
+
+asked = []
+
+
+def hf_hub_download(repo, filename):
+    asked.append([repo, filename])
+    return os.path.join(os.environ["FAKE_HUB"], filename)
+""",
+}
+
+_PREVIEW_LORA_PROBE = """
+import json, sys, types
+import huggingface_hub, torch
+from toolkit.lora_special import LoRASpecialNetwork
+from toolkit.models.base_model import BaseModel
+
+
+class Layer:
+    pass
+
+
+class Transformer:
+    def __init__(self):
+        self.early = Layer()
+        self.first = Layer()
+        self.last = Layer()
+        self.last.modulation = torch.nn.Parameter()
+
+    def get_submodule(self, name):
+        found = self
+        for part in filter(None, name.split(".")):
+            found = getattr(found, part)
+        return found
+
+
+def model(path):
+    made = BaseModel()
+    made.model_config = types.SimpleNamespace(inference_lora_path=path)
+    made.model, made.assistant_lora = Transformer(), None
+    made.is_transformer, made.device_torch, made.torch_dtype = True, "cpu", None
+    return made
+
+
+turbo = model("someone/turbo-lora/sub/turbo.safetensors")
+drawn = [turbo.generate_images([]), turbo.generate_images([])]
+network = turbo.assistant_lora
+broken = model(sys.argv[1])
+full = model("someone/turbo-lora/sub/turbo.safetensors")
+full.model.card_full = True
+already = model("someone/turbo-lora/sub/turbo.safetensors")
+already.assistant_lora = types.SimpleNamespace(is_active=False)
+print(json.dumps({
+    "drawn": drawn,
+    "asked": huggingface_hub.asked,
+    "loaded": network.loaded,
+    "rank": network.rank,
+    "transformer_only": network.transformer_only,
+    "kept_hooked": not hasattr(turbo.model, "unhooked"),
+    "broken": broken.generate_images([]),
+    "broken_path": broken.model_config.inference_lora_path,
+    "broken_unhooked": broken.model.unhooked.forward,
+    "full": full.generate_images([]),
+    "full_unhooked": full.model.unhooked.forward,
+    "already": already.generate_images([]),
+    "plain": model(None).generate_images([]),
+    "networks": len(LoRASpecialNetwork.made),
+}))
+"""
+
+
+def test_the_trainer_hook_loads_a_preview_lora_the_model_class_does_not(tmp_path):
+    """Krea 2's ai-toolkit class never loads ``inference_lora_path``, so the
+    first preview would raise on None. The hook loads it before the first
+    preview, once, with every layer the file holds but
+    a bare parameter's. A LoRA that cannot be loaded leaves raw previews."""
+    fake = tmp_path / "fake"
+    for name, text in _FAKE_AI_TOOLKIT.items():
+        (fake / name).parent.mkdir(parents=True, exist_ok=True)
+        (fake / name).write_text(text)
+    (fake / "sitecustomize.py").write_text("")
+    hub = tmp_path / "hub"
+    (hub / "sub").mkdir(parents=True)
+    weights = {
+        # A smaller rank first: the network takes the largest.
+        "diffusion_model.early.lora_A.weight": [8, 64],
+        "diffusion_model.early.lora_B.weight": [64, 8],
+        "diffusion_model.first.lora_A.weight": [16, 64],
+        "diffusion_model.first.lora_B.weight": [64, 16],
+        "diffusion_model.last.modulation.lora_A.weight": [2, 64],
+        "diffusion_model.last.modulation.lora_B.weight": [2, 2],
+    }
+    (hub / "sub" / "turbo.safetensors").write_text(json.dumps(weights))
+    broken = tmp_path / "broken.safetensors"
+    broken.write_text(
+        json.dumps({**weights, "diffusion_model.gone.lora_A.weight": [16, 8]})
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [local_ai_toolkit_module._TRAINER_HOOK_DIR, str(fake)]
+        ),
+        "FAKE_HUB": str(hub),
+    }
+    env.pop("TRAINER_PEAKS_DIR", None)
+    done = subprocess.run(
+        [sys.executable, "-c", _PREVIEW_LORA_PROBE, str(broken)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    got = json.loads(done.stdout)
+    assert got["drawn"] == ["turbo", "turbo"]
+    assert {tuple(asked) for asked in got["asked"]} == {
+        ("someone/turbo-lora", "sub/turbo.safetensors")
+    }
+    assert got["loaded"] == [
+        "transformer.early.lora_A.weight",
+        "transformer.early.lora_B.weight",
+        "transformer.first.lora_A.weight",
+        "transformer.first.lora_B.weight",
+    ]
+    assert got["rank"] == 16
+    assert got["transformer_only"] is False
+    assert got["kept_hooked"] is True
+    assert "without transformer.last.modulation" in done.stderr
+    # Drawn raw rather than failing the run, and the output says why.
+    assert got["broken"] == "raw"
+    assert got["broken_path"] is None
+    assert got["broken_unhooked"] == "original"
+    assert "previews without the preview LoRA" in done.stderr
+    assert "1 of its weights match no layer" in done.stderr
+    # Out of GPU memory moving it, after its layers were hooked: unhooked too.
+    assert got["full"] == "raw"
+    assert got["full_unhooked"] == "original"
+    assert "CUDA out of memory" in done.stderr
+    assert done.stderr.count("previews without the preview LoRA") == 2
+    # A LoRA the model class loaded itself, and a recipe with none, are left alone.
+    assert got["already"] == "turbo"
+    assert got["plain"] == "raw"
+    assert got["networks"] == 3
+
+
 def test_the_trainer_does_not_inherit_the_backends_python_path_or_secrets(
     tmp_path, monkeypatch
 ):
