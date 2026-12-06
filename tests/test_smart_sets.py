@@ -8,6 +8,7 @@ tests of when a library event schedules it.
 """
 
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -98,6 +99,14 @@ def _members(client, set_id):
 
 def _row(client, set_id):
     return next(s for s in client.get("/picture_sets").json() if s["id"] == set_id)
+
+
+def _refresh(server, caplog, set_id):
+    """Refresh one smart set; a write that raised and was logged fails the test."""
+    with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
+        refresh_smart_sets(server, [set_id])
+    failed = f"Smart set {set_id} was not refreshed"
+    assert not [r for r in caplog.records if r.getMessage().startswith(failed)]
 
 
 def test_the_rule_keeps_only_what_says_which_pictures():
@@ -383,6 +392,54 @@ def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch):
 
     assert _members(client, set_id) == set()
     assert server.vault.db.run_task(projects_of_late) == {old}
+
+
+def test_a_picture_taken_out_of_the_sets_project_during_a_pass_stays_out(
+    env, monkeypatch, caplog
+):
+    """A pass matches the rule in the set's projects before it writes. A
+    picture taken out of them in between must not join the set, or go back
+    into the project with it."""
+    server, client = env
+    (taken,) = _pictures(server, "smart-taken-out", [1])
+    project = client.post("/projects", json={"name": "Taken out"}).json()["id"]
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [taken], "project_id": project}
+    )
+    assert r.status_code == 200, r.text
+    set_id = _smart(
+        client, "Taken out", "tag=smart-taken-out&min_score=4", project_ids=[project]
+    )
+    assert _members(client, set_id) == set()
+    _set_score(server, taken, 5)
+
+    evaluate = smart_set_refresher.rule_picture_ids
+    taken_out = []
+
+    def evaluate_then_take_out(server_, query, project_ids):
+        found = evaluate(server_, query, project_ids)
+        if not taken_out:
+            taken_out.append(True)
+            r = client.patch(
+                "/pictures/project",
+                json={"picture_ids": [taken], "project_id": project, "mode": "remove"},
+            )
+            assert r.status_code == 200, r.text
+        return found
+
+    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_then_take_out)
+    _refresh(server, caplog, set_id)
+
+    def projects_of_taken(session):
+        return {
+            int(row.project_id)
+            for row in session.query(PictureProjectMember).filter(
+                PictureProjectMember.picture_id == taken
+            )
+        }
+
+    assert _members(client, set_id) == set()
+    assert server.vault.db.run_task(projects_of_taken) == set()
 
 
 def test_a_library_event_refreshes_smart_sets(env, monkeypatch):

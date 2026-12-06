@@ -31,7 +31,7 @@ from urllib.parse import parse_qsl, urlencode
 from fastapi import HTTPException
 from sqlmodel import Session, select
 
-from pixlstash.db_models import PictureSet, PictureSetMember
+from pixlstash.db_models import PictureProjectMember, PictureSet, PictureSetMember
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.project_membership_service import (
     picture_set_project_ids,
@@ -45,6 +45,7 @@ from pixlstash.utils.query.predicate_filter import (
     parse_instant,
 )
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -310,6 +311,16 @@ def apply_members_in_session(
     # them in the new ones.
     if set_project_ids != sorted(int(pid) for pid in project_ids):
         return []
+    if set_project_ids:
+        # A picture taken out of the set's projects since the rule matched it
+        # would join the set and be put back in them.
+        matched = scope_id_subquery(session, rule_ids, name="_pixlstash_smart_rule_ids")
+        rule_ids = session.exec(
+            select(PictureProjectMember.picture_id)
+            .where(PictureProjectMember.picture_id.in_(matched))
+            .where(PictureProjectMember.project_id.in_(set_project_ids))
+            .distinct()
+        ).all()
     wanted = set(expand_picture_ids_to_stacks(session, list(rule_ids)))
     wanted -= set(picture_set.smart.get("removed") or [])
     rows = {
