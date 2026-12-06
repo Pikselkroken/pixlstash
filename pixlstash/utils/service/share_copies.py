@@ -102,9 +102,11 @@ def sweep_share_copies(
     cutoff = time.time() - max_age_seconds
     removed = 0
     for entry in entries:
-        if not _is_batch_name(entry.name) or entry.is_symlink() or not entry.is_dir():
+        if not _is_batch_name(entry.name):
             continue
         try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
             if entry.stat().st_mtime >= cutoff:
                 continue
             shutil.rmtree(entry.path)
