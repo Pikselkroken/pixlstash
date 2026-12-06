@@ -80,6 +80,12 @@ OUTCOME_MOVED = "moved"
 OUTCOME_RETRY = "retry"
 OUTCOME_LEFT = "left"
 
+# Why the default folder holds files in Downloads, each logged for the first
+# file it holds: a held file is offered again every check, and every file waits
+# on the same reason. Cleared once a file gets past them, so the next time the
+# folder holds files is logged too.
+_holding: set[str] = set()
+
 
 def find_downloads_folder(hub: HubDatabase) -> Optional[dict]:
     """Return the registered Downloads folder, or None while none is set."""
@@ -193,33 +199,27 @@ def take_in(hub: HubDatabase, source_path: str) -> tuple[str, Optional[int]]:
         ``(outcome, model_id)``: :data:`OUTCOME_MOVED` with the ``model.id``
         it landed on, :data:`OUTCOME_RETRY` when it stays in Downloads for a
         reason that may pass, or :data:`OUTCOME_LEFT` when the file itself is
-        the reason. Every outcome but a move is logged with why.
+        the reason. Every outcome but a move is logged with why; a reason in
+        the default folder once, until a file gets past it.
     """
     destination = find_default_folder(hub)
     if destination is None or destination["kind"] in TAKEN_FROM_KINDS:
-        logger.warning(
-            "No default model folder to move %s into; it stays in Downloads.",
-            source_path,
+        return _hold(
+            "No default model folder to move downloads into; they stay in Downloads."
         )
-        return OUTCOME_RETRY, None
     folder_path = destination["path"]
     refusal = refused_by_path_rules(destination)
     if refusal is not None:
-        logger.warning(
-            "Not moving %s into the default model folder %s: %s",
-            source_path,
-            folder_path,
-            refusal,
+        return _hold(
+            f"Not moving downloads into the default model folder {folder_path}: "
+            f"{refusal}"
         )
-        return OUTCOME_RETRY, None
     if not os.path.isdir(folder_path):
-        logger.warning(
-            "The default model folder %s is not a readable directory right now; "
-            "%s stays in Downloads until it is.",
-            folder_path,
-            source_path,
+        return _hold(
+            f"The default model folder {folder_path} is not a readable directory "
+            "right now; downloads stay in Downloads until it is."
         )
-        return OUTCOME_RETRY, None
+    _holding.clear()
     relpath = os.path.basename(source_path)
     try:
         target = resolve_path_within(folder_path, relpath)
@@ -260,6 +260,14 @@ def take_in(hub: HubDatabase, source_path: str) -> tuple[str, Optional[int]]:
         return _copy_in(hub, destination, source_path, target, relpath)
     finally:
         SHELF_IO_LOCK.release()
+
+
+def _hold(reason: str) -> tuple[str, None]:
+    """Keep a file in Downloads for *reason*, logged if no file is held for it."""
+    if reason not in _holding:
+        _holding.add(reason)
+        logger.warning("%s", reason)
+    return OUTCOME_RETRY, None
 
 
 def _register(
