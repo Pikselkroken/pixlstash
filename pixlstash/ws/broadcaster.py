@@ -635,7 +635,11 @@ class WsBroadcasterMixin:
                     except KeyError:
                         # receive_text reads the frame's "text"; a binary
                         # frame carries "bytes" instead.
-                        logger.debug("Ignoring binary websocket message.")
+                        logger.warning(
+                            "Ignoring a binary message on the updates socket:"
+                            " it accepts only JSON text. The connection stays"
+                            " open."
+                        )
                         continue
                     if not message:
                         continue
