@@ -86,6 +86,10 @@ OUTCOME_LEFT = "left"
 # folder holds files is logged too.
 _holding: set[str] = set()
 
+# The Downloads folders that could not be listed, each logged once: the finder
+# lists the folder every couple of seconds. A folder leaves once it lists again.
+_unlistable: set[str] = set()
+
 
 def find_downloads_folder(hub: HubDatabase) -> Optional[dict]:
     """Return the registered Downloads folder, or None while none is set."""
@@ -106,13 +110,16 @@ def candidates(folder_path: str) -> list[str]:
     try:
         entries = list(os.scandir(folder_path))
     except OSError as exc:
-        logger.warning(
-            "Could not list the Downloads folder %s: %s. Nothing is taken from "
-            "it until it can be read.",
-            folder_path,
-            exc,
-        )
+        if folder_path not in _unlistable:
+            _unlistable.add(folder_path)
+            logger.warning(
+                "Could not list the Downloads folder %s: %s. Nothing is taken "
+                "from it until it can be read.",
+                folder_path,
+                exc,
+            )
         return []
+    _unlistable.discard(folder_path)
     names = {entry.name for entry in entries}
     found = []
     for entry in entries:

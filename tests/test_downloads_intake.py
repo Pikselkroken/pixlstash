@@ -174,6 +174,25 @@ def test_only_finished_model_files_at_the_top_are_candidates(tmp_path):
     ]
 
 
+def test_a_downloads_folder_that_cannot_be_listed_is_logged_once(tmp_path, caplog):
+    """The finder lists the folder every couple of seconds; a folder that
+    lists again and is lost again is logged again."""
+    folder = tmp_path / "Downloads"
+
+    def logged():
+        return sum(str(folder) in record.getMessage() for record in caplog.records)
+
+    with caplog.at_level(logging.WARNING, logger=downloads_intake.__name__):
+        assert candidates(str(folder)) == []
+        assert candidates(str(folder)) == []
+        assert logged() == 1
+        folder.mkdir()
+        assert candidates(str(folder)) == []
+        folder.rmdir()
+        assert candidates(str(folder)) == []
+        assert logged() == 2
+
+
 def test_the_finder_waits_for_a_file_to_settle_then_moves_it(hub, folders, monkeypatch):
     downloads, default, default_id = folders
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
