@@ -130,6 +130,7 @@ def _attach_preview_lora(model) -> None:
         # before it reaches the GPU; any failure from here unhooks every layer,
         # so nothing of it stays on the transformer or holds memory.
         network.apply_to(None, model.model, apply_text_encoder=False, apply_unet=True)
+        ready = False
         try:
             unmatched = network.load_weights(state)
             if unmatched:
@@ -137,10 +138,11 @@ def _attach_preview_lora(model) -> None:
             network.force_to(model.device_torch, dtype=model.torch_dtype)
             network._update_torch_multiplier()
             network.eval()
-        except BaseException:
-            for layer in network.get_all_modules():
-                layer.org_module[0].forward = layer.org_forward
-            raise
+            ready = True
+        finally:
+            if not ready:
+                for layer in network.get_all_modules():
+                    layer.org_module[0].forward = layer.org_forward
     except Exception as exc:  # a preview without the LoRA beats a failed run
         print(
             f"PixlStash draws previews without the preview LoRA {path}: {exc}",

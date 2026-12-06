@@ -792,6 +792,7 @@ print(json.dumps({
     "loaded": network.loaded,
     "rank": network.rank,
     "transformer_only": network.transformer_only,
+    "kept_hooked": not hasattr(turbo.model, "unhooked"),
     "broken": broken.generate_images([]),
     "broken_path": broken.model_config.inference_lora_path,
     "broken_unhooked": broken.model.unhooked.forward,
@@ -854,6 +855,7 @@ def test_the_trainer_hook_loads_a_preview_lora_the_model_class_does_not(tmp_path
     ]
     assert got["rank"] == 16
     assert got["transformer_only"] is False
+    assert got["kept_hooked"] is True
     assert "without transformer.last.modulation" in done.stderr
     # Drawn raw rather than failing the run, and the output says why.
     assert got["broken"] == "raw"
