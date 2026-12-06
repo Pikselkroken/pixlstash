@@ -302,6 +302,38 @@ class TaskRunner:
                 return False
         return False
 
+    def stop_running_tasks(self, timeout_s: float) -> bool:
+        """Ask every running task to stop and wait until none runs; True if so.
+
+        Unlike ``preempt_gpu`` this asks interactive tasks too, and any task a
+        worker starts while it waits. A task that cannot stop early finishes
+        its batch first.
+        """
+        asked: set[str] = set()
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._active_task_lock:
+                running = list(self._active_tasks.values())
+            if not running:
+                return True
+            for task in running:
+                if task.id in asked:
+                    continue
+                asked.add(task.id)
+                try:
+                    task.on_cancel()
+                except Exception as exc:
+                    logger.warning(
+                        "Task %s (%s) cancel hook failed while stopping: %s",
+                        task.id,
+                        task.type,
+                        exc,
+                    )
+            if self._stop.wait(0.1):
+                return False
+        with self._active_task_lock:
+            return not self._active_tasks
+
     def _on_gpu(self, task: BaseTask) -> bool:
         """*task* is running on the card; call under ``_active_task_lock``.
 
