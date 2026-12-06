@@ -19,6 +19,8 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
+from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
     share_copies_root,
@@ -226,6 +228,12 @@ def register_routes(router, server):
         ),
     ):
         principal = require_export_principal(request)
+        # The task reads the filter too late to answer: a malformed one is
+        # refused here, not an export that fails. The listing reads set_mode
+        # and the task only_deleted, outside the PredicateFilter.
+        PredicateFilter.from_query_params(request)
+        normalize_set_mode(request.query_params.get("set_mode"))
+        is_truthy_flag(request.query_params.get("only_deleted"))
         discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
@@ -379,6 +387,9 @@ def register_routes(router, server):
             )
 
         principal = require_export_principal(request)
+        PredicateFilter.from_query_params(request)
+        normalize_set_mode(request.query_params.get("set_mode"))
+        is_truthy_flag(request.query_params.get("only_deleted"))
         discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
