@@ -384,8 +384,8 @@ class ImageUtils:
         other form looks for a name nobody wrote and strands the bitmap at the
         old name, where nothing ever collects it. ``find_thumbnail`` also
         brings a pre-#1164 sibling bitmap home before the rename. The renders
-        cached beside the old path are deleted, not carried: a later file
-        given the old name must not be served one.
+        the picture route cached beside the old path stay there: a file at one
+        of those names may be a picture, the moved one included.
 
         Returns:
             ``True`` when the new path now has the thumbnail, so the caller can
@@ -393,7 +393,6 @@ class ImageUtils:
             carry or the rename failed, and the thumbnail is regenerated.
         """
         ImageUtils.carry_derived_media(image_root, old_stored, new_stored)
-        ImageUtils.remove_renders(image_root, old_stored)
         old_thumb = ImageUtils.find_thumbnail(image_root, old_stored)
         new_thumb = ImageUtils.get_thumbnail_path(image_root, new_stored)
         if not old_thumb or not new_thumb:

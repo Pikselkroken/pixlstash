@@ -96,18 +96,6 @@ def test_remove_thumbnail_clears_the_renders_beside_a_picture(tmp_path):
     assert [path for path in renders if os.path.exists(path)] == []
 
 
-def test_a_moved_picture_leaves_no_renders_at_its_old_path(tmp_path):
-    root = str(tmp_path)
-    renders = [
-        _touch(os.path.join(root, "Mira", f"h{suffix}.png"))
-        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
-    ]
-    _touch(ImageUtils.get_thumbnail_path(root, "Mira/h.png"))
-
-    assert ImageUtils.carry_thumbnail(root, "Mira/h.png", "Jonas/h.png") is True
-    assert [path for path in renders if os.path.exists(path)] == []
-
-
 def test_remove_thumbnail_leaves_files_beside_a_reference_picture(tmp_path):
     """Nothing is cached beside a reference picture, so a file there is the owner's."""
     picture = _touch(str(tmp_path / "refs" / "f.png"))
