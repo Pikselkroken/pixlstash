@@ -1447,6 +1447,9 @@ const props = defineProps({
   orientationUpdate: { type: Object, default: () => ({}) },
   // Signals a "Detect faces again" landed for the named pictures (`faces`).
   facesUpdate: { type: Object, default: () => ({}) },
+  // Signals the live stream reopened, so any of the signals above may have
+  // been missed.
+  resync: { type: Object, default: () => ({}) },
   showStacks: { type: Boolean, default: true },
   showProblemIcon: { type: Boolean, default: true },
   // False from the Scrapheap, which shows no heart: click and H both go inert.
@@ -1482,6 +1485,7 @@ const {
   textUpdate,
   orientationUpdate,
   facesUpdate,
+  resync,
   showStacks,
   showProblemIcon,
   availablePlugins,
@@ -6194,6 +6198,12 @@ onPictureSignal(facesUpdate, "named", fetchFaceBboxes);
 // is written at most once per `ws.onmessage`, each message is its own
 // macrotask, and Vue drains the pre-flush queue on the microtask between them.
 onPictureSignal(orientationUpdate, "named", (id) => {
+  void refreshAfterTurn(id);
+});
+
+// The live stream reopened without replaying what it missed, which can be any
+// of the changes above: re-read all of it.
+onPictureSignal(resync, "any", (id) => {
   void refreshAfterTurn(id);
 });
 

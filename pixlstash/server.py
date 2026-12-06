@@ -5,6 +5,7 @@ import os
 import sqlite3
 import json
 import re
+import secrets
 import socket
 import asyncio
 import threading
@@ -853,6 +854,10 @@ class Server(
 
         self._ws_clients = []
         self._ws_clients_lock = threading.Lock()
+        # Sent as each updates socket opens (see ``register_ws_updates_route``)
+        # and replaced on a library switch or a full restore, so a tab that
+        # reconnects after missing one can tell.
+        self._updates_epoch = secrets.token_hex(8)
         self._ws_loop = None
         # Smart sets (#2148) refresh after library events; handle_vault_event
         # feeds it, for this vault and every one a switch opens.

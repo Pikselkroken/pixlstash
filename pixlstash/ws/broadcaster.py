@@ -18,6 +18,7 @@ this rule.
 
 import asyncio
 import json
+import secrets
 from datetime import datetime, timezone
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -83,6 +84,8 @@ class WsBroadcasterMixin:
         refresher = getattr(self, "smart_set_refresher", None)
         if refresher is not None:
             refresher.on_event(event_type, data)
+        if event_type == EventType.RESTORE_STARTED and data["resource_type"] == "full":
+            self._updates_epoch = secrets.token_hex(8)
         if not self._ws_loop:
             return
         coro = self._broadcast_ws_event(event_type, data)
@@ -113,7 +116,7 @@ class WsBroadcasterMixin:
         The close itself carries on past that bound
         (``AuthService.close_websocket``): it waits behind the peer's full
         buffer and goes out when the peer reads again, so the tab still gets
-        the reason that makes it reload.
+        the reason it acts on.
         """
 
         async def close_within_bound(client) -> None:
@@ -144,11 +147,13 @@ class WsBroadcasterMixin:
         Called while admission is ``SWITCHING`` and all short registration
         leases have drained, so no old-generation socket can escape this
         snapshot. Sockets registered after READY belong to the new generation
-        and are deliberately absent.
+        and are deliberately absent. The updates epoch is replaced here too, so
+        every socket of the new generation opens with the new one.
         """
         with self._ws_clients_lock:
             clients = list(self._ws_clients)
             self._ws_clients.clear()
+            self._updates_epoch = secrets.token_hex(8)
         return clients
 
     def close_websocket_snapshot_for_switch(
@@ -467,9 +472,8 @@ class WsBroadcasterMixin:
         stale = []
 
         async def send(client) -> None:
-            # A socket that falls behind is closed with the reason that makes
-            # the tab reload: it has missed this event, and a plain reconnect
-            # would not fetch it again.
+            # A socket that falls behind is closed: it has missed this event,
+            # which its tab re-reads once it reconnects.
             pending = client.get("pending_sends", 0)
             if pending >= _MAX_PENDING_SENDS:
                 await self._drop_stalled_websocket(client)
@@ -619,6 +623,11 @@ class WsBroadcasterMixin:
             if client is None:
                 return
             try:
+                # The first frame. Sent after registration, so no event falls
+                # between the epoch it carries and the events that follow.
+                await websocket.send_json(
+                    {"type": "connected", "epoch": self._updates_epoch}
+                )
                 # A restore or a switch can close the socket while the handler
                 # is between receives; a receive after that raises.
                 while websocket.application_state == WebSocketState.CONNECTED:
