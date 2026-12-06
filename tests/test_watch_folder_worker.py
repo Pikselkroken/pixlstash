@@ -766,18 +766,54 @@ def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
     assert imported == {("linked.png", "A calm lake at dawn.")}
 
 
-def test_two_copies_of_a_new_file_in_one_pass_add_one_picture(tmp_path, monkeypatch):
+def test_two_copies_of_a_new_file_in_one_pass_add_one_picture(
+    tmp_path, monkeypatch, caplog
+):
     """A pass saves its new pictures after its last file, so the library has
     none of them while it runs. Wrong if a copy of a file the same pass already
-    took is added as a second picture."""
+    took is added as a second picture, or is left in the folder unexplained."""
     watch = tmp_path / "watch"
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
     shutil.copy2(watch / "first.png", watch / "second.png")
 
-    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+    with caplog.at_level(logging.INFO, logger=WatchFolderImportTask.__module__):
+        pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
 
     assert len(pictures) == 1
+    skipped = ({"first.png", "second.png"} - {pictures[0].original_file_name}).pop()
+    said = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.INFO and skipped in r.getMessage()
+    ]
+    assert len(said) == 1, "the copy left behind is named once"
+    assert pictures[0].original_file_name in said[0].getMessage()
+
+
+def test_a_watched_copy_of_a_picture_in_the_library_is_named_when_skipped(
+    tmp_path, monkeypatch, caplog
+):
+    """With delete-after-import on, a copy of a picture the library already has
+    stays in the folder. Wrong if nothing above debug says which file was
+    skipped and why."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
+    _import_watch_folder(tmp_path, monkeypatch, watch)
+    (watch / "first.png").rename(watch / "again.png")
+
+    with caplog.at_level(logging.INFO, logger=WatchFolderImportTask.__module__):
+        pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert [pic.original_file_name for pic in pictures] == ["first.png"]
+    said = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.INFO and "again.png" in r.getMessage()
+    ]
+    assert len(said) == 1
+    assert f"picture {pictures[0].id}" in said[0].getMessage()
 
 
 def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
