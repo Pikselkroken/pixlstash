@@ -24,6 +24,7 @@ from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
+    SNAPSHOT_SCRATCH_PREFIX,
     compress_snapshot,
     snapshot_scratch_dir,
 )
@@ -131,7 +132,7 @@ class SnapshotService:
             # triggers a full re-embedding / re-detection pass. Only the .zst
             # is retained; the scratch file is always removed.
             tmp_dir = tempfile.mkdtemp(
-                prefix="pixlstash_snapshot_", dir=snapshot_scratch_dir(vault_root)
+                prefix=SNAPSHOT_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
             )
             tmp_sqlite = os.path.join(tmp_dir, "snapshot.sqlite")
             try:

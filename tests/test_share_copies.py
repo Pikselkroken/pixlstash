@@ -602,6 +602,18 @@ def test_sweep_removes_only_old_batches(library):
     assert os.path.isdir(stranger)
 
 
+def test_a_sweep_that_cannot_read_a_batch_logs_and_carries_on(tmp_path, monkeypatch):
+    class Unreadable:
+        name = "d" * 32
+        path = str(tmp_path / name)
+
+        def is_symlink(self):
+            raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "scandir", lambda root: iter([Unreadable()]))
+    assert sweep_share_copies(str(tmp_path)) == 0
+
+
 # ---- the route --------------------------------------------------------------
 
 

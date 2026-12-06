@@ -25,6 +25,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.snapshot_compression import (
+    RESTORE_SCRATCH_PREFIX,
     materialize_snapshot,
     snapshot_scratch_dir,
 )
@@ -260,7 +261,7 @@ class SchemaUpgradeMixin:
             Path to the upgraded temp file, or None if the upgrade failed.
         """
         tmp_dir = tempfile.mkdtemp(
-            prefix="pixlstash_restore_",
+            prefix=RESTORE_SCRATCH_PREFIX,
             dir=snapshot_scratch_dir(self._vault.image_root),
         )
         tmp_snapshot = os.path.join(tmp_dir, "snapshot.sqlite")

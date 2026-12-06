@@ -1,16 +1,23 @@
 """Unit tests for the snapshot zstd compression helpers."""
 
+import errno
 import os
+import time
+import types
 
 import pytest
 import zstandard
 
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
+    RESTORE_SCRATCH_PREFIX,
+    SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
+    SNAPSHOT_SCRATCH_PREFIX,
     compress_snapshot,
     decompress_snapshot,
     is_compressed,
     materialize_snapshot,
+    sweep_snapshot_scratch,
 )
 
 
@@ -76,3 +83,63 @@ def test_materialize_handles_compressed_and_plain(tmp_path):
     from_plain = tmp_path / "from_plain.sqlite"
     materialize_snapshot(str(src), str(from_plain))
     assert from_plain.read_bytes() == data
+
+
+def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path):
+    scratch = tmp_path / "snapshots" / ".tmp"
+    old_capture = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}a"
+    old_restore = scratch / f"{RESTORE_SCRATCH_PREFIX}b"
+    fresh = scratch / f"{RESTORE_SCRATCH_PREFIX}c"
+    stranger = scratch / "kept-by-hand"
+    elsewhere = tmp_path / "elsewhere"
+    for folder in (old_capture, old_restore, fresh, stranger, elsewhere):
+        folder.mkdir(parents=True)
+        (folder / "snapshot.sqlite").write_bytes(b"test-scratch")
+    link = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}link"
+    link.symlink_to(elsewhere, target_is_directory=True)
+    past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+    for folder in (old_capture, old_restore, stranger, elsewhere):
+        os.utime(folder, (past, past))
+
+    sweep_snapshot_scratch(str(tmp_path))
+
+    assert not old_capture.exists()
+    assert not old_restore.exists()
+    assert (fresh / "snapshot.sqlite").exists()
+    assert (stranger / "snapshot.sqlite").exists()
+    assert link.is_symlink() and (elsewhere / "snapshot.sqlite").exists()
+
+
+def test_sweep_goes_on_past_an_entry_whose_type_cannot_be_read(tmp_path, monkeypatch):
+    """When the listing gives no entry type, ``is_dir`` stats the entry, and
+    that can fail. The sweep runs while the server starts, so such an entry is
+    skipped and the next one is still removed."""
+    scratch = tmp_path / "snapshots" / ".tmp"
+    unprobed = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}a"
+    old = scratch / f"{RESTORE_SCRATCH_PREFIX}b"
+    past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+    for folder in (unprobed, old):
+        folder.mkdir(parents=True)
+        os.utime(folder, (past, past))
+
+    def _probe_fails(follow_symlinks=True):
+        raise PermissionError(errno.EACCES, "Permission denied", str(unprobed))
+
+    real_scandir = os.scandir
+
+    def _scandir(path="."):
+        if path != str(scratch):
+            return real_scandir(path)
+        with real_scandir(path) as listing:
+            rest = [entry for entry in listing if entry.name == old.name]
+        first = types.SimpleNamespace(
+            name=unprobed.name, path=str(unprobed), is_dir=_probe_fails
+        )
+        return [first, *rest]
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+
+    sweep_snapshot_scratch(str(tmp_path))
+
+    assert unprobed.exists()
+    assert not old.exists()
