@@ -2456,6 +2456,11 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
             }
 
 
+# Columns migrations after 0156 add. The 0156 test leaves exactly these out of
+# its comparison, so a column the rebuild itself added would still fail it.
+_COLUMNS_ADDED_AFTER_0156 = {("reference_folder", "mount_points")}
+
+
 def _schema_and_rows(conn, known=None):
     """The schema and rows of every table.
 
@@ -2538,6 +2543,13 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
             # ``changelog`` is a table from before the baseline that no code
             # reads; the fixture still carries it and 0156 leaves it alone.
             assert _rowid_tables_without_autoincrement(conn) == ["changelog"]
+            added = {
+                (t, col[1])
+                for t in before["columns"]
+                for col in conn.execute(f'PRAGMA table_info("{t}")').fetchall()
+                if col not in before["columns"][t]
+            }
+            assert added == _COLUMNS_ADDED_AFTER_0156
             after = _schema_and_rows(conn, known=before)
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
