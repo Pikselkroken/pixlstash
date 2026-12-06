@@ -706,7 +706,8 @@ class LoRASpecialNetwork:
         return [SimpleNamespace(org_module=[unhook], org_forward="original")]
 
     def force_to(self, *args, **kwargs):
-        pass
+        if getattr(self.root, "card_full", False):
+            raise RuntimeError("CUDA out of memory")
 
     def _update_torch_multiplier(self):
         pass
@@ -781,6 +782,8 @@ turbo = model("someone/turbo-lora/sub/turbo.safetensors")
 drawn = [turbo.generate_images([]), turbo.generate_images([])]
 network = turbo.assistant_lora
 broken = model(sys.argv[1])
+full = model("someone/turbo-lora/sub/turbo.safetensors")
+full.model.card_full = True
 already = model("someone/turbo-lora/sub/turbo.safetensors")
 already.assistant_lora = types.SimpleNamespace(is_active=False)
 print(json.dumps({
@@ -792,6 +795,8 @@ print(json.dumps({
     "broken": broken.generate_images([]),
     "broken_path": broken.model_config.inference_lora_path,
     "broken_unhooked": broken.model.unhooked.forward,
+    "full": full.generate_images([]),
+    "full_unhooked": full.model.unhooked.forward,
     "already": already.generate_images([]),
     "plain": model(None).generate_images([]),
     "networks": len(LoRASpecialNetwork.made),
@@ -840,7 +845,9 @@ def test_the_trainer_hook_loads_a_preview_lora_the_model_class_does_not(tmp_path
     )
     got = json.loads(done.stdout)
     assert got["drawn"] == ["turbo", "turbo"]
-    assert got["asked"] == [["someone/turbo-lora", "sub/turbo.safetensors"]]
+    assert {tuple(asked) for asked in got["asked"]} == {
+        ("someone/turbo-lora", "sub/turbo.safetensors")
+    }
     assert got["loaded"] == [
         "transformer.first.lora_A.weight",
         "transformer.first.lora_B.weight",
@@ -854,11 +861,15 @@ def test_the_trainer_hook_loads_a_preview_lora_the_model_class_does_not(tmp_path
     assert got["broken_unhooked"] == "original"
     assert "previews without the preview LoRA" in done.stderr
     assert "1 of its weights match no layer" in done.stderr
-    assert done.stderr.count("previews without the preview LoRA") == 1
+    # Out of GPU memory moving it, after its layers were hooked: unhooked too.
+    assert got["full"] == "raw"
+    assert got["full_unhooked"] == "original"
+    assert "CUDA out of memory" in done.stderr
+    assert done.stderr.count("previews without the preview LoRA") == 2
     # A LoRA the model class loaded itself, and a recipe with none, are left alone.
     assert got["already"] == "turbo"
     assert got["plain"] == "raw"
-    assert got["networks"] == 2
+    assert got["networks"] == 3
 
 
 def test_the_trainer_does_not_inherit_the_backends_python_path_or_secrets(
