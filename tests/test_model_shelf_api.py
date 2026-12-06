@@ -6605,6 +6605,40 @@ def test_relocating_the_download_folder_takes_the_companions_with_it(
     assert not relocatable_downloads.downloads.exists()
 
 
+def test_a_download_folder_swapped_for_a_link_during_its_relocation_is_left_alone(
+    shelf_env, relocatable_downloads, tmp_path, monkeypatch
+):
+    """The companions follow by name once every engine is copied, which can take
+    minutes. The folder swapped for a link meanwhile must not send the files
+    behind the link to the new location."""
+    from pixlstash.services import model_mover
+
+    downloads = relocatable_downloads.downloads
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("not a download")
+    copy = model_mover.copy_and_digest
+
+    def swapped_during_the_copy(*args, **kwargs):
+        written = copy(*args, **kwargs)
+        os.rename(downloads, f"{downloads}.real")
+        os.symlink(outside, downloads, target_is_directory=True)
+        return written
+
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: False)
+    monkeypatch.setattr(model_mover, "copy_and_digest", swapped_during_the_copy)
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_downloads.folder_id}/relocate",
+        json={"path": str(relocatable_downloads.target)},
+    )
+    assert r.status_code == 202, r.text
+    assert [item["status"] for item in _await_move(shelf_env)["results"]] == [
+        "source_kept"
+    ]
+    assert (outside / "notes.txt").read_text() == "not a download"
+    assert not (relocatable_downloads.target / "notes.txt").exists()
+
+
 def test_an_empty_download_folder_still_relocates(shelf_env, relocatable_downloads):
     """The obvious first thing to do on a fresh install: send the downloads to
     the big drive BEFORE anything is fetched. Nothing to move is not nothing to

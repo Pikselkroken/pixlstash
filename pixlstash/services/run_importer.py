@@ -66,7 +66,7 @@ from pixlstash.services.model_mover import (
     unlink_source,
 )
 from pixlstash.utils.adapter_header import FILE_ADAPTER, describe_adapter
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.training_run_folder import Checkpoint, read_run
 
 logger = get_logger(__name__)
@@ -180,6 +180,7 @@ class RunImporter:
         """
         destination = self._destination(destination_folder_id)
         run = read_run(run_dir)
+        listed_run_dir = real_path(run_dir)
         wanted = self._select(run.checkpoints, steps)
         if not wanted:
             raise MoveRefused(
@@ -220,6 +221,7 @@ class RunImporter:
                 destination_folder_id=destination_folder_id,
                 delete_source=delete_source,
                 training_run_id=training_run_id,
+                listed_run_dir=listed_run_dir,
             )
             report.outcomes.append(outcome)
             if on_progress is not None:
@@ -348,11 +350,17 @@ class RunImporter:
         destination_folder_id: int,
         delete_source: bool,
         training_run_id: Optional[int] = None,
+        listed_run_dir: str,
     ) -> ImportOutcome:
         """copy → verify → register and commit → then unlink. No other order."""
         partial = target + PARTIAL_SUFFIX
         copied = file_signature(checkpoint.path)
         try:
+            # The run folder, or a folder above it, swapped for a link since the
+            # listing would bring the file of that name behind the link.
+            run_dir = os.path.dirname(checkpoint.path)
+            if real_path(run_dir) != listed_run_dir:
+                raise ValueError(f"{run_dir} leads elsewhere since the run was listed.")
             # Resolved again here: the run was listed when the import was asked
             # for, and a link in it may lead outside the run by now.
             source = resolve_path_within(

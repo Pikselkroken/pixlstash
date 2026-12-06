@@ -106,11 +106,12 @@ from pixlstash.services.model_mover import (
     MoveRefused,
     MoveReport,
     move_directory,
+    require_as_planned,
     require_space,
     same_device,
 )
 from pixlstash.utils.insightface_model_utils import set_insightface_root
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -969,6 +970,8 @@ def create_router(server) -> APIRouter:
                     )
                 else:
                     try:
+                        # Each pack waits for the copies of those before it.
+                        require_as_planned(source)
                         move_directory(source, destination)
                         outcome = MoveOutcome(int(folder["id"]), relpath, STATUS_MOVED)
                     except OSError as exc:
@@ -1129,6 +1132,7 @@ def create_router(server) -> APIRouter:
             )
         ]
 
+        listed_folder = real_path(folder["path"])
         mover = ModelMover(server.hub)
         try:
             # ``flatten=False``: the store is ``movable='root_only'`` - it moves
@@ -1166,6 +1170,18 @@ def create_router(server) -> APIRouter:
                     folder["path"],
                     destination_path,
                     len(failed),
+                )
+                return
+            if real_path(folder["path"]) != listed_folder:
+                # The leftovers and the tidy-up below go by name, after copies
+                # that can take minutes.
+                logger.error(
+                    "Relocation of %s to %s stopped: the folder leads elsewhere "
+                    "than when the relocation was asked for, so its remaining "
+                    "files were not moved. The folder stays where it is and the "
+                    "moved files are catalogued under the new folder.",
+                    folder["path"],
+                    destination_path,
                 )
                 return
             if is_download_folder:
