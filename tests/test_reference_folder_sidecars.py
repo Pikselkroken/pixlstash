@@ -35,6 +35,7 @@ from pixlstash.server import Server
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
     classify_sidecar,
@@ -333,6 +334,30 @@ def test_a_caption_linked_into_a_system_directory_is_not_read(tmp_path):
     assert read_caption_text(str(tmp_path / "a_tags.txt"), "/") is None
     assert sniff_caption(str(tmp_path / "a_tags.txt"), "/") is None
     assert read_caption_text(str(tmp_path / "b_tags.txt"), "/") == "dog"
+
+
+def test_a_caption_in_a_folder_under_a_blocked_prefix_is_read(tmp_path, monkeypatch):
+    """A folder inside a blocked prefix, such as a library configured under
+    ``/run/media``, is bounded by itself: its captions are read, and a link
+    out of it, still under the prefix, is not."""
+    blocked = tmp_path / "run"
+    folder = blocked / "media" / "library"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(blocked)}),
+    )
+    # macOS keeps tmp_path under /private/var, which the aliases let through.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    _write(str(blocked / "other.txt"), "cat")
+    _write(str(folder / "dog_tags.txt"), "dog")
+    os.symlink(blocked / "other.txt", folder / "out_tags.txt")
+
+    library = str(folder)
+    assert read_caption_text(str(folder / "dog_tags.txt"), library) == "dog"
+    assert sniff_caption(str(folder / "dog_tags.txt"), library) == ("tags", "dog")
+    assert read_caption_text(str(folder / "out_tags.txt"), library) is None
 
 
 # ---------------------------------------------------------------------------

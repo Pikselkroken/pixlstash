@@ -159,19 +159,26 @@ def classify_sidecar(path: str, folder: str) -> str | None:
 
 def _out_of_bounds(path: str, folder: str) -> bool:
     """Whether *path*, through any link on it, resolves outside *folder* or into
-    a restricted system directory (`validate_reference_folder_path`); logged.
+    a restricted system directory (`validate_reference_folder_path`) that
+    *folder* is not itself in; logged.
 
     A caption is text, so nothing in a file tells a caption from any other file
     a link may lead to: the folder the caption was found in is the bound, and
     the blocklist too, because a folder can hold a system directory (a folder
-    read rooted at ``/``).
+    read rooted at ``/``). A folder inside one, such as a library configured
+    under ``/run/media``, is bounded by itself alone, or none of its captions
+    would be read.
     """
     try:
         resolved = resolve_path_within(folder, path)
     except ValueError:
         refusal = f"it leads outside the folder {folder}"
     else:
-        refusal = validate_reference_folder_path(resolved)
+        refusal = (
+            None
+            if validate_reference_folder_path(folder)
+            else validate_reference_folder_path(resolved)
+        )
     if refusal:
         logger.warning("Not reading caption file %s: %s", path, refusal)
     return bool(refusal)
@@ -198,7 +205,7 @@ def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
     ``.caption`` ...) decides before the content does, an empty file
     included; a bare ``.txt`` is decided by `_looks_like_tags`. ``None``
     without reading it, too, when *path* leads outside *folder*, the folder
-    being read, or into a restricted system directory.
+    being read, or into a restricted system directory *folder* is not in.
     """
     name = os.path.basename(path)
     if _out_of_bounds(path, folder):
@@ -393,7 +400,7 @@ def read_caption_text(path: str, folder: str) -> str | None:
     An empty file reads as ``""``, so callers can tell the owner clearing a
     caption from a read that failed. ``None`` without reading it when *path*
     leads outside *folder*, the folder being read, or into a restricted system
-    directory.
+    directory *folder* is not in.
     """
     if _out_of_bounds(path, folder):
         return None
