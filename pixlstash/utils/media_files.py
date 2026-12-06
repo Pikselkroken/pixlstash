@@ -97,7 +97,11 @@ def is_cached_render(path: str) -> bool:
     for suffix in RENDER_CACHE_SUFFIXES:
         if stem.endswith(suffix):
             if suffix in _UNVERSIONED_RENDER_SUFFIXES:
-                return os.path.isfile(stem[: -len(suffix)] + ext)
+                picture = stem[: -len(suffix)] + ext
+                if not os.path.isfile(picture):
+                    return False
+                # The owner may have named this pair, so say which file went.
+                logger.debug("Leaving out %s as a cached render of %s", path, picture)
             return True
     return False
 

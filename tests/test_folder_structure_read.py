@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -278,6 +279,19 @@ def test_a_read_of_the_library_counts_a_render_name_with_no_picture_beside_it():
         library = FolderStructureRead(root, in_library=True).run()
 
     assert library["picture_count"] == 4
+
+
+def test_an_owners_file_taken_for_a_render_is_logged(caplog):
+    """`beach_oriented.jpg` beside `beach.jpg` may be the owner's own pair.
+    It is left out like a render, and the log says which file and why."""
+    spec = {"": [], "shoot": [*_CAPTIONED, "beach.jpg", "beach_oriented.jpg"]}
+    with caplog.at_level(logging.DEBUG, logger="pixlstash.utils.media_files"):
+        with _tree(spec) as root:
+            library = FolderStructureRead(root, in_library=True).run()
+
+    assert library["picture_count"] == 4
+    [record] = [r for r in caplog.records if "beach_oriented.jpg" in r.getMessage()]
+    assert "beach.jpg" in record.getMessage().replace("beach_oriented.jpg", "")
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
