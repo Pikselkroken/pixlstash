@@ -59,6 +59,7 @@ export function useGridScoring({
   removeImagesById,
   searchResultsActive,
   gridLoadEpoch,
+  buildPictureIdsQueryParams,
 }) {
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
@@ -510,8 +511,13 @@ export function useGridScoring({
     const loadEpoch = gridLoadEpoch.value;
     let fetched;
     try {
+      // Read through the view's own listing, so a picture the view does not
+      // show (another person, a set it is not in, a filter it fails) is not
+      // returned and so not inserted. The listing applies `id=` alongside
+      // every filter it takes.
       const rows = await listPicturesByIds(toFetch, {
         fields: "grid",
+        viewQuery: buildPictureIdsQueryParams(),
       });
       fetched = Array.isArray(rows) ? rows : [];
     } catch (e) {
