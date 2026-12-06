@@ -703,6 +703,16 @@ def test_from_query_params_full_vocabulary():
     assert flt.file_path_prefix_children_only is True
 
 
+@pytest.mark.parametrize(
+    "item", [("tag_confidence_above", "sunset"), ("tag_confidence_below", "sunset:2")]
+)
+def test_from_query_params_refuses_a_malformed_tag_confidence(item):
+    """Refused here, not by an export task that has already started."""
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter.from_query_params(_FakeRequest([item]))
+    assert caught.value.status_code == 422
+
+
 def test_from_query_params_empty_leaves_defaults():
     flt = PredicateFilter.from_query_params(_FakeRequest([]))
     assert flt.format is None

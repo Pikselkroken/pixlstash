@@ -890,6 +890,11 @@ class PredicateFilter(BaseModel):
             # Validated here, at the request boundary, so a bad entry is a 422
             # and not a fault raised later inside a worker's query.
             parse_colour_entry(entry)
+        # The clauses parse these too, but an export answers before its task
+        # builds them.
+        for name in ("tag_confidence_above", "tag_confidence_below"):
+            for entry in qp.getlist(name):
+                parse_tag_confidence_entry(entry)
 
         return cls(
             format=qp.getlist("format") or None,
