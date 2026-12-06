@@ -114,7 +114,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -714,6 +714,17 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
     return False
 
 
+def require_as_planned(path: str) -> None:
+    """Raise ``OSError`` when *path*, which a plan stored resolved, leads elsewhere.
+
+    A plan resolves its paths once and the worker acts on them by name, possibly
+    minutes later. A folder on the way swapped for a link meanwhile would hand
+    the worker whatever is behind that link to move, read or remove.
+    """
+    if real_path(path) != path:
+        raise OSError(f"{path} leads elsewhere than when the move was planned.")
+
+
 def move_directory(source_path: str, destination_path: str) -> None:
     """Move a whole directory so that a *complete* copy survives any interruption.
 
@@ -739,8 +750,9 @@ def move_directory(source_path: str, destination_path: str) -> None:
         destination_path: Where it goes. Must not exist; its parent must.
 
     Raises:
-        OSError: The copy or the removal failed. Nothing is left under
-            *destination_path* itself when it does.
+        OSError: The copy or the removal failed, or *source_path* led elsewhere
+            once copied. Nothing is left under *destination_path* itself when
+            it does.
     """
     if same_device(source_path, os.path.dirname(destination_path)):
         # A rename, exactly as the file path does it: atomic, nothing copied,
@@ -749,8 +761,14 @@ def move_directory(source_path: str, destination_path: str) -> None:
         return
 
     partial = destination_path + PARTIAL_SUFFIX
+    resolved = real_path(source_path)
     try:
         shutil.copytree(source_path, partial)
+        # The copy reads by name and can take minutes: a folder on the way
+        # swapped for a link meanwhile fed it files from behind that link, and
+        # the removal below would follow the same link.
+        if real_path(source_path) != resolved:
+            raise OSError(f"{source_path} leads elsewhere than when its copy began.")
         os.rename(partial, destination_path)
     except BaseException:
         discard_partial_tree(partial)
@@ -816,8 +834,9 @@ def carry_samples(
     unlinked - so ``delete_after_import`` can never outrun the copy.
 
     Args:
-        source_path: The model file at its old location. Its samples directory
-            is derived from it and may not exist, which is the common case.
+        source_path: The model file at its old location, resolved as the plan
+            stored it. Its samples directory is derived from it and may not
+            exist, which is the common case.
         destination_path: The model file at its new location, already contained
             against the destination folder. The samples directory is derived
             from it and must not exist.
@@ -855,6 +874,8 @@ def carry_samples(
             "already exists at the destination."
         )
     try:
+        # The model's own copy, when it is one, can take minutes.
+        require_as_planned(os.path.dirname(source_path))
         if delete_source:
             move_directory(source_dir, destination_dir)
         else:
@@ -1405,6 +1426,7 @@ class ModelMover:
                 move.source_folder_id, move.source_relpath, STATUS_FAILED, str(exc)
             )
         try:
+            require_as_planned(move.source_path)
             # ``flatten=False`` moves a tree, so the destination subdirectory
             # may not exist yet. A flattened move never makes one: a subfolder
             # removed since the plan fails the file (the write finds no

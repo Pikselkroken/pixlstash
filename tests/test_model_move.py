@@ -427,6 +427,97 @@ def test_a_source_that_could_not_be_identified_is_not_unlinked(tmp_path):
     assert os.path.islink(link)
 
 
+def _swap_for_a_link(folder, outside):
+    """Put a link to *outside* where *folder* was, keeping the real one aside."""
+    os.rename(folder, f"{folder}.real")
+    os.symlink(outside, folder, target_is_directory=True)
+
+
+@pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
+def test_a_folder_swapped_for_a_link_after_the_plan_is_not_moved_through(
+    two_folders, hub, tmp_path, monkeypatch, force_copy
+):
+    """The plan holds the resolved source and the worker acts on it after the
+    files before it. A folder on that path replaced by a link since then must
+    not bring the file of that name behind the link onto the shelf, nor remove
+    it from there. An unhashed checkpoint has no recorded hash to refuse it."""
+    if force_copy:
+        monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
+    relpath = os.path.join("sub", "bob.safetensors")
+    register_file(hub, two_folders["source_id"], two_folders["source_dir"], relpath)
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET sha256 = NULL, file_kind = 'checkpoint'")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "bob.safetensors").write_bytes(b"outside" * 512)
+    mover = ModelMover(hub)
+    plan = mover.plan(
+        [(two_folders["source_id"], relpath)], two_folders["destination_id"]
+    )
+    _swap_for_a_link(two_folders["source_dir"] / "sub", outside)
+
+    report = mover.execute(plan)
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert (outside / "bob.safetensors").read_bytes() == b"outside" * 512
+    assert not os.path.lexists(two_folders["destination_dir"] / "bob.safetensors")
+
+
+def test_samples_behind_a_folder_swapped_during_the_copy_are_not_carried(
+    two_folders, cross_device, hub, tmp_path, monkeypatch
+):
+    """The samples go after the model's copy, long after the check at its start:
+    a folder on the path swapped for a link meanwhile must not bring the samples
+    directory of that name behind the link onto the shelf."""
+    relpath = os.path.join("sub", "bob.safetensors")
+    register_file(hub, two_folders["source_id"], two_folders["source_dir"], relpath)
+    (two_folders["source_dir"] / "sub" / "bob_samples").mkdir()
+    outside = tmp_path / "outside"
+    (outside / "bob_samples").mkdir(parents=True)
+    (outside / "bob_samples" / "1712345678901__000000500_0.png").write_bytes(b"outside")
+    copy = mover_module.copy_and_digest
+
+    def swapped_during_the_copy(*args, **kwargs):
+        written = copy(*args, **kwargs)
+        _swap_for_a_link(two_folders["source_dir"] / "sub", outside)
+        return written
+
+    monkeypatch.setattr(mover_module, "copy_and_digest", swapped_during_the_copy)
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan([(two_folders["source_id"], relpath)], two_folders["destination_id"])
+    )
+
+    assert "not carried" in report.outcomes[0].detail
+    assert not os.path.lexists(two_folders["destination_dir"] / "bob_samples")
+    assert (outside / "bob_samples" / "1712345678901__000000500_0.png").exists()
+
+
+def test_a_model_in_a_folder_reached_through_a_link_still_moves(hub, tmp_path):
+    """A registered folder that is itself a link (models kept on another drive)
+    was resolved when planned, so the move and its samples still go."""
+    real = tmp_path / "big-drive" / "loras"
+    real.mkdir(parents=True)
+    linked = tmp_path / "loras"
+    os.symlink(real, linked, target_is_directory=True)
+    destination = tmp_path / "archive"
+    destination.mkdir()
+    source_id = register_folder(hub, linked)
+    destination_id = register_folder(hub, destination)
+    relpath = os.path.join("sub", "bob.safetensors")
+    register_file(hub, source_id, linked, relpath)
+    (real / "sub" / "bob_samples").mkdir()
+    (real / "sub" / "bob_samples" / "1712345678901__000000500_0.png").write_bytes(
+        b"png"
+    )
+
+    mover = ModelMover(hub)
+    report = mover.execute(mover.plan([(source_id, relpath)], destination_id))
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    assert (destination / "bob_samples" / "1712345678901__000000500_0.png").exists()
+
+
 # ===========================================================================
 # The move itself
 # ===========================================================================
@@ -1964,6 +2055,32 @@ def test_a_cross_drive_directory_move_copies_verifies_and_removes(
     _assert_moved_to(
         dir_tree, dir_tree["destination_dir"], dir_tree["destination_id"], "sdxl"
     )
+
+
+def test_a_folder_swapped_for_a_link_during_a_directory_copy_is_left_alone(
+    dir_tree, dir_cross_device, tmp_path, monkeypatch
+):
+    """The copy and its verify can take minutes, and the source is removed by
+    name after them. A folder on the way swapped for a link to identical files
+    meanwhile passes every size and time comparison, so only the resolved path
+    tells them apart. The swap comes during the verify, the last of the wait."""
+    outside = tmp_path / "outside"
+    dir_mover_module.shutil.copytree(dir_tree["source_dir"], outside)
+    digest = dir_mover_module.file_digest
+
+    def swapped_during_the_verify(*args, **kwargs):
+        if not os.path.islink(dir_tree["source_dir"]):
+            _swap_for_a_link(dir_tree["source_dir"], outside)
+        return digest(*args, **kwargs)
+
+    monkeypatch.setattr(dir_mover_module, "file_digest", swapped_during_the_verify)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_FAILED, outcome.detail
+    assert (outside / "sdxl" / "alice.safetensors").is_file()
+    assert (outside / "sdxl" / "notes.txt").read_text() == "trained on 40 pictures"
+    assert not os.path.lexists(dir_tree["destination_dir"] / "sdxl")
+    assert not list(dir_tree["destination_dir"].glob("*" + PARTIAL_SUFFIX))
 
 
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):

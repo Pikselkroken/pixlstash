@@ -691,6 +691,46 @@ def test_a_checkpoint_link_repointed_outside_the_run_is_not_imported(
     assert models(shelf["hub"]) == {}
 
 
+def test_a_run_folder_swapped_for_a_link_after_the_listing_is_not_imported(
+    shelf, tmp_path, monkeypatch
+):
+    """Each checkpoint is copied after those before it, which can take minutes:
+    the run folder replaced by a link since the listing must not bring the file
+    of that name behind the link onto the shelf, nor delete it from there."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_adapter(outside / "Clementine.safetensors", seed=b"outside")
+    run_dir = shelf["run_dir"]
+    import_one = RunImporter._import_one
+
+    def swapped_after_the_listing(self, *args, **kwargs):
+        os.rename(run_dir, f"{run_dir}.real")
+        os.symlink(outside, run_dir, target_is_directory=True)
+        return import_one(self, *args, **kwargs)
+
+    monkeypatch.setattr(RunImporter, "_import_one", swapped_after_the_listing)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(run_dir), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_FAILED]
+    assert (outside / "Clementine.safetensors").exists()
+    assert not (shelf["destination_dir"] / "Clementine.safetensors").exists()
+
+
+def test_a_run_reached_through_a_linked_folder_still_imports(shelf, tmp_path):
+    """The training auto-import passes the run folder as the trainer named it,
+    which may lead through a link (an output folder on another drive)."""
+    linked = tmp_path / "linked-output"
+    os.symlink(shelf["output_root"], linked, target_is_directory=True)
+
+    report = RunImporter(shelf["hub"]).import_run(
+        str(linked / "Clementine"), shelf["destination_id"], steps=[None]
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+
+
 def test_space_is_checked_before_the_first_byte(shelf, monkeypatch):
     monkeypatch.setattr(
         mover_module.shutil,

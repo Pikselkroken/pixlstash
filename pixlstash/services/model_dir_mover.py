@@ -62,6 +62,7 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial_tree,
     file_digest,
+    require_as_planned,
     require_space,
     resolve_subfolder,
     same_device,
@@ -506,6 +507,9 @@ def _copy(
         _verify(plan, partial, on_bytes=on_bytes)
         if cancelled():
             raise _CopyCancelled()
+        # The copy and its verify can take minutes; the removal of the source
+        # below would follow a link swapped in meanwhile.
+        require_as_planned(plan.source_path)
         _refuse_if_taken(plan)
         os.rename(partial, plan.destination_path)
     except _CopyCancelled:
