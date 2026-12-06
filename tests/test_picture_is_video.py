@@ -31,6 +31,7 @@ from io import BytesIO
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -38,6 +39,7 @@ from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
 from pixlstash.services.folder_structure_commit_service import _build_managed_picture
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.vault import Vault
 from tests.test_migrations import (
@@ -69,6 +71,21 @@ class _FakeVideoCapture:
 
     def release(self):
         return None
+
+
+@pytest.fixture
+def png_pillow_refuses(monkeypatch) -> bytes:
+    """A 64x64 PNG that ``Image.open`` refuses as a decompression bomb, with
+    Pillow's pixel limit lowered to keep the file small. ``cv2.VideoCapture``
+    is faked so that the video branch, if reached, hands back a frame."""
+    buffer = BytesIO()
+    Image.new("RGB", (64, 64)).save(buffer, "PNG")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.cv2.VideoCapture",
+        _FakeVideoCapture,
+    )
+    return buffer.getvalue()
 
 
 class TestPictureIsVideoImport:
@@ -114,6 +131,43 @@ class TestPictureIsVideoImport:
 
         assert pic.is_video is True, "Video should have is_video=True"
         assert pic.format == "MP4"
+
+    def test_a_picture_pillow_refuses_as_too_large_is_not_imported_as_a_video(
+        self, tmp_path, png_pillow_refuses
+    ):
+        """FFmpeg, behind the video branch, has no pixel limit of its own and
+        would decode the whole picture."""
+        with pytest.raises(ValueError, match="decompression bomb"):
+            ImageUtils.create_picture_from_bytes(
+                image_root_path=str(tmp_path),
+                image_bytes=png_pillow_refuses,
+                picture_uuid="picture.png",
+            )
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        ImageUtils.load_image_or_video,
+        lambda path: ImageUtils.load_image_reduced(path, 256),
+        ImageUtils.load_metadata,
+        lambda path: FaceUtils.load_and_crop_square_image_with_face(path, [0, 0, 8, 8]),
+    ],
+    ids=["load_image_or_video", "load_image_reduced", "load_metadata", "face_crop"],
+)
+def test_a_loader_reads_no_frame_from_a_picture_pillow_refuses_as_too_large(
+    tmp_path, png_pillow_refuses, load
+):
+    """A reference-folder scan indexes such a picture without decoding it, so
+    the loaders meet it too. Bytes Pillow cannot identify still go to the
+    video branch."""
+    refused = tmp_path / "picture.png"
+    refused.write_bytes(png_pillow_refuses)
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"not-a-decodable-image")
+
+    assert load(str(refused)) is None
+    assert load(str(clip)) is not None
 
 
 class TestIsVideoColumnShape:
