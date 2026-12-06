@@ -553,7 +553,9 @@ def test_undoing_a_redo_leaves_a_face_found_since_the_merge_unnamed(server):
     assert _person_state(server, ids) == (None, None)
 
 
-def test_a_pending_person_extraction_finds_no_face_for_is_logged(server, caplog):
+def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
+    server, caplog
+):
     """A stack's person waits on a copy that face extraction has not reached.
     When extraction finds no face there, the person is dropped, and the log
     names the picture and the person."""
@@ -579,6 +581,40 @@ def test_a_pending_person_extraction_finds_no_face_for_is_logged(server, caplog)
         f"Picture {ids['other']}: no face was found, so pending person "
         f"{ids['alice']} is dropped."
     ]
+
+
+def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(server):
+    """However the database returns them, the copy's earlier face is taken
+    when extraction finds two faces of one size."""
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+
+    def extract(session):
+        faces = [
+            Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30]),
+            Face(picture_id=ids["other"], face_index=1, bbox=[50, 0, 80, 30]),
+        ]
+        session.add_all(faces)
+        session.commit()
+        return [int(face.id) for face in faces]
+
+    face_ids = _run(server, extract)
+
+    def reverse(dbapi_connection, _record, _proxy):
+        dbapi_connection.execute("PRAGMA reverse_unordered_selects = ON")
+
+    engine = server.vault.db._engine
+    event.listen(engine, "checkout", reverse)
+    try:
+        server.vault._process_pending_character_assignments([ids["other"]])
+    finally:
+        event.remove(engine, "checkout", reverse)
+
+    def people(session):
+        return tuple(session.get(Face, face_id).character_id for face_id in face_ids)
+
+    assert _run(server, people) == (ids["alice"], None)
 
 
 def test_auto_stack_names_no_one_on_a_picture_with_no_face_and_one_undo_reverts(

@@ -448,6 +448,12 @@ def add_person(
             # Every real face already names someone. Nothing here is spare to
             # give to a new person, and an addition must not take one that is
             # already spoken for.
+            logger.info(
+                "Picture %s: every face already names someone, so person %s is "
+                "not added.",
+                picture.id,
+                character_id,
+            )
             return False
         best = max(unassigned, key=lambda f: (f.width or 0) * (f.height or 0))
         best.character_id = character_id
@@ -455,6 +461,11 @@ def add_person(
         return True
     if faces:
         # Extraction ran and found no real face in this picture at all.
+        logger.info(
+            "Picture %s: no face was found, so person %s is not added.",
+            picture.id,
+            character_id,
+        )
         return False
     if picture.pending_character_id is not None:
         # The one face the pending id will name is already spoken for.
