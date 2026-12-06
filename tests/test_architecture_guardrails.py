@@ -3748,6 +3748,65 @@ def test_sqlite_connection_string_guardrail_has_teeth():
 
 
 # ---------------------------------------------------------------------------
+# Guardrail: video frames are read through VideoUtils.open_capture (#3267)
+# ---------------------------------------------------------------------------
+
+# open_capture itself, and the openers that read properties, never a frame.
+_DIRECT_CAPTURE_SITES = {
+    ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
+    ("pixlstash/utils/image_processing/video_utils.py", "describe"),
+    (
+        "pixlstash/utils/image_processing/video_utils.py",
+        "extract_representative_video_frames",
+    ),
+    ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
+}
+
+
+def _video_captures(source: str) -> list[tuple[int, str]]:
+    """Return (line, enclosing function) for every ``VideoCapture(...)`` call."""
+    hits = []
+
+    def visit(node, owner):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(child, child.name)
+                continue
+            if isinstance(child, ast.Call) and "VideoCapture" in (
+                getattr(child.func, "attr", None),
+                getattr(child.func, "id", None),
+            ):
+                hits.append((child.lineno, owner))
+            visit(child, owner)
+
+    visit(ast.parse(source), "<module>")
+    return hits
+
+
+def test_video_frames_are_read_through_open_capture():
+    """FFmpeg decodes a frame of whatever size the file declares; open_capture
+    refuses one larger than Pillow decodes a still."""
+    offenders = [
+        f"  {rel}:{lineno} in {owner}"
+        for path in sorted(PIXLSTASH_DIR.rglob("*.py"))
+        for rel in [path.relative_to(REPO_ROOT).as_posix()]
+        for lineno, owner in _video_captures(path.read_text("utf-8"))
+        if (rel, owner) not in _DIRECT_CAPTURE_SITES
+    ]
+    assert not offenders, (
+        "Open a video with VideoUtils.open_capture, which refuses frames "
+        "larger than a picture:\n" + "\n".join(offenders)
+    )
+
+
+def test_video_capture_guardrail_has_teeth():
+    planted = "def read(p):\n    cap = cv2.VideoCapture(p)\n"
+    assert _video_captures(planted) == [(2, "read")]
+    assert _video_captures("cap = VideoCapture(p)") == [(1, "<module>")]
+    assert not _video_captures("cap = VideoUtils.open_capture(p)")
+
+
+# ---------------------------------------------------------------------------
 # Every vault table says which library its rows belong to
 # ---------------------------------------------------------------------------
 
