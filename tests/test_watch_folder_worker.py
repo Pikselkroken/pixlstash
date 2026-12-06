@@ -17,7 +17,11 @@ from pixlstash.server import Server
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder
-from pixlstash.tasks import TaskType, missing_watch_folder_import_finder
+from pixlstash.tasks import (
+    TaskType,
+    missing_watch_folder_import_finder,
+    watch_folder_import_task,
+)
 from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -1207,14 +1211,16 @@ def test_a_file_in_a_watch_folder_swapped_for_a_link_is_outside_it(tmp_path):
     assert outside == file_path
 
 
+@pytest.mark.parametrize("moment", ["read", "check"])
 @pytest.mark.parametrize("link", _FOLDER_LINKS)
 @pytest.mark.parametrize("swapped", ["watch", "watch/sub"])
 def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from(
-    tmp_path, monkeypatch, swapped, link
+    tmp_path, monkeypatch, swapped, link, moment
 ):
     """Delete after import removes a batch's files once the whole batch is in.
     Wrong if the watch folder, or a folder in it, replaced by a link after its
-    file was read has the file where the link leads deleted."""
+    file was read, or after the removal checked that folder, has the file where
+    the link leads deleted."""
     watch = tmp_path / "watch"
     swapped = tmp_path / swapped
     elsewhere = tmp_path / "elsewhere"
@@ -1229,12 +1235,23 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
     except (OSError, NotImplementedError):
         pytest.skip(f"{link}s are not available here")
     create_picture = ImageUtils.create_picture_from_file
+    resolves_within = watch_folder_import_task._resolves_within
+    checked = os.path.realpath(swapped)
+
+    def swap():
+        swapped.rename(tmp_path / "scanned")
+        _link_folder(swapped, elsewhere, link)
 
     def create_then_swap(**kwargs):
         picture = create_picture(**kwargs)
-        swapped.rename(tmp_path / "scanned")
-        _link_folder(swapped, elsewhere, link)
+        swap()
         return picture
+
+    def check_then_swap(path, folder):
+        inside = resolves_within(path, folder)
+        if path == checked:
+            swap()
+        return inside
 
     with Server(str(tmp_path / "server-config.json")) as server:
         finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
@@ -1243,7 +1260,14 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
-        monkeypatch.setattr(ImageUtils, "create_picture_from_file", create_then_swap)
+        if moment == "read":
+            monkeypatch.setattr(
+                ImageUtils, "create_picture_from_file", create_then_swap
+            )
+        else:
+            monkeypatch.setattr(
+                watch_folder_import_task, "_resolves_within", check_then_swap
+            )
         task.run()
 
     assert (elsewhere / "picture.png").exists()
