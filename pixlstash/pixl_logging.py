@@ -228,12 +228,15 @@ uvicorn_log_config = {
         },
     },
     "loggers": {
-        "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
+        # No handler of its own: uvicorn.error's server messages and "Exception
+        # in ASGI application" tracebacks reach the root handlers, the log
+        # file's included. The access log keeps its console-only handler: a
+        # line per request would fill the size-bounded log file.
+        "uvicorn": {"level": "INFO", "propagate": True},
         # uvicorn.error carries the "WebSocket <path>" lines, query string included.
         "uvicorn.error": {
-            "handlers": ["default"],
             "level": "INFO",
-            "propagate": False,
+            "propagate": True,
             "filters": ["redact_token"],
         },
         "uvicorn.access": {

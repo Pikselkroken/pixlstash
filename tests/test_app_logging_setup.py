@@ -142,3 +142,34 @@ def test_an_exception_escaping_a_thread_reaches_the_log_file(tmp_path, root_logg
     logged = log_file.read_text(encoding="utf-8")
     assert "Unhandled exception in thread test-crashing-worker" in logged
     assert "RuntimeError: test-thread-failure" in logged
+
+
+def test_uvicorns_errors_reach_the_log_file_and_its_access_log_does_not(
+    tmp_path, root_logging, capsys
+):
+    """An "Exception in ASGI application" traceback is logged on uvicorn.error
+    and must reach the log file, still redacted; the access log stays on the
+    console, as a line per request would fill the size-bounded file."""
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": "info", "log_file": str(log_file)})
+    uvicorn.Config(_no_app, log_config=uvicorn_log_config)
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    uvicorn_error.error("Exception in ASGI application")
+    uvicorn_error.info(
+        '%s - "WebSocket %s" [accepted]', "client", "/ws?token=test-secret-token"
+    )
+    logging.getLogger("uvicorn.access").info(
+        '%s - "%s %s HTTP/%s" %d', "client", "GET", "/api/v1/pictures", "1.1", 200
+    )
+    for handler in root_logging.handlers:
+        handler.flush()
+
+    written = log_file.read_text(encoding="utf-8")
+    assert "Exception in ASGI application" in written
+    assert "token=<redacted>" in written
+    assert "test-secret-token" not in written
+    assert "/api/v1/pictures" not in written
+    console = capsys.readouterr()
+    shown = console.out + console.err
+    assert shown.count("Exception in ASGI application") == 1
+    assert "/api/v1/pictures" in shown
