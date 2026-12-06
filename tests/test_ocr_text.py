@@ -162,6 +162,7 @@ def server():
                     TaskType.THUMBNAIL_GENERATION,
                     TaskType.COLOUR_SHARES,
                     TaskType.DRAWN_FACES,
+                    TaskType.PIXEL_SHA,
                 ]
             )
             yield srv
