@@ -14,6 +14,7 @@ import os
 import threading
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from onnxruntime.capi.onnxruntime_pybind11_state import (
     RuntimeException as OrtRuntimeException,
@@ -411,6 +412,36 @@ def test_a_wd14_batch_that_runs_out_of_gpu_memory_fails_its_task():
     with pytest.raises(OrtRuntimeException) as raised:
         service.tag_images(list(images), preloaded_map=images)
     assert is_vram_oom(raised.value)
+
+
+def test_a_wd14_batch_too_large_for_gpu_memory_is_run_in_halves():
+    """#3272: a model heavier than the one the batch size was measured on."""
+    sizes = []
+
+    def run(_outputs, feed):
+        batch = len(feed["input"])
+        sizes.append(batch)
+        if batch > 2:
+            raise OrtRuntimeException(_ARENA_LIMIT)
+        return [np.full((batch, 5), 0.9, dtype=np.float32)]
+
+    service = WD14Service(
+        device="cuda", model_dir="/nonexistent", batch_size_fn=lambda: 4
+    )
+    service._ort_sess = SimpleNamespace(run=run)
+    service._input_name = "input"
+    service._general_tags = ["cat"]
+    images = {f"{i}.png": Image.new("RGB", (8, 8)) for i in range(5)}
+
+    tags = service.tag_images(list(images), preloaded_map=images)
+
+    assert tags == {path: ["cat"] for path in images}
+    assert sizes == [4, 2, 2, 1]
+
+    # The next call starts from the size that fit.
+    sizes.clear()
+    service.tag_images(list(images), preloaded_map=images)
+    assert sizes == [2, 2, 1]
 
 
 class _FakeNvml:

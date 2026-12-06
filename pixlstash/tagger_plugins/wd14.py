@@ -75,6 +75,9 @@ class WD14Service:
         self._ort_sess = None
         self._input_name: str | None = None
         self._onnx_batch_capacity: int = 1
+        # Set when a batch runs out of GPU memory and is split: the size later
+        # batches start from, for as long as this session lives.
+        self._batch_limit: int | None = None
         self._rating_tags: list | None = None
         self._general_tags: list | None = None
         # Serialises session construction against destruction. ``unload`` drops
@@ -145,6 +148,7 @@ class WD14Service:
                 logger.debug("WD14Service: ONNX session unloaded.")
             self._input_name = None
             self._onnx_batch_capacity = 1
+            self._batch_limit = None
             self._rating_tags = None
             self._general_tags = None
 
@@ -186,6 +190,8 @@ class WD14Service:
 
         remaining_paths = [p for p in image_paths if str(p) not in preloaded_map]
         inference_batch_size = max(1, int(self._batch_size_fn()))
+        if self._batch_limit is not None:
+            inference_batch_size = min(inference_batch_size, self._batch_limit)
 
         logger.debug(
             "[TAG_PRELOAD] total=%s preloaded_hits=%s dataloader_misses=%s",
@@ -399,14 +405,34 @@ class WD14Service:
         try:
             probs = self._ort_sess.run(None, {self._input_name: imgs})[0]
         except Exception as exc:
-            if is_vram_oom(exc):
+            if not is_vram_oom(exc):
+                logger.error("Error running ONNX model: %s", exc)
+                logger.error("Images causing error: %s", [p for p, _ in path_imgs])
+                return None
+            if len(path_imgs) == 1:
                 # For the task runner, which retries a GPU out-of-memory
                 # failure and tells the user. Returned as no tags, it would
                 # complete the task and the same pictures would come back.
                 raise
-            logger.error("Error running ONNX model: %s", exc)
-            logger.error("Images causing error: %s", [p for p, _ in path_imgs])
-            return None
+            # The batch size and the arena cap are sized from the bundled
+            # model's footprint, so a heavier model put in its place can need
+            # a smaller batch than it was given.
+            half = len(path_imgs) // 2
+            self._batch_limit = min(self._batch_limit or half, half)
+            logger.warning(
+                "WD14 ran out of GPU memory on a batch of %d; running it as %d and %d: %s",
+                len(path_imgs),
+                half,
+                len(path_imgs) - half,
+                exc,
+            )
+            first = self._run_batch(path_imgs[:half], undesired_tags)
+            if first is None:
+                return None
+            second = self._run_batch(path_imgs[half:], undesired_tags)
+            if second is None:
+                return None
+            return {**first, **second}
         probs = probs[: len(path_imgs)]
         result = {}
         for (image_path, _), prob in zip(path_imgs, probs):
