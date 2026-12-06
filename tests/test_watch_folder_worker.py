@@ -1270,6 +1270,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
             )
         task.run()
 
+    assert (tmp_path / "scanned").exists()
     assert (elsewhere / "picture.png").exists()
 
 
