@@ -270,6 +270,16 @@ def test_a_read_of_the_library_leaves_out_the_renders_cached_there():
     assert reference["picture_count"] == 4
 
 
+def test_a_read_of_the_library_counts_a_render_name_with_no_picture_beside_it():
+    """`a_oriented.jpg` beside `a.jpg` is a render; `beach_oriented.jpg`
+    with no `beach.jpg` is the owner's."""
+    spec = {"": [], "shoot": [*_CAPTIONED, "a_oriented.jpg", "beach_oriented.jpg"]}
+    with _tree(spec) as root:
+        library = FolderStructureRead(root, in_library=True).run()
+
+    assert library["picture_count"] == 4
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 def test_a_named_pipe_is_not_sampled():
     """Opening a named pipe to read waits for a writer, so sampling one named

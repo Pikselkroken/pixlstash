@@ -48,6 +48,9 @@ DEFAULT_ENTRY_CAP = 200_000
 #: The suffix every thumbnail PixlStash writes carries.
 THUMBNAIL_SUFFIX = f"_thumb{THUMBNAIL_EXTENSION}"
 
+# The render suffixes in RENDER_CACHE_SUFFIXES with no version number.
+_UNVERSIONED_RENDER_SUFFIXES = ("_watermarked", "_oriented")
+
 
 #: Top-level folders under a library's own root that hold PixlStash's files,
 #: not the owner's pictures: the snapshot tree, and the ``tmp/`` cache the
@@ -81,15 +84,22 @@ def is_pixlstash_thumbnail(name_or_path: str) -> bool:
     return name_or_path.lower().endswith(THUMBNAIL_SUFFIX)
 
 
-def is_cached_render(name_or_path: str) -> bool:
-    """True when the name is one the picture route caches a render under.
+def is_cached_render(path: str) -> bool:
+    """True when the file at *path* is a render the picture route cached.
 
     The route writes ``{stem}{suffix}{ext}`` beside a picture in the library's
     own folder only, so only a walk of that folder needs this: in a reference
-    folder a file with such a name is the owner's.
+    folder a file with such a name is the owner's. The unversioned suffixes
+    also end ordinary names (``beach_oriented.jpg``), so a file with one is a
+    render only when the picture it renders is beside it.
     """
-    stem = os.path.splitext(os.path.basename(name_or_path))[0]
-    return stem.endswith(RENDER_CACHE_SUFFIXES)
+    stem, ext = os.path.splitext(path)
+    for suffix in RENDER_CACHE_SUFFIXES:
+        if stem.endswith(suffix):
+            if suffix in _UNVERSIONED_RENDER_SUFFIXES:
+                return os.path.isfile(stem[: -len(suffix)] + ext)
+            return True
+    return False
 
 
 def is_hidden_entry(name: str) -> bool:
