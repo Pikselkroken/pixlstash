@@ -209,7 +209,7 @@ def sharpest_frames(path: str, ends_on_picture: bool = False) -> list[int]:
     """The steadiest, sharpest frame index of each new shot (the picture's
     shot left out, and with *ends_on_picture* the last shot too, which is the
     second picture), one per shot the video holds: see :func:`pick_frame`."""
-    capture = cv2.VideoCapture(path)
+    capture = VideoUtils.open_capture(path)
     diffs: list[float] = []
     sharpness: list[float] = []
     previous = None

@@ -6,6 +6,7 @@ from typing import List, Optional
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
 
@@ -147,7 +148,7 @@ class FaceUtils:
 
         if img is None:
             try:
-                cap = cv2.VideoCapture(file_path)
+                cap = VideoUtils.open_capture(file_path)
                 ret, frame = cap.read()
                 cap.release()
                 if ret and frame is not None:

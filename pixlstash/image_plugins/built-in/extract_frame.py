@@ -10,6 +10,7 @@ import cv2
 from PIL import Image
 
 from pixlstash.image_plugins.base import ImagePlugin
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ class ExtractFramePlugin(ImagePlugin):
         if not math.isfinite(seconds):
             raise ValueError(f"Time must be a number of seconds, not {raw!r}.")
         seconds = max(seconds, 0.0)
-        cap = cv2.VideoCapture(source_path)
+        cap = VideoUtils.open_capture(source_path)
         try:
             if not cap.isOpened():
                 logger.warning("Extract frame: could not open video %s", source_path)

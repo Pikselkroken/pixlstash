@@ -659,7 +659,7 @@ class FaceExtractionTask(BaseTask):
         returns different pixels on HEVC than the seek does. Seeking keeps the
         frames the detector has always received.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         try:
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             if frame_count < 1:

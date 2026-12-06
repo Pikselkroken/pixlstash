@@ -829,7 +829,7 @@ class ImageUtils:
         except Exception as exc:
             logger.debug("PIL failed to read metadata for %s: %s", file_path, exc)
         try:
-            cap = cv2.VideoCapture(file_path)
+            cap = VideoUtils.open_capture(file_path)
             ret, frame = cap.read()
             cap.release()
             if ret and frame is not None:

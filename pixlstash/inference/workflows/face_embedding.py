@@ -9,6 +9,7 @@ import numpy as np
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.face_utils import FaceUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -61,7 +62,7 @@ class FaceEmbeddingWorkflow:
         face_crops: list = []
 
         if ext in video_exts:
-            cap = cv2.VideoCapture(file_path)
+            cap = VideoUtils.open_capture(file_path)
             ret, frame = cap.read()
             cap.release()
             frame = frame if ret else None

@@ -235,6 +235,9 @@ def test_create_picture_from_bytes_preserves_video_extension_format(monkeypatch)
             frame = np.zeros((32, 48, 3), dtype=np.uint8)
             return True, frame
 
+        def get(self, _prop):
+            return 0.0
+
         def release(self):
             return None
 
