@@ -4,7 +4,7 @@ The WorkPlanner sweeps every registered finder on a short interval, so a finder'
 candidate query runs continuously even on a fully-processed library where it
 matches nothing. Two of them were the dominant background read:
 
-* ``MissingThumbnailFinder._fetch_missing`` selected the FULL ``Picture`` ORM
+* ``MissingThumbnailFinder.fetch_missing`` selected the FULL ``Picture`` ORM
   entity - including ``image_embedding``, ``text_embedding`` and
   ``likeness_parameters``, three LargeBinary columns - plus every ``Face`` column
   including ``features``, for every candidate row.
@@ -826,7 +826,7 @@ def test_tag_probe_is_served_by_the_tag_index(tmp_path):
 
         with _StatementRecorder(vault.db._engine, _TAG_PROBE) as rec:
             vault.db.run_immediate_read_task(
-                lambda s: MissingTagFinder._fetch_missing_tags(s, 64)
+                lambda s: MissingTagFinder.fetch_missing_tags(s, 64)
             )
 
         plan = _explain(vault, rec.only, rec.parameters[0])
@@ -869,7 +869,7 @@ def test_tagging_starts_per_picture_as_soon_as_its_faces_are_known(tmp_path):
         selected = {
             p.id
             for p in vault.db.run_immediate_read_task(
-                lambda s: MissingTagFinder._fetch_missing_tags(s, 64)
+                lambda s: MissingTagFinder.fetch_missing_tags(s, 64)
             )
         }
         assert with_face in selected

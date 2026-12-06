@@ -56,7 +56,7 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
         limit = FACE_EXTRACTION_BATCH_LIMIT * (max(1, self.max_inflight_tasks()) + 1)
         pictures = self._db.run_immediate_read_task(
-            lambda session: self._fetch_missing_features(
+            lambda session: self.fetch_missing_features(
                 session, limit=limit, suppressed_ids=suppressed_ids
             )
         )
@@ -136,7 +136,8 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         return engine is not None and getattr(engine, "keep_models_in_memory", False)
 
     @staticmethod
-    def _fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
+        """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*."""
         stmt = select(Picture).where(~Picture.faces.any())
         if suppressed_ids:
             # At the query, not in `_filter_and_claim`: a run of undecodable
