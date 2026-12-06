@@ -12,6 +12,7 @@ from sqlmodel import Session, text
 
 from pixlstash.db_models import Picture
 from pixlstash.tagger_plugins.clip_service import (
+    CLIP_HF_REVISION,
     CLIP_MODEL_NAME,
     CLIP_MODEL_WEIGHTS,
     ClipService,
@@ -300,7 +301,8 @@ _CLIP_REPO = "laion/CLIP-ViT-B-32-laion2B-s34B-b79K"
 def clip_hub(tmp_path, monkeypatch):
     """Hugging Face as a CLIP load sees it, with every model built unweighted.
 
-    Records each ``hf_hub_download`` as ``(repo, file, local_files_only)``. A
+    Records each ``hf_hub_download`` as ``(repo, file, revision,
+    local_files_only)``. A
     local lookup raises ``lookup_error`` when one is set; anything else
     answers with a checkpoint file that is never read.
     """
@@ -311,8 +313,10 @@ def clip_hub(tmp_path, monkeypatch):
     weights.write_bytes(b"")
     hub = SimpleNamespace(asked=[], lookup_error=None)
 
-    def _download(*, repo_id, filename, local_files_only=False, **_kwargs):
-        hub.asked.append((repo_id, filename, local_files_only))
+    def _download(
+        *, repo_id, filename, revision=None, local_files_only=False, **_kwargs
+    ):
+        hub.asked.append((repo_id, filename, revision, local_files_only))
         if local_files_only and hub.lookup_error is not None:
             raise hub.lookup_error
         return str(weights)
@@ -338,22 +342,33 @@ def test_a_cached_clip_checkpoint_loads_without_asking_the_hub(clip_hub):
     service = ClipService(device="cpu")
     service._load()
 
-    assert clip_hub.asked == [(_CLIP_REPO, "open_clip_model.safetensors", True)]
+    assert clip_hub.asked == [
+        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, True)
+    ]
     _model, _, by_tag = open_clip.create_model_and_transforms(
         CLIP_MODEL_NAME, pretrained=CLIP_MODEL_WEIGHTS
     )
     assert repr(service._preprocess) == repr(by_tag)
 
 
-def test_a_clip_checkpoint_not_yet_cached_is_downloaded(clip_hub):
-    clip_hub.lookup_error = LocalEntryNotFoundError("example: not cached")
+@pytest.mark.parametrize(
+    "lookup_error",
+    [
+        LocalEntryNotFoundError("example: not cached"),
+        # Any OSError is a miss, as for every other local-first load here.
+        PermissionError("example: the cache is not readable"),
+    ],
+    ids=["not-cached", "unreadable"],
+)
+def test_a_clip_checkpoint_not_cached_is_downloaded_at_the_pin(clip_hub, lookup_error):
+    clip_hub.lookup_error = lookup_error
 
     ClipService(device="cpu")._load()
 
     assert clip_hub.asked == [
-        (_CLIP_REPO, "open_clip_model.safetensors", True),
-        (_CLIP_REPO, "open_clip_pytorch_model.bin", True),
-        (_CLIP_REPO, "open_clip_model.safetensors", False),
+        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, True),
+        (_CLIP_REPO, "open_clip_pytorch_model.bin", CLIP_HF_REVISION, True),
+        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, False),
     ]
 
 
@@ -372,18 +387,9 @@ def test_a_clip_tag_that_names_its_checkpoint_is_looked_up_in_its_repo(
 
     ClipService(device="cpu")._load()
 
-    assert clip_hub.asked == [("example/repo", "model.safetensors", True)]
-
-
-def test_a_clip_cache_that_cannot_be_read_fails_the_load_without_a_download(
-    clip_hub,
-):
-    clip_hub.lookup_error = PermissionError("example: the cache is not readable")
-
-    with pytest.raises(PermissionError):
-        ClipService(device="cpu")._load()
-
-    assert clip_hub.asked == [(_CLIP_REPO, "open_clip_model.safetensors", True)]
+    assert clip_hub.asked == [
+        ("example/repo", "model.safetensors", CLIP_HF_REVISION, True)
+    ]
 
 
 def test_an_animated_gif_preloads_three_frames_and_a_still_gif_one(tmp_path):

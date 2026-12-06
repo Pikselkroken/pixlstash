@@ -59,34 +59,51 @@ def _unloaded_first_resize():
     return image_transform_v2(PreprocessCfg(**cfg), is_train=False).transforms[0]
 
 
+# The commit of laion/CLIP-ViT-B-32-laion2B-s34B-b79K, the repo of
+# CLIP_MODEL_WEIGHTS, the weights are taken from, so a move of its `main` to
+# new weights cannot change the embeddings a fresh install computes (`main`
+# has been here since 2025-01-22). A new tag needs a new pin.
+CLIP_HF_REVISION = "1a25a446712ba5ee05982a381eed697ef9b435cf"
+
 # The names open_clip downloads a checkpoint under when the tag names no file,
 # in the order it tries them.
 _HF_WEIGHT_FILES = ("open_clip_model.safetensors", "open_clip_pytorch_model.bin")
 
 
-def _cached_weights(hf_hub: str) -> Optional[str]:
-    """The tag's checkpoint from the Hugging Face cache, or None if not there.
+def _pinned_weights(hf_hub: str) -> str:
+    """The tag's checkpoint at :data:`CLIP_HF_REVISION`, downloaded if not cached.
 
-    Looked up with ``local_files_only=True``: given the tag, open_clip asks
-    the hub for the checkpoint's metadata on every load, cached or not.
+    Looked up with ``local_files_only=True`` first: given the tag, open_clip
+    asks the hub for the checkpoint's metadata on every load, cached or not,
+    and its own download takes no revision.
 
     Args:
         hf_hub: The tag's ``hf_hub`` entry: ``"org/repo/"``, or
             ``"org/repo/file"`` for a tag that names its checkpoint.
     """
     from huggingface_hub import hf_hub_download
-    from huggingface_hub.errors import LocalEntryNotFoundError
 
     # Split as open_clip's download_pretrained does.
     repo_id, named = os.path.split(hf_hub)
-    for filename in (named,) if named else _HF_WEIGHT_FILES:
+    filenames = (named,) if named else _HF_WEIGHT_FILES
+    for filename in filenames:
         try:
             return hf_hub_download(
-                repo_id=repo_id, filename=filename, local_files_only=True
+                repo_id=repo_id,
+                filename=filename,
+                revision=CLIP_HF_REVISION,
+                local_files_only=True,
             )
-        except LocalEntryNotFoundError:
+        except OSError as exc:
+            # A miss, as from_pretrained_local_first reads one.
+            logger.debug("CLIP weights %s/%s not cached: %s", repo_id, filename, exc)
             continue
-    return None
+    logger.info(
+        "Downloading the CLIP weights (%s) for the first time...", CLIP_MODEL_WEIGHTS
+    )
+    return hf_hub_download(
+        repo_id=repo_id, filename=filenames[0], revision=CLIP_HF_REVISION
+    )
 
 
 class ClipService:
@@ -142,13 +159,7 @@ class ClipService:
             # Given a path, open_clip takes nothing from the tag; this tag's
             # preprocessing is open_clip's default, so both loads match
             # (tests/test_image_embedding_worker.py holds them equal).
-            pretrained = _cached_weights(tag["hf_hub"])
-            if pretrained is None:
-                logger.info(
-                    "Downloading the CLIP weights (%s) for the first time...",
-                    CLIP_MODEL_WEIGHTS,
-                )
-                pretrained = CLIP_MODEL_WEIGHTS
+            pretrained = _pinned_weights(tag["hf_hub"])
             model, _, preprocess = open_clip.create_model_and_transforms(
                 CLIP_MODEL_NAME, pretrained=pretrained
             )
