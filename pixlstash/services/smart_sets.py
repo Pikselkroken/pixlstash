@@ -43,6 +43,7 @@ from pixlstash.utils.query.predicate_filter import (
     is_truthy_flag,
     parse_colour_entry,
     parse_instant,
+    parse_tag_confidence_entry,
 )
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 
@@ -114,9 +115,9 @@ def normalise_filter(query: str) -> str:
     Raises:
         SmartFilterError: Nothing that narrows the library is left, the
             rule is larger than :data:`MAX_FILTER_CHARS`, or it holds a value
-            the listing refuses: a ``colour`` entry, a date bound, a flag, a
-            score, an ``inbox`` period or a ``set_mode`` (it would fail every
-            refresh, quietly).
+            the listing refuses: a ``colour`` or tag confidence entry, a date
+            bound, a flag, a score, an ``inbox`` period or a ``set_mode`` (it
+            would fail every refresh, quietly).
     """
     if not isinstance(query, str):
         raise SmartFilterError("smart_filter must be a query string")
@@ -133,6 +134,8 @@ def normalise_filter(query: str) -> str:
         try:
             if key == "colour":
                 parse_colour_entry(value)
+            elif key in ("tag_confidence_above", "tag_confidence_below"):
+                parse_tag_confidence_entry(value)
             elif key in ("created_from", "created_before"):
                 parse_instant(key, value)
             elif key in ("unscored", "favourite"):

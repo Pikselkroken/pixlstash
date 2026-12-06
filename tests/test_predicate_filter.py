@@ -376,12 +376,21 @@ def test_confidence_below(session):
         ("tags_confidence_above_filter", "sunset"),
         ("tags_confidence_above_filter", "0.5"),
         ("tags_confidence_below_filter", "sunset:high"),
+        ("tags_confidence_above_filter", "sunset:nan"),
+        ("tags_confidence_above_filter", "sunset:-0.1"),
+        ("tags_confidence_below_filter", "sunset:inf"),
+        ("tags_confidence_below_filter", "sunset:1.5"),
     ],
 )
 def test_a_malformed_confidence_entry_is_a_422(field, entry):
     with pytest.raises(HTTPException) as caught:
         PredicateFilter(**{field: [entry]}).apply(select(Picture.id))
     assert caught.value.status_code == 422
+
+
+def test_a_confidence_of_1_is_kept():
+    """The range is inclusive at the top, as 0 is at the bottom."""
+    PredicateFilter(tags_confidence_below_filter=["sunset:1"]).apply(select(Picture.id))
 
 
 # --------------------------------------------------------------------------- #
@@ -692,6 +701,16 @@ def test_from_query_params_full_vocabulary():
     assert flt.file_path_prefix == "/ref/photos"
     assert flt.import_source_folder == "/inbox"
     assert flt.file_path_prefix_children_only is True
+
+
+@pytest.mark.parametrize(
+    "item", [("tag_confidence_above", "sunset"), ("tag_confidence_below", "sunset:2")]
+)
+def test_from_query_params_refuses_a_malformed_tag_confidence(item):
+    """Refused here, not by an export task that has already started."""
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter.from_query_params(_FakeRequest([item]))
+    assert caught.value.status_code == 422
 
 
 def test_from_query_params_empty_leaves_defaults():
