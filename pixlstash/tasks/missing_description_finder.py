@@ -11,6 +11,7 @@ from pixlstash.db_models import (
     is_description_sentinel,
 )
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 from .description_task import DescriptionTask
 from .task_type import TaskType
@@ -54,8 +55,11 @@ class MissingDescriptionFinder(BaseTaskFinder):
             int(engine.description_batch_size()),
         )
 
+        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
         pictures = self._db.run_immediate_read_task(
-            lambda session: self._fetch_missing_descriptions(session, batch_limit * 3)
+            lambda session: self._fetch_missing_descriptions(
+                session, batch_limit * 3, suppressed_ids
+            )
         )
         if not pictures:
             return None
@@ -90,7 +94,9 @@ class MissingDescriptionFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def _fetch_missing_descriptions(session: Session, limit: int):
+    def _fetch_missing_descriptions(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         # A picture frozen by a locked set has a read-only description (rule 3):
         # never re-queue it for machine (re)description. Parity with the tagger's
         # MissingTagFinder exclusion; the description_task write-side also skips
@@ -103,20 +109,24 @@ class MissingDescriptionFinder(BaseTaskFinder):
         # full captioning inference, had its write skipped, kept its NULL
         # description, and was selected again next sweep - an unbounded loop.
         not_locked = ~Picture.id.in_(locked_picture_id_subquery())
-        return session.exec(
-            select(Picture)
-            .where(
-                or_(
-                    Picture.description.is_(None),
-                    Picture.description.like(
-                        DESCRIPTION_SENTINEL_LIKE_PATTERN,
-                        escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
-                    ),
+        stmt = select(Picture).where(
+            or_(
+                Picture.description.is_(None),
+                Picture.description.like(
+                    DESCRIPTION_SENTINEL_LIKE_PATTERN,
+                    escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
                 ),
-                not_locked,
+            ),
+            not_locked,
+        )
+        # A held picture (an unplugged drive) cannot be captioned until it is
+        # back, so it must not fill the window ahead of ones that can.
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
             )
+        return session.exec(
             # Sentinels (a reset) ahead of NULLs (never captioned), then by id,
             # so a request never waits behind the backlog.
-            .order_by(Picture.description.is_(None), Picture.id)
-            .limit(limit)
+            stmt.order_by(Picture.description.is_(None), Picture.id).limit(limit)
         ).all()

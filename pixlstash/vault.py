@@ -2984,13 +2984,12 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_descriptions(session: Session) -> int:
+    def _count_missing_descriptions(self, session: Session) -> int:
         # The same predicate MissingDescriptionFinder selects on: NULL or a
-        # ``__description::`` sentinel, and never a picture frozen by a locked
-        # set. A reset writes the sentinel, not NULL, so counting NULL alone
-        # read "N / N" through an entire regeneration (#1162).
-        result = session.exec(
+        # ``__description::`` sentinel, never a picture frozen by a locked
+        # set, and never a held one. A reset writes the sentinel, not NULL, so
+        # counting NULL alone read "N / N" through an entire regeneration (#1162).
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(
@@ -3003,7 +3002,13 @@ class Vault:
                 ),
                 ~Picture.id.in_(locked_picture_id_subquery()),
             )
-        ).one()
+        )
+        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0

@@ -30,14 +30,18 @@ from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
 
 class _StubDB:
-    """The two VaultDatabase entry points ``DescriptionTask`` uses."""
+    """The parts of VaultDatabase ``DescriptionTask`` uses."""
+
+    image_root = None
 
     def __init__(self):
         self._engine = create_engine("sqlite://")
         SQLModel.metadata.create_all(self._engine)
+        self.unprocessable_images = UnprocessableImageRegistry()
 
     def run_task(self, func, *args, priority=None, **kwargs):
         with Session(self._engine) as session:
@@ -161,7 +165,7 @@ def test_cancelled_batch_does_not_destroy_a_pending_recaption_request():
     assert pending in _selectable(db)
 
 
-def test_a_genuine_failure_still_clears_the_description():
+def test_a_genuine_failure_still_clears_the_description(tmp_path):
     """Guard against over-correcting. Blanking on a real failure is deliberate -
     it is what stops a picture the model cannot caption being retried for ever -
     so the fix must key on cancellation, not on 'no caption came back'."""
@@ -175,7 +179,10 @@ def test_a_genuine_failure_still_clears_the_description():
         def estimate_vram_mb(self, image_count, plugin_name=None):
             return 0
 
-    pics = [types.SimpleNamespace(id=failed, description=None)]
+    # In a folder that is there: one that is missing is an unplugged drive.
+    path = tmp_path / "failed.png"
+    path.write_bytes(b"not a picture")
+    pics = [types.SimpleNamespace(id=failed, description=None, file_path=str(path))]
     DescriptionTask(db, _FailingWorkflow(), pics)._run_task()
 
     (got,) = _descriptions(db, [failed])
