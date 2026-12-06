@@ -1,5 +1,4 @@
 import ctypes
-import functools
 import os
 import threading
 from datetime import datetime, timezone
@@ -29,6 +28,7 @@ from pixlstash.stacking import (
 )
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.tasks.base_task import BaseTask
+from pixlstash.trusted_sqlite import _win32
 
 
 logger = get_logger(__name__)
@@ -84,21 +84,6 @@ _FILE_DISPOSITION_INFO = 4
 _INVALID_HANDLE_VALUE = (1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1
 
 
-@functools.lru_cache(maxsize=1)
-def _kernel32():
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle, dword, wchar = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p
-    kernel32.CreateFileW.restype = handle
-    kernel32.CreateFileW.argtypes = [wchar, dword, dword, handle, dword, dword, handle]
-    kernel32.GetFinalPathNameByHandleW.restype = dword
-    kernel32.GetFinalPathNameByHandleW.argtypes = [handle, wchar, dword, dword]
-    kernel32.SetFileInformationByHandle.restype = ctypes.c_int
-    kernel32.SetFileInformationByHandle.argtypes = [handle, ctypes.c_int, handle, dword]
-    kernel32.CloseHandle.restype = ctypes.c_int
-    kernel32.CloseHandle.argtypes = [handle]
-    return kernel32
-
-
 def _remove_by_handle(file_path: str, folder: str) -> None:
     """Delete *file_path* through one handle, checked to be inside *folder*.
 
@@ -106,8 +91,8 @@ def _remove_by_handle(file_path: str, folder: str) -> None:
     where a link there leads, and the path it resolves to is checked before
     the delete goes through that same handle.
     """
-    kernel32 = _kernel32()
-    handle = kernel32.CreateFileW(
+    api = _win32()
+    handle = api.CreateFileW(
         file_path,
         _DELETE | _FILE_READ_ATTRIBUTES,
         _FILE_SHARE_ALL,
@@ -120,7 +105,7 @@ def _remove_by_handle(file_path: str, folder: str) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         buffer = ctypes.create_unicode_buffer(32768)
-        if not kernel32.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
+        if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
             raise ctypes.WinError(ctypes.get_last_error())
         resolved = buffer.value
         # The same prefixes os.path.realpath strips, so it compares with
@@ -132,12 +117,12 @@ def _remove_by_handle(file_path: str, folder: str) -> None:
         if not _is_within(resolved, folder):
             raise ValueError(f"it now leads to {resolved}, outside {folder}")
         delete = ctypes.c_ubyte(1)
-        if not kernel32.SetFileInformationByHandle(
+        if not api.SetFileInformationByHandle(
             handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
         ):
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
-        kernel32.CloseHandle(handle)
+        api.CloseHandle(handle)
 
 
 class WatchFolderImportTask(BaseTask):
