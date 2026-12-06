@@ -7136,6 +7136,7 @@ const {
   removeImagesById,
   searchResultsActive,
   gridLoadEpoch,
+  buildPictureIdsQueryParams,
 });
 
 // The lightbox flips its own copy at once; a refused change puts it back there

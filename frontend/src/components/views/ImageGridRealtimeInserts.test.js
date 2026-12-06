@@ -6,8 +6,10 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { ref } from "vue";
 
+import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useGridStore } from "../../stores/useGridStore.js";
 import { useSearchStore } from "../../stores/useSearchStore.js";
+import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useWsStore } from "../../stores/useWsStore.js";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
@@ -161,6 +163,76 @@ describe("a picture the realtime path inserts", () => {
     expect(wrapper.vm.allGridImages.map((img) => String(img?.id))).not.toContain(
       "300",
     );
+    wrapper.unmount();
+  });
+});
+
+describe("a picture the realtime path inserts into a filtered view", () => {
+  // The id read goes through the view's own listing, which applies `id=`
+  // alongside every filter, so a picture the view does not show comes back
+  // empty and is not inserted (#3010).
+  function answerIdRead(rows) {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("id=300")
+          ? { data: rows }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+  }
+  const idRead = () =>
+    new URLSearchParams(
+      String(
+        apiGet.mock.calls
+          .map(([url]) => String(url ?? ""))
+          .find((url) => url.includes("id=300")),
+      ).split("?")[1],
+    );
+  const shown = (wrapper) =>
+    wrapper.vm.allGridImages.map((img) => String(img?.id));
+
+  it("asks the view's listing, with the person and the filter strip", async () => {
+    answerIdRead([]);
+    useSelectionStore().selectedCharacter = "7";
+    useFilterStore().tagFilter = ["beach"];
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    await wrapper.vm.insertGridImagesById([300]);
+    await settle(wrapper);
+
+    const read = idRead();
+    expect(read.get("character_id")).toBe("7");
+    expect(read.getAll("tag")).toEqual(["beach"]);
+    expect(read.getAll("id")).toEqual(["300"]);
+    expect(read.getAll("fields")).toEqual(["grid"]);
+    expect(shown(wrapper)).not.toContain("300");
+    wrapper.unmount();
+  });
+
+  it("asks the Scrapheap's listing in the Scrapheap", async () => {
+    answerIdRead([]);
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    await wrapper.vm.insertGridImagesById([300]);
+    await settle(wrapper);
+
+    expect(idRead().get("only_deleted")).toBe("true");
+    wrapper.unmount();
+  });
+
+  it("still inserts a picture the view's listing returns", async () => {
+    answerIdRead([{ id: 300, created_at: "2026-01-01T00:00:00Z" }]);
+    useSelectionStore().selectedCharacter = "7";
+    const wrapper = mountGrid();
+    await settle(wrapper);
+
+    await wrapper.vm.insertGridImagesById([300]);
+    await settle(wrapper);
+
+    expect(shown(wrapper)).toContain("300");
     wrapper.unmount();
   });
 });

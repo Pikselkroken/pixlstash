@@ -1059,13 +1059,18 @@ export async function clearGuestScoreSession() {
  * @param {string} [options.fields] - projection, e.g. `"grid"`; omitted for
  *   the full record.
  * @param {boolean} [options.onlyDeleted] - read them from the Scrapheap.
+ * @param {string} [options.viewQuery] - a listing query string to narrow the
+ *   ids by (the grid's own view): only ids the view would list come back.
  * @returns {Promise<Array<Object>>} the pictures (the response body).
  */
-export async function listPicturesByIds(ids, { fields, onlyDeleted } = {}) {
-  const params = new URLSearchParams();
+export async function listPicturesByIds(
+  ids,
+  { fields, onlyDeleted, viewQuery } = {},
+) {
+  const params = new URLSearchParams(viewQuery);
   ids.forEach((id) => params.append("id", String(id)));
-  if (fields) params.append("fields", fields);
-  if (onlyDeleted) params.append("only_deleted", "true");
+  if (fields) params.set("fields", fields);
+  if (onlyDeleted) params.set("only_deleted", "true");
   return unwrap(apiClient.get(`/pictures?${params.toString()}`));
 }
 

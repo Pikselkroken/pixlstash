@@ -107,6 +107,7 @@ describe("inserting new pictures into the fetched rows", () => {
       removeImagesById: vi.fn(),
       searchResultsActive: ref(false),
       gridLoadEpoch: ref(0),
+      buildPictureIdsQueryParams: () => "",
     };
     return { scoring: useGridScoring(deps), ...deps };
   }

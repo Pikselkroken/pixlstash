@@ -597,6 +597,7 @@ jobs:
           tests/test_library_switch.py
           tests/test_likeness_and_face_search.py
           tests/test_likeness_worker.py
+          tests/test_listing_ids_within_view.py
           tests/test_log_token_redaction.py
           tests/test_managed_model_store.py
           tests/test_many_to_many_face_data.py
