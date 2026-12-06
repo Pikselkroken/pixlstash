@@ -49,7 +49,7 @@ from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.pixl_logging import get_logger
-from pixlstash.server_config_io import SHARE_LINK_RESET_KEY
+from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
@@ -341,15 +341,24 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         )
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            manifest = json.load(handle)
+            loaded = json.load(handle)
     # RecursionError, not ValueError, is what a deeply nested document raises.
     except (OSError, ValueError, RecursionError) as exc:
         raise RestoreError(
             f"{archive} has an unreadable {_MANIFEST_NAME}: {exc}"
         ) from exc
-    if not isinstance(manifest, dict) or not manifest.get("library_uuid"):
+    if not isinstance(loaded, dict) or not loaded.get("library_uuid"):
         raise RestoreError(f"{archive} has a {_MANIFEST_NAME} without a library uuid.")
-    picture_count = manifest.setdefault("picture_count", 0)
+    # A new dict, so validating never edits what was loaded. The defaults are
+    # what a manifest without these fields means, and built per call so no two
+    # plans share one folder list.
+    manifest = {
+        "picture_count": 0,
+        "reference_folders": [],
+        "metadata_only": False,
+        **loaded,
+    }
+    picture_count = manifest["picture_count"]
     # bool is an int subclass, so ``true`` would pass the int check as 1.
     if (
         isinstance(picture_count, bool)
@@ -360,7 +369,7 @@ def _read_manifest(scratch: str, archive: str) -> dict:
             f"{archive} has a malformed {_MANIFEST_NAME}: picture_count is not "
             "a whole number of zero or more."
         )
-    folders = manifest.setdefault("reference_folders", [])
+    folders = manifest["reference_folders"]
     if not isinstance(folders, list) or not all(
         isinstance(folder, str) for folder in folders
     ):
@@ -368,7 +377,7 @@ def _read_manifest(scratch: str, archive: str) -> dict:
             f"{archive} has a malformed {_MANIFEST_NAME}: reference_folders is "
             "not a list of folder paths."
         )
-    if not isinstance(manifest.setdefault("metadata_only", False), bool):
+    if not isinstance(manifest["metadata_only"], bool):
         raise RestoreError(
             f"{archive} has a malformed {_MANIFEST_NAME}: metadata_only is not "
             "true or false."
@@ -717,8 +726,10 @@ def _write_server_config(plan: RestorePlan, preserved: bool) -> None:
     config["image_root"] = plan.library_folder
     # The reset marker vouches for the hub it was written beside, not for the
     # archived one replacing it, which can hold set and person links from
-    # before the reset: every library in it runs the reset again.
+    # before the reset: every library in it runs the reset again. The render
+    # sweep's marker likewise vouches for the folder the archive replaces.
     config.pop(SHARE_LINK_RESET_KEY, None)
+    config.pop(RETIRED_RENDER_SWEEP_KEY, None)
     destination = os.path.join(plan.config_dir, SERVER_CONFIG_FILENAME)
     try:
         with open(destination, "w", encoding="utf-8") as handle:

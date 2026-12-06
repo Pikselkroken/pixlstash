@@ -36,7 +36,7 @@ from pixlstash.db_models.user_token import UserToken
 from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
-from pixlstash.server_config_io import SHARE_LINK_RESET_KEY
+from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
 from pixlstash.services.library_restore_service import (
     SERVER_CONFIG_FILENAME,
     plan_restore,
@@ -254,6 +254,7 @@ def test_a_restored_hub_runs_the_set_and_person_link_reset_again(temp_root, caps
     with open(config_path) as handle:
         config = json.load(handle)
     config[SHARE_LINK_RESET_KEY] = [library_uuid]
+    config[RETIRED_RENDER_SWEEP_KEY] = [library_uuid]
     with open(config_path, "w") as handle:
         json.dump(config, handle)
     archive = os.path.join(temp_root, "reset-marker.tar.zst")
@@ -264,6 +265,7 @@ def test_a_restored_hub_runs_the_set_and_person_link_reset_again(temp_root, caps
     with open(config_path) as handle:
         restored_config = json.load(handle)
     assert SHARE_LINK_RESET_KEY not in restored_config
+    assert RETIRED_RENDER_SWEEP_KEY not in restored_config
     assert restored_config["port"] == 9999, "the machine's settings are kept"
 
     restored_uuid = _active_library(source["hub_path"]).uuid

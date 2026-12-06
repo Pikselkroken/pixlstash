@@ -53,6 +53,7 @@ from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 from pixlstash.services import (
     comfyui_link_service,
     library_settings_service,
+    retired_render_sweep,
     scrapheap_service,
     tag_group_service,
     workflow_ghost_service,
@@ -1275,6 +1276,21 @@ class Server(
             logger.exception(
                 "Could not revoke the set and person share links made before "
                 "this version in library %s; retried on the next open.",
+                vault.library_uuid,
+            )
+        # Renders cached under names no version reads, once per library.
+        try:
+            retired_render_sweep.sweep_retired_renders_once(
+                vault.db,
+                vault.image_root,
+                vault.library_uuid,
+                self._server_config,
+                self._server_config_path,
+            )
+        except Exception:
+            logger.exception(
+                "Could not remove the cached renders under retired names in "
+                "library %s; retried on the next open.",
                 vault.library_uuid,
             )
         # The library is passed explicitly by the switch path, which reconciles
