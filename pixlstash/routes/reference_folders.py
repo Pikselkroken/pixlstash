@@ -1504,10 +1504,11 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Reference folder not found."
                 )
-            scope = _resolve_scope_path(rf.folder, payload.scope_path)
-            pictures = _pictures_for_metadata_scope(
-                session, folder_id, rf.folder, scope
-            )
+            # Under a path map the folder is saved by its host path, its
+            # pictures by their container paths.
+            root = server.path_mapper.resolve(rf.folder)
+            scope = _resolve_scope_path(root, payload.scope_path)
+            pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
             tag_rows = session.exec(
                 select(Tag.picture_id, Tag.tag).where(
                     Tag.picture_id.in_([p.id for p in pictures if p.id is not None])
@@ -1601,10 +1602,9 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="Reference folder not found."
                 )
-            scope = _resolve_scope_path(rf.folder, payload.scope_path)
-            pictures = _pictures_for_metadata_scope(
-                session, folder_id, rf.folder, scope
-            )
+            root = server.path_mapper.resolve(rf.folder)
+            scope = _resolve_scope_path(root, payload.scope_path)
+            pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
             tags_count = 0
             descriptions_count = 0
             skipped_count = 0
@@ -1632,11 +1632,9 @@ def create_router(server) -> APIRouter:
                 dirty = False
                 if SIDECAR_TYPE_TAGS in requested_types:
                     tags_path = resolve_typed_sidecar(
-                        pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, rf.folder
+                        pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
                     )
-                    raw_tags = (
-                        read_caption_text(tags_path, rf.folder) if tags_path else None
-                    )
+                    raw_tags = read_caption_text(tags_path, root) if tags_path else None
                     # Only after a successful read: the `[]` an unreadable file
                     # would parse to deletes the picture's tags.
                     if raw_tags is not None:
@@ -1660,10 +1658,10 @@ def create_router(server) -> APIRouter:
                         pic.file_path,
                         SIDECAR_TYPE_DESCRIPTION,
                         rf.description_suffix,
-                        rf.folder,
+                        root,
                     )
                     raw_description = (
-                        read_caption_text(description_path, rf.folder)
+                        read_caption_text(description_path, root)
                         if description_path
                         else None
                     )
