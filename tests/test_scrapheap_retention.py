@@ -3206,6 +3206,14 @@ def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
         ({"descending": "maybe"}, flag),
         ({"shared_only": "maybe"}, flag),
         ({"apply_tag_filter": "maybe"}, flag),
+        (
+            {"face_cluster": "1"},
+            (422, "face_cluster needs one person's character_id"),
+        ),
+        (
+            {"sort": "CHARACTER_LIKENESS"},
+            (400, "reference_character_id is required for CHARACTER_LIKENESS sort"),
+        ),
     ):
         resp = client.get("/pictures/export", params=bad)
         assert (resp.status_code, resp.json().get("detail")) == refusal

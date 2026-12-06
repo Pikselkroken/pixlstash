@@ -33,6 +33,8 @@ from pixlstash.utils.reference_folder_validator import (
 )
 from pixlstash.utils.sql_chunking import chunked
 
+from ._helpers import _face_cluster_ids
+
 
 logger = get_logger(__name__)
 
@@ -191,8 +193,9 @@ def register_routes(router, server):
 
         The task reads the filter too late to answer. It reads only_deleted
         on every export. The PredicateFilter, set_mode, sort, descending,
-        shared_only and apply_tag_filter are the listing's, and the task
-        lists only when the export names no ``id`` and no ``query``.
+        shared_only, apply_tag_filter, face_cluster and reference_character_id
+        are the listing's, and the task lists only when the export names no
+        ``id`` and no ``query``.
         """
         params = request.query_params
         is_truthy_flag(params.get("only_deleted"))
@@ -202,12 +205,26 @@ def register_routes(router, server):
         normalize_set_mode(params.get("set_mode"))
         for flag in ("descending", "shared_only", "apply_tag_filter"):
             is_truthy_flag(params.get(flag))
+        _face_cluster_ids(
+            server,
+            request,
+            params.get("character_id"),
+            params.get("face_cluster"),
+            params.get("face_cluster_threshold"),
+        )
         sort = params.get("sort")
         if sort:
             try:
-                SortMechanism.from_string(sort)
+                mechanism = SortMechanism.from_string(sort)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if mechanism.key == SortMechanism.Keys.CHARACTER_LIKENESS and not (
+                params.get("reference_character_id")
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id is required for CHARACTER_LIKENESS sort",
+                )
 
     def discard_unclaimed_exports() -> None:
         cutoff_ms = int((time.time() - _UNCLAIMED_EXPORT_TTL_S) * 1000)
