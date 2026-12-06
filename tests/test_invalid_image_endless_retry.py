@@ -402,6 +402,14 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+@pytest.fixture(scope="module")
+def unmounted_vault(tmp_path_factory):
+    """One vault whose pictures live in a folder that does not exist."""
+    root = tmp_path_factory.mktemp("unmounted")
+    with Vault(image_root=str(root)) as vault:
+        yield vault, root / "drive"
+
+
 @pytest.mark.parametrize(
     "make_task",
     [
@@ -412,20 +420,19 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
     ids=["thumbnail", "colour-shares", "drawn-faces"],
 )
 def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
-    tmp_path, monkeypatch, make_task
+    unmounted_vault, monkeypatch, make_task, request
 ):
     monkeypatch.setattr(
         AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
     )
-    path = str(tmp_path / "drive" / "a.jpg")
+    vault, drive = unmounted_vault
+    path = str(drive / f"{request.node.callspec.id}.jpg")
+    pic_id = _seed_picture(vault, path)
+    pic = SimpleNamespace(id=pic_id, file_path=path, faces=[])
 
-    with Vault(image_root=str(tmp_path)) as vault:
-        pic_id = _seed_picture(vault, path)
-        pic = SimpleNamespace(id=pic_id, file_path=path, faces=[])
+    make_task(vault.db, pic)._run_task()
 
-        make_task(vault.db, pic)._run_task()
-
-        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+    assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
