@@ -643,7 +643,7 @@ def create_router(server) -> APIRouter:
                 ).all()
                 return [{"tag": tag, "count": count} for tag, count in rows if tag]
 
-            return server.vault.db.run_task(fetch)
+            return server.vault.db.run_immediate_read_task(fetch)
         except Exception as exc:
             logger.error("Failed to list all tags: %s", exc)
             raise HTTPException(status_code=500, detail="Failed to list tags")
@@ -694,7 +694,7 @@ def create_router(server) -> APIRouter:
                     for pic_id in ids
                 ]
 
-            return server.vault.db.run_task(fetch, ids)
+            return server.vault.db.run_immediate_read_task(fetch, ids)
         except HTTPException:
             raise
         except Exception as exc:
