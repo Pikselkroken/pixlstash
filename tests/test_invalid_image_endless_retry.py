@@ -479,6 +479,36 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     assert vault.db.run_task(lambda session: stored(session, pic_id)) is None
 
 
+@pytest.mark.parametrize("size_recorded", [True, False], ids=["size", "no-size"])
+def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
+    tmp_path, size_recorded
+):
+    """Only an unplugged drive holds a picture back. A file that is there but
+    will not decode gets -1.0 from both passes, though a stage marked it first:
+    the quality pass's size backfill, or another stage that read it."""
+    path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        side = 64 if size_recorded else None
+        pic = SimpleNamespace(
+            id=pic_id, file_path=path, format="jpg", width=side, height=side
+        )
+        if size_recorded:
+            assert vault.db.unprocessable_images.mark_unprocessable(pic_id, path)
+
+        QualityTask(vault.db, [pic])._run_task()
+        TextScoreTask(vault.db, [pic])._run_task()
+
+        assert vault.db.run_task(
+            lambda session: (
+                session.exec(
+                    select(Quality.sharpness).where(Quality.picture_id == pic_id)
+                ).first(),
+                session.get(Picture, pic_id).text_score,
+            )
+        ) == (-1.0, -1.0)
+
+
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     tmp_path, monkeypatch
 ):
