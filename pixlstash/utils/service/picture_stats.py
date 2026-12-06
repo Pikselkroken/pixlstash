@@ -904,11 +904,16 @@ STATS_CACHE_MAX_ENTRIES = 64
 # check-then-evict races a concurrent clear or insert without it.
 _stats_cache_lock = threading.Lock()
 
+# Bumped by every clear; see get_cached_picture_stats.
+_stats_cache_epoch = 0
+
 
 def clear_stats_cache() -> None:
     """Discard all cached /pictures/stats results (e.g. after tag mutations)."""
+    global _stats_cache_epoch
     with _stats_cache_lock:
         _stats_cache.clear()
+        _stats_cache_epoch += 1
 
 
 def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) -> dict:
@@ -916,6 +921,8 @@ def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) 
 
     Expired entries (older than ``STATS_TTL`` seconds) are evicted on access,
     and the oldest beyond ``STATS_CACHE_MAX_ENTRIES`` when a result is stored.
+    A result computed while the cache was cleared is returned but not stored:
+    it may predate the change that cleared it.
     """
     now = time.monotonic()
     with _stats_cache_lock:
@@ -925,6 +932,7 @@ def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) 
             _stats_cache.pop(expired_key, None)
 
         cached = _stats_cache.get(cache_key)
+        epoch = _stats_cache_epoch
     if cached is not None:
         ts, data = cached
         if now - ts < STATS_TTL:
@@ -932,6 +940,8 @@ def get_cached_picture_stats(vault, params: PictureStatsParams, cache_key: str) 
 
     result = compute_picture_stats(vault, params)
     with _stats_cache_lock:
+        if epoch != _stats_cache_epoch:
+            return result
         _stats_cache[cache_key] = (time.monotonic(), result)
         # A dict iterates in insertion order: the first key was stored first.
         while len(_stats_cache) > STATS_CACHE_MAX_ENTRIES:
