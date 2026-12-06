@@ -89,6 +89,10 @@ def from_pretrained_local_first(cls, model_name, **kwargs):
     Tries ``local_files_only=True`` first so no network requests are made
     when the model is already cached.  Falls back to a normal (online) load
     only on the first run, when the files aren't present yet.
+
+    Any ``OSError`` from the local-only load counts as a miss: transformers
+    raises a plain one for a file that is not cached. The SBERT and CLIP loads
+    read a miss the same way.
     """
     with MODEL_CONSTRUCTION_LOCK:
         try:

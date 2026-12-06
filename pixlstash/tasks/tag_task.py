@@ -143,7 +143,7 @@ def taggable_picture_clauses() -> tuple:
     One definition, because two queries have to answer identically: the
     "awaiting tagging" number (:meth:`TagTask.count_missing_tags`) and the
     selection the work planner actually runs
-    (``MissingTagFinder._fetch_missing_tags``). They did not (#1206 item 3) -
+    (``MissingTagFinder.fetch_missing_tags``). They did not (#1206 item 3) -
     the count applied both clauses and the selection applied neither, so the
     number read zero while the GPU went on tagging pictures the owner had put
     in the scrapheap. A picture restored from the scrapheap keeps its pending

@@ -1294,7 +1294,7 @@ def test_finders_exclude_stack_sibling_of_locked_member():
         tag_ids = {
             p.id
             for p in server.vault.db.run_immediate_read_task(
-                lambda s: MissingTagFinder._fetch_missing_tags(s, 100)
+                lambda s: MissingTagFinder.fetch_missing_tags(s, 100)
             )
         }
         desc_ids = {

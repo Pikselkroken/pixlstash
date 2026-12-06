@@ -573,8 +573,8 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_thumbnail,
-        lambda vault, session, _: MissingColourSharesFinder(vault.db)._fetch_candidates(
-            session, 10
+        lambda vault, session, held: MissingColourSharesFinder.fetch_missing(
+            session, 10, held
         ),
         id="colour-shares",
     ),
@@ -585,9 +585,9 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_face,
-        lambda vault, session, _: MissingDrawnFaceFinder(
-            vault.db, lambda: None
-        )._fetch_candidates(session, 10),
+        lambda vault, session, held: MissingDrawnFaceFinder.fetch_missing(
+            session, 10, held
+        ),
         id="drawn-faces",
     ),
     pytest.param(
@@ -597,21 +597,21 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, held: (
-            MissingFaceExtractionFinder._fetch_missing_features(session, 10, held)
+        lambda vault, session, held: MissingFaceExtractionFinder.fetch_missing_features(
+            session, 10, held
         ),
         id="face-extraction",
     ),
     pytest.param(
         _await_tagging,
-        lambda vault, session, held: MissingTagFinder._fetch_missing_tags(
+        lambda vault, session, held: MissingTagFinder.fetch_missing_tags(
             session, 10, held
         ),
         id="tags",
     ),
     pytest.param(
         None,
-        lambda vault, session, held: MissingThumbnailFinder._fetch_missing(
+        lambda vault, session, held: MissingThumbnailFinder.fetch_missing(
             session, 10, held
         ),
         id="thumbnails",

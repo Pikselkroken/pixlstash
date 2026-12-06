@@ -28,6 +28,18 @@ class MissingColourSharesFinder(SimpleMissingFinder):
         return ColourSharesTask.BATCH_SIZE
 
     def _fetch_candidates(self, session, limit: int) -> list:
+        return self.fetch_missing(
+            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+        )
+
+    @staticmethod
+    def fetch_missing(session, limit: int, suppressed_ids=None) -> list:
+        """Up to *limit* thumbnailed pictures with no colour shares, by id.
+
+        *suppressed_ids*, the pictures whose thumbnail could not be read, stay
+        NULL and are left out so they cannot crowd the window (as
+        ``MissingThumbnailFinder``).
+        """
         stmt = (
             select(Picture)
             .options(load_only(Picture.id, Picture.file_path))
@@ -36,11 +48,10 @@ class MissingColourSharesFinder(SimpleMissingFinder):
             .where(Picture.thumbnail_width.is_not(None))
             .where(Picture.file_path.is_not(None))
         )
-        # Pictures whose thumbnail could not be read stay NULL; excluded here so
-        # they cannot crowd the candidate window (as MissingThumbnailFinder).
-        suppressed = self._db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
 
     def _create_task(self, pictures: list):

@@ -270,7 +270,7 @@ def _seed_pending(vault, tmp_path, names: list[str]) -> list[int]:
 
 def _tag_candidates(vault) -> set[int]:
     rows = vault.db.run_immediate_read_task(
-        lambda s: MissingTagFinder._fetch_missing_tags(s, 64)
+        lambda s: MissingTagFinder.fetch_missing_tags(s, 64)
     )
     return {p.id for p in rows}
 
@@ -944,7 +944,7 @@ def test_the_tag_finder_captures_the_reset_generation_before_its_read(
             session.commit()
 
         vault.db.run_task(add_face_row)
-        fetch = MissingTagFinder._fetch_missing_tags
+        fetch = MissingTagFinder.fetch_missing_tags
 
         def fetch_then_retag(session, *args):
             pictures = fetch(session, *args)
@@ -952,7 +952,7 @@ def test_the_tag_finder_captures_the_reset_generation_before_its_read(
             return pictures
 
         monkeypatch.setattr(
-            MissingTagFinder, "_fetch_missing_tags", staticmethod(fetch_then_retag)
+            MissingTagFinder, "fetch_missing_tags", staticmethod(fetch_then_retag)
         )
         task = MissingTagFinder(vault.db, _TagEngine).find_task()
 

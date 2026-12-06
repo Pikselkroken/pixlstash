@@ -2833,7 +2833,7 @@ class Vault:
         return result or 0
 
     def _count_missing_colour_shares(self, session: Session) -> int:
-        """Mirrors ``MissingColourSharesFinder._fetch_candidates``, so the row can reach 0."""
+        """Mirrors ``MissingColourSharesFinder.fetch_missing``, so the row can reach 0."""
         stmt = (
             select(func.count())
             .select_from(Picture)
@@ -2851,7 +2851,7 @@ class Vault:
         return result or 0
 
     def _count_missing_drawn_faces(self, session: Session) -> int:
-        """Mirrors ``MissingDrawnFaceFinder._fetch_candidates``, so the row can reach 0."""
+        """Mirrors ``MissingDrawnFaceFinder.fetch_missing``, so the row can reach 0."""
         stmt = (
             select(func.count())
             .select_from(Picture)
@@ -2871,7 +2871,7 @@ class Vault:
     def _count_missing_thumbnails(self, session: Session) -> int:
         """Pictures awaiting whole-frame thumbnail (re)generation.
 
-        Mirrors ``MissingThumbnailFinder._fetch_missing``: keyed on
+        Mirrors ``MissingThumbnailFinder.fetch_missing``: keyed on
         ``thumbnail_width IS NULL`` for live, file-backed pictures. Excludes
         undecodable pictures (issue #585) so the thumbnail worker's
         `remaining` can reach 0 instead of stalling on files that can never

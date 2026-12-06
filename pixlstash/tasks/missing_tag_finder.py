@@ -82,7 +82,7 @@ class MissingTagFinder(BaseTaskFinder):
         # older than the reset, never newer (#1361).
         reset_generation = self._db.tag_resets.current()
         pictures = self._db.run_immediate_read_task(
-            lambda session: self._fetch_missing_tags(
+            lambda session: self.fetch_missing_tags(
                 session, batch_limit * (max_inflight + 1), suppressed_ids
             )
         )
@@ -116,7 +116,8 @@ class MissingTagFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def _fetch_missing_tags(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_tags(session: Session, limit: int, suppressed_ids=None):
+        """Up to *limit* pictures awaiting tags whose faces are known, by id, none of *suppressed_ids*."""
         pending = select(Tag.picture_id).where(
             Tag.tag >= TAG_PENDING_SENTINEL, Tag.tag < _SENTINEL_RANGE_END
         )

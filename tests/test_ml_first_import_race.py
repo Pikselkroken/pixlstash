@@ -145,7 +145,7 @@ _FAKE_PACKAGES = {
             return {"vision_cfg": {"image_size": 224}}
 
 
-        # No cache holds this repo, so the load passes the weights' tag on.
+        # No cache holds this repo; the driver stands in for its download.
         def get_pretrained_cfg(name, tag):
             return {"hf_hub": "example-org/example-clip/"}
 
@@ -248,6 +248,7 @@ _DRIVER = """
 
     ctl.utils_body = utils_body
 
+    import huggingface_hub
     from PIL import Image
 
     from pixlstash.tagger_plugins.clip_service import ClipService
@@ -255,6 +256,8 @@ _DRIVER = """
     from pixlstash.utils import model_utils
 
     results = {"pixlstash": model_utils.__file__}
+    # The CLIP load's download of the stand-in repo; nothing reads the path.
+    huggingface_hub.hf_hub_download = lambda **_kwargs: "example-weights"
 
 
     def search():

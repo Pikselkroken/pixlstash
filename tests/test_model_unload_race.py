@@ -18,6 +18,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import huggingface_hub
 import pytest
 
 from pixlstash.tagger_plugins.clip_service import ClipService
@@ -266,6 +267,10 @@ def test_a_clip_load_holds_the_construction_lock(monkeypatch):
             },
             get_tokenizer=lambda name: object(),
         ),
+    )
+    # Nothing caches the stand-in repo, and the path is never read.
+    monkeypatch.setattr(
+        huggingface_hub, "hf_hub_download", lambda **_kwargs: "example-weights"
     )
 
     ClipService(device="cpu")._load()

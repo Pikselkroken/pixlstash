@@ -327,6 +327,12 @@ def test_an_unreadable_picture_is_left_unchecked_and_suppressed(server, pictures
     after = _state(server, pictures["broken"])
     assert after["checked"] is None
     assert server.vault.db.unprocessable_images.is_suppressed(pictures["broken"])
+    # Still unchecked, so only the held set keeps it out of the finder's query.
+    finder = MissingDrawnFaceFinder(server.vault.db, lambda: None)
+    offered = server.vault.db.run_immediate_read_task(
+        lambda session: {p.id for p in finder._fetch_candidates(session, 1000)}
+    )
+    assert pictures["broken"] not in offered
 
 
 def test_one_picture_that_fails_detection_does_not_hold_back_the_rest(

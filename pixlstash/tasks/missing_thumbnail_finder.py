@@ -38,7 +38,7 @@ class MissingThumbnailFinder(BaseTaskFinder):
         # crowd the candidate window and stall real work behind them.
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
         pictures = self._db.run_immediate_read_task(
-            lambda session: self._fetch_missing(session, limit, suppressed_ids)
+            lambda session: self.fetch_missing(session, limit, suppressed_ids)
         )
         if not pictures:
             return None
@@ -52,7 +52,8 @@ class MissingThumbnailFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def _fetch_missing(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing(session: Session, limit: int, suppressed_ids=None):
+        """Up to *limit* pictures with a file and no thumbnail, by id, none of *suppressed_ids*."""
         stmt = (
             select(Picture)
             .where(Picture.thumbnail_width.is_(None))
