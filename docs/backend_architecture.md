@@ -12849,6 +12849,16 @@ Every key a table writes is on `TUNABLE_KEYS`. Keys are dotted paths relative to
 merges, `[*]` writing the single dataset and the prompt list becoming
 `sample.samples`.
 
+**Previews in the inference target's look.** A Krea 2 Raw LoRA is meant to run
+on Krea 2 Turbo, and Raw's own previews look nothing like that. So the recipe's
+`inference_target` is `turbo`: previews are drawn at Turbo's 8 steps, guidance 1,
+with a Turbo-minus-Raw LoRA (an SVD extract, rank 128) locked as
+`model.inference_lora_path`. ai-toolkit switches that LoRA on only while previews
+are drawn, so the run keeps Raw loaded and trains on Raw. ai-toolkit's krea2 class
+never loads that key, so the trainer hook (`trainer_hook/sitecustomize.py`)
+loads it before the first preview. If it cannot, the previews are drawn without
+it and the trainer's output says why.
+
 `presets.resolve` takes the choices, the picture count and the room, and
 returns every value with its source (`model`, `subject`, `effort`, `pictures`,
 `captions`, `gpu`, `pinned`) for the dialog's "Comes from" column. Steps are

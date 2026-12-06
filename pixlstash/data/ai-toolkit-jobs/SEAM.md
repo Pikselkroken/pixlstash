@@ -36,6 +36,9 @@ PixlStash sees a spike that is freed between two of its polls. It imports the in
 `sitecustomize` after itself. Its one effect on the trainer is resetting torch's peak memory
 counters each time it writes; ai-toolkit's training code does not read them. If it stops (it says
 why in `trainer_output.log`), the backend logs that the run is measured by polls alone.
+It also loads a recipe's `model.inference_lora_path` (a LoRA on only while previews are drawn)
+before the first preview where ai-toolkit's model class does not (Krea 2), and draws the previews
+without it, saying why in `trainer_output.log`, if it cannot.
 
 The install check (the torch probe and `run.py --help`) runs with the same parent env minus those
 keys, so it sees the torch the trainer will.
