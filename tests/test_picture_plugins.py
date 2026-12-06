@@ -23,7 +23,7 @@ from pixlstash.services import plugin_service
 from pixlstash.services.library_generation_coordinator import (
     LibraryGenerationCoordinator,
 )
-from tests.utils import quiesce_background_work
+from tests.utils import exif_that_does_not_write_back, quiesce_background_work
 
 API_PREFIX = "/api/v1"
 
@@ -469,6 +469,27 @@ def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
             )
 
 
+def test_plugin_png_output_is_turned_once_when_its_exif_does_not_write_back():
+    """Pillow parses the source's EXIF but cannot write it back. The loader
+    turns the pixels all the same, so the text chunks must lose the
+    orientation too, or the output is turned a second time on display."""
+    from PIL import PngImagePlugin
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "sideways.png")
+        raw = exif_that_does_not_write_back(6)
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+        Image.new("RGB", (40, 20), color=(200, 30, 30)).save(source, pnginfo=info)
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            # 40x20 stored + orientation 6 loads as 20x40; rotating 90° right => 40x20.
+            assert out.size == (40, 20)
+            assert out.getexif().get(0x0112, 1) == 1, (
+                "output carried the source's orientation and will be double-rotated"
+            )
+
+
 def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable(caplog):
     """An EXIF chunk Pillow cannot parse must not cost the output the source's
     other text chunks. The output is saved straight from the pixels, because
@@ -485,7 +506,9 @@ def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable(cap
         pixels = Image.new("RGB", (24, 32), color=(10, 20, 30))
         pixels.save(source, pnginfo=info)
 
-        with caplog.at_level(logging.WARNING, logger="pixlstash.image_plugins.service"):
+        with caplog.at_level(
+            logging.WARNING, logger="pixlstash.utils.image_processing.orientation"
+        ):
             output_bytes, _ext = _save_output_images(pixels, "PNG", source)
         with Image.open(BytesIO(output_bytes)) as out:
             assert (
@@ -494,9 +517,9 @@ def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable(cap
             )
         assert any(
             record.levelno == logging.WARNING
-            and f"Kept the PNG text chunks of {source} unturned" in record.getMessage()
+            and f"EXIF in {source} does not parse" in record.getMessage()
             for record in caplog.records
-        ), "expected a warning that the text kept its orientation"
+        ), "expected a warning that the EXIF does not parse"
 
 
 def test_plugin_png_output_keeps_the_exif_a_text_chunk_carries():

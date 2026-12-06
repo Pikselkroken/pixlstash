@@ -222,6 +222,12 @@ def read_orientation(file_path: str) -> int:
 #: not hex.
 EXIF_PARSE_ERRORS = (SyntaxError, struct.error, ValueError)
 
+#: What Pillow's ``Exif.tobytes()`` raises for a block that parses but holds a
+#: value its tag's type cannot write, such as text in a ``SHORT`` tag.
+#: ``ImageOps.exif_transpose`` writes the turned block back, so it raises them
+#: too.
+EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError)
+
 
 def _warn_exif_does_not_parse(img: Image.Image, exc: Exception) -> None:
     logger.warning(
@@ -247,17 +253,37 @@ def readable_exif(img: Image.Image) -> Image.Exif:
 def exif_transposed(img: Image.Image) -> Image.Image:
     """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored and
     without its EXIF block when that does not parse, as for an image without
-    one. Pillow raises on the first ``getexif()`` of an image only, so call
-    this before anything else reads the EXIF of *img*."""
+    one. A block that parses but does not write back gives a turned copy whose
+    block holds no tags. Pillow raises on the first ``getexif()`` of an image
+    only, so call this before anything else reads the EXIF of *img*."""
     try:
-        img.getexif()
+        exif = img.getexif()
     except EXIF_PARSE_ERRORS as exc:
         _warn_exif_does_not_parse(img, exc)
         copy = img.copy()
         copy.info.pop("exif", None)
         copy.info.pop("Raw profile type exif", None)
         return copy
-    return ImageOps.exif_transpose(img)
+    try:
+        return ImageOps.exif_transpose(img)
+    except EXIF_WRITE_ERRORS as exc:
+        logger.warning(
+            "EXIF in %s does not write back (%s: %s); turned without its tags",
+            getattr(img, "filename", "") or "an in-memory image",
+            type(exc).__name__,
+            exc,
+        )
+    # Turn a copy whose block holds the orientation alone. Pillow writes that
+    # one back, and takes the orientation out of the XMP as it does. The
+    # orientation can be stored as a float, which a SHORT cannot hold.
+    bare = img.copy()
+    block = _exif_payload(int(exif[ORIENTATION_TAG]))
+    if "exif" in bare.info:
+        bare.info["exif"] = block
+    else:
+        # The only other key Pillow writes the turned block back into.
+        bare.info["Raw profile type exif"] = f"\nexif\n{len(block):8}\n{block.hex()}\n"
+    return ImageOps.exif_transpose(bare)
 
 
 def opens_upright(image_format: str | None) -> bool:

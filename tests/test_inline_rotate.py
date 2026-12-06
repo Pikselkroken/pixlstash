@@ -60,7 +60,11 @@ from pixlstash.services import operation_log_service
 from pixlstash.tasks import TaskType
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
-from tests.utils import closure_vars, upload_pictures_and_wait
+from tests.utils import (
+    closure_vars,
+    exif_that_does_not_write_back,
+    upload_pictures_and_wait,
+)
 
 API = "/api/v1"
 
@@ -875,6 +879,38 @@ def test_a_served_png_turned_by_a_text_exif_chunk_keeps_that_exif(client, server
         served.load()
         assert served.size == (48, 64), "expected the turned render"
         assert served.getexif().get(0x0110) == "PixlCam 9000"
+        assert served.getexif().get(0x0112, 1) == 1, (
+            "the served copy kept the orientation it was turned by"
+        )
+
+
+def test_a_served_png_whose_exif_does_not_write_back_is_served_turned(client, server):
+    """Pillow parses the block but raises when it writes the turned one back.
+    The orientation in the XMP has to go as well, or a viewer reads it there."""
+    _counter[0] += 1
+    image = Image.new("RGB", (64, 48), color=(_counter[0] * 7 % 256, 66, 77))
+    raw = exif_that_does_not_write_back(6)
+    info = PngInfo()
+    info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+    info.add_itxt(
+        "XML:com.adobe.xmp",
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+        'tiff:Orientation="6"/></rdf:RDF></x:xmpmeta>',
+    )
+    buf = io.BytesIO()
+    image.save(buf, format="PNG", pnginfo=info)
+    result = upload_pictures_and_wait(
+        client, [("file", ("exif-no-write-back.png", buf.getvalue(), "image/png"))]
+    )
+    picture_id = result["results"][0]["picture_id"]
+
+    resp = client.get(f"{API}/pictures/{picture_id}.png")
+    assert resp.status_code == 200, resp.text
+    with Image.open(io.BytesIO(resp.content)) as served:
+        served.load()
+        assert served.size == (48, 64), "expected the turned render"
         assert served.getexif().get(0x0112, 1) == 1, (
             "the served copy kept the orientation it was turned by"
         )

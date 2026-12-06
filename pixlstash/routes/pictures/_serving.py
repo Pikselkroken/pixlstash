@@ -17,7 +17,7 @@ from io import BytesIO
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from PIL import Image, ImageOps
+from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.db_models import Picture
@@ -29,7 +29,10 @@ from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     WATERMARK_CACHE_SUFFIX,
 )
-from pixlstash.utils.image_processing.orientation import png_text_after_turn
+from pixlstash.utils.image_processing.orientation import (
+    exif_transposed,
+    png_text_after_turn,
+)
 from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
 from pixlstash.utils.watermark import (
     VIDEO_WATERMARK_REFUSAL,
@@ -243,10 +246,10 @@ def register_routes(router, server):
                     source_info = pil_img.info
                     source_text = getattr(pil_img, "text", None) or {}
                     # Turned FIRST, so anything composited below lands the right
-                    # way up. `exif_transpose` also drops the orientation tag it
+                    # way up. `exif_transposed` also drops the orientation tag it
                     # has just applied, so the result cannot be turned twice.
                     if needs_transpose:
-                        pil_img = ImageOps.exif_transpose(pil_img)
+                        pil_img = exif_transposed(pil_img)
                     # The text chunks are the str values of the image's info,
                     # taken after the turn, which removes an orientation kept
                     # in the XMP or a ``Raw profile type exif`` chunk.
