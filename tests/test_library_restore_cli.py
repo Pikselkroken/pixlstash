@@ -37,7 +37,10 @@ from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
 from pixlstash.server_config_io import SHARE_LINK_RESET_KEY
-from pixlstash.services.library_restore_service import SERVER_CONFIG_FILENAME
+from pixlstash.services.library_restore_service import (
+    SERVER_CONFIG_FILENAME,
+    plan_restore,
+)
 
 _VAULT_SCHEMA = (
     "CREATE TABLE picture (id INTEGER PRIMARY KEY, file_path TEXT)",
@@ -665,6 +668,28 @@ def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
         for entry in os.listdir(system_tmp)
         if entry.startswith("pixlstash-restore-peek-")
     ] == []
+
+
+def test_a_manifest_without_the_optional_fields_reads_their_defaults(temp_root):
+    """An absent picture count, folder list or metadata-only flag reads as 0,
+    [] and false rather than being refused."""
+    source = _install(temp_root, "defaults")
+    archive = os.path.join(temp_root, "defaults.tar")
+    manifest = b'{"library_uuid": "u"}'
+    with tarfile.open(archive, "w") as tar:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+        tar.add(source["hub_path"], arcname="hub.db")
+
+    plan = plan_restore(
+        archive, os.path.join(temp_root, "defaults-restored"), source["hub_path"]
+    )
+    assert (plan.picture_count, plan.reference_folders, plan.metadata_only) == (
+        0,
+        [],
+        False,
+    )
 
 
 def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(
