@@ -72,6 +72,9 @@ export const useWsStore = defineStore("ws", () => {
     newFaces: null,
     originClientId: null,
   });
+  // Bumped when the live stream reopens. The events sent while it was down are
+  // not replayed, so whatever follows the signals above re-reads in full.
+  const wsResync = ref({ key: 0 });
   const wsPluginProgress = ref({ key: 0, payload: null });
   const isUploadInProgress = ref(false);
 
@@ -139,6 +142,7 @@ export const useWsStore = defineStore("ws", () => {
     wsTextUpdate,
     wsOrientationUpdate,
     wsFacesUpdate,
+    wsResync,
     wsPluginProgress,
     isUploadInProgress,
     clientId,

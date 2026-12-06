@@ -467,9 +467,8 @@ class WsBroadcasterMixin:
         stale = []
 
         async def send(client) -> None:
-            # A socket that falls behind is closed with the reason that makes
-            # the tab refetch: it has missed this event, and a plain reconnect
-            # would not fetch it again.
+            # A socket that falls behind is closed: it has missed this event,
+            # which its tab re-reads once it reconnects.
             pending = client.get("pending_sends", 0)
             if pending >= _MAX_PENDING_SENDS:
                 await self._drop_stalled_websocket(client)

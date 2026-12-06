@@ -15,6 +15,8 @@ import { setActivePinia, createPinia } from "pinia";
 // before the module body, so a plain `const` here would still be uninitialised.
 const {
   applyPictureEvent,
+  dedupResync,
+  getPendingMoves,
   handleMessage,
   isReadOnly,
   isFullRestoreRequestInFlight,
@@ -23,6 +25,8 @@ const {
   reloadAfterFullRestore,
 } = vi.hoisted(() => ({
   applyPictureEvent: vi.fn(() => ({ action: "ignored", reason: "test" })),
+  dedupResync: vi.fn(() => ({ action: "reload", reason: "test" })),
+  getPendingMoves: vi.fn(async () => ({})),
   handleMessage: vi.fn(() => ({ action: "ignored", reason: "test" })),
   // Only ever read as `.value`, so a bare box stands in for the real ref
   // without dragging Vue into the hoisted block.
@@ -37,7 +41,12 @@ const patchWorkflowCard = vi.hoisted(() => vi.fn(async () => ({})));
 vi.mock("../api/workflows", () => ({ patchWorkflowCard }));
 
 vi.mock("../stores/useDedupStore", () => ({
-  useDedupStore: () => ({ applyPictureEvent }),
+  useDedupStore: () => ({ applyPictureEvent, resync: dedupResync }),
+}));
+
+vi.mock("../api/moves", async (importOriginal) => ({
+  ...(await importOriginal()),
+  getPendingMoves,
 }));
 
 /** The deps the socket handed the realtime sync, for its view classifier. */
@@ -76,6 +85,11 @@ import { useSelectionStore } from "../stores/useSelectionStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
+import { useOperationStore } from "../stores/useOperationStore";
+import { useInboxStore } from "../stores/useInboxStore";
+import { useImportFoldersStore } from "../stores/useImportFoldersStore";
+import { useMovesStore } from "../stores/useMovesStore";
+import { useSnapshotsStore } from "../stores/useSnapshotsStore";
 // The real ones: the apiClient mock below spreads `importOriginal`, so a test
 // can drive an actual session transition rather than a stand-in for one.
 import {
@@ -99,7 +113,7 @@ describe("updates socket close lifecycle", () => {
     expect(reconnect).not.toHaveBeenCalled();
   });
 
-  it("reconnects and refetches a client the server stopped sending to", () => {
+  it("reconnects a client the server stopped sending to", () => {
     const reload = vi.fn();
     const reconnect = vi.fn();
 
@@ -110,7 +124,6 @@ describe("updates socket close lifecycle", () => {
 
     expect(reload).not.toHaveBeenCalled();
     expect(reconnect).toHaveBeenCalledOnce();
-    expect(reconnect).toHaveBeenCalledWith({ refetch: true });
   });
 
   it("reconnects after an ordinary transport close", () => {
@@ -150,6 +163,24 @@ class FakeWebSocket {
   }
 }
 
+/**
+ * Stand in for the reads a reopened socket makes, so a case can see which ran
+ * without any of them reaching the network.
+ */
+function stubResyncReads() {
+  const snapshots = useSnapshotsStore();
+  return {
+    operations: vi.spyOn(useOperationStore(), "refresh").mockResolvedValue(),
+    inbox: vi.spyOn(useInboxStore(), "refreshSoon").mockReturnValue(),
+    importFolders: vi
+      .spyOn(useImportFoldersStore(), "refreshSoon")
+      .mockReturnValue(),
+    workflows: vi.spyOn(useWorkflowsStore(), "onWorkflowsChanged"),
+    snapshots: vi.spyOn(snapshots, "fetchSnapshots").mockResolvedValue(),
+    snapshotStatus: vi.spyOn(snapshots, "fetchStatus").mockResolvedValue(),
+  };
+}
+
 /** Deliver one server frame, exactly as the browser would. */
 function receive(payload) {
   socket.onmessage({ data: JSON.stringify(payload) });
@@ -161,6 +192,9 @@ beforeEach(() => {
   socketCount = 0;
   isReadOnly.value = false;
   applyPictureEvent.mockClear();
+  dedupResync.mockClear();
+  getPendingMoves.mockReset();
+  getPendingMoves.mockResolvedValue({});
   handleMessage.mockClear();
   reloadAfterFullRestore.mockClear();
   prepareForFullRestoreTransition.mockClear();
@@ -333,7 +367,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     vi.useRealTimers();
   });
 
-  it("refetches the grid and sidebar once a socket that missed updates reopens", async () => {
+  it("re-reads the grid and sidebar once a socket that missed updates reopens", async () => {
     vi.useFakeTimers();
     const reload = vi.fn();
     const location = window.location;
@@ -346,7 +380,9 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       // The grid's own re-read: its reload for a live update is skipped while
       // the grid is scrolled.
       const refetchInPlace = vi.fn();
+      stubResyncReads();
       connect({ refreshSidebar, gridContainer: ref({ refetchInPlace }) });
+      socket.onopen();
 
       socket.onclose({ code: 1012, reason: "Missed updates" });
       await vi.advanceTimersByTimeAsync(2000);
@@ -369,6 +405,37 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       });
       vi.useRealTimers();
     }
+  });
+
+  // The stream feeds more than the grid, and a reconnect replays none of it.
+  it("picks up what the other stores missed once the socket reopens", async () => {
+    vi.useFakeTimers();
+    const reads = stubResyncReads();
+    connect();
+    socket.onopen();
+    // The first open has missed nothing.
+    expect(getPendingMoves).not.toHaveBeenCalled();
+    expect(dedupResync).not.toHaveBeenCalled();
+
+    // A folder was reorganised while the socket was down, so its
+    // external_moves_pending frame went nowhere.
+    const move = { review_id: 1, picture_id: 7 };
+    getPendingMoves.mockResolvedValue({ unambiguous: [move] });
+    socket.onclose({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(2000);
+    socket.onopen();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(useMovesStore().unambiguous).toEqual([move]);
+    expect(dedupResync).toHaveBeenCalledOnce();
+    expect(reads.operations).toHaveBeenCalledWith({ narrate: false });
+    expect(reads.inbox).toHaveBeenCalledOnce();
+    expect(reads.importFolders).toHaveBeenCalledOnce();
+    expect(reads.workflows).toHaveBeenCalledWith({ reason: "recipes" });
+    expect(reads.snapshots).toHaveBeenCalledOnce();
+    expect(reads.snapshotStatus).toHaveBeenCalledOnce();
+    expect(useWsStore().wsResync.key).toBe(1);
+    vi.useRealTimers();
   });
 
   it("reconnects without reloading when the server stops", async () => {

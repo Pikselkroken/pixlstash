@@ -17,6 +17,7 @@
     :textUpdate="wsStore.wsTextUpdate"
     :orientationUpdate="wsStore.wsOrientationUpdate"
     :facesUpdate="wsStore.wsFacesUpdate"
+    :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"

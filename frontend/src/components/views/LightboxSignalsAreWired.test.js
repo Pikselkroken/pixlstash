@@ -23,7 +23,8 @@ const gridSource = read("./ImageGrid.vue");
 const storeSource = read("../../stores/useWsStore.js");
 const lightboxSource = read("./Lightbox.vue");
 
-// Every `ws…Update` the store exposes. `wsTagUpdate` belongs here too: the grid
+// Every `ws…Update` the store exposes, and `wsResync`, which stands for all of
+// them after the stream reopens. `wsTagUpdate` belongs here too: the grid
 // consumes it (the LIKENESS_GROUPS re-rank, the tag-filter refresh) AND
 // ImageGrid binds it to the lightbox, whose watcher re-reads metadata on a
 // foreign tag edit - so the template line is load-bearing for the lightbox and
@@ -41,6 +42,7 @@ const OVERLAY_SIGNALS = [
   ["wsTextUpdate", "textUpdate"],
   ["wsOrientationUpdate", "orientationUpdate"],
   ["wsFacesUpdate", "facesUpdate"],
+  ["wsResync", "resync"],
 ];
 
 describe("lightbox WS signals are wired end to end", () => {
@@ -70,7 +72,7 @@ describe("lightbox WS signals are wired end to end", () => {
     // catch it by counting - with no exclusion list, because an exclusion is
     // how the last hole got in.
     const declared = [
-      ...storeSource.matchAll(/const (ws\w*Update) = ref\(/g),
+      ...storeSource.matchAll(/const (ws\w*Update|wsResync) = ref\(/g),
     ].map((m) => m[1]);
     expect(declared.sort()).toEqual(OVERLAY_SIGNALS.map(([r]) => r).sort());
   });

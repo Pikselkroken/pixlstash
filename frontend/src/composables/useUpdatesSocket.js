@@ -58,10 +58,6 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * store value in this SPA belongs to the retired library, so reload the
  * document instead of reconnecting the socket underneath stale client state.
  *
- * Code 1012 with the missed-updates reason means the server dropped events this
- * tab was too slow to take, and a reconnect does not replay them. Reconnect,
- * and have the new socket refetch the grid and sidebar.
- *
  * Code 1008 with one of the credential reasons means the session or token
  * that opened the socket no longer admits it. The session check decides what
  * follows: an ended session signs the tab out (`checkSession` clears
@@ -71,10 +67,6 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
 export function handleUpdatesSocketClose(event, { reload, reconnect }) {
   if (event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON) {
     reload();
-    return;
-  }
-  if (event?.code === 1012 && event?.reason === MISSED_UPDATES_CLOSE_REASON) {
-    reconnect({ refetch: true });
     return;
   }
   if (event?.code === 1008 && CREDENTIAL_CLOSE_REASONS.has(event?.reason)) {
@@ -200,7 +192,9 @@ export function useUpdatesSocket({
   let reconnectEnabled = false;
   let gridWsCoalesceTimer = null;
   let fullRestorePending = false;
-  let refetchOnOpen = false;
+  // A reconnect does not replay the events sent while the socket was down, so
+  // every open after the first re-reads what the stream feeds.
+  let hasOpened = false;
   // "A sidebar strip a few seconds after the moves stop" (release plan §4
   // Phase 5): reorganising a folder queues one EXTERNAL_MOVES_PENDING event
   // per scan, and a scan runs once per batch rather than once per file, but
@@ -376,15 +370,10 @@ export function useUpdatesSocket({
 
     ws.onopen = () => {
       sendUpdatesFilters();
-      // Refetch once open, not at the close, so the events sent while the
-      // socket was down are covered too. Not through fullGridReload: a grid
-      // scrolled past half a row skips that reload.
-      if (refetchOnOpen) {
-        refetchOnOpen = false;
-        gridApi.refetchInPlace();
-        clearPillIds();
-        refreshSidebar();
-      }
+      // Once open, not at the close, so the events sent while the socket was
+      // down are covered too.
+      if (hasOpened) resyncStores();
+      hasOpened = true;
     };
 
     ws.onmessage = (event) => {
@@ -775,11 +764,10 @@ export function useUpdatesSocket({
       }
       handleUpdatesSocketClose(event, {
         reload: () => window.location.reload(),
-        reconnect: ({ refetch = false } = {}) => {
+        reconnect: () => {
           // After a credential close this runs once the session check
           // answers, and the tab may have been torn down by then.
           if (!reconnectEnabled) return;
-          if (refetch) refetchOnOpen = true;
           updatesReconnectTimer = setTimeout(() => {
             updatesReconnectTimer = null;
             connectUpdatesSocket();
@@ -787,6 +775,34 @@ export function useUpdatesSocket({
         },
       });
     };
+  }
+
+  /**
+   * Re-read every store the stream feeds, for a socket that has reopened.
+   *
+   * The grid is re-read in place, not through fullGridReload, which a grid
+   * scrolled past half a row skips. A share session is sent no events, so it
+   * has missed none, and most of these reads are owner-only.
+   */
+  function resyncStores() {
+    if (isReadOnly.value) return;
+    gridApi.refetchInPlace();
+    clearPillIds();
+    refreshSidebar();
+    operationStore.refresh({ narrate: false });
+    dedupStore.resync();
+    inboxStore.refreshSoon();
+    importFoldersStore.refreshSoon();
+    tasksStore.nudge();
+    movesStore.fetchPending();
+    workflowsStore.onWorkflowsChanged({ reason: "recipes" });
+    if (modelShelfStore.loaded) modelShelfStore.fetchRows();
+    useWorkflowTemplatesStore().onModelsArrived();
+    const modelFolders = useModelFoldersStore();
+    if (modelFolders.loaded) modelFolders.refresh({ quiet: true });
+    snapshotsStore.fetchSnapshots();
+    snapshotsStore.fetchStatus();
+    wsStore.wsResync = { key: wsStore.wsResync.key + 1 };
   }
 
   function disconnectUpdatesSocket() {
