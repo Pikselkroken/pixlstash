@@ -80,7 +80,7 @@ from pixlstash.services.model_kind_suggestions import (
 from pixlstash.server import Server
 from pixlstash.services import builtin_caches, builtin_models, comfyui_service
 from pixlstash.services import civitai_lookup
-from pixlstash.services import model_downloads
+from pixlstash.services import model_downloads, model_mover
 from pixlstash.services import model_shelf_service, model_workflow_sets
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -6611,8 +6611,6 @@ def test_a_download_folder_swapped_for_a_link_during_its_relocation_is_left_alon
     """The companions follow by name once every engine is copied, which can take
     minutes. The folder swapped for a link meanwhile must not send the files
     behind the link to the new location."""
-    from pixlstash.services import model_mover
-
     downloads = relocatable_downloads.downloads
     outside = tmp_path / "outside"
     outside.mkdir()
