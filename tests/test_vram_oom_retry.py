@@ -83,6 +83,19 @@ def test_is_vram_oom_recognises_onnx_runtimes_full_arena():
     )
 
 
+def test_is_vram_oom_recognises_onnx_runtimes_arena_limit():
+    """The session's own ``gpu_mem_limit`` refusing a batch (#3272)."""
+    assert is_vram_oom(
+        RuntimeError(
+            "[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Non-zero status code "
+            "returned while running MatMul node. Status Message: bfc_arena.cc:359 "
+            "void* onnxruntime::BFCArena::AllocateRawInternal(size_t, bool, "
+            "onnxruntime::Stream*) Available memory of 2132754688 is smaller "
+            "than requested bytes of 4303360000"
+        )
+    )
+
+
 def test_is_vram_oom_looks_through_a_plugin_wrapper():
     # `raise RuntimeError(...) from oom` is how a plugin reports one.
     wrapper = RuntimeError("plugin 'example-plugin' failed to load its model")
