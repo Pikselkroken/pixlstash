@@ -36,6 +36,7 @@ from pixlstash.hub.registry import (
     Library,
     LibraryError,
     LibraryNotFoundError,
+    owns_pending_import_folder,
     remove_library_made_entries,
     resolve_path,
     validate_vault_folder,
@@ -637,26 +638,36 @@ class LibrarySwitchService:
         folder = resolve_path(library.path)
         temporary = os.path.join(folder, library.vault_filename)
 
+        owned = owns_pending_import_folder(library)
         landed = self.switch_to_scratch_library(leaving=library)
         # Only now: the vault is closed and nothing is serving out of it.
-        for name in (
-            library.vault_filename,
-            f"{library.vault_filename}-wal",
-            f"{library.vault_filename}-shm",
-        ):
-            path = os.path.join(folder, name)
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except OSError as exc:
-                logger.warning(
-                    "Could not remove %s after the import was discarded: %s. "
-                    "It is a database of an import nobody kept and can be "
-                    "deleted by hand.",
-                    path,
-                    exc,
-                )
-        remove_library_made_entries(library)
+        if owned:
+            # Before the database goes: it is what makes the folder ours.
+            remove_library_made_entries(library)
+            for name in (
+                library.vault_filename,
+                f"{library.vault_filename}-wal",
+                f"{library.vault_filename}-shm",
+            ):
+                path = os.path.join(folder, name)
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                except OSError as exc:
+                    logger.warning(
+                        "Could not remove %s after the import was discarded: %s. "
+                        "It is a database of an import nobody kept and can be "
+                        "deleted by hand.",
+                        path,
+                        exc,
+                    )
+        else:
+            logger.warning(
+                "Not removing files from %s: it holds no temporary database from "
+                "this library's own import, so they are not ours to delete. The "
+                "registration is dropped and the folder is left as it is.",
+                folder,
+            )
         self._server.library_registry.forget(library.id)
         logger.info(
             "Discarded the unfinished import into %s; %s is gone and the "

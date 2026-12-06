@@ -6411,6 +6411,101 @@ def test_a_symlink_into_a_system_directory_is_refused_not_followed(
     ]
 
 
+def test_a_relocation_cannot_put_the_store_inside_a_reference_folder(
+    shelf_env, relocatable_store, tmp_path
+):
+    """A store inside a reference folder would put its files under a root the
+    library indexes and serves. Refused with nothing moved. Positive control: a
+    destination outside that folder still relocates."""
+    from pixlstash.db_models.reference_folder import (
+        ReferenceFolder,
+        ReferenceFolderStatus,
+    )
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+
+    def _add(session):
+        session.add(
+            ReferenceFolder(
+                folder=str(photos), label="photos", status=ReferenceFolderStatus.ACTIVE
+            )
+        )
+        session.commit()
+
+    shelf_env.server.vault.db.run_task(_add)
+    url = f"{API}/model-folders/{relocatable_store.managed_id}/relocate"
+
+    inside = photos / "models"
+    r = shelf_env.owner.post(url, json={"path": str(inside)})
+    assert r.status_code == 409, r.text
+    assert "reference folder" in r.text, r.text
+    assert not inside.exists()
+    assert sorted(p.name for p in relocatable_store.store.iterdir()) == [
+        "one.safetensors",
+        "two.safetensors",
+    ]
+
+    assert (
+        shelf_env.owner.post(
+            url, json={"path": str(relocatable_store.target)}
+        ).status_code
+        == 202
+    )
+    _await_move(shelf_env)
+    assert [row["path"] for row in _managed_rows(shelf_env)] == [
+        str(relocatable_store.target)
+    ]
+
+
+def test_a_relocation_cannot_put_the_store_around_a_reference_folder(
+    shelf_env, relocatable_store, tmp_path
+):
+    """The reverse direction: a destination that contains a reference folder is
+    refused too, since the store would sit over a root the library indexes.
+    Nothing moves. Positive control: the same store still relocates to a
+    destination that contains no reference folder."""
+    from pixlstash.db_models.reference_folder import (
+        ReferenceFolder,
+        ReferenceFolderStatus,
+    )
+
+    photos = tmp_path / "photos"
+    refs = photos / "refs"
+    refs.mkdir(parents=True)
+
+    def _add(session):
+        session.add(
+            ReferenceFolder(
+                folder=str(refs), label="refs", status=ReferenceFolderStatus.ACTIVE
+            )
+        )
+        session.commit()
+
+    shelf_env.server.vault.db.run_task(_add)
+    url = f"{API}/model-folders/{relocatable_store.managed_id}/relocate"
+
+    r = shelf_env.owner.post(url, json={"path": str(photos)})
+    assert r.status_code == 409, r.text
+    assert "reference folder" in r.text, r.text
+    assert not (photos / "models").exists()
+    assert sorted(p.name for p in relocatable_store.store.iterdir()) == [
+        "one.safetensors",
+        "two.safetensors",
+    ]
+
+    assert (
+        shelf_env.owner.post(
+            url, json={"path": str(relocatable_store.target)}
+        ).status_code
+        == 202
+    )
+    _await_move(shelf_env)
+    assert [row["path"] for row in _managed_rows(shelf_env)] == [
+        str(relocatable_store.target)
+    ]
+
+
 def test_a_relocation_target_must_be_absolute_and_off_the_system_blocklist(
     shelf_env, relocatable_store
 ):

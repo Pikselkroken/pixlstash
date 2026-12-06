@@ -1076,9 +1076,9 @@ def _cmd_restore(args: argparse.Namespace) -> int:
         )
         if plan.other_libraries:
             print(
-                f"  - bring back {plan.other_libraries} other library "
-                "registration(s) from the archive; any whose folder is not on "
-                "this machine will show as (not found)"
+                f"  - leave out {plan.other_libraries} other library "
+                "registration(s) the archive carries; your current libraries stay "
+                "registered as they are"
             )
         print()
         print("Your current library folder is NOT touched, and nothing is deleted.")

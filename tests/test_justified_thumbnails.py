@@ -237,6 +237,11 @@ class _FakeDB:
         self.image_root = image_root
 
 
+def _in_root(tmp_path):
+    """A stand-in for ``Vault.library_picture_path`` over *tmp_path*."""
+    return lambda stored: ImageUtils.resolve_picture_path(str(tmp_path), stored)
+
+
 def _write_source(tmp_path, name, w, h):
     path = tmp_path / name
     _solid_image(w, h).save(path)
@@ -246,7 +251,7 @@ def _write_source(tmp_path, name, w, h):
 def test_task_generates_whole_frame_bitmap_and_square_crop(tmp_path):
     _write_source(tmp_path, "a.png", 1000, 500)
     pic = SimpleNamespace(id=1, file_path="a.png", width=1000, height=500, faces=[])
-    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
     columns = task._resolve_columns(pic)
     assert columns is not None
     assert min(columns["thumbnail_width"], columns["thumbnail_height"]) == 384
@@ -266,7 +271,7 @@ def test_task_square_crop_follows_faces(tmp_path):
     _write_source(tmp_path, "b.png", 1200, 600)
     face = SimpleNamespace(bbox=[900, 250, 1050, 400])  # right side
     pic = SimpleNamespace(id=2, file_path="b.png", width=1200, height=600, faces=[face])
-    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
     columns = task._resolve_columns(pic)
     centred = round((columns["thumbnail_width"] - columns["square_crop_side"]) / 2.0)
     assert columns["square_crop_x"] > centred
@@ -274,7 +279,7 @@ def test_task_square_crop_follows_faces(tmp_path):
 
 def test_task_returns_none_for_missing_source(tmp_path):
     pic = SimpleNamespace(id=3, file_path="gone.png", width=100, height=100, faces=[])
-    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
     assert task._resolve_columns(pic) is None
 
 
@@ -379,6 +384,7 @@ def test_regeneration_announces_the_pictures_it_repaired(tmp_path):
     task = ThumbnailGenerationTask(
         _RecordingDB(str(tmp_path)),
         [pic],
+        _in_root(tmp_path),
         notifier=lambda event, data: announcements.append((event, data)),
     )
 
@@ -401,6 +407,7 @@ def test_regeneration_announces_nothing_when_it_changed_nothing(tmp_path):
     task = ThumbnailGenerationTask(
         _RecordingDB(str(tmp_path)),
         [pic],
+        _in_root(tmp_path),
         notifier=lambda event, data: announcements.append((event, data)),
     )
 
@@ -419,7 +426,7 @@ def test_a_broken_notifier_cannot_fail_a_persisted_batch(tmp_path):
         raise RuntimeError("socket is gone")
 
     task = ThumbnailGenerationTask(
-        _RecordingDB(str(tmp_path)), [pic], notifier=_explode
+        _RecordingDB(str(tmp_path)), [pic], _in_root(tmp_path), notifier=_explode
     )
 
     assert task._run_task() == {"changed_count": 1}

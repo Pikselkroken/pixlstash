@@ -23,9 +23,10 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 
 
 logger = get_logger(__name__)
@@ -143,7 +144,9 @@ def register_routes(router, server):
             ).all()
             return [face.to_public_dict() for face in rows]
 
-        return {"faces": server.vault.db.run_immediate_read_task(fetch_faces)}
+        faces = server.vault.db.run_immediate_read_task(fetch_faces)
+        narrow_cross_object_ids(server, request, faces, FACE_CROSS_OBJECT_FIELDS)
+        return {"faces": faces}
 
     @router.post(
         "/pictures/{id}/face",
@@ -197,11 +200,8 @@ def register_routes(router, server):
                 # orientation (a reference folder scan's) has it only in the file.
                 orientation = pic.orientation
                 if orientation is None:
-                    orientation = read_orientation(
-                        ImageUtils.resolve_picture_path(
-                            server.vault.image_root, pic.file_path
-                        )
-                    )
+                    picture_file = server.vault.library_picture_path(pic.file_path)
+                    orientation = read_orientation(picture_file) if picture_file else 1
                 shown_w, shown_h = pic.width, pic.height
                 if orientation in (5, 6, 7, 8):
                     # The stored size may already be turned (Pillow opens a

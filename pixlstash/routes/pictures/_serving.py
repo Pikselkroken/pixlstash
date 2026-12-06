@@ -30,6 +30,7 @@ from pixlstash.utils.image_processing.image_utils import (
     WATERMARK_CACHE_SUFFIX,
 )
 from pixlstash.utils.image_processing.orientation import png_text_after_turn
+from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
 from pixlstash.utils.watermark import (
     VIDEO_WATERMARK_REFUSAL,
     apply_watermark,
@@ -76,12 +77,37 @@ def register_routes(router, server):
             raise HTTPException(status_code=404, detail="Picture not found")
         pic = pics[0]
 
-        file_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        # Normalised once, and that value is what is checked and what is opened
+        # below. Checking the normalised form and opening the raw one lets a
+        # `..` through an owner's symlink resolve by the kernel, outside the check.
+        joined = ImageUtils.resolve_picture_path(server.vault.image_root, pic.file_path)
+        file_path = os.path.normpath(joined) if joined else None
         if not file_path or not os.path.isfile(file_path):
             logger.error(
                 f"File path missing or does not exist for picture id={pic.id}, file_path={pic.file_path}"
+            )
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic.id}"
+            )
+        # A stored path is only ever a library picture or one under a reference
+        # folder. Anything else is a row that did not come from this library's
+        # own writes, so the file is refused rather than streamed.
+        try:
+            library_roots = server.vault.library_picture_roots()
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Refusing to serve picture id=%s: its folders could not be listed: %s",
+                pic.id,
+                exc,
+            )
+            raise HTTPException(
+                status_code=503, detail="The library's folders could not be checked."
+            ) from exc
+        if not lexically_within(file_path, library_roots):
+            logger.error(
+                "Refusing to serve picture id=%s: stored path %s resolves outside the library and its reference folders",
+                pic.id,
+                pic.file_path,
             )
             raise HTTPException(
                 status_code=404, detail=f"File not found for picture id={pic.id}"

@@ -2,6 +2,7 @@
 
 import io
 import tempfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -165,8 +166,9 @@ def client(server):
 
 @pytest.fixture
 def pictures(server, tmp_path):
-    """Two pictures, one with a real file the mask is drawn on."""
-    path = tmp_path / "masked.png"
+    """Two pictures, one with a real file the mask is drawn on, in the library."""
+    path = Path(server.vault.image_root) / tmp_path.name / "masked.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(PICTURE).save(path)
 
     def create(session: Session):

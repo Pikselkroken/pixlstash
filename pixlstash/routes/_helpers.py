@@ -1,10 +1,16 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
+from io import BytesIO
+from typing import Sequence
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
+from PIL import Image
 from sqlmodel import Session, select
+from starlette.types import ASGIApp, Receive, Scope, Send
 
+from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -89,6 +95,176 @@ def require_hub(
     if hub is None:
         raise HTTPException(status_code=503, detail=detail)
     return hub
+
+
+# Caps for the similarity-search routes that a READ share link may post to
+# (face search, likeness search, character likeness search). Their uploads are
+# held in memory whole, so the bound is per file and per request. Imports are
+# not capped: they stream large files and are owner-only.
+SEARCH_UPLOAD_MAX_FILES = 16
+SEARCH_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+# Decoded size, not file size: a small PNG can inflate to gigabytes. Detection
+# holds every decoded image for the whole request, so the per-image and the
+# per-request pixel totals bound that memory.
+SEARCH_UPLOAD_MAX_PIXELS = 25_000_000
+SEARCH_UPLOAD_MAX_TOTAL_PIXELS = 100_000_000
+
+_search_logger = get_logger(__name__)
+
+
+def check_search_upload_count(files: Sequence) -> None:
+    """Refuse a similarity search that uploads more files than the cap."""
+    if len(files) > SEARCH_UPLOAD_MAX_FILES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"At most {SEARCH_UPLOAD_MAX_FILES} files may be uploaded per search.",
+        )
+
+
+def open_search_image(
+    raw_bytes: bytes, idx: int, pixels_used: int
+) -> tuple[Image.Image, int]:
+    """Decode one uploaded search image to RGB, after its pixel count is checked.
+
+    The size is read from the header before any pixel is decoded, so an image
+    over budget is refused without being inflated. Returns the RGB image and the
+    request's running pixel total including this image.
+    """
+    try:
+        probe = Image.open(BytesIO(raw_bytes))
+        width, height = probe.size
+    except Exception as exc:
+        _search_logger.warning(
+            "similarity search: could not open uploaded image %d (%s bytes): %s",
+            idx + 1,
+            len(raw_bytes),
+            exc,
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=f"File {idx + 1}: could not decode uploaded image.",
+        ) from exc
+    pixels = width * height
+    if (
+        pixels > SEARCH_UPLOAD_MAX_PIXELS
+        or pixels_used + pixels > SEARCH_UPLOAD_MAX_TOTAL_PIXELS
+    ):
+        _search_logger.warning(
+            "similarity search: uploaded image %d is %dx%d (%d px, %d px already in "
+            "this request); refusing over the pixel budget",
+            idx + 1,
+            width,
+            height,
+            pixels,
+            pixels_used,
+        )
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"File {idx + 1} is too large in pixels, or the search images "
+                "together are too large."
+            ),
+        )
+    try:
+        rgb = probe.convert("RGB")
+    except Exception as exc:
+        _search_logger.warning(
+            "similarity search: could not decode uploaded image %d (%s bytes): %s",
+            idx + 1,
+            len(raw_bytes),
+            exc,
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=f"File {idx + 1}: could not decode uploaded image.",
+        ) from exc
+    return rgb, pixels_used + pixels
+
+
+# The three search routes, by their path under the API prefix.
+_SEARCH_UPLOAD_SUFFIXES = (
+    "/pictures/face-search",
+    "/pictures/likeness-search",
+    "/characters/likeness-search",
+)
+# Allowance for multipart framing (boundaries and part headers) on top of the
+# files themselves.
+_SEARCH_MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+
+
+class SearchUploadLengthMiddleware:
+    """Refuse an oversize similarity-search upload before its body is parsed.
+
+    Starlette parses a multipart body before the handler runs, so the per-file
+    caps only bound what the handler reads. This checks the declared
+    ``Content-Length`` of the three search routes against the file count times
+    the per-file cap, and refuses a POST to them that declares no length. Scoped
+    to those routes on purpose: imports stream very large files.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or not _is_search_upload_path(scope["path"])
+        ):
+            await self.app(scope, receive, send)
+            return
+        declared = next(
+            (value for name, value in scope["headers"] if name == b"content-length"),
+            None,
+        )
+        if declared is None:
+            response = JSONResponse(
+                {"detail": "A Content-Length is required for this upload."},
+                status_code=411,
+            )
+        else:
+            try:
+                length = int(declared)
+            except ValueError:
+                response = JSONResponse(
+                    {"detail": "Content-Length must be a number."}, status_code=400
+                )
+            else:
+                limit = (
+                    SEARCH_UPLOAD_MAX_FILES * SEARCH_UPLOAD_MAX_BYTES
+                    + _SEARCH_MULTIPART_OVERHEAD_BYTES
+                )
+                if length <= limit:
+                    await self.app(scope, receive, send)
+                    return
+                response = JSONResponse(
+                    {"detail": "The search upload is larger than allowed."},
+                    status_code=413,
+                )
+        await response(scope, receive, send)
+
+
+def _is_search_upload_path(path: str) -> bool:
+    """Return True for the three similarity-search routes, with or without the API prefix."""
+    stripped = path.removeprefix("/api/v1").rstrip("/")
+    return stripped in _SEARCH_UPLOAD_SUFFIXES
+
+
+def check_search_upload_bytes(raw_bytes: bytes, idx: int) -> bytes:
+    """Refuse one uploaded file over the byte cap.
+
+    Callers read at most ``SEARCH_UPLOAD_MAX_BYTES + 1`` bytes, so an oversize
+    file costs one byte past the cap, never the whole upload.
+    """
+    if len(raw_bytes) > SEARCH_UPLOAD_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"File {idx + 1} is larger than "
+                f"{SEARCH_UPLOAD_MAX_BYTES // (1024 * 1024)} MB."
+            ),
+        )
+    return raw_bytes
 
 
 async def read_json_object(request: Request) -> dict:

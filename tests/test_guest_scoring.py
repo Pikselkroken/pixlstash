@@ -313,7 +313,7 @@ def test_post_new_session_persists_score():
             assert rows[0].score == 4
 
             # In-memory tracker knows this session is active
-            assert server.auth.count_active_guest_sessions() >= 1
+            assert any(sid == _SID for _tid, sid in server.auth._guest_sessions)
         finally:
             server.__exit__(None, None, None)
 
@@ -588,6 +588,75 @@ def test_fifo_eviction_removes_oldest():
             server.__exit__(None, None, None)
 
 
+def _second_read_token(owner_client) -> str:
+    r = owner_client.post(
+        f"{API}/users/me/token",
+        json={"description": "other share link", "scope": "READ"},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+def _post_session(rc, session_id: str):
+    return rc.post(
+        f"{API}/pictures/guest-scores",
+        json={"session_id": session_id, "set_cookie": False, "scores": {}},
+    )
+
+
+def test_concurrent_limit_is_per_token():
+    """A full share link refuses its own new guests, not another link's."""
+    with tempfile.TemporaryDirectory() as tmp:
+        server, owner_client, read_token = _setup(tmp, guest_max_concurrent_sessions=1)
+        try:
+            other_token = _second_read_token(owner_client)
+            assert (
+                _post_session(
+                    _read_client(server, read_token), "cap-a-0001"
+                ).status_code
+                == 200
+            )
+            assert (
+                _post_session(
+                    _read_client(server, read_token), "cap-a-0002"
+                ).status_code
+                == 503
+            )
+            r = _post_session(_read_client(server, other_token), "cap-b-0001")
+            assert r.status_code == 200, f"other link must not be refused: {r.text}"
+        finally:
+            server.__exit__(None, None, None)
+
+
+def test_fifo_eviction_is_per_token():
+    """Filling one share link's stored cap never deletes another link's sessions."""
+    with tempfile.TemporaryDirectory() as tmp:
+        server, owner_client, read_token = _setup(tmp, guest_max_stored_sessions=2)
+        try:
+            other_token = _second_read_token(owner_client)
+            rc_a = _read_client(server, read_token)
+            rc_b = _read_client(server, other_token)
+            assert _post_session(rc_b, "evict-b-0000").status_code == 200
+            assert _post_session(rc_a, "evict-a-0000").status_code == 200
+            time.sleep(0.02)
+            assert _post_session(rc_a, "evict-a-0001").status_code == 200
+            time.sleep(0.02)
+            # Link A is at its cap of 2: its oldest session is the victim.
+            assert _post_session(rc_a, "evict-a-0002").status_code == 200
+
+            def get_session_ids(session):
+                return {
+                    gs.session_id for gs in session.exec(select(GuestSession)).all()
+                }
+
+            ids = server.vault.db.run_immediate_read_task(get_session_ids)
+            assert "evict-b-0000" in ids, "other link's session was evicted"
+            assert "evict-a-0000" not in ids, "own oldest session should be evicted"
+            assert {"evict-a-0001", "evict-a-0002"} <= ids
+        finally:
+            server.__exit__(None, None, None)
+
+
 # ---------------------------------------------------------------------------
 # 14 & 15. SCORE sort uses COALESCE(guest_score, picture.score)
 # ---------------------------------------------------------------------------
@@ -746,65 +815,73 @@ class TestAuthServiceGuestTracking:
             logger=MagicMock(),
         )
 
+    def test_count_is_scoped_to_one_token(self):
+        auth = self._make_auth()
+        auth.record_guest_activity("sid-1", "tok-a")
+        auth.record_guest_activity("sid-2", "tok-b")
+        assert auth.count_active_guest_sessions("tok-a") == 1
+        assert auth.count_active_guest_sessions("tok-b") == 1
+        assert auth.count_active_guest_sessions("tok-c") == 0
+
     def test_initial_count_is_zero(self):
         auth = self._make_auth()
-        assert auth.count_active_guest_sessions() == 0
+        assert auth.count_active_guest_sessions("tok-a") == 0
 
     def test_record_activity_increments_count(self):
         auth = self._make_auth()
-        auth.record_guest_activity("sid-1")
-        assert auth.count_active_guest_sessions() == 1
+        auth.record_guest_activity("sid-1", "tok-a")
+        assert auth.count_active_guest_sessions("tok-a") == 1
 
     def test_multiple_sessions_counted(self):
         auth = self._make_auth()
-        auth.record_guest_activity("sid-1")
-        auth.record_guest_activity("sid-2")
-        auth.record_guest_activity("sid-3")
-        assert auth.count_active_guest_sessions() == 3
+        auth.record_guest_activity("sid-1", "tok-a")
+        auth.record_guest_activity("sid-2", "tok-a")
+        auth.record_guest_activity("sid-3", "tok-a")
+        assert auth.count_active_guest_sessions("tok-a") == 3
 
     def test_same_session_recorded_twice_counts_once(self):
         auth = self._make_auth()
-        auth.record_guest_activity("sid-1")
-        auth.record_guest_activity("sid-1")
-        assert auth.count_active_guest_sessions() == 1
+        auth.record_guest_activity("sid-1", "tok-a")
+        auth.record_guest_activity("sid-1", "tok-a")
+        assert auth.count_active_guest_sessions("tok-a") == 1
 
     def test_expired_session_not_counted(self):
         auth = self._make_auth()
         # Manually inject a stale timestamp
         stale_ts = time.time() - auth._GUEST_SESSION_ACTIVE_TTL - 1
         with auth._guest_sessions_lock:
-            auth._guest_sessions["stale-sid"] = stale_ts
-        assert auth.count_active_guest_sessions() == 0
+            auth._guest_sessions[("tok-a", "stale-sid")] = stale_ts
+        assert auth.count_active_guest_sessions("tok-a") == 0
 
     def test_mix_of_active_and_expired(self):
         auth = self._make_auth()
         stale_ts = time.time() - auth._GUEST_SESSION_ACTIVE_TTL - 1
         with auth._guest_sessions_lock:
-            auth._guest_sessions["stale"] = stale_ts
-        auth.record_guest_activity("fresh")
-        assert auth.count_active_guest_sessions() == 1
+            auth._guest_sessions[("tok-a", "stale")] = stale_ts
+        auth.record_guest_activity("fresh", "tok-a")
+        assert auth.count_active_guest_sessions("tok-a") == 1
 
     def test_a_suspend_counts_as_time_away(self, monkeypatch):
         """A machine suspended for two hours: the monotonic clock stood still
         but the guest has been away for two hours, so it is no longer active."""
         auth = self._make_auth()
-        auth.record_guest_activity("sid-1")
+        auth.record_guest_activity("sid-1", "tok-a")
         resumed_at = time.time() + 2 * 3600
         monkeypatch.setattr(time, "time", lambda: resumed_at)
-        assert auth.count_active_guest_sessions() == 0
+        assert auth.count_active_guest_sessions("tok-a") == 0
 
     def test_a_guest_seen_59_minutes_ago_still_counts(self, monkeypatch):
         auth = self._make_auth()
-        auth.record_guest_activity("sid-1")
+        auth.record_guest_activity("sid-1", "tok-a")
         later = time.time() + 59 * 60
         monkeypatch.setattr(time, "time", lambda: later)
-        assert auth.count_active_guest_sessions() == 1
+        assert auth.count_active_guest_sessions("tok-a") == 1
 
     def test_a_guest_seen_before_the_clock_steps_back_still_counts(self, monkeypatch):
         """A wall clock set back two hours leaves the guest's stamp ahead of
         now. The guest was just active, so it still counts."""
         auth = self._make_auth()
-        auth.record_guest_activity("sid-1")
+        auth.record_guest_activity("sid-1", "tok-a")
         stepped_back = time.time() - 2 * 3600
         monkeypatch.setattr(time, "time", lambda: stepped_back)
-        assert auth.count_active_guest_sessions() == 1
+        assert auth.count_active_guest_sessions("tok-a") == 1

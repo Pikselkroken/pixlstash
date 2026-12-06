@@ -20,7 +20,7 @@ from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.reference_folder_validator import (
     validate_reference_folder_accessible,
-    validate_reference_folder_path,
+    validate_reference_root,
 )
 
 logger = get_logger(__name__)
@@ -137,7 +137,7 @@ class ReferenceFolderScanFinder(BaseTaskFinder):
             resolved = self._path_mapper.resolve(rf.folder)
 
             # 2. Apply blocklist to the resolved path (defence in depth).
-            blocklist_error = validate_reference_folder_path(resolved)
+            blocklist_error = validate_reference_root(resolved)
             if blocklist_error:
                 logger.warning(
                     "Reference folder %s (resolved: %s) blocked after path-map: %s",

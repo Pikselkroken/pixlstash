@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 import uuid
+from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -108,6 +109,20 @@ WRITE_ENABLED_SCOPES: frozenset[str] = frozenset({"WRITE"})
 # in ``COMFYUI_SCOPE_ROUTES`` and no access to anything else. ComfyUI serves
 # its settings, key included, to anyone who can reach it, so the key is worth
 # only what the ComfyUI-PixlStash nodes call.
+# Most sources (client addresses) whose password-login failures are tracked at
+# once. Past this, the least recently failing source is forgotten first.
+_MAX_LOGIN_SOURCES = 4096
+# Failures from one source that lock it out. Verifications in flight for the
+# source count against the same limit, so a burst cannot run more than this many
+# password checks before the lockout arms.
+_LOGIN_SOURCE_FAILURES = 5
+# Process-wide floor on password login: this many failures from any mix of
+# sources inside the window pause password login for everyone for the pause.
+# A single source cannot reach it alone: its own lockout (five failures, then one
+# attempt per minute) gives it about fifteen failures in ten minutes.
+_LOGIN_FLOOR_FAILURES = 30
+_LOGIN_FLOOR_WINDOW_SECONDS = 600
+_LOGIN_FLOOR_PAUSE_SECONDS = 60
 COMFYUI_SCOPE = "COMFYUI"
 COMFYUI_SCOPE_REFUSAL = "This key only works for what ComfyUI's PixlStash nodes do."
 
@@ -471,6 +486,20 @@ def is_auth_excluded_path(path: str) -> bool:
     return False
 
 
+def uvicorn_forwarded_allow_ips(trusted_proxies: list[str]) -> str:
+    """Return the ``forwarded_allow_ips`` value for a uvicorn listener.
+
+    uvicorn rewrites the client address from ``X-Forwarded-For`` only when the
+    TCP peer is listed here. Both loopback peers stay listed (uvicorn's own
+    default has only ``127.0.0.1``): a reverse proxy on this machine that
+    connects over IPv6 would otherwise make every client read as ``::1``, which
+    is local, and its TLS as plain HTTP. Every configured ``trusted_proxies``
+    entry is added, so the transport and :func:`get_real_client_ip` trust the
+    same hops.
+    """
+    return ",".join(["127.0.0.1", "::1", *trusted_proxies])
+
+
 def get_real_client_ip(request: Request, trusted_proxies: list[str]) -> str:
     """Return the real client IP, walking X-Forwarded-For when the direct connection is from a trusted proxy."""
     direct_ip = request.client.host if request.client else "127.0.0.1"
@@ -807,8 +836,17 @@ class AuthService:
         self.user: Optional[User] = None
         self.password_hash: Optional[str] = None
         self.username: Optional[str] = None
-        self._failed_login_attempts: int = 0
-        self._login_lockout_until: float = 0.0
+        # Password-login failures and lockouts, per source address:
+        # source -> (consecutive failures, lockout expiry on time.monotonic()).
+        # One source's failures never lock another source out.
+        self._login_failures: OrderedDict[str, tuple[int, float]] = OrderedDict()
+        self._login_failures_lock = threading.Lock()
+        # Password checks running now, per source. Guarded by _login_failures_lock.
+        self._login_inflight: dict[str, int] = {}
+        # Monotonic times of recent failed logins from any source, and the time
+        # the process-wide pause ends. Both guarded by _login_failures_lock.
+        self._login_floor_events: deque[float] = deque()
+        self._login_floor_until: float = 0.0
         # Cache of recently-verified tokens: digest(token_value) → (UserToken, expiry_monotonic)
         # Avoids a bcrypt.verify() call on every authenticated request.
         self._token_cache: dict[str, tuple[UserToken, float]] = {}
@@ -854,7 +892,8 @@ class AuthService:
         # the machine sleeps, so it wakes at least this often to compare the
         # expiry with the wall clock.
         self._WEBSOCKET_EXPIRY_CHECK_SECONDS = 60.0
-        # In-memory guest session tracking: session_id → last_active_at, in epoch
+        # In-memory guest session tracking: (token_public_id, session_id) →
+        # last_active_at, in epoch
         # seconds from the wall clock, the clock that stamps the UTC datetime
         # GuestSession.last_active_at: these windows measure how long a guest has
         # been away, and the monotonic clock stops during a suspend.
@@ -862,7 +901,7 @@ class AuthService:
         # in record_guest_activity().  When the cache reaches _guest_max_tracked_sessions
         # the oldest entry is evicted, provided it is at least _GUEST_SESSION_EVICT_MIN_AGE
         # old (4 hours), so a truly-active burst of sessions is never silently dropped.
-        self._guest_sessions: dict[str, float] = {}
+        self._guest_sessions: dict[tuple[str, str], float] = {}
         self._guest_sessions_lock = threading.Lock()
         self._GUEST_SESSION_ACTIVE_TTL = 3600.0  # 1 hour - "currently active"
         self._GUEST_SESSION_INACTIVE_TTL = 30 * 86400.0  # 30 days - hard expiry
@@ -1201,13 +1240,17 @@ class AuthService:
             headers={"Retry-After": "5"},
         )
 
-    def record_guest_activity(self, session_id: str) -> None:
+    def record_guest_activity(self, session_id: str, token_public_id: str) -> None:
         """Record or refresh the in-memory last-active timestamp for a guest session.
+
+        Entries are keyed by the owning READ token as well as the session id, so
+        the concurrent-session cap in ``count_active_guest_sessions`` is per token.
 
         Also performs two bounded maintenance operations while the lock is held:
         1. Prune all entries that have been inactive for more than 30 days.
         2. If the cache still exceeds the configured cap after pruning, evict the
-           single oldest entry provided it is at least 4 hours old.
+           single oldest entry provided it is at least 4 hours old. Such an entry
+           is outside the 1-hour active window, so eviction never changes a count.
         """
         now = time.time()
         expire_before = now - self._GUEST_SESSION_INACTIVE_TTL
@@ -1229,10 +1272,10 @@ class AuthService:
                 if self._guest_sessions[oldest_sid] < evict_before:
                     del self._guest_sessions[oldest_sid]
 
-            self._guest_sessions[session_id] = now
+            self._guest_sessions[(token_public_id, session_id)] = now
 
-    def count_active_guest_sessions(self) -> int:
-        """Return the number of guest sessions with activity in the last hour.
+    def count_active_guest_sessions(self, token_public_id: str) -> int:
+        """Return the number of guest sessions of one token active in the last hour.
 
         Expired entries (inactive > 30 days) are pruned while the lock is held
         so the dict stays bounded between calls to record_guest_activity().
@@ -1246,7 +1289,11 @@ class AuthService:
             ]
             for sid in expired:
                 del self._guest_sessions[sid]
-            return sum(1 for ts in self._guest_sessions.values() if ts >= active_cutoff)
+            return sum(
+                1
+                for (tid, _sid), ts in self._guest_sessions.items()
+                if tid == token_public_id and ts >= active_cutoff
+            )
 
     def clear_guest_session_tracking(self) -> None:
         """Drop availability-only guest activity when the active library changes."""
@@ -3383,36 +3430,116 @@ class AuthService:
 
     def login(self, request, http_request: Optional[Request] = None) -> Response:
         self._require_local_for_write(http_request)
-        remaining = self._login_lockout_until - time.monotonic()
-        if remaining > 0:
-            raise HTTPException(
-                status_code=429,
-                detail="Too many failed login attempts. Try again later.",
-                headers={"Retry-After": str(int(remaining) + 1)},
+        source = self._login_source(http_request)
+        now = time.monotonic()
+        with self._login_failures_lock:
+            failures, lockout_until = self._login_failures.get(source, (0, 0.0))
+            paused_until = max(lockout_until, self._login_floor_until)
+            inflight = self._login_inflight.get(source, 0)
+            remaining = paused_until - now
+            # Past an expired lockout the stored count stays at the limit, so the
+            # next failure re-arms it at once; it must not also hold the door
+            # shut, or the lockout never ends. Count at most one under the limit.
+            counted = (
+                failures
+                if lockout_until > now
+                else min(failures, _LOGIN_SOURCE_FAILURES - 1)
             )
+            if remaining <= 0 and counted + inflight >= _LOGIN_SOURCE_FAILURES:
+                # Enough checks are already running for this source to reach the
+                # limit: refuse until they settle, rather than run one more.
+                remaining = 1.0
+            if remaining > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed login attempts. Try again later.",
+                    headers={"Retry-After": str(int(remaining) + 1)},
+                )
+            self._login_inflight[source] = inflight + 1
         try:
             response = self._do_login(request, http_request)
         except HTTPException as exc:
             if exc.status_code == 401:
-                self._failed_login_attempts += 1
-                if self._failed_login_attempts >= 5:
-                    self._login_lockout_until = time.monotonic() + 60
-                    self._logger.warning(
-                        "5 failed login attempts - locked out for 60s."
-                    )
-                else:
-                    self._logger.warning(
-                        "Login failure #%d.", self._failed_login_attempts
-                    )
+                self._record_login_failure(source, now)
             raise
-        if self._failed_login_attempts:
+        finally:
+            with self._login_failures_lock:
+                left = self._login_inflight.get(source, 1) - 1
+                if left > 0:
+                    self._login_inflight[source] = left
+                else:
+                    self._login_inflight.pop(source, None)
+        if failures:
             self._logger.info(
-                "Login succeeded after %d failure(s). Resetting lockout.",
-                self._failed_login_attempts,
+                "Login from %s succeeded after %d failure(s). Resetting lockout.",
+                source,
+                failures,
             )
-        self._failed_login_attempts = 0
-        self._login_lockout_until = 0.0
+        with self._login_failures_lock:
+            self._login_failures.pop(source, None)
         return response
+
+    def reset_login_failures(self) -> None:
+        """Forget every failed login and any pause (tests and owner resets)."""
+        with self._login_failures_lock:
+            self._login_failures.clear()
+            self._login_inflight.clear()
+            self._login_floor_events.clear()
+            self._login_floor_until = 0.0
+
+    def _login_source(self, http_request: Optional[Request]) -> str:
+        """Return the address a password login is counted against.
+
+        Programmatic calls with no HTTP request share one source; every HTTP
+        login is counted against its real client address.
+        """
+        if http_request is None:
+            return "programmatic"
+        return self._get_real_client_ip(http_request)
+
+    def _record_login_failure(self, source: str, now: float) -> None:
+        """Count one failed login for *source* and arm a 60 s lockout at five.
+
+        The count is read and written under the lock, so concurrent failures
+        from one source each add one. The table is capped at
+        ``_MAX_LOGIN_SOURCES``; the least recently failing source is dropped first.
+        """
+        with self._login_failures_lock:
+            stored, lockout_until = self._login_failures.get(source, (0, 0.0))
+            failures = stored + 1
+            if failures >= _LOGIN_SOURCE_FAILURES:
+                lockout_until = max(lockout_until, now + 60)
+            self._login_failures[source] = (failures, lockout_until)
+            self._login_failures.move_to_end(source)
+            while len(self._login_failures) > _MAX_LOGIN_SOURCES:
+                self._login_failures.popitem(last=False)
+            events = self._login_floor_events
+            events.append(now)
+            cutoff = now - _LOGIN_FLOOR_WINDOW_SECONDS
+            while events and events[0] < cutoff:
+                events.popleft()
+            floor_tripped = len(events) >= _LOGIN_FLOOR_FAILURES
+            if floor_tripped:
+                self._login_floor_until = max(
+                    self._login_floor_until, now + _LOGIN_FLOOR_PAUSE_SECONDS
+                )
+                events.clear()
+        if floor_tripped:
+            self._logger.warning(
+                "%d failed password logins within %ds from any source - password "
+                "login paused for all sources for %ds.",
+                _LOGIN_FLOOR_FAILURES,
+                _LOGIN_FLOOR_WINDOW_SECONDS,
+                _LOGIN_FLOOR_PAUSE_SECONDS,
+            )
+        if failures >= _LOGIN_SOURCE_FAILURES:
+            self._logger.warning(
+                "%d failed login attempts from %s - locked out for 60s.",
+                failures,
+                source,
+            )
+        else:
+            self._logger.warning("Login failure #%d from %s.", failures, source)
 
     def _do_login(self, request, http_request: Optional[Request] = None) -> Response:
         if not request.token and self._server_config.get(
@@ -3598,12 +3725,18 @@ class AuthService:
             self._logger.warning(
                 "cookie_samesite=None requires cookie_secure=True for cross-site cookies to work in browsers."
             )
+        # A login answered over TLS always gets a Secure cookie, whatever
+        # cookie_secure says, so an HTTPS listener never hands out a session
+        # cookie that can be sent back over plain HTTP.
+        served_over_tls = (
+            http_request is not None and http_request.url.scheme == "https"
+        )
         response.set_cookie(
             key="session_id",
             value=session_id,
             httponly=True,
             samesite=cookie_samesite,
-            secure=bool(cookie_secure),
+            secure=bool(cookie_secure) or served_over_tls,
         )
         return response
 
@@ -3869,7 +4002,9 @@ class AuthService:
                                 gs = lease.db.run_immediate_read_task(_lookup_by_token)
                                 if gs is not None:
                                     request.state.guest_session_id = gs.session_id
-                                    self.record_guest_activity(gs.session_id)
+                                    self.record_guest_activity(
+                                        gs.session_id, matched_token.public_id
+                                    )
                                     self._logger.info(
                                         "[guest-scores] Resolved guest_session cookie for %s → session_id=%r",
                                         request.url.path,

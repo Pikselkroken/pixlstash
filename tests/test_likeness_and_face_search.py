@@ -2,9 +2,11 @@ import asyncio
 import json
 import tempfile
 import os
+from io import BytesIO
 
 import numpy as np
 import pytest
+from PIL import Image
 from fastapi.testclient import TestClient
 from sqlmodel import select, func
 
@@ -14,6 +16,12 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness
 from pixlstash.db_models.tag import Tag
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
+from pixlstash.routes import _helpers as search_helpers
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    SEARCH_UPLOAD_MAX_FILES,
+    SearchUploadLengthMiddleware,
+)
 from pixlstash.scoring.character_likeness import count_pictures_by_character_likeness
 from pixlstash.services import search_query_service
 from pixlstash.tasks import TaskType
@@ -1402,3 +1410,151 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     rows = resp.json()
     assert rows[0]["picture_id"] == ids["m1"], rows[:3]
     assert rows[0]["likeness"] == pytest.approx(1.0, abs=1e-3), rows[0]
+
+
+# ---------------------------------------------------------------------------
+# Upload caps on the READ-reachable similarity routes (DC-1)
+# ---------------------------------------------------------------------------
+
+_CAPPED_SEARCH_PATHS = (
+    "/pictures/face-search",
+    "/pictures/likeness-search",
+    "/characters/likeness-search",
+)
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_count_is_capped(set_env, path):
+    """More files than the cap is refused before any file is read, and a single
+    file under the cap still gets past the cap (over-blocking is a regression)."""
+    client, _server, _ids, _sets = set_env
+    too_many = [
+        ("files", (f"q{i}.png", b"x", "image/png"))
+        for i in range(SEARCH_UPLOAD_MAX_FILES + 1)
+    ]
+    resp = client.post(f"{API_PREFIX}{path}", files=too_many)
+    assert resp.status_code == 413, resp.text
+
+    resp = client.post(
+        f"{API_PREFIX}{path}", files=[("files", ("q.png", b"x", "image/png"))]
+    )
+    assert resp.status_code != 413, resp.text
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_bytes_are_capped(set_env, path):
+    """One byte past the per-file cap is refused; a file of exactly the cap is
+    read and then fails on decoding (a 400), not on size."""
+    client, _server, _ids, _sets = set_env
+    over = b"x" * (SEARCH_UPLOAD_MAX_BYTES + 1)
+    resp = client.post(
+        f"{API_PREFIX}{path}", files=[("files", ("big.png", over, "image/png"))]
+    )
+    assert resp.status_code == 413, resp.text
+
+    at_cap = b"x" * SEARCH_UPLOAD_MAX_BYTES
+    resp = client.post(
+        f"{API_PREFIX}{path}", files=[("files", ("cap.png", at_cap, "image/png"))]
+    )
+    assert resp.status_code != 413, resp.text
+
+
+def _png(width: int, height: int) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (width, height), (120, 80, 40)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_image_pixel_cap_is_checked_before_decode(set_env, path, monkeypatch):
+    """N3. An image over the per-image pixel cap is refused on its header size,
+    so a small file that inflates to a huge bitmap is never decoded. Tested with a
+    lowered cap so the image stays small."""
+    client, _server, _ids, _sets = set_env
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_PIXELS", 10_000)
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        files=[("files", ("wide.png", _png(200, 200), "image/png"))],
+    )
+    assert resp.status_code == 413, resp.text
+    assert "too large in pixels" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_pixel_budget_is_per_request(set_env, path, monkeypatch):
+    """N3. Images within the per-image cap are still refused once their running
+    total exceeds the per-request budget; two that fit the budget still pass."""
+    client, _server, _ids, _sets = set_env
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_TOTAL_PIXELS", 50_000)
+    small = _png(150, 150)  # 22,500 px each
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        files=[
+            ("files", ("a.png", small, "image/png")),
+            ("files", ("b.png", small, "image/png")),
+        ],
+    )
+    assert resp.status_code != 413, resp.text
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        files=[("files", (f"{i}.png", small, "image/png")) for i in range(3)],
+    )
+    assert resp.status_code == 413, resp.text
+
+
+def _run_upload_middleware(path: str, headers: list, method: str = "POST"):
+    """Drive the Content-Length gate on a fake ASGI scope; return (reached_app, sent)."""
+    reached = []
+    sent = []
+
+    async def app(scope, receive, send):
+        reached.append(True)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": method, "path": path, "headers": headers}
+    asyncio.run(SearchUploadLengthMiddleware(app)(scope, receive, send))
+    return bool(reached), sent
+
+
+def _status(sent):
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_refuses_missing_or_oversize_content_length(path):
+    """N3. A search upload must declare a length, and the declared length must fit
+    the count and per-file caps, before the multipart body is parsed. Refused
+    requests never reach the app."""
+    full = f"/api/v1{path}"
+    reached, sent = _run_upload_middleware(full, [])
+    assert not reached and _status(sent) == 411
+    limit = SEARCH_UPLOAD_MAX_FILES * SEARCH_UPLOAD_MAX_BYTES
+    reached, sent = _run_upload_middleware(
+        full, [(b"content-length", str(limit + 10_000_000).encode())]
+    )
+    assert not reached and _status(sent) == 413
+    reached, sent = _run_upload_middleware(full, [(b"content-length", b"abc")])
+    assert not reached and _status(sent) == 400
+    reached, sent = _run_upload_middleware(
+        full, [(b"content-length", str(limit // 2).encode())]
+    )
+    assert reached and not sent
+
+
+def test_search_upload_length_gate_leaves_other_routes_alone():
+    """N3. Imports and every other route stream large bodies on purpose, so the
+    length gate must not touch them, even without a declared length."""
+    reached, sent = _run_upload_middleware("/api/v1/pictures/import", [])
+    assert reached and not sent
+
+
+def test_search_upload_gate_ignores_a_trailing_slash():
+    """Hardening. A trailing slash must not step round the length gate if routing
+    stops redirecting it."""
+    reached, sent = _run_upload_middleware("/api/v1/pictures/face-search/", [])
+    assert not reached and _status(sent) == 411

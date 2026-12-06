@@ -39,6 +39,7 @@ from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.utils.field_allowlist import (
+    PICTURE_CROSS_OBJECT_FIELDS,
     PICTURE_EXTRA_SERVABLE_FIELDS,
     require_servable_field,
 )
@@ -61,6 +62,7 @@ from pixlstash.utils.service.caption_utils import (
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
+    narrow_cross_object_ids,
     narrow_picture_project_ids,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -1124,9 +1126,10 @@ def register_routes(router, server):
         embedded_metadata = {}
         file_path = None
         try:
-            file_path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, pic.file_path
-            )
+            file_path = server.vault.library_picture_path(pic.file_path)
+            if file_path is None:
+                # Refused like a missing file: the same warning, and no metadata.
+                raise FileNotFoundError(f"{pic.file_path} is not a library picture")
             logger.debug(
                 "[metadata] Extracting embedded metadata for id=%s path=%s",
                 pic.id,
@@ -1245,6 +1248,13 @@ def register_routes(router, server):
             payload = {"id": int(pic.id), field: getattr(pic, field)}
             _narrow_stack_fields(server, request, [payload])
             return {field: payload[field]}
+        if field in PICTURE_CROSS_OBJECT_FIELDS:
+            # The value names another object, shown only if it is in scope.
+            payload = {field: getattr(pic, field)}
+            narrow_cross_object_ids(
+                server, request, [payload], PICTURE_CROSS_OBJECT_FIELDS
+            )
+            return payload
         return {field: safe_model_dict(getattr(pic, field))}
 
     @router.patch(

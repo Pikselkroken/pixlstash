@@ -1,6 +1,9 @@
 """Path validation helpers for reference folders."""
 
+import ipaddress
+import ntpath
 import os
+import socket
 import sys
 from typing import TYPE_CHECKING
 
@@ -134,6 +137,110 @@ def validate_reference_folder_path(path: str) -> str | None:
             return f"Path is in a restricted system directory: {blocked}"
 
     return None
+
+
+# Directories that hold every account's folders but are not a folder anyone
+# means to index as one. Matched exactly: their children are fine. On Windows
+# the one container is ``Users`` on the system drive (see `whole_disk_refusal`).
+_CONTAINER_ROOTS: frozenset[str] = frozenset(["/home", "/Users"])
+
+_ROOT_REFUSAL = (
+    "The filesystem root cannot be a reference folder. Choose a folder inside it."
+)
+_CONTAINER_REFUSAL = (
+    "A folder holding every user's files cannot be a reference folder. "
+    "Choose one folder inside it."
+)
+
+
+def _is_this_machine(host: str) -> bool:
+    """Whether a UNC host name (already case-folded) is this machine."""
+    if host in {
+        "localhost",
+        ".",
+        "0--1.ipv6-literal.net",
+        socket.gethostname().lower(),
+    }:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def whole_disk_refusal(
+    path: str, pathmod=os.path, system_drive: str | None = None
+) -> str | None:
+    r"""Refuse a path that is the whole disk or every account's folders.
+
+    A string check, nothing is read from disk, so a test can hand it ``ntpath``
+    on any platform. POSIX: ``/``, ``/home`` and ``/Users``. Windows: the system
+    drive's root and its ``Users``, case-insensitively and through a ``\\?\``
+    prefix, an admin share on this machine (``\\localhost\C$``) and trailing
+    dots and spaces. Any other drive root (``E:\``) and any share root
+    (``\\nas\photos``) is allowed: a photo drive or a whole NAS share is an
+    ordinary reference folder there.
+
+    Args:
+        path: An absolute path, already resolved by the caller.
+        pathmod: ``os.path``, or ``ntpath``/``posixpath`` in a test.
+        system_drive: The Windows system drive; ``%SystemDrive%`` (else ``C:``)
+            when omitted. Ignored for POSIX paths.
+
+    Returns:
+        An error message, or ``None``.
+    """
+    norm = pathmod.normcase(pathmod.normpath(path))
+    if pathmod is not ntpath:
+        if pathmod.dirname(norm) == norm:
+            return _ROOT_REFUSAL
+        if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
+            return _CONTAINER_REFUSAL
+        return None
+    # `normcase` has lowered the prefix too.
+    if norm.startswith("\\\\?\\unc\\"):
+        norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
+    elif norm.startswith(("\\\\?\\", "\\\\.\\")):
+        norm = norm[len("\\\\?\\") :]
+    # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
+    norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
+    drive, tail = ntpath.splitdrive(norm)
+    # An admin share on this machine (`\\localhost\c$`) is that drive.
+    if drive.startswith("\\\\"):
+        host, _, share = drive[2:].partition("\\")
+        if _is_this_machine(host) and len(share) == 2 and share.endswith("$"):
+            drive = share[0] + ":"
+    system = ntpath.normcase(
+        system_drive or os.environ.get("SystemDrive") or "C:"
+    ).rstrip("\\")
+    if drive != system:
+        return None
+    if tail in ("", "\\"):
+        return _ROOT_REFUSAL
+    if tail == "\\users":
+        return _CONTAINER_REFUSAL
+    return None
+
+
+def validate_reference_root(path: str) -> str | None:
+    """Validate *path* as a reference folder: a directory, never the whole disk.
+
+    ``validate_reference_folder_path`` is also the check for browsing, where the
+    filesystem root and the account container are exactly what the owner walks
+    through, so they stay allowed there. A reference folder is indexed and, on
+    a scrapheap purge, deleted from, so it must be one directory the owner
+    chose: the filesystem root or ``/home`` (``/Users``, ``C:\\Users``) would make
+    the whole disk or every account's files the library's. This is the check
+    every path that *becomes* a reference root goes through, and the one a
+    stored row is checked against before it is used.
+
+    Returns:
+        An error message, or ``None`` when *path* may be a reference folder.
+    """
+    error = validate_reference_folder_path(path)
+    if error:
+        return error
+    return whole_disk_refusal(os.path.realpath(os.path.normpath(path)))
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:

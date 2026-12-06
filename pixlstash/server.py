@@ -37,7 +37,7 @@ from pixlstash.db_models import (
     User,
 )
 
-from pixlstash.auth import AuthService, LoginRequest
+from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.listeners import ListenersMixin, _get_lan_ip
 from pixlstash.maintenance import MaintenanceMixin
@@ -195,6 +195,7 @@ from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
+from pixlstash.routes._helpers import SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
@@ -1484,6 +1485,10 @@ class Server(
             host=host,
             port=port,
             log_config=uvicorn_log_config,
+            proxy_headers=True,
+            forwarded_allow_ips=uvicorn_forwarded_allow_ips(
+                self._server_config.get("trusted_proxies") or []
+            ),
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
@@ -1936,6 +1941,7 @@ class Server(
             limit=int(rate_limit_cfg) if rate_limit_cfg is not None else None,
             window=int(rate_window_cfg) if rate_window_cfg is not None else None,
         )
+        self.api.add_middleware(SearchUploadLengthMiddleware)
 
         ###############################
         # Static file endpoints      ##

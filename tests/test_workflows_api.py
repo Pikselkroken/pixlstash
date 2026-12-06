@@ -12458,9 +12458,19 @@ def _label_of(graph: dict, node_id: str) -> str:
     return item.slot_label
 
 
+def _picture_file(server, tmp_path, name: str) -> Path:
+    """Where :func:`_add_picture` keeps the file of the picture called *name*.
+
+    In the library, as every picture row's file is: a stored path outside the
+    library and its reference folders is refused as not on disk.
+    """
+    return Path(server.vault.image_root) / tmp_path.name / name
+
+
 def _add_picture(server, tmp_path, name: str, pixel_sha: str | None = None) -> int:
     """A kept picture with a file on disk and, by default, its own content."""
-    path = tmp_path / name
+    path = _picture_file(server, tmp_path, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"\x89PNG not really " + name.encode())
     pixel_sha = pixel_sha or _h(f"pixels-{name}")
 
@@ -12807,7 +12817,7 @@ def test_a_lone_picture_input_takes_the_selection_with_nothing_in_the_body(i2i):
     assert r.json()["status"] == "success", r.json()
     [upload] = i2i.uploads
     assert upload["name"] == _upload_name(i2i.server, subject, _h("pixels-cat.png"))
-    assert upload["path"] == str(i2i.tmp_path / "cat.png")
+    assert upload["path"] == str(_picture_file(i2i.server, i2i.tmp_path, "cat.png"))
     assert i2i.submitted[0]["graph"]["5"]["inputs"]["image"] == upload["name"]
     assert _inputs_of(r.json())[_label_of(i2i.graph, "5")]["fill"] == "selection"
 
@@ -13003,7 +13013,7 @@ def test_a_replay_that_cannot_name_a_usable_original_runs_as_before(
     if gone == "binned":
         _bin_picture(i2i.server, original)
     elif gone == "file":
-        (i2i.tmp_path / "original.png").unlink()
+        (_picture_file(i2i.server, i2i.tmp_path, "original.png")).unlink()
     elif gone == "wired":
         made["5"]["inputs"]["image"] = ["1", 0]
         _embed_in(monkeypatch, {upscaled: made})
@@ -13463,7 +13473,9 @@ def test_references_go_up_shrunk_and_the_first_picture_as_it_is(i2i, monkeypatch
         ("r-small.png", (800, 600)),
     ):
         ids.append(_add_picture(i2i.server, i2i.tmp_path, name))
-        Image.new("RGB", size, "grey").save(i2i.tmp_path / name)
+        Image.new("RGB", size, "grey").save(
+            _picture_file(i2i.server, i2i.tmp_path, name)
+        )
     subject, big, small = ids
     monkeypatch.setattr(workflows_routes, "_upload_image_to_comfyui", upload)
     r = i2i.owner.post(
@@ -13481,9 +13493,15 @@ def test_references_go_up_shrunk_and_the_first_picture_as_it_is(i2i, monkeypatch
         },
     )
     assert r.status_code == 200, r.text
-    assert sizes[str(subject)] == ((2400, 1600), str(i2i.tmp_path / "r-subject.png"))
+    assert sizes[str(subject)] == (
+        (2400, 1600),
+        str(_picture_file(i2i.server, i2i.tmp_path, "r-subject.png")),
+    )
     assert sizes[str(big)][0] == (1254, 836), sizes
-    assert sizes[str(small)] == ((800, 600), str(i2i.tmp_path / "r-small.png"))
+    assert sizes[str(small)] == (
+        (800, 600),
+        str(_picture_file(i2i.server, i2i.tmp_path, "r-small.png")),
+    )
 
 
 @pytest.mark.parametrize("asked", [True, False])
@@ -14307,7 +14325,7 @@ def test_a_picture_not_yet_hashed_uploads_under_its_file_not_its_id(i2i):
         session.commit()
 
     i2i.server.vault.db.run_task(unhash, priority=DBPriority.IMMEDIATE)
-    stat = os.stat(i2i.tmp_path / "fresh.png")
+    stat = os.stat(_picture_file(i2i.server, i2i.tmp_path, "fresh.png"))
     r = i2i.owner.post(
         f"{API}/workflows/run", json={"picture_ids": [picture], "target": RUN_WF}
     )
@@ -14326,7 +14344,9 @@ LEFT_HALF = {"steps": [{"tool": "rect", "mode": "new", "box": [0, 0, 0.5, 1]}]}
 def _real_picture(server, tmp_path, name: str) -> int:
     """A kept picture whose file is a real 20x10 PNG, which a mask is drawn on."""
     picture = _add_picture(server, tmp_path, name)
-    Image.new("RGB", (20, 10), (200, 40, 40)).save(tmp_path / name)
+    Image.new("RGB", (20, 10), (200, 40, 40)).save(
+        _picture_file(server, tmp_path, name)
+    )
     return picture
 
 
@@ -14527,7 +14547,7 @@ def test_an_extension_of_a_picture_with_no_file_is_refused(i2i):
     """The caps cannot measure it, so it is never padded unchecked."""
     _padded(i2i)
     picture = _real_picture(i2i.server, i2i.tmp_path, "gone.png")
-    (i2i.tmp_path / "gone.png").unlink()
+    (_picture_file(i2i.server, i2i.tmp_path, "gone.png")).unlink()
     r = i2i.owner.post(
         f"{API}/workflows/run", json=_extend_run(picture, extend={"bottom": 8})
     )

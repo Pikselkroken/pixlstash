@@ -25,19 +25,23 @@ from __future__ import annotations
 
 import asyncio
 import random as _random
-from io import BytesIO
 from typing import List
 
 import cv2
 import numpy as np
 from fastapi import File, HTTPException, Query, Request, UploadFile
-from PIL import Image
 from pydantic import BaseModel, ConfigDict
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.face_detection_task import FaceDetectionTask
 
 from pixlstash.services import search_query_service
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    check_search_upload_bytes,
+    check_search_upload_count,
+    open_search_image,
+)
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     collect_set_filter_ids,
@@ -415,6 +419,7 @@ def register_routes(router, server):
             candidate_ids = filter_candidate_ids  # None means unrestricted
 
         # ── Validate inputs ────────────────────────────────────────────────
+        check_search_upload_count(files)
         has_files = bool(files)
         source_ids_given = [
             name
@@ -507,6 +512,7 @@ def register_routes(router, server):
         else:
             # ── Decode uploaded images into BGR arrays ───────────────────────
             bgr_images: list[np.ndarray] = []
+            pixels_used = 0
             for idx, file in enumerate(files):
                 content_type = file.content_type or ""
                 if not content_type.startswith("image/"):
@@ -515,26 +521,16 @@ def register_routes(router, server):
                         detail=f"File {idx + 1}: uploaded file must be an image.",
                     )
 
-                raw_bytes = await file.read()
+                raw_bytes = check_search_upload_bytes(
+                    await file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+                )
                 if not raw_bytes:
                     raise HTTPException(
                         status_code=400,
                         detail=f"File {idx + 1}: uploaded file is empty.",
                     )
 
-                try:
-                    pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
-                except Exception as exc:
-                    logger.warning(
-                        "face-search: could not open uploaded image %d (%s bytes): %s",
-                        idx + 1,
-                        len(raw_bytes),
-                        exc,
-                    )
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"File {idx + 1}: could not decode uploaded image.",
-                    ) from exc
+                pil_image, pixels_used = open_search_image(raw_bytes, idx, pixels_used)
 
                 bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 

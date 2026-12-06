@@ -15,6 +15,7 @@ import threading
 
 import uvicorn
 
+from pixlstash.auth import uvicorn_forwarded_allow_ips
 from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 
 logger = get_logger(__name__)
@@ -132,12 +133,17 @@ class ListenersMixin:
         ``(label, url)`` rows. Pure (no side effects beyond logging) so it can be
         unit-tested without binding sockets.
         """
+        forwarded_allow_ips = uvicorn_forwarded_allow_ips(
+            self._server_config.get("trusted_proxies") or []
+        )
         configs = [
             uvicorn.Config(
                 self.api,
                 host=loop_host,
                 port=loop_port,
                 log_config=uvicorn_log_config,
+                proxy_headers=True,
+                forwarded_allow_ips=forwarded_allow_ips,
             )
         ]
         banner = [("Window", f"http://{loop_host}:{loop_port}")]
@@ -153,11 +159,21 @@ class ListenersMixin:
                 return configs, banner
             ext_host = "0.0.0.0"
             ext_port = int(self._server_config.get("port", 9537))
+            if not self._server_config.get("require_ssl", False):
+                logger.warning(
+                    "Remote access is enabled over plain HTTP on %s:%s: the owner "
+                    "password and session cookie cross the network in cleartext. "
+                    "Enable require_ssl to serve the remote listener over HTTPS.",
+                    ext_host,
+                    ext_port,
+                )
             ext_kwargs = dict(
                 host=ext_host,
                 port=ext_port,
                 log_config=uvicorn_log_config,
                 lifespan="off",
+                proxy_headers=True,
+                forwarded_allow_ips=forwarded_allow_ips,
             )
             scheme = "http"
             if self._server_config.get("require_ssl", False):

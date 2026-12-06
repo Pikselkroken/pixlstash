@@ -21,6 +21,7 @@ import time
 import zipfile
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import select
@@ -1141,3 +1142,51 @@ def test_one_shot_import_holds_background_work_until_it_ends(owner_server, monke
     assert holds.count(owner) >= 2, holds
     assert owner in releases, releases
     assert owner not in planner._holds
+
+
+def _zip_bytes(members: dict[str, bytes], compression=zipfile.ZIP_STORED) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression) as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_zip_budget_refuses_a_member_whose_real_bytes_exceed_the_cap():
+    """DC-3: the cap counts the bytes a member decompresses to, not its declared
+    size, so a member that is honestly declared but holds more is refused."""
+    raw = _zip_bytes({"big.png": b"\0" * (4 * 1024 * 1024)}, zipfile.ZIP_DEFLATED)
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        budget = import_routes._ZipReadBudget(
+            "bundle.zip", total_bytes=10**9, per_member_bytes=1024 * 1024
+        )
+        with pytest.raises(HTTPException) as refused:
+            budget.read_member(zf, zf.infolist()[0])
+    assert refused.value.status_code == 413
+
+
+def test_zip_budget_reads_members_within_the_cap_exactly():
+    """Positive control: members inside the cap come back byte for byte, and the
+    total is drawn down across members."""
+    first, second = b"x" * 3000, b"y" * 2000
+    raw = _zip_bytes({"a.png": first, "b.png": second})
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        a, b = zf.infolist()
+        budget = import_routes._ZipReadBudget(
+            "ok.zip", total_bytes=5000, per_member_bytes=4000
+        )
+        assert budget.read_member(zf, a) == first
+        assert budget.read_member(zf, b) == second
+
+
+def test_zip_budget_total_is_shared_across_members():
+    raw = _zip_bytes({"a.png": b"x" * 3000, "b.png": b"y" * 2000})
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        a, b = zf.infolist()
+        budget = import_routes._ZipReadBudget(
+            "over.zip", total_bytes=4000, per_member_bytes=4000
+        )
+        budget.read_member(zf, a)
+        with pytest.raises(HTTPException) as refused:
+            budget.read_member(zf, b)
+    assert refused.value.status_code == 413

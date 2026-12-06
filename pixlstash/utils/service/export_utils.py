@@ -986,15 +986,11 @@ class ExportUtils:
         else:
             total_items = 0
             for pic in pics:
-                if not getattr(pic, "file_path", None) or not os.path.exists(
-                    ImageUtils.resolve_picture_path(
-                        server.vault.image_root, pic.file_path
-                    )
-                ):
-                    continue
-                full_path = ImageUtils.resolve_picture_path(
-                    server.vault.image_root, pic.file_path
+                full_path = server.vault.library_picture_path(
+                    getattr(pic, "file_path", None)
                 )
+                if not full_path or not os.path.exists(full_path):
+                    continue
                 if VideoUtils.is_video_file(full_path):
                     continue
                 faces = feature_faces_by_pic.get(pic.id, [])
@@ -1049,18 +1045,10 @@ class ExportUtils:
         used_names: dict = {}
 
         for idx, pic in enumerate(pics, start=1):
-            if (
-                hasattr(pic, "file_path")
-                and pic.file_path
-                and os.path.exists(
-                    ImageUtils.resolve_picture_path(
-                        server.vault.image_root, pic.file_path
-                    )
-                )
-            ):
-                full_path = ImageUtils.resolve_picture_path(
-                    server.vault.image_root, pic.file_path
-                )
+            full_path = server.vault.library_picture_path(
+                getattr(pic, "file_path", None)
+            )
+            if full_path and os.path.exists(full_path):
                 ext = os.path.splitext(full_path)[1]
                 if export_type_d == Picture.ExportType.FULL:
                     orig_name = getattr(pic, "original_file_name", None)
@@ -1251,10 +1239,12 @@ class ExportUtils:
         for pic in pics:
             if not getattr(pic, "file_path", None):
                 continue
-            path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, pic.file_path
-            )
-            if os.path.exists(path) and (clips or not VideoUtils.is_video_file(path)):
+            path = server.vault.library_picture_path(pic.file_path)
+            if (
+                path
+                and os.path.exists(path)
+                and (clips or not VideoUtils.is_video_file(path))
+            ):
                 kept.append(pic)
         return kept
 

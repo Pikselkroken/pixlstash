@@ -1735,8 +1735,8 @@ def test_a_removal_target_with_no_picture_id_is_refused_not_unlinked(
     def _anonymise_the_targets(*args, **kwargs):
         plan = original_plan(*args, **kwargs)
         plan.removal_targets = [
-            (None, rel_path, protected)
-            for _pid, rel_path, protected in plan.removal_targets
+            (None, rel_path, protected, sha)
+            for _pid, rel_path, protected, sha in plan.removal_targets
         ]
         return plan
 

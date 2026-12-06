@@ -59,11 +59,19 @@ from pixlstash.services.set_lock_service import (
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
-from pixlstash.routes._helpers import read_json_object
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    check_search_upload_bytes,
+    check_search_upload_count,
+    open_search_image,
+    read_json_object,
+)
 from pixlstash.routes.pictures import FaceListResponse
 from pixlstash.routes.pictures._helpers import _token_scope_clause
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.field_allowlist import (
+    CHARACTER_CROSS_OBJECT_FIELDS,
+    FACE_CROSS_OBJECT_FIELDS,
     CHARACTER_EXTRA_SERVABLE_FIELDS,
     require_servable_field,
 )
@@ -73,7 +81,6 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_FORMAT,
     THUMBNAIL_QUALITY,
     THUMBNAIL_WEBP_METHOD,
-    ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.query.predicate_filter import is_truthy_flag
@@ -86,6 +93,7 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
     filter_visible_project_ids,
+    narrow_cross_object_ids,
     narrow_project_fields,
     VALID_COMBINE_MODES,
     visible_project_ids,
@@ -1337,7 +1345,17 @@ def create_router(server) -> APIRouter:
                 "pictures_with_faces": sorted(pictures_with_faces),
             }
 
-        return server.vault.db.run_immediate_read_task(fetch, picture_ids)
+        result = server.vault.db.run_immediate_read_task(fetch, picture_ids)
+        # The keys name characters; a scoped token sees only those in its scope.
+        named = [{"character_id": key} for key in result["character_assignments"]]
+        narrow_cross_object_ids(server, request, named, FACE_CROSS_OBJECT_FIELDS)
+        visible = {row["character_id"] for row in named}
+        result["character_assignments"] = {
+            key: ids
+            for key, ids in result["character_assignments"].items()
+            if key in visible
+        }
+        return result
 
     @router.get(
         "/characters/{id}",
@@ -1361,7 +1379,12 @@ def create_router(server) -> APIRouter:
                 )
                 return payload
 
-            return server.vault.db.run_immediate_read_task(fetch)
+            payload = server.vault.db.run_immediate_read_task(fetch)
+            if payload is not None:
+                narrow_cross_object_ids(
+                    server, request, [payload], CHARACTER_CROSS_OBJECT_FIELDS
+                )
+            return payload
         except KeyError:
             raise HTTPException(status_code=404, detail="Character not found")
 
@@ -1411,6 +1434,9 @@ def create_router(server) -> APIRouter:
         # Scope guard (BOLA): a resource-scoped token may only read its own
         # character - the id-based twin (get_character_by_id) already does this.
         _require_scope_allows_character(request, int(result["id"]))
+        narrow_cross_object_ids(
+            server, request, [result], CHARACTER_CROSS_OBJECT_FIELDS
+        )
         return result
 
     @router.get(
@@ -1688,9 +1714,12 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, best_pic.file_path
-            )
+            picture_path = server.vault.library_picture_path(best_pic.file_path)
+            if picture_path is None:
+                # Refused like a missing file: the same 404 an unreadable one gets.
+                raise HTTPException(
+                    status_code=404, detail="Failed to crop face thumbnail"
+                )
             if isinstance(bbox, str):
                 try:
                     bbox = ast.literal_eval(bbox)
@@ -1795,6 +1824,13 @@ def create_router(server) -> APIRouter:
             if not char:
                 raise KeyError("Character not found")
             char = char[0]
+            if field in CHARACTER_CROSS_OBJECT_FIELDS:
+                # The value names another object, shown only if it is in scope.
+                payload = {field: getattr(char, field)}
+                narrow_cross_object_ids(
+                    server, request, [payload], CHARACTER_CROSS_OBJECT_FIELDS
+                )
+                return payload
             logger.debug(
                 "Data type for Character field {}: {}".format(field, type(char))
             )
@@ -1970,7 +2006,11 @@ def create_router(server) -> APIRouter:
                     )
                 return rows
 
-            return server.vault.db.run_immediate_read_task(fetch)
+            rows = server.vault.db.run_immediate_read_task(fetch)
+            narrow_cross_object_ids(
+                server, request, rows, CHARACTER_CROSS_OBJECT_FIELDS
+            )
+            return rows
         except HTTPException:
             raise
         except KeyError:
@@ -2137,12 +2177,14 @@ def create_router(server) -> APIRouter:
         scope_allowed = fetch_scope_allowed_character_ids(server, request)
 
         # ── Load images and detect faces ──────────────────────────────────
+        check_search_upload_count(files)
         if not files:
             raise HTTPException(
                 status_code=400, detail="At least one file must be uploaded."
             )
 
         bgr_images: list[np.ndarray] = []
+        pixels_used = 0
         for idx, file in enumerate(files):
             content_type = file.content_type or ""
             if not content_type.startswith("image/"):
@@ -2151,26 +2193,16 @@ def create_router(server) -> APIRouter:
                     detail=f"File {idx + 1}: uploaded file must be an image.",
                 )
 
-            raw_bytes = await file.read()
+            raw_bytes = check_search_upload_bytes(
+                await file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+            )
             if not raw_bytes:
                 raise HTTPException(
                     status_code=400,
                     detail=f"File {idx + 1}: uploaded file is empty.",
                 )
 
-            try:
-                pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
-            except Exception as exc:
-                logger.warning(
-                    "characters/likeness-search: could not open uploaded image %d (%s bytes): %s",
-                    idx + 1,
-                    len(raw_bytes),
-                    exc,
-                )
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File {idx + 1}: could not decode uploaded image.",
-                ) from exc
+            pil_image, pixels_used = open_search_image(raw_bytes, idx, pixels_used)
 
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 

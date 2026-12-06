@@ -228,7 +228,7 @@ def create_router(server) -> APIRouter:
 
             if existing is None:
                 # Brand-new session - check active concurrent limit first
-                active_count = server.auth.count_active_guest_sessions()
+                active_count = server.auth.count_active_guest_sessions(token_public_id)
                 if active_count >= max_concurrent:
                     raise HTTPException(
                         status_code=503,
@@ -238,13 +238,18 @@ def create_router(server) -> APIRouter:
                         ),
                     )
 
-                # FIFO eviction: delete oldest session if stored cap is reached
+                # FIFO eviction: the stored cap and the victim are both scoped to
+                # this token, so one share link cannot evict another's sessions.
                 total_count = session.exec(
-                    select(func.count()).select_from(GuestSession)
+                    select(func.count())
+                    .select_from(GuestSession)
+                    .where(GuestSession.token_public_id == token_public_id)
                 ).one()
                 if total_count >= max_stored:
                     oldest = session.exec(
-                        select(GuestSession).order_by(GuestSession.created_at)
+                        select(GuestSession)
+                        .where(GuestSession.token_public_id == token_public_id)
+                        .order_by(GuestSession.created_at)
                     ).first()
                     if oldest is not None:
                         session.delete(oldest)
@@ -297,7 +302,7 @@ def create_router(server) -> APIRouter:
         server.vault.db.run_task(_run, priority=DBPriority.IMMEDIATE)
 
         # Update in-memory active-session tracker
-        server.auth.record_guest_activity(session_id)
+        server.auth.record_guest_activity(session_id, token_public_id)
 
         logger.info(
             "[guest-scores] POST session=%r set_cookie=%r scores=%r",

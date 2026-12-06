@@ -1,6 +1,6 @@
 """Shared filter helpers for picture query construction."""
 
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from fastapi import HTTPException
 from sqlalchemy import exists, select
@@ -19,6 +19,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
@@ -464,6 +465,15 @@ def fetch_scope_allowed_character_ids(server, request) -> set[int] | None:
     return set()
 
 
+# The scope reads behind ``narrow_cross_object_ids``, by the kind of object an
+# id names.
+_SCOPE_VISIBLE_IDS = {
+    "picture": fetch_scope_allowed_picture_ids,
+    "set": fetch_scope_allowed_set_ids,
+    "character": fetch_scope_allowed_character_ids,
+}
+
+
 def fetch_assignment_scope(
     server, request, picture_ids: set[int] | None = None
 ) -> AssignmentScope | None:
@@ -640,6 +650,66 @@ def picture_project_ids_map(
     return grouped
 
 
+def is_resource_scoped_request(request) -> bool:
+    """Return True for a resource-scoped token, the only caller that is narrowed.
+
+    The owner and an unscoped READ token are unrestricted. This is the same
+    test the authz gate applies before any object check.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    return token_scope is not None and token_scope.resource_type is not None
+
+
+def narrow_cross_object_ids(
+    server, request, payloads: Iterable[dict], fields: Mapping[str, str | None]
+) -> None:
+    """Withhold from a scoped token every id that names an object outside it.
+
+    A payload about an in-scope object can carry the id of another one (a
+    picture's ``source_picture_id``, a character's ``thumbnail_picture_id``).
+    The token sees that id only when the object it names is in its own scope,
+    by the same visibility the list routes use; otherwise it reads ``null``.
+    Owners and unscoped tokens return on the first line, with no query.
+
+    Args:
+        server: The server instance, used for the scope reads.
+        request: The current FastAPI request.
+        payloads: Serialised rows, mutated in place.
+        fields: Payload key -> the kind of object it names (``"picture"``,
+            ``"set"``, ``"character"``), or ``None`` for a kind no scoped token
+            can see. ``PICTURE_CROSS_OBJECT_FIELDS`` and
+            ``CHARACTER_CROSS_OBJECT_FIELDS`` in ``utils/field_allowlist.py``.
+            The value is an id, or a nested object whose ``id`` is checked and
+            which is withheld whole.
+    """
+    if not is_resource_scoped_request(request):
+        return
+    visible: dict[str, set[int] | None] = {}
+    for row in payloads:
+        for field, kind in fields.items():
+            value = row.get(field)
+            if value is None:
+                continue
+            if kind is None:
+                row[field] = None
+                continue
+            if kind not in visible:
+                visible[kind] = _SCOPE_VISIBLE_IDS[kind](server, request)
+                if visible[kind] is None:
+                    # The scope reads answer None only for an unscoped request,
+                    # which returned above. Refuse rather than disclose.
+                    logger.error(
+                        "narrow_cross_object_ids: the %s scope read answered None "
+                        "for a scoped token; withholding every %s id it names",
+                        kind,
+                        kind,
+                    )
+            allowed = visible[kind]
+            ident = value.get("id") if isinstance(value, dict) else value
+            if allowed is None or ident is None or int(ident) not in allowed:
+                row[field] = None
+
+
 def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> None:
     """Narrow the scalar ``project_id`` on serialised picture rows, in place.
 
@@ -663,10 +733,14 @@ def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> Non
             ``project_id`` key is left alone; a row that has one must also carry
             its ``id``, or the scalar is cleared rather than guessed.
     """
+    payloads = [row for row in payloads if isinstance(row, dict)]
+    # Every serialised picture row passes through here, so the row's other
+    # cross-object ids are narrowed with its project.
+    narrow_cross_object_ids(server, request, payloads, PICTURE_CROSS_OBJECT_FIELDS)
     visible = visible_project_ids(server, request)
     if visible is None:
         return
-    rows = [row for row in payloads if isinstance(row, dict) and "project_id" in row]
+    rows = [row for row in payloads if "project_id" in row]
     if not rows:
         return
     picture_ids = {int(row["id"]) for row in rows if row.get("id") is not None}

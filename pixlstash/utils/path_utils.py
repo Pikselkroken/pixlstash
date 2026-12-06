@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 import stat
-from typing import BinaryIO
+from typing import BinaryIO, Iterable
 
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
@@ -146,6 +146,40 @@ def path_is_within(path: str, base: str) -> bool:
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
         return False
+
+
+def lexically_within(path: str, bases: "Iterable[str]") -> bool:
+    """Whether *path* lies under one of *bases*, judged by its spelling alone.
+
+    The stored path is what is checked, because a backup or a row controls it:
+    ``..`` components are collapsed first, so a path cannot climb out of a root,
+    but no symlink in the path is followed. A symlink the owner made inside a
+    root is therefore served, and what it points at is not the question here.
+
+    Each base is accepted in its lexical form and in its resolved form, so a
+    root the owner reached through a symlink still matches the paths spelled
+    either way. Only the roots are resolved; the path is never resolved.
+
+    Args:
+        path: An absolute path (a picture's joined stored path).
+        bases: The roots the path may lie under.
+
+    Returns:
+        True when the normalised *path* is a root or lies below one.
+    """
+    if not path:
+        return False
+    target = os.path.normcase(os.path.normpath(path))
+    for base in bases:
+        if not base:
+            continue
+        for spelling in {os.path.normpath(base), real_path(base)}:
+            root = os.path.normcase(spelling)
+            if not root.endswith(os.sep):
+                root += os.sep
+            if target + os.sep == root or target.startswith(root):
+                return True
+    return False
 
 
 def require_regular_file(path: str) -> None:

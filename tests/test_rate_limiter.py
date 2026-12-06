@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.auth import AUTH_EXCLUDED_PATHS
+from tests.network_vectors import LAN_IPV4, PRIVATE_10_IPV4
 
 
 def _make_app() -> FastAPI:
@@ -27,6 +28,11 @@ def _make_app() -> FastAPI:
     # A built SPA chunk, public like the login page.
     @app.get("/assets/{name}")
     def fake_asset(name: str):
+        return {"ok": True}
+
+    # A public, non-login endpoint: "/version" is in AUTH_EXCLUDED_PATHS.
+    @app.get("/api/v1/version")
+    def fake_version():
         return {"ok": True}
 
     # One authenticated endpoint that is NOT in AUTH_EXCLUDED_PATHS.
@@ -97,3 +103,49 @@ def test_window_expiry_resets_limit():
 
             # Counter should have reset - request succeeds again.
             assert c.get("/login").status_code == 200
+
+
+PUBLIC_URL = "http://testserver/api/v1/version"
+LOGIN_URL = "http://testserver/api/v1/login"
+
+
+def test_public_bucket_is_per_source_address():
+    """One address exhausting the public bucket does not refuse another address."""
+    with patch.object(rl_module, "_LIMIT", 2):
+        app = _make_app()
+        with TestClient(app, client=(LAN_IPV4, 5000)) as spammer:
+            for _ in range(2):
+                assert spammer.get(PUBLIC_URL).status_code == 200
+            assert spammer.get(PUBLIC_URL).status_code == 429
+        with TestClient(app, client=(PRIVATE_10_IPV4, 5000)) as other:
+            assert other.get(PUBLIC_URL).status_code == 200
+
+
+def test_owner_login_has_its_own_bucket():
+    """Public traffic from an address cannot spend that address's login allowance."""
+    with patch.object(rl_module, "_LIMIT", 2):
+        app = _make_app()
+        with TestClient(app, client=(LAN_IPV4, 5000)) as client:
+            for _ in range(2):
+                assert client.get(PUBLIC_URL).status_code == 200
+            assert client.get(PUBLIC_URL).status_code == 429
+            assert client.get(LOGIN_URL).status_code == 200
+            assert client.get(LOGIN_URL).status_code == 200
+            assert client.get(LOGIN_URL).status_code == 429
+
+
+def test_bucket_table_is_capped_least_recently_used():
+    """N8. Rotating source addresses cannot grow the bucket table past its cap;
+    the least recently used bucket is dropped first."""
+    with patch.object(rl_module, "_MAX_TRACKED_BUCKETS", 3):
+        app = _make_app()
+        for i in range(1, 6):
+            with TestClient(app, client=(f"100.64.0.{i}", 5000)) as client:
+                assert client.get(PUBLIC_URL).status_code == 200
+        node = app.middleware_stack
+        while node is not None and not isinstance(node, rl_module.RateLimitMiddleware):
+            node = getattr(node, "app", None)
+        assert node is not None, "RateLimitMiddleware not in the stack"
+        assert len(node._buckets) == 3
+        assert ("public", "100.64.0.1") not in node._buckets
+        assert ("public", "100.64.0.5") in node._buckets

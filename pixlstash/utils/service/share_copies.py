@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime
 import os
 import shutil
+from collections.abc import Callable
 import time
 import uuid
 from io import BytesIO
@@ -33,7 +34,6 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_directory
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
     png_text_after_turn,
@@ -131,6 +131,7 @@ def make_share_copies(
     file_names: str = FILE_NAMES_ORIGINAL,
     link_originals: bool = False,
     link_root: str | None = None,
+    resolve_source: Callable[[str | None], str | None],
 ) -> dict:
     """Write one share-ready copy of each picture into a new batch under *root*.
 
@@ -173,7 +174,7 @@ def make_share_copies(
     link_dirs = [os.path.join(link_root, batch)] if link_root else []
     link_dirs.append(directory)
     for pic in pictures:
-        source = ImageUtils.resolve_picture_path(image_root, pic.get("file_path"))
+        source = resolve_source(pic.get("file_path"))
         if not source or not os.path.isfile(source):
             skipped.append({"picture_id": pic["id"], "reason": "missing"})
             continue

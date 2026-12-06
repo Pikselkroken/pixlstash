@@ -198,7 +198,9 @@ class ScrapheapPurgePlan:
     picture_ids: list[int] = field(default_factory=list)
     # ``(picture_id, relative_file_path, was_reference_protected)`` for files to
     # remove from disk.
-    removal_targets: list[tuple[Optional[int], str, bool]] = field(default_factory=list)
+    removal_targets: list[tuple[Optional[int], str, bool, Optional[str]]] = field(
+        default_factory=list
+    )
     # ``deleted_file_log`` rows to write in the same transaction as the delete.
     log_records: list[dict] = field(default_factory=list)
     # Protected originals left completely intact (row + file kept, no ledger row).
@@ -1124,7 +1126,7 @@ def build_purge_plan(
                 }
             )
             plan.removal_targets.append(
-                (row.id, row.file_path, was_reference_protected)
+                (row.id, row.file_path, was_reference_protected, row.pixel_sha)
             )
     return plan
 
@@ -1516,9 +1518,33 @@ def picture_file_is_gone(file_path: str, roots: tuple[str, ...]) -> bool:
     )
 
 
+def _reference_original_is_the_row_file(
+    file_path: str, pixel_sha: Optional[str]
+) -> bool:
+    """Whether the file at *file_path* has the content its picture row recorded.
+
+    A reference-folder original is the owner's file in a folder PixlStash only
+    indexes, so a row can name a file that is not the picture it stands for. The
+    row's ``pixel_sha`` is :meth:`ImageUtils.calculate_hash_from_file_path`, the
+    same cheap sampled digest the scan wrote, so checking it reads only a few
+    chunks of a large file. A row with no hash proves nothing and answers False.
+    """
+    if not pixel_sha:
+        return False
+    try:
+        return ImageUtils.calculate_hash_from_file_path(file_path) == pixel_sha
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Delete-forever: could not hash %s to check it against its picture row: %s",
+            file_path,
+            exc,
+        )
+        return False
+
+
 def remove_picture_files(
     image_root: str,
-    targets: list[tuple[Optional[int], str, bool]],
+    targets: list[tuple[Optional[int], str, bool, Optional[str]]],
     reference_roots: tuple[str, ...] = (),
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
@@ -1533,7 +1559,9 @@ def remove_picture_files(
 
     Args:
         image_root: The vault's image root. Relative paths resolve under it.
-        targets: ``(picture id, stored path, was_reference_protected)``.
+        targets: ``(picture id, stored path, was_reference_protected,
+            pixel_sha)``. The hash is the row's own; a reference-folder file is
+            deleted only when its content still matches it.
         reference_roots: Configured reference-folder roots, which pictures may
             legitimately live under even though they are outside *image_root*.
             Pass :meth:`Vault.reference_folder_roots`. Defaulting to empty
@@ -1551,8 +1579,13 @@ def remove_picture_files(
     def _unconfirmed(rel_path: str) -> None:
         unconfirmed.append(DeletedFileLog.hash_path(rel_path))
 
-    for pic_id, rel_path, was_reference_protected in targets:
+    for pic_id, rel_path, was_reference_protected, pixel_sha in targets:
         file_path = ImageUtils.resolve_picture_path(image_root, rel_path)
+        if file_path:
+            # Normalised once, so the path checked below is the path removed: a
+            # `..` after a symlinked component means one file to the lexical
+            # check and another to the kernel.
+            file_path = os.path.normpath(file_path)
         if file_path and not any(
             path_is_within(file_path, root) for root in allowed_roots if root
         ):
@@ -1566,6 +1599,24 @@ def remove_picture_files(
                 rel_path,
                 file_path,
                 allowed_roots,
+            )
+            _unconfirmed(rel_path)
+            continue
+        if (
+            file_path
+            and os.path.isfile(file_path)
+            and not path_is_within(file_path, image_root)
+            and not _reference_original_is_the_row_file(file_path, pixel_sha)
+        ):
+            logger.error(
+                "Delete-forever: keeping the file for picture id=%s at %s. It is a "
+                "reference-folder original whose content does not match the hash "
+                "its row stores (%s), so it may not be the file the row names. The "
+                "row is purged and the file is left in place; the ledger records it "
+                "as kept.",
+                pic_id,
+                file_path,
+                "no hash stored" if not pixel_sha else "hash differs",
             )
             _unconfirmed(rel_path)
             continue

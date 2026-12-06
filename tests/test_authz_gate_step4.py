@@ -36,11 +36,14 @@ import types
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, Request
+from sqlmodel import select
 from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+from pixlstash.db_models import Character, Face, Picture
 from pixlstash.server import Server
+from pixlstash.tasks.task_type import TaskType
 from tests.authz_guard import (  # noqa: F401
     assert_real_route,
     no_spa_fallback,
@@ -762,6 +765,375 @@ def test_integration_scoped_list_pass_through_not_overblocked(env, stacked_env):
                 f"scope_aware SCOPED_LIST {path} must not be over-blocked by the "
                 f"gate; got {r.status_code}: {r.text}"
             )
+
+
+def test_integration_similarity_source_is_scope_checked(env):
+    """AZ-1. A similarity search reads the embedding of the object it is ranked
+    against, so the source named in the query string is checked like the object
+    itself. Both directions for each source kind, under a set token that holds
+    pic A but not pic B.
+
+    A missing picture and an out-of-grant picture give the same 403 body, so the
+    refusal does not say whether the id exists. The in-scope source must still
+    get past the gate: any status but the gate's 403 is the proof, since the
+    handler then answers for itself (for example 404 or 422 when the picture has
+    no stored embedding). The owner is never restricted.
+    """
+    anon, tok = env["anon"], env["tokens"]["set"]
+    missing = 987654
+    face_path = f"{API}/pictures/face-search"
+    likeness_path = f"{API}/pictures/likeness-search"
+    for path in (face_path, likeness_path):
+        assert_real_route(env["server"].api, "POST", path)
+    with _enforcing(env["server"]):
+        scoped = _bearer(tok)
+
+        r_b = anon.post(
+            face_path, params={"source_picture_id": env["pic_b"]}, headers=scoped
+        )
+        r_missing = anon.post(
+            face_path, params={"source_picture_id": missing}, headers=scoped
+        )
+        assert r_b.status_code == 403, f"out-of-grant picture source: {r_b.text}"
+        assert r_missing.status_code == 403, f"missing picture source: {r_missing.text}"
+        assert r_b.json() == r_missing.json(), "403 must not reveal existence"
+
+        r = anon.post(face_path, params={"source_face_id": missing}, headers=scoped)
+        assert r.status_code == 403, f"missing face source must 403: {r.text}"
+
+        r = anon.post(
+            likeness_path,
+            params={"source_picture_ids": [env["pic_a"], env["pic_b"]]},
+            headers=scoped,
+        )
+        assert r.status_code == 403, f"mixed source list must 403 whole: {r.text}"
+        r = anon.post(
+            likeness_path, params={"source_set_id": env["set_id"]}, headers=scoped
+        )
+        assert r.status_code != 403, f"own set source must pass: {r.text}"
+
+        # In-scope positive control: pic A is reachable, so the gate lets it on.
+        r = anon.post(
+            face_path, params={"source_picture_id": env["pic_a"]}, headers=scoped
+        )
+        assert r.status_code != 403, f"in-scope source A must pass: {r.text}"
+        r = anon.post(
+            likeness_path, params={"source_picture_id": env["pic_a"]}, headers=scoped
+        )
+        assert r.status_code != 403, f"in-scope likeness source A must pass: {r.text}"
+
+        # Owner: unrestricted, even on the out-of-grant picture.
+        r = env["owner"].post(face_path, params={"source_picture_id": env["pic_b"]})
+        assert r.status_code != 403, f"owner must not be restricted: {r.text}"
+
+        # Picture token: its own picture only.
+        pic_tok = _bearer(env["mint"]("picture", env["pic_a"]))
+        r = anon.post(
+            face_path, params={"source_picture_id": env["pic_b"]}, headers=pic_tok
+        )
+        assert r.status_code == 403, r.text
+        r = anon.post(
+            face_path, params={"source_picture_id": env["pic_a"]}, headers=pic_tok
+        )
+        assert r.status_code != 403, r.text
+
+
+def _set_columns(server, model, row_id: int, **values) -> None:
+    """Write columns on one row directly, for the cross-object fields the owner
+    API does not set. Test-only: the server is per-test, so nothing leaks."""
+
+    def _write(session):
+        row = session.get(model, row_id)
+        for name, value in values.items():
+            setattr(row, name, value)
+        session.add(row)
+        session.commit()
+
+    server.vault.db.run_task(_write)
+
+
+def test_integration_cross_object_fields_are_null_for_scoped_tokens(env):
+    """AZ-3. The by-name readers serve a column that names another object as
+    ``null`` to a resource-scoped token, and the real id to the owner. The
+    in-scope positive control (a plain column on an in-scope object) still
+    returns its value, so the narrowing is not a blanket refusal."""
+    server, owner, anon = env["server"], env["owner"], env["anon"]
+    pic_a, pic_b, set_id, char_id = (
+        env["pic_a"],
+        env["pic_b"],
+        env["set_id"],
+        env["char_id"],
+    )
+    # pic A names pic B (outside the set token's grant) as its source.
+    _set_columns(server, Picture, pic_a, source_picture_id=pic_b)
+    # The character names the set as its reference set and pic B as thumbnail.
+    _set_columns(
+        server,
+        Character,
+        char_id,
+        reference_picture_set_id=set_id,
+        thumbnail_picture_id=pic_b,
+    )
+    set_tok = _bearer(env["tokens"]["set"])
+    char_tok = _bearer(env["tokens"]["char"])
+    assert_real_route(server.api, "GET", f"{API}/pictures/{pic_a}/source_picture_id")
+    assert_real_route(
+        server.api, "GET", f"{API}/characters/{char_id}/thumbnail_picture_id"
+    )
+    with _enforcing(server):
+        # Owner reads the real ids.
+        assert owner.get(f"{API}/pictures/{pic_a}/source_picture_id").json() == {
+            "source_picture_id": pic_b
+        }
+        assert owner.get(
+            f"{API}/characters/{char_id}/reference_picture_set_id"
+        ).json() == {"reference_picture_set_id": set_id}
+        # Scoped tokens on in-scope objects get null for the cross-object ids.
+        r = anon.get(f"{API}/pictures/{pic_a}/source_picture_id", headers=set_tok)
+        assert r.status_code == 200 and r.json() == {"source_picture_id": None}, r.text
+        r = anon.get(
+            f"{API}/characters/{char_id}/reference_picture_set_id", headers=char_tok
+        )
+        assert r.status_code == 200 and r.json() == {
+            "reference_picture_set_id": None
+        }, r.text
+        r = anon.get(
+            f"{API}/characters/{char_id}/thumbnail_picture_id", headers=char_tok
+        )
+        assert r.status_code == 200 and r.json() == {"thumbnail_picture_id": None}, (
+            r.text
+        )
+        # Positive control: a plain column on the same in-scope object is served.
+        r = anon.get(f"{API}/characters/{char_id}/name", headers=char_tok)
+        assert r.status_code == 200 and r.json() == {"name": "C"}, r.text
+        # The gate still refuses the out-of-grant object before any field is read.
+        r = anon.get(f"{API}/pictures/{pic_b}/source_picture_id", headers=set_tok)
+        assert r.status_code == 403, r.text
+
+
+def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkeypatch):
+    """AZ-3 / N4. Every payload that carries another object's id shows it to a
+    scoped token only when that object is in the token's scope, and nulls it
+    otherwise: the picture detail, the character detail, the by-name character
+    route and the character listing, not only the by-name readers. The owner
+    reads every real value."""
+    server, owner, anon = env["server"], env["owner"], env["anon"]
+    pic_a, pic_b, set_id, char_id, proj_id = (
+        env["pic_a"],
+        env["pic_b"],
+        env["set_id"],
+        env["char_id"],
+        env["proj_id"],
+    )
+    r = owner.post(f"{API}/characters", json={"name": "D", "project_ids": [proj_id]})
+    assert r.status_code == 200, r.text
+    char_d = r.json()["character"]["id"]
+    # The pipeline consumes both columns written by hand below, which would
+    # empty one between two reads: face extraction finishing on pic A takes its
+    # pending character, and the source-likeness task its source picture.
+    monkeypatch.setattr(
+        server.vault, "_process_pending_character_assignments", lambda ids: None
+    )
+    server.vault._planner_work_finders.pop(TaskType.SOURCE_FACE_LIKENESS)
+    server.vault._work_planner.detach_finders([TaskType.SOURCE_FACE_LIKENESS])
+    # pic A: its source (pic B) is outside the project, its pending character
+    # (D) inside it.
+    _set_columns(
+        server, Picture, pic_a, source_picture_id=pic_b, pending_character_id=char_d
+    )
+    # C names pic B and the set S; D names pic A (in the project) and a set
+    # outside it. One set per character: a set has one reference character.
+    r = owner.post(f"{API}/picture_sets", json={"name": "S2"})
+    assert r.status_code in (200, 201), r.text
+    other_set = r.json()["picture_set"]["id"]
+    _set_columns(
+        server,
+        Character,
+        char_id,
+        reference_picture_set_id=set_id,
+        thumbnail_picture_id=pic_b,
+    )
+    _set_columns(
+        server,
+        Character,
+        char_d,
+        reference_picture_set_id=other_set,
+        thumbnail_picture_id=pic_a,
+    )
+    set_tok = _bearer(env["tokens"]["set"])
+    char_tok = _bearer(env["tokens"]["char"])
+    proj_tok = _bearer(env["tokens"]["proj"])
+    cross = ("reference_picture_set_id", "thumbnail_picture_id")
+
+    def picked(response, keys):
+        assert response.status_code == 200, response.text
+        return {key: response.json()[key] for key in keys}
+
+    def listed(response, character):
+        assert response.status_code == 200, response.text
+        row = next(c for c in response.json() if c["id"] == character)
+        return {key: row[key] for key in cross}
+
+    pic_keys = ("source_picture_id", "pending_character_id")
+
+    def reference_character(response):
+        assert response.status_code == 200, response.text
+        row = next(r for r in response.json() if r["id"] == set_id)
+        return row["reference_character"]
+
+    with _enforcing(server):
+        metadata = f"{API}/pictures/{pic_a}/metadata"
+        assert picked(owner.get(metadata), pic_keys) == {
+            "source_picture_id": pic_b,
+            "pending_character_id": char_d,
+        }
+        assert picked(anon.get(metadata, headers=set_tok), pic_keys) == {
+            "source_picture_id": None,
+            "pending_character_id": None,
+        }
+        assert picked(anon.get(metadata, headers=proj_tok), pic_keys) == {
+            "source_picture_id": None,
+            "pending_character_id": char_d,
+        }
+        r = anon.get(f"{API}/pictures/{pic_a}/pending_character_id", headers=proj_tok)
+        assert r.json() == {"pending_character_id": char_d}, r.text
+        # A listing of picture rows: the set's members.
+        members = f"{API}/picture_sets/{set_id}"
+
+        def member(response):
+            assert response.status_code == 200, response.text
+            row = next(p for p in response.json()["pictures"] if p["id"] == pic_a)
+            return {key: row[key] for key in pic_keys}
+
+        assert member(owner.get(members)) == {
+            "source_picture_id": pic_b,
+            "pending_character_id": char_d,
+        }
+        assert member(anon.get(members, headers=set_tok)) == {
+            "source_picture_id": None,
+            "pending_character_id": None,
+        }
+        # The set list embeds the set's reference character (C) whole. No face
+        # of C is in the set yet, so C is outside the set token's scope.
+        assert reference_character(owner.get(f"{API}/picture_sets"))[
+            "thumbnail_picture_id"
+        ] == (pic_b)
+        r = anon.get(f"{API}/picture_sets", headers=set_tok)
+        assert reference_character(r) is None
+
+        owner_c = {"reference_picture_set_id": set_id, "thumbnail_picture_id": pic_b}
+        assert picked(owner.get(f"{API}/characters/{char_id}"), cross) == owner_c
+        assert listed(owner.get(f"{API}/characters"), char_id) == owner_c
+        nulled = {"reference_picture_set_id": None, "thumbnail_picture_id": None}
+        r = anon.get(f"{API}/characters/{char_id}", headers=char_tok)
+        assert picked(r, cross) == nulled
+        assert listed(anon.get(f"{API}/characters", headers=char_tok), char_id) == (
+            nulled
+        )
+
+        in_project = {"reference_picture_set_id": None, "thumbnail_picture_id": pic_a}
+        r = anon.get(f"{API}/characters/{char_d}", headers=proj_tok)
+        assert picked(r, cross) == in_project
+        r = anon.get(f"{API}/projects/P/characters/D", headers=proj_tok)
+        assert picked(r, cross) == in_project
+        assert listed(anon.get(f"{API}/characters", headers=proj_tok), char_d) == (
+            in_project
+        )
+        r = anon.get(
+            f"{API}/characters/{char_d}/thumbnail_picture_id", headers=proj_tok
+        )
+        assert r.json() == {"thumbnail_picture_id": pic_a}, r.text
+
+    # Faces on pic A naming C (outside the project) and D (inside it). High
+    # face_index values keep them clear of whatever extraction wrote.
+    def add_faces(session):
+        for index, character in ((90, char_id), (91, char_d)):
+            session.add(
+                Face(
+                    picture_id=pic_a,
+                    face_index=index,
+                    character_id=character,
+                    bbox=[1, 1, 20, 20],
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+
+    def face_names(response):
+        assert response.status_code == 200, response.text
+        body = response.json()
+        faces = body["faces"] if "faces" in body else body[str(pic_a)]["faces"]
+        return sorted(
+            (f["character_id"] or 0, f.get("character_name", "-"))
+            for f in faces
+            if f["id"] in seeded
+        )
+
+    def fetch_seeded(session):
+        return {
+            int(f.id)
+            for f in session.exec(
+                select(Face).where(Face.picture_id == pic_a, Face.face_index >= 90)
+            ).all()
+        }
+
+    seeded = server.vault.db.run_task(fetch_seeded)
+    assert len(seeded) == 2
+    with _enforcing(server):
+        faces = f"{API}/pictures/{pic_a}/faces"
+        assert face_names(owner.get(faces)) == [(char_id, "-"), (char_d, "-")]
+        assert face_names(anon.get(faces, headers=proj_tok)) == [
+            (0, "-"),
+            (char_d, "-"),
+        ]
+        thumbs = f"{API}/pictures/thumbnails"
+        body = {"ids": [pic_a]}
+        assert face_names(owner.post(thumbs, json=body)) == [
+            (char_id, "C"),
+            (char_d, "D"),
+        ]
+        assert face_names(anon.post(thumbs, json=body, headers=proj_tok)) == [
+            (0, None),
+            (char_d, "D"),
+        ]
+        membership = f"{API}/characters/membership"
+        body = {"picture_ids": [pic_a]}
+        r = owner.post(membership, json=body)
+        assert {str(char_id), str(char_d)} <= set(r.json()["character_assignments"])
+        r = anon.post(membership, json=body, headers=proj_tok)
+        assert r.status_code == 200, r.text
+        assert set(r.json()["character_assignments"]) == {str(char_d)}
+        # With C's face on a set picture, C is in the set token's scope: the
+        # nested character is shown, narrowed like any character payload.
+        nested = reference_character(anon.get(f"{API}/picture_sets", headers=set_tok))
+        assert nested["id"] == char_id
+        assert nested["thumbnail_picture_id"] is None
+        assert nested["reference_picture_set_id"] == set_id
+
+
+def test_cross_object_narrowing_fails_closed_when_a_scope_read_answers_none(
+    monkeypatch, caplog
+):
+    """A scope read that answers None for a scoped token (unrestricted, which
+    only an unscoped request should get) withholds the id and says so."""
+    from pixlstash.utils.service import filter_helpers
+
+    monkeypatch.setitem(
+        filter_helpers._SCOPE_VISIBLE_IDS, "picture", lambda server, request: None
+    )
+    request = types.SimpleNamespace(
+        state=types.SimpleNamespace(
+            token_scope=types.SimpleNamespace(resource_type="picture_set")
+        )
+    )
+    row = {"source_picture_id": 7}
+    with caplog.at_level("ERROR"):
+        filter_helpers.narrow_cross_object_ids(
+            None, request, [row], {"source_picture_id": "picture"}
+        )
+    assert row == {"source_picture_id": None}
+    assert "answered None for a scoped token" in caplog.text
 
 
 def test_integration_stack_pictures_does_not_leak_out_of_scope_members(

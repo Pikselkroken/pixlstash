@@ -35,7 +35,7 @@ from pixlstash.utils.image_processing.orientation import (
     readable_exif,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.path_utils import require_regular_file
+from pixlstash.utils.path_utils import lexically_within, require_regular_file
 
 logger = get_logger(__name__)
 
@@ -453,7 +453,14 @@ class ImageUtils:
                     ImageUtils._hashed_thumbnail_name(file_path),
                 )
             ]
-        resolved = ImageUtils.resolve_picture_path(image_root, file_path)
+        # Normalised and contained: a row climbing out with `..` (a restored
+        # archive's, say) never had a sibling thumbnail in the library, and the
+        # deletes and moves that follow this path must act on the path checked.
+        resolved = os.path.normpath(
+            ImageUtils.resolve_picture_path(image_root, file_path)
+        )
+        if not lexically_within(resolved, (image_root,)):
+            return []
         base, _ = os.path.splitext(resolved)
         return [f"{base}_thumb{THUMBNAIL_EXTENSION}"]
 
@@ -514,12 +521,16 @@ class ImageUtils:
         ]
         # A reference-folder picture's path is absolute, and nothing is cached
         # beside it: a file there with a render's name is the owner's own.
+        # Normalised and contained like the legacy thumbnail: a row climbing out
+        # with `..` never had a render cached in the library.
         if image_root and file_path and not os.path.isabs(file_path):
-            stem, ext = os.path.splitext(os.path.join(image_root, file_path))
-            candidates += [
-                f"{stem}{suffix}{ext}"
-                for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
-            ]
+            resolved = os.path.normpath(os.path.join(image_root, file_path))
+            if lexically_within(resolved, (image_root,)):
+                stem, ext = os.path.splitext(resolved)
+                candidates += [
+                    f"{stem}{suffix}{ext}"
+                    for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
+                ]
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue

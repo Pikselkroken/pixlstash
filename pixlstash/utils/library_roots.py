@@ -159,7 +159,10 @@ def watch_and_reference_folders(vault) -> list[str]:
     Raises:
         LibraryRootsUnavailable: A folder list could not be read.
     """
-    return [*vault.reference_folder_roots(), *get_import_folder_paths(vault)]
+    return [
+        *vault.reference_folder_roots(validated=False),
+        *get_import_folder_paths(vault),
+    ]
 
 
 def library_content_roots(server, vault) -> list[str]:

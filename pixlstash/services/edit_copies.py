@@ -85,6 +85,7 @@ def create_session(
     *,
     library_uuid: str | None,
     app_name: str | None,
+    resolve_source: Callable[[str | None], str | None],
 ) -> dict:
     """Copy *picture* into a new session folder and record the session.
 
@@ -103,7 +104,13 @@ def create_session(
         FileNotFoundError: The picture's file is missing or unreadable.
     """
     sweep_edit_sessions(root)
-    result = make_share_copies([picture], image_root, root, keep_generation_data=True)
+    result = make_share_copies(
+        [picture],
+        image_root,
+        root,
+        keep_generation_data=True,
+        resolve_source=resolve_source,
+    )
     if not result["files"]:
         raise FileNotFoundError(f"No copy could be made of picture {picture['id']}")
     entry = result["files"][0]

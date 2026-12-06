@@ -41,7 +41,7 @@ class ThumbnailGenerationTask(BaseTask):
 
     BATCH_SIZE = 64
 
-    def __init__(self, database, pictures: list, notifier=None):
+    def __init__(self, database, pictures: list, resolve_source, notifier=None):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="ThumbnailGenerationTask",
@@ -52,6 +52,10 @@ class ThumbnailGenerationTask(BaseTask):
         )
         self._db = database
         self._pictures = pictures or []
+        # `Vault.library_picture_path`: the bitmap is served to anyone with
+        # scope on the picture, so it is rendered only from a file the library
+        # holds, never from wherever a stored row points.
+        self._resolve_source = resolve_source
         self._notifier = notifier
 
     # ── helpers ───────────────────────────────────────────────────────────────
@@ -79,7 +83,7 @@ class ThumbnailGenerationTask(BaseTask):
         file_path = getattr(pic, "file_path", None)
         if not file_path:
             return None
-        resolved = ImageUtils.resolve_picture_path(self._db.image_root, file_path)
+        resolved = self._resolve_source(file_path)
         if not resolved:
             return None
         if not os.path.exists(resolved):

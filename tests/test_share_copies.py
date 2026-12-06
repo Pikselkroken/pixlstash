@@ -246,8 +246,16 @@ def library(tmp_path):
 
 
 def _copy(library, **kwargs):
+    # A stand-in for Vault.library_picture_path: lexical, under the test's folder.
+    image_root = library["image_root"]
     return make_share_copies(
-        library["pictures"], library["image_root"], library["root"], **kwargs
+        library["pictures"],
+        image_root,
+        library["root"],
+        resolve_source=lambda stored: ImageUtils.resolve_picture_path(
+            image_root, stored
+        ),
+        **kwargs,
     )
 
 
@@ -974,7 +982,16 @@ def _export(library, scale_factor, **extra):
         **extra,
     }
     pics = [SimpleNamespace(description="a caption", **p) for p in library["pictures"]]
-    server = SimpleNamespace(vault=SimpleNamespace(image_root=library["image_root"]))
+    image_root = library["image_root"]
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            image_root=image_root,
+            # A stand-in for Vault.library_picture_path: lexical, under the library.
+            library_picture_path=lambda stored: ImageUtils.resolve_picture_path(
+                image_root, stored
+            ),
+        )
+    )
     ExportUtils._write_export_pictures(
         Sink(), server, "t", {"t": {"processed": 0}}, pics, params, {}, {}, {}
     )

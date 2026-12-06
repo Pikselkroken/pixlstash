@@ -2438,10 +2438,49 @@ never on the read path:
   `os.remove` that follows `Picture.file_path` wherever it points, so it checks
   the resolved path against `image_root` **plus the configured reference-folder
   roots** (`Vault.reference_folder_roots()`, host-side and path-mapped forms).
+  That list is read from stored rows, so it drops any row that fails
+  `validate_reference_root` (the filesystem root, `/home`, `/Users`, a system
+  directory) before a consumer sees it: a restored archive can carry such a row,
+  and the add-time check never ran on it. `validate_reference_folder_path` itself
+  is unchanged, because browsing has to walk the root.
   Containing against `image_root` alone would strand every reference-folder
   library's files; never do that. A refused path is reported as unconfirmed, so
   the deletion ledger is corrected to `file_removed=False` and restore can
   still resurrect the row.
+  A reference-folder original (one outside `image_root`) is deleted only when
+  its content still matches the row's `pixel_sha`, the sampled digest the scan
+  wrote (`ImageUtils.calculate_hash_from_file_path`, a few chunks for a large
+  file). A row with no hash, or a file that differs, is purged from the database
+  and its file is kept and recorded as kept. Library originals are not hashed.
+  The check is sampled, so it stops a row from naming a different file; it is
+  not a proof against a crafted file that matches the sampled bytes.
+- **Containment judges the stored path, not where a link points.** The
+  original-file serve (`GET /pictures/{id}.{ext}`) refuses a stored path that,
+  after `..` is collapsed, does not lie under `Vault.library_picture_roots()`
+  (`image_root` plus the validated reference roots), with the same 404 as a
+  missing file and a logged reason. The check is `utils/path_utils.lexically_within`:
+  the stored path is normalised but no symlink in it is followed, and the roots
+  are accepted in both their spelled and resolved forms. So a symlink the owner
+  made, inside or outside the library, is served through the link. The serve
+  route normalises the stored path once and checks and opens that same value: a
+  `..` cannot be checked in one spelling and opened in another. The reference
+  and root scans index such links as they did before this change. What keeps the
+  link trustworthy is that restore refuses every non-regular archive member
+  (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
+  A sampled-hash delete of a reference original reads through the link and
+  unlinks only the link (`os.remove` does not follow it). Every other sink that reads or derives from an original goes
+  through `Vault.library_picture_path(stored)`, which is the same test and
+  answers `None` (a missing source) for a refusal or an unreadable folder list:
+  the thumbnail, storyboard, waveform and video-copy routes, and the zip and
+  folder export. The original-file route keeps its own 503 for an unreadable
+  list.
+- **Blocklists and reachability verdicts read the raw rows.**
+  `reference_folder_roots(validated=False)` keeps every row. The export
+  destination check, the watch-folder overlap refusal, the missing-file purge's
+  "unreachable" test and the start-up missing-file cleanup use it, so a row
+  that fails validation never shrinks what they protect. Only the allowlists
+  (scrapheap delete, restore containment, serving, thumbnails) read the
+  validated list. The FS watches are started only for validated rows.
 - **The in-place rotate** (`operation_log_service.apply_orientation`, §21.5)
   contains `Picture.file_path` with `resolve_path_within(image_root, …)` and
   then reads and writes **the resolved path**, so the value that was checked is
@@ -5953,7 +5992,8 @@ The authz refactor (§16.2) moved this class off `require_user_id` and onto decl
 | `active_session_ids` | `session_id` cookie → owner user id |
 | `_sessions_by_token_public_id` / `_token_public_id_by_session` | Which token minted which session, both directions, so `_drop_sessions_for_tokens` can end a session in O(1) when its token is revoked |
 | `_expires_at_by_session` | A token-derived session's token expiry, read by `_session_user_id` (§16, rule 4) |
-| `_guest_sessions` | `session_id` → last-active, for the active-guest counter |
+| `_guest_sessions` | `(token_public_id, session_id)` → last-active, for the active-guest counter, counted per share token |
+| `_login_failures` | Source address → (failed password logins, lockout expiry); each address locks on its own (§16.8) |
 | `user` / `username` / `password_hash` | Cached copy of the single owner row |
 
 **The session maps are keyed on `UserToken.public_id`, never on the integer primary key.** A session outlives the request that created it, and `usertoken.id` is reissued to the next token created after a deletion (§12.2). Keyed on the integer, a surviving session would come to name a token it was never built from: revoking the correct token would not end the session, and revoking an unrelated one would end the wrong session — fail-open. `delete_token` and `revoke_tokens_for_resource` therefore read each row's `public_id` *before* the delete commits and sweep on that; `_confirm_session_token_still_exists` re-reads by `public_id` for the same reason. `tests/test_token_identity.py::test_revoking_a_token_ends_its_own_sessions_and_no_others` asserts both directions.
@@ -6146,6 +6186,22 @@ No character, In no set and the Inbox (`character_id=UNASSIGNED`, `unassigned_by
 
 A token cannot move the rule either: `project_id` also chooses which project's sets and characters count, and `enforce_project_filter_scope` (§16.6) already refuses any project a token cannot see, pinned by `test_a_scoped_token_cannot_move_the_assignment_project` in `tests/test_read_token_security.py` beside the tests for both halves and every reader.
 
+### 16.8 Query-named objects, cross-object fields and the request edge
+
+Four rules sit beside the registry and the gate. Each is a property of a token or a request, not of a route's `AccessPolicy`.
+
+- **Similarity sources are checked like the object they name.** A face search or likeness search ranks candidates against an embedding read from a source the caller names: `source_picture_id`, `source_picture_ids`, `source_face_id`, `source_set_id`, and `reference_character_id` on `GET /pictures`. `SIMILARITY_SOURCE_QUERY_PARAMS` (in `authz/membership.py`) lists the picture, face and set spellings, and `enforce_similarity_source_scope` runs from `AuthzGate._enforce_policy`, after the set filter, for a resource-scoped token. A picture or face source uses the picture rule, a set source the set rule. A face that does not exist gets the same 403 as one outside the grant, so the refusal does not say whether an id exists. An owner and an unscoped token are never checked. The gate reads query parameters only; the three search routes take their sources in the query string. **Character sources are not checked by this chokepoint.** `source_character_id` and `reference_character_id` let a scoped token rank its own candidates against a character's reference faces, outside its grant, and the existing share-link tests expect that to keep working. Whether a scoped token may do so at all is an owner decision, not a gate rule; see the open item below.
+- **A cross-object id is shown to a scoped token only when its object is in scope.** A payload about an in-scope object can name another one: a picture's `source_picture_id`, `pending_character_id` and `reference_folder_id`, a character's `reference_picture_set_id` and `thumbnail_picture_id`, a face's `character_id`. `narrow_cross_object_ids` (`utils/service/filter_helpers.py`) keeps such an id for a resource-scoped token only when the object it names is in the token's scope, by the same visibility the list routes use (`fetch_scope_allowed_picture_ids`, `_set_ids`, `_character_ids`), and answers `null` otherwise; a reference folder is never in a scoped token's scope. The fields and the kind each names are `PICTURE_CROSS_OBJECT_FIELDS`, `CHARACTER_CROSS_OBJECT_FIELDS` and `FACE_CROSS_OBJECT_FIELDS` in `utils/field_allowlist.py`. Every serialised picture row passes through it inside `narrow_picture_project_ids`, and `GET /pictures` and `/pictures/stream` call it beside `_narrow_stack_fields`; the character detail, by-name and list routes, the by-name readers, `GET /pictures/{id}/faces`, the faces in `POST /pictures/thumbnails` (whose character name goes with the id) and the keys of `POST /characters/membership` call it directly. The owner and unscoped tokens read every real value, with no query. A nested object is checked by its `id` and withheld whole: `GET /picture_sets` shows a set's `reference_character` (`PICTURE_SET_CROSS_OBJECT_FIELDS`) only when that character is in scope, and then narrows its own cross-object ids and project. A scope read that answers `None` for a scoped token withholds the id and logs an error. Not covered: `run_workflow_id` (workflow ids are disclosed to a picture's scope on purpose by the recipe route) and `library_id` (the vault's own column, naming no object a token could be outside of).
+- **Similarity uploads are capped on their size, their count and their decoded pixels.** `SEARCH_UPLOAD_MAX_FILES` and `SEARCH_UPLOAD_MAX_BYTES` bound the file count and each file's bytes; `SEARCH_UPLOAD_MAX_PIXELS` bounds one image's decoded pixels and `SEARCH_UPLOAD_MAX_TOTAL_PIXELS` the request's total (`routes/_helpers.py`). The pixel count is read from the image header by `open_search_image` before anything is decoded, because a small PNG can inflate to gigabytes, and detection holds every decoded image for the whole request. Those caps apply to `POST /pictures/face-search`, `POST /pictures/likeness-search` and `POST /characters/likeness-search`, the three READ-reachable routes that hold uploads in memory. `SearchUploadLengthMiddleware` refuses a POST to them with no `Content-Length` (411), or with one above the file count times the per-file cap plus framing allowance (413), before Starlette parses the multipart body. There is deliberately no global body cap: imports stream large files, so the bound lives on these three routes. Detection is batched across the request's images, so the cap is a budget rather than a per-file stream.
+- **The request edge.** Password login is counted per source address. `AuthService.login` keeps failures and lockouts in `_login_failures`, keyed by the real client address (`_login_source`). A failure is counted under the lock from the stored value, so concurrent failures from one source each add one, and five lock that address for 60 seconds. When the lockout ends the address gets one more check: a success clears its count, a failure arms another 60 seconds, so one source is held to one attempt a minute. The table is capped at `_MAX_LOGIN_SOURCES`, oldest first. A process-wide floor sits beside it: `_LOGIN_FLOOR_FAILURES` (30) failures from any sources within `_LOGIN_FLOOR_WINDOW_SECONDS` (600) pause password login for every source for `_LOGIN_FLOOR_PAUSE_SECONDS` (60). It is counted under the same lock. One source cannot reach it alone: its lockout holds it to about fifteen failures in ten minutes. The floor is the one place a LAN client can hold the owner's password login closed, for the pause; the owner accepts that trade. With the floor, rotated sources can still sustain about 30 password guesses a minute process-wide (30 failures, then the 60-second pause); that is the floor's design ceiling. Each source also has at most `_LOGIN_SOURCE_FAILURES` password checks in flight plus recorded failures, so a burst from one source cannot overshoot its lockout. The rate limiter (`utils/rate_limiter.py`) buckets by source address, with password login (any path ending `/login`) in a bucket of its own, so public-asset and share traffic cannot spend the owner's login allowance. Its bucket table is capped at `_MAX_TRACKED_BUCKETS` with least-recently-used eviction. Uvicorn rewrites a client address from `X-Forwarded-For` only for the peers in `forwarded_allow_ips`, which `auth.uvicorn_forwarded_allow_ips` builds from `trusted_proxies` with both loopback peers kept (`127.0.0.1`, as uvicorn's default has it, and `::1`, so a same-machine proxy over IPv6 does not make every client read as local), so the transport and `get_real_client_ip` trust the same hops. Locality is still decided by address: a request from the loopback peer, or from a private address, counts as local. A session cookie is marked `Secure` whenever the login was answered over TLS, whatever `cookie_secure` says. The remote listener logs a warning when it is enabled over plain HTTP.
+- **Accepted residuals (owner decision, no code change).** Each is stated here so a future reader does not mistake it for an oversight.
+  - *Character sources and filters* (`source_character_id`, `reference_character_id`, `character_id` and `exclude_character_id` on face search, and `reference_character_id` on `GET /pictures/{id}/character_likeness`): a picture, set or project share link can rank or filter in-grant pictures against a character outside its grant.
+  - *Forwarded-header trust and LAN-is-local*: a request from the loopback peer, or from a private address, counts as local, and uvicorn still honours `X-Forwarded-For` from loopback. A forwarding tunnel can therefore make a remote client local.
+  - *Plain-HTTP remote listener*: the password and session cookie cross the LAN in cleartext when the remote listener runs without `require_ssl`. It is warned at start-up, not refused.
+  - *Unauthenticated traffic*: no global ceiling. Public and share traffic is limited per source address only.
+  - *Import decompression* (DC-3): `_ZipReadBudget` counts the decompressed bytes actually read, against the existing ceilings (20 GB per member, 50 GB per archive), which are unchanged. Each member is still read whole into memory, so one member can take up to its ceiling in RAM.
+- **Character sources (decided: kept as documented share-link behaviour).** A picture, set or project share link can still name any character as a similarity source (`source_character_id`, `reference_character_id` on the character-likeness sort, and `reference_character_id` on `GET /pictures/{id}/character_likeness`). The results are limited to the token's grant, but the scores for in-grant candidates are a similarity to an identity the token cannot otherwise see. The existence question is already uniform: a character that does not exist and one with no reference face both answer 422. What remains is the similarity itself. The same decision covers the `exclude_character_id` and `character_id` filters on face search, which subtract or select by an out-of-grant character's pictures. The owner chose to keep it; refusing it would break the share-link character tests in `tests/test_likeness_and_face_search.py` and `tests/test_read_token_security.py`.
+
 ---
 
 ## 17. Data Flow Pipeline
@@ -6249,6 +6305,46 @@ Full restore takes an `OPPORTUNISTIC` safety snapshot first, pauses the `WorkPla
 2. `_remove_stale_sidecars` treats a sidecar that is *still there* as a handle somebody else holds, the same rule `LibrarySwitchService` applies before renaming a vault. One `gc.collect()` pass first (an unreachable connection awaiting collection). Then on POSIX it refuses: another connection has the database open. On Windows a non-SQLite handle (a scanner reading the file SQLite just wrote) can also block the delete and goes away by itself, so `_remove_held_sidecar` retries a sharing violation (`winerror == 32` only) over `_SIDECAR_REMOVE_RETRY_DELAYS_S` (~5 s), logging every retry, and refuses after that.
 
 Every refusal happens before `os.replace`, so the live file is the old database, intact. Authentication stays closed after any swap failure, as for every other swap or finalisation failure; production recovers by restarting. `tests/test_restore.py::test_full_restore_refuses_to_swap_under_an_open_connection` and `::test_full_restore_waits_out_a_windows_sharing_violation_on_the_wal` pin both halves, the second simulating the Windows error on Linux. The module's autouse fixture reopens authentication after a test that leaves it closed, so one failed restore does not turn every later sign-in on the shared server into a 503.
+
+**Restored rows are input, not trusted state.** An archive's `vault.db` and
+`hub.db` are installed as written, and nothing in the archive proves who made
+it. Every consumer of a stored row therefore checks what it names where it uses
+it: reference roots through `reference_folder_roots()`, the hub's unfinished-
+import rows through `owns_pending_import_folder`. A pending row is cleared up
+only when its folder holds the temporary database that import wrote, because a
+restored row can name any folder but cannot put a file in one. The sweep
+removes nothing else, and it drops the registration either way.
+
+What a restore installs. The archive's `hub.db` replaces the live one, as it
+always has: the owner account and password, the API tokens, settings, and the
+model shelf, favourites and training state. A restore brings those back and
+does not merge them. Library registrations are handled differently
+(`_point_hub_at`):
+
+- the **restored library's own row** is taken from the archive and pointed at
+  its restored folder, and it becomes the active one;
+- **every other archived row is forgotten** and logged, so an archived
+  registration never reaches the live hub, and the start-up sweep cannot act on
+  a foreign folder, including one holding a `vault.db`;
+- **every live registration except the restored library's is carried over**
+  (`_carry_live_registrations`): same uuid, name, path, attachment and notes,
+  never active, and the live `library_uuid_issued` ledger is merged in. A live
+  row whose name or path clashes with the restored one refuses the restore
+  before anything is installed. A raw `sqlite3.Error` from that staged write is
+  converted to `RestoreError` as well, so `perform_restore` withdraws the folder
+  it published.
+
+Tokens pinned to a live library are part of the replaced credentials, so they
+are not carried over with its registration.
+
+**Model store relocation** (`POST /model-folders/{id}/relocate`) refuses a
+destination that overlaps a **reference folder** as well as the library folder
+and the registered model folders (`_refuse_overlap_with_reference_folder`). A
+store inside a reference folder would put its files, including any link copied
+in with the tree, under a root the library indexes and serves. The copy keeps
+symbolic links as links (`copytree(symlinks=True)`): a link is only ever served
+through a picture row, and no row can name a path in a store that no root
+contains.
 
 ### 18.5 A restore always leaves the vault with no API tokens
 
@@ -8615,6 +8711,12 @@ All three routes are `LOCAL_OWNER_ONLY` (§16.3), and the `GET` is on that tier
 for the reason `GET /model-moves` is: what it carries **is** the answer — a map
 of the owner's folder names, tree shape and picture counts — so polling must not
 be a lower bar than starting.
+
+Creating or repointing a reference folder (`POST` and `PATCH
+/reference-folders`) runs `validate_reference_root`, which also refuses the
+filesystem root and the account containers, and every consumer re-checks the
+stored row. The read here stays on the wider check, because it only walks a
+folder the owner named.
 
 `POST` runs `validate_reference_folder_path` on the **realpath**, which is
 deliberately stricter than `GET /filesystem/browse`, which validates the raw

@@ -96,7 +96,8 @@ from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
-from pixlstash.utils.path_utils import LibraryRootsUnavailable
+from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.reference_folder_validator import validate_reference_root
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
 )
@@ -467,7 +468,9 @@ class Vault:
             # the spot, before anything can take the ids.
             revoke_share_links=self.revoke_share_links,
             # The purge judges a missing file by the library folder holding it.
-            reference_folder_roots=self.reference_folder_roots,
+            reference_folder_roots=lambda: self.reference_folder_roots(validated=False),
+            # A regenerated thumbnail is served, so it reads only contained files.
+            library_picture_path=self.library_picture_path,
         )
         from pixlstash.tasks import (
             TaskType,
@@ -835,6 +838,14 @@ class Vault:
             )
 
         for rf in folders:
+            # The same check the roots are read through: a restored row of "/"
+            # must not put an FS watch on the whole disk.
+            refusal = validate_reference_root(rf.folder)
+            if refusal:
+                logger.warning(
+                    "Not watching reference folder %s: %s", rf.folder, refusal
+                )
+                continue
             try:
                 resolved = effective_mapper.resolve(rf.folder)
                 self._ref_folder_watcher.watch_folder(rf.id, resolved)
@@ -846,7 +857,7 @@ class Vault:
                     exc,
                 )
 
-    def reference_folder_roots(self) -> tuple[str, ...]:
+    def reference_folder_roots(self, *, validated: bool = True) -> tuple[str, ...]:
         """Return the roots pictures may legitimately live under besides image_root.
 
         Each configured reference folder contributes its stored (host-side)
@@ -867,6 +878,17 @@ class Vault:
         direction is safe, so the error is made distinguishable from "no
         reference folders are configured" and the allowlist caller is the one
         that catches it.
+
+        Args:
+            validated: True (the default) drops any row that fails
+                :func:`~pixlstash.utils.reference_folder_validator.validate_reference_root`,
+                for the allowlists: a root that may not exist is not one a
+                delete or a serve may follow a path into. False keeps every
+                row, for the blocklists and the "is this location reachable"
+                verdicts, where dropping an invalid row would shrink the
+                protection - a restored root of ``/`` must still block an
+                export into it and still count as a place a missing file
+                may be unreachable from.
 
         Returns:
             The root directories; an empty tuple only when no reference folder
@@ -900,12 +922,80 @@ class Vault:
 
         roots: list[str] = []
         for folder in folders:
+            # Every consumer reads this as the set of places a file may be
+            # deleted from or served out of, so a stored row is checked here
+            # rather than trusted: a restored archive can carry any row it
+            # likes, and the add-time check never ran on it.
+            refusal = validate_reference_root(folder) if validated else None
+            if refusal:
+                logger.warning(
+                    "Not using reference folder %s as a library root: %s",
+                    folder,
+                    refusal,
+                )
+                continue
             roots.append(folder)
             if self._path_mapper is not None:
                 mapped = self._path_mapper.resolve(folder)
                 if mapped != folder:
                     roots.append(mapped)
         return tuple(roots)
+
+    def library_picture_roots(self) -> tuple[str, ...]:
+        """Every directory a stored ``Picture.file_path`` may legitimately resolve into.
+
+        Library pictures are stored relative to ``image_root``; reference-folder
+        pictures are stored absolute under a reference root (in whichever form
+        the path mapper gives). Nothing else writes a picture row, so a stored
+        path that resolves outside these is not a picture this library holds.
+
+        Raises:
+            LibraryRootsUnavailable: The reference folder list could not be read.
+        """
+        return (self.image_root, *self.reference_folder_roots())
+
+    def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+        """The on-disk path of a stored picture path, when this library holds it.
+
+        The one resolution for a sink that reads a picture's original or builds
+        a derivative from it. A relative path is joined to ``image_root``; the
+        result, with ``..`` collapsed, must lie under
+        :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
+        Symlinks in the path are not followed: one the owner made inside a root
+        is served, by design (§13, "Stored path containment"). Anything else
+        answers ``None``, which every caller already reads as a missing
+        source. So does a list that cannot be read: for an allowlist an
+        unknown answer refuses.
+
+        Args:
+            stored_path: ``Picture.file_path`` as stored.
+
+        Returns:
+            The path to open, or ``None``.
+        """
+        joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
+        if not joined:
+            return None
+        # Normalised before the check and returned normalised, so the value
+        # checked is the value opened: a `..` through a symlinked component
+        # would otherwise mean one path to the check and another to the read.
+        resolved = os.path.normpath(joined)
+        try:
+            roots = self.library_picture_roots()
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Not reading picture %s: the library's folders could not be listed: %s",
+                stored_path,
+                exc,
+            )
+            return None
+        if lexically_within(resolved, roots):
+            return resolved
+        logger.error(
+            "Refusing picture %s: it resolves outside the library and its reference folders",
+            stored_path,
+        )
+        return None
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.

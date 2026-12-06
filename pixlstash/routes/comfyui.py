@@ -1567,9 +1567,7 @@ def _resolve_picture_file(server, pic_id: int) -> str:
     )
     if not pics:
         raise HTTPException(status_code=404, detail="Picture not found")
-    file_path = ImageUtils.resolve_picture_path(
-        server.vault.image_root, pics[0].file_path
-    )
+    file_path = server.vault.library_picture_path(pics[0].file_path)
     if not file_path:
         raise HTTPException(
             status_code=404, detail="Picture file path could not be resolved"
@@ -3842,9 +3840,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Picture not found")
         pic = pics[0]
 
-        file_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        file_path = server.vault.library_picture_path(pic.file_path)
         if not file_path:
             raise HTTPException(
                 status_code=404, detail="Picture file path could not be resolved"

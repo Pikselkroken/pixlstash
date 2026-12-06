@@ -7444,10 +7444,7 @@ def create_router(server) -> APIRouter:
         on_disk = {
             found_id
             for found_id, (file_path, _sha) in files.items()
-            if os.path.isfile(
-                ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-                or ""
-            )
+            if os.path.isfile(server.vault.library_picture_path(file_path) or "")
         }
         return {
             address: found_id
@@ -7541,7 +7538,7 @@ def create_router(server) -> APIRouter:
                     ),
                 )
             file_path, pixel_sha = kept[picture_id]
-            path = ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
+            path = server.vault.library_picture_path(file_path)
             if not path or not os.path.isfile(path):
                 logger.warning(
                     "Picture %s cannot fill a picture input: its file %r "
@@ -7603,9 +7600,7 @@ def create_router(server) -> APIRouter:
             ]
         kept = read_kept_picture_files(server.vault, [picture_id])
         path = (
-            ImageUtils.resolve_picture_path(
-                server.vault.image_root, kept[picture_id][0]
-            )
+            server.vault.library_picture_path(kept[picture_id][0])
             if picture_id in kept
             else None
         )

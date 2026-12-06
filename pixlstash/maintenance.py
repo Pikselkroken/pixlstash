@@ -60,7 +60,9 @@ class MaintenanceMixin:
         skipped = 0
         missing_source_count = 0
         for index, (pic_id, file_path) in enumerate(missing, start=1):
-            resolved = ImageUtils.resolve_picture_path(self.vault.image_root, file_path)
+            # Contained: the bitmap is served, so a row pointing outside the
+            # library is treated as a missing source and gets none.
+            resolved = self.vault.library_picture_path(file_path)
             if not resolved or not os.path.exists(resolved):
                 missing_source_count += 1
                 skipped += 1

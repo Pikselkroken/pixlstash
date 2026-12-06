@@ -61,9 +61,14 @@ from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
     filter_visible_project_ids,
+    narrow_cross_object_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
     visible_project_ids,
+)
+from pixlstash.utils.field_allowlist import (
+    CHARACTER_CROSS_OBJECT_FIELDS,
+    PICTURE_SET_CROSS_OBJECT_FIELDS,
 )
 from pixlstash.scoring import (
     find_pictures_by_character_likeness,
@@ -71,7 +76,6 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import resolve_path_within
@@ -642,6 +646,21 @@ def create_router(server) -> APIRouter:
             return result
 
         result = safe_model_dict(server.vault.db.run_immediate_read_task(fetch_sets))
+        # The reference character rides along whole: a scoped token sees it only
+        # when the character is in its scope, and then narrowed like any
+        # character payload.
+        narrow_cross_object_ids(
+            server, request, result, PICTURE_SET_CROSS_OBJECT_FIELDS
+        )
+        nested = [row.get("reference_character") for row in result]
+        nested = [character for character in nested if character]
+        narrow_cross_object_ids(server, request, nested, CHARACTER_CROSS_OBJECT_FIELDS)
+        if visible_projects is not None:
+            for character in nested:
+                primary = character.get("project_id")
+                narrow_project_fields(
+                    character, [primary] if primary else [], visible_projects
+                )
         logger.debug(f"Fetched picture set {result}")
         return result
 
@@ -1217,9 +1236,7 @@ def create_router(server) -> APIRouter:
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
-                ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-                if file_path
-                else None
+                server.vault.library_picture_path(file_path) if file_path else None
             )
             if not resolved_path:
                 cards.append(build_card(None))

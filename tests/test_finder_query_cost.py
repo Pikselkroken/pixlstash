@@ -181,7 +181,7 @@ def test_thumbnail_probe_is_served_by_its_partial_index(tmp_path):
     """
     with Vault(image_root=str(tmp_path)) as vault:
         _seed(vault, tmp_path, count=12, with_faces=False, done=10)
-        finder = MissingThumbnailFinder(vault.db)
+        finder = MissingThumbnailFinder(vault.db, vault.library_picture_path)
 
         with _StatementRecorder(vault.db._engine, _THUMBNAIL_PROBE) as rec:
             finder.find_task()
@@ -445,7 +445,7 @@ def test_thumbnail_probe_reads_no_blob_columns(tmp_path):
     """Neither the picture SELECT nor the face selectin names a blob column."""
     with Vault(image_root=str(tmp_path)) as vault:
         _seed(vault, tmp_path, count=4, with_faces=True)
-        finder = MissingThumbnailFinder(vault.db)
+        finder = MissingThumbnailFinder(vault.db, vault.library_picture_path)
 
         with (
             _StatementRecorder(vault.db._engine, _THUMBNAIL_PROBE) as pictures,
@@ -504,7 +504,7 @@ def test_finder_to_thumbnail_task_round_trip_on_detached_pictures(tmp_path):
     with Vault(image_root=str(tmp_path)) as vault:
         picture_ids = _seed(vault, tmp_path, count=3, with_faces=True)
 
-        finder = MissingThumbnailFinder(vault.db)
+        finder = MissingThumbnailFinder(vault.db, vault.library_picture_path)
         task = finder.find_task()
         assert isinstance(task, ThumbnailGenerationTask)
         assert sorted(task.params["picture_ids"]) == sorted(picture_ids)
