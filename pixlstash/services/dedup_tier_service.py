@@ -2295,6 +2295,50 @@ def count_decided_by_verdict_in_session(
     return counts
 
 
+def _unresolved_counts_in_session(
+    session: Session,
+    policy: Optional[TierPolicy] = None,
+    scope: Optional[DedupScope] = None,
+) -> tuple[int, dict[str, int]]:
+    """The unresolved count and its per-tier split, in one query.
+
+    Both figures read the same live, unresolved groups and differ only in which
+    of them they keep, so one grouped pass computes both instead of running
+    :func:`live_groups_filter`'s subquery twice per scope:
+
+    * **unresolved**: the policy's enabled tiers, at or above the threshold.
+    * **by tier**: every tier, switched off or not; the threshold applies to the
+      looser tiers only, as an exact match is always shown.
+    """
+    policy = policy or TierPolicy()
+    scope = scope or DedupScope()
+    over_threshold = DedupGroup.confidence >= policy.threshold
+    query = select(
+        DedupGroup.tier,
+        func.count(
+            case(((DedupGroup.tier == TIER_EXACT) | over_threshold, DedupGroup.id))
+        ),
+        func.count(case((over_threshold, DedupGroup.id))),
+    ).where(
+        DedupGroup.resolved.is_(False),
+        # Neither figure keeps a looser group under the threshold; filtering it
+        # here keeps the threshold range on the queue index.
+        (DedupGroup.tier == TIER_EXACT) | over_threshold,
+        live_groups_filter(),
+    )
+    scope_filter = _scope_groups_filter(scope)
+    if scope_filter is not None:
+        query = query.where(scope_filter)
+    enabled = {tier.value for tier in policy.tiers}
+    unresolved = 0
+    by_tier = {tier.value: 0 for tier in DedupTier}
+    for tier, shown, over in session.exec(query.group_by(DedupGroup.tier)).all():
+        by_tier[str(tier)] = int(shown)
+        if str(tier) in enabled:
+            unresolved += int(over)
+    return unresolved, by_tier
+
+
 def count_unresolved_in_session(
     session: Session,
     policy: Optional[TierPolicy] = None,
@@ -2305,24 +2349,7 @@ def count_unresolved_in_session(
     Groups, not pictures: the to-do count is the number of decisions left to
     make, which is what the queue actually asks the user for.
     """
-    policy = policy or TierPolicy()
-    scope = scope or DedupScope()
-    query = select(func.count(func.distinct(DedupGroup.id))).where(
-        DedupGroup.resolved.is_(False),
-        _tier_filter(policy),
-        DedupGroup.confidence >= policy.threshold,
-        live_groups_filter(),
-    )
-    predicate = scope.picture_predicate()
-    if predicate is not None:
-        query = query.where(
-            DedupGroup.id.in_(
-                select(DedupGroupMember.group_id)
-                .join(Picture, Picture.id == DedupGroupMember.picture_id)
-                .where(Picture.deleted.is_(False), predicate)
-            )
-        )
-    return int(session.exec(query).one())
+    return _unresolved_counts_in_session(session, policy, scope)[0]
 
 
 def count_by_tier_in_session(
@@ -2337,29 +2364,7 @@ def count_by_tier_in_session(
     the policy's tier gating on purpose and reports every tier; only the
     threshold applies, and exact is always counted in full.
     """
-    policy = policy or TierPolicy()
-    scope = scope or DedupScope()
-    query = select(DedupGroup.tier, func.count(DedupGroup.id)).where(
-        DedupGroup.resolved.is_(False), live_groups_filter()
-    )
-    predicate = scope.picture_predicate()
-    if predicate is not None:
-        query = query.where(
-            DedupGroup.id.in_(
-                select(DedupGroupMember.group_id)
-                .join(Picture, Picture.id == DedupGroupMember.picture_id)
-                .where(Picture.deleted.is_(False), predicate)
-            )
-        )
-    # An exact match is always shown regardless of where the threshold sits, so
-    # the threshold is applied to the looser tiers only.
-    query = query.where(
-        (DedupGroup.tier == TIER_EXACT) | (DedupGroup.confidence >= policy.threshold)
-    )
-    counts = {tier.value: 0 for tier in DedupTier}
-    for tier, count in session.exec(query.group_by(DedupGroup.tier)).all():
-        counts[str(tier)] = int(count)
-    return counts
+    return _unresolved_counts_in_session(session, policy, scope)[1]
 
 
 def page_queue_in_session(
@@ -2802,21 +2807,21 @@ def scope_counts_in_session(
     """Unresolved counts for several scopes in one request.
 
     The context menus need a count per project / set / character / folder; asking
-    for them one at a time would be a request per menu item.
+    for them one at a time would be a request per menu item. Each scope costs one
+    query (:func:`_unresolved_counts_in_session`).
 
     Each row also carries the scope's own ``by_tier`` split, under the same
     rules as the vault-wide one: a scoped queue's Auto-stack button and tier
     menu show it, since a run started there acts on the scope only.
     """
     policy = policy or TierPolicy()
-    return [
-        {
-            **scope.as_dict(),
-            "unresolved_groups": count_unresolved_in_session(session, policy, scope),
-            "by_tier": count_by_tier_in_session(session, policy, scope),
-        }
-        for scope in scopes
-    ]
+    rows = []
+    for scope in scopes:
+        unresolved, by_tier = _unresolved_counts_in_session(session, policy, scope)
+        rows.append(
+            {**scope.as_dict(), "unresolved_groups": unresolved, "by_tier": by_tier}
+        )
+    return rows
 
 
 # --- Scan requests and progress ---------------------------------------------
@@ -3082,9 +3087,10 @@ def _counts_response_in_session(
     session: Session, policy: TierPolicy, scopes: list[DedupScope]
 ) -> dict[str, Any]:
     """The whole ``POST /dedup/counts`` payload, on one session."""
+    unresolved, by_tier = _unresolved_counts_in_session(session, policy)
     return {
-        "unresolved_groups": count_unresolved_in_session(session, policy),
-        "by_tier": count_by_tier_in_session(session, policy),
+        "unresolved_groups": unresolved,
+        "by_tier": by_tier,
         "scopes": scope_counts_in_session(session, scopes, policy),
         "policy": policy.as_dict(),
         "scan": scan_progress_in_session(session),
