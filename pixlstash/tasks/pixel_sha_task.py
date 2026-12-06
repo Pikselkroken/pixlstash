@@ -34,6 +34,14 @@ _TRANSIENT_READ_ERRNOS = frozenset(
 _ERROR_SHARING_VIOLATION = 32
 
 
+def read_error_is_transient(exc: BaseException) -> bool:
+    """True when *exc* is one of the read failures above."""
+    return (
+        getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
+        or getattr(exc, "winerror", None) == _ERROR_SHARING_VIOLATION
+    )
+
+
 class PixelShaTask(BaseTask):
     """Compute ``pixel_sha`` for a batch of pictures that have none."""
 
@@ -74,10 +82,7 @@ class PixelShaTask(BaseTask):
                 # Held out of the finders until its folder is back or the file
                 # changes: a requested duplicate scan waits for this finder to
                 # run out of work.
-                transient = (
-                    getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
-                    or getattr(exc, "winerror", None) == _ERROR_SHARING_VIOLATION
-                )
+                transient = read_error_is_transient(exc)
                 registry = self._db.unprocessable_images
                 if (
                     not registry.mark_unreachable(pic.id, str(file_path))
