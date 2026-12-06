@@ -430,7 +430,7 @@ def test_a_caption_linked_out_of_the_folder_is_not_sniffed():
     with _tree({"": ["a.jpg", "b.jpg"], "notes": ["b.txt"]}) as root:
         secret = os.path.join(os.path.dirname(root), "secret.txt")
         with open(secret, "w", encoding="utf-8") as fh:
-            fh.write("hunter2 is the password\n")
+            fh.write("test-hunter2 is the password\n")
         os.symlink(secret, os.path.join(root, "a_caption.txt"))
         os.symlink(
             os.path.join(root, "notes", "b.txt"), os.path.join(root, "b_tags.txt")

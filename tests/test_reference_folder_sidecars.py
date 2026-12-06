@@ -305,7 +305,7 @@ def test_a_caption_linked_out_of_its_folder_is_not_read(tmp_path):
     inside the folder still are."""
     folder = tmp_path / "refs"
     (folder / "captions").mkdir(parents=True)
-    _write(str(tmp_path / "secret.txt"), "hunter2, key")
+    _write(str(tmp_path / "secret.txt"), "test-hunter2, key")
     _write(str(folder / "captions" / "cat.txt"), "cat, whiskers")
     _write(str(folder / "dog_tags.txt"), "dog")
     os.symlink(tmp_path / "secret.txt", folder / "out_tags.txt")
@@ -612,7 +612,7 @@ def test_scan_does_not_read_a_sidecar_linked_out_of_its_folder(server, tmp_path)
     """A new picture's sidecar that is a link to a file outside the folder is
     not read into its tags or description; a link inside the folder still is."""
     secret = str(tmp_path / "secret.txt")
-    _write(secret, "hunter2, key")
+    _write(secret, "test-hunter2, key")
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(
         server,
@@ -643,7 +643,7 @@ def test_scan_does_not_reread_a_sidecar_linked_out_of_its_folder(server, tmp_pat
     """A recorded sidecar replaced by a link to a file outside the folder is
     not read in by the next scan; one rewritten in place still is."""
     secret = str(tmp_path / "secret.txt")
-    _write(secret, "hunter2, key")
+    _write(secret, "test-hunter2, key")
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
     linked = _make_image(folder_dir, "cat.png")
@@ -675,7 +675,7 @@ def test_metadata_import_does_not_read_a_sidecar_linked_out_of_its_folder(
     outside the folder; a sidecar in the folder still is read."""
     client = _login_client(server)
     secret = str(tmp_path / "secret.txt")
-    _write(secret, "hunter2, key")
+    _write(secret, "test-hunter2, key")
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
     linked = _make_image(folder_dir, "cat.png")
@@ -1038,7 +1038,7 @@ def test_an_edit_does_not_read_in_a_sidecar_swapped_for_a_link_out_of_its_folder
     `test_a_description_edit_reads_in_a_description_file_changed_outside`)."""
     client = _login_client(server)
     secret = str(tmp_path / "secret.txt")
-    _write(secret, "hunter2, key")
+    _write(secret, "test-hunter2, key")
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
     pic_id, paths = _changed_outside(
@@ -1055,7 +1055,7 @@ def test_an_edit_does_not_read_in_a_sidecar_swapped_for_a_link_out_of_its_folder
 
     assert _picture(server, pic_id).description == "A tabby."
     assert _picture_tags(server, pic_id) == ["cat", "tabby"]
-    assert _read(secret) == "hunter2, key"
+    assert _read(secret) == "test-hunter2, key"
 
 
 def test_a_description_edit_reads_in_a_changed_file_in_a_mapped_folder(

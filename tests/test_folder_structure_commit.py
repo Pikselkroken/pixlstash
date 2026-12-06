@@ -615,7 +615,7 @@ def test_local_import_does_not_read_a_caption_linked_out_of_the_library(
     owner = owner_env["owner"]
     secret = str(tmp_path / "secret.txt")
     with open(secret, "w") as fh:
-        fh.write("hunter2 is the password\n")
+        fh.write("test-hunter2 is the password\n")
     root = os.path.join(server.vault.image_root, "linked-caption-library")
     _make_tree(root, {"": ["a.jpg", "b.jpg", "b_caption.txt"]})
     os.symlink(secret, os.path.join(root, "a_caption.txt"))
