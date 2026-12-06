@@ -3991,6 +3991,75 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_remove, [pic_c, pic_d])
 
+    def test_a_share_link_sorts_stacks_by_when_they_were_made(self, env):
+        """Under a share link the recently-changed-stacks sort orders by
+        ``created_at``, which is fixed when the stack is made.
+
+        Stack X (pic A) is older but changed last, so the owner sees it first;
+        the link sees stack Y (pic B), the newer one, first.
+        """
+
+        def _add_two(session: Session) -> list[int]:
+            pics = [Picture(file_path=f"{n}.png") for n in "cd"]
+            session.add_all(pics)
+            session.flush()
+            for picture_id in (pics[0].id, pics[1].id, env.pic_b):
+                session.add(PictureSetMember(set_id=env.set_a, picture_id=picture_id))
+            session.commit()
+            return [pic.id for pic in pics]
+
+        def _stamp(session: Session, picture_id: int, created: int, updated: int):
+            session.exec(
+                update(PictureStack)
+                .where(PictureStack.id == session.get(Picture, picture_id).stack_id)
+                .values(
+                    created_at=datetime(2026, created, 1, tzinfo=timezone.utc),
+                    updated_at=datetime(2026, updated, 1, tzinfo=timezone.utc),
+                )
+            )
+            session.commit()
+
+        def _remove(session: Session, picture_ids: list[int]):
+            session.exec(
+                delete(PictureSetMember).where(
+                    PictureSetMember.picture_id.in_(picture_ids)
+                )
+            )
+            session.exec(delete(Picture).where(Picture.id.in_(picture_ids)))
+            session.commit()
+
+        pic_c, pic_d = env.server.vault.db.run_task(_add_two)
+        client = TestClient(env.server.api)
+        client.headers["Authorization"] = f"Bearer {env.token_a}"
+        sort = {"sort": "STACK_UPDATED_AT", "descending": "true"}
+        unassigned = {"character_id": "UNASSIGNED", "unassigned_by": "character"}
+
+        def a_and_b_in_order(http):
+            seen = []
+            for path, params in (
+                ("/pictures", sort),
+                ("/pictures", {**sort, **unassigned}),
+                (f"/picture_sets/{env.set_a}", sort),
+            ):
+                r = http.get(f"{API}{path}", params=params)
+                assert r.status_code == 200, r.text
+                body = r.json()
+                rows = body["pictures"] if isinstance(body, dict) else body
+                seen.append(
+                    [row["id"] for row in rows if row["id"] in (env.pic_a, env.pic_b)]
+                )
+            return seen
+
+        try:
+            self._stack_after_membership(env.server, [env.pic_a, pic_c])
+            self._stack_after_membership(env.server, [env.pic_b, pic_d])
+            env.server.vault.db.run_task(_stamp, env.pic_a, 1, 3)
+            env.server.vault.db.run_task(_stamp, env.pic_b, 2, 2)
+            assert a_and_b_in_order(env.owner_client) == [[env.pic_a, env.pic_b]] * 3
+            assert a_and_b_in_order(client) == [[env.pic_b, env.pic_a]] * 3
+        finally:
+            env.server.vault.db.run_task(_remove, [pic_c, pic_d])
+
     def test_a_share_link_filters_stacks_by_the_members_it_sees(self, env):
         """``stack_state`` under a share link counts only the stack members in scope.
 
