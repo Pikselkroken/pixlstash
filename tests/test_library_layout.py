@@ -2073,8 +2073,6 @@ def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(
 
 def test_add_person_logs_a_picture_with_no_face(library, caplog):
     """Extraction found no face, so there is none to give; that is logged."""
-    from pixlstash.services.move_reconciliation_service import add_person
-
     session = library["session"]
     mira = Character(name="Mira (no-face)")
     picture = Picture(file_path="no-face.png", original_file_name="no-face.png")
@@ -2085,7 +2083,7 @@ def test_add_person_logs_a_picture_with_no_face(library, caplog):
 
     name = "pixlstash.services.move_reconciliation_service"
     with caplog.at_level("INFO", logger=name):
-        assert add_person(session, picture, mira.id) is False
+        assert reconciliation.add_person(session, picture, mira.id) is False
     assert picture.pending_character_id is None
     assert [r.getMessage() for r in caplog.records if r.name == name] == [
         f"Picture {picture.id}: no face was found, so person {mira.id} is not added."
