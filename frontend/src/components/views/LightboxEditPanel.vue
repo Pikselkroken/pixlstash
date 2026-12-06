@@ -284,7 +284,9 @@
                   aria-label="Find a workflow"
                   autocomplete="off"
                   @keydown.space.stop
-                  @keydown.enter.stop.prevent="chooseFirstFound"
+                  @keydown.enter.stop.prevent="
+                    !isImeKey($event) && chooseFirstFound()
+                  "
                   @keydown.down.prevent="focusRow(0)"
                 />
               </div>
@@ -583,6 +585,7 @@ import {
   UNCHECKED_CODES,
   readReason,
 } from "../../utils/runReasons";
+import { isImeKey } from "../../utils/keyboard";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import { runTaskLabel } from "../../utils/runTaskLabel";
 import { withRef } from "../../utils/withRef";

@@ -255,6 +255,13 @@ describe("the Edit tab", () => {
     await find.setValue("STORMY");
     const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(rows).toEqual(["Stormy sky, Image to Image"]);
+    // The Enter that commits a composition is the input method's.
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "Enter", ...init });
+    }
+    expect(
+      wrapper.find("[role=menuitemradio][aria-checked=true]").exists(),
+    ).toBe(false);
     // Enter takes the one it found.
     await find.trigger("keydown", { key: "Enter" });
     expect(checkedRow(wrapper)).toBe("Stormy sky, Image to Image");
