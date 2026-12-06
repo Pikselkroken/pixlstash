@@ -41,10 +41,6 @@ from sqlmodel import delete, select
 from pixlstash.db_models import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.db_models.snapshot import Snapshot
-from pixlstash.routes.pictures._serving import (
-    ORIENTED_CACHE_SUFFIX,
-    WATERMARK_CACHE_SUFFIX,
-)
 from pixlstash.server import Server
 from pixlstash.services.operation_log_service import apply_orientation
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
@@ -58,6 +54,10 @@ from pixlstash.services.scrapheap_service import (
 from pixlstash.utils.library_roots import watch_and_reference_folders
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.caption_file_utils import SIDECAR_TYPE_TAGS, writeback_path
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    WATERMARK_CACHE_SUFFIX,
+)
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -1001,6 +1001,37 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     else:
         current = ORIENTED_CACHE_SUFFIX
     assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
+
+
+def test_a_row_climbing_into_a_reference_folder_has_no_render_cached_there(
+    server, tmp_path
+):
+    """The route serves a relative row whose `..` lands in a reference folder,
+    but renders it per request: nothing removes a render written there."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    picture = folder / "turned.png"
+    _write_png(str(picture))
+    _add_reference_folder(server, str(folder))
+    pic_id = _add_picture(
+        server, os.path.relpath(str(picture), server.vault.image_root)
+    )
+
+    def _turn(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    owner = _log_in(server)
+    try:
+        served = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200, served.text
+    assert sorted(os.listdir(folder)) == ["turned.png"]
 
 
 # ---------------------------------------------------------------------------

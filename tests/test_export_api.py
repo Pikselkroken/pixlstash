@@ -15,10 +15,12 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.db_models import Picture
-from pixlstash.routes.pictures._serving import WATERMARK_CACHE_SUFFIX
 from pixlstash.server import Server
 from pixlstash.services import share_service
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils import watermark as watermark_utils
 from pixlstash.utils.service.export_utils import (
     safe_archive_stem,

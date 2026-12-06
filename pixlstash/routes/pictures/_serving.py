@@ -193,14 +193,13 @@ def register_routes(router, server):
         if apply_wm and not wm_bytes:
             raise HTTPException(status_code=503, detail="No watermark is available")
 
-        # Reference-folder pictures are the user's own files in the user's own
-        # folders; this library does not write beside them. They render per
-        # request.
-        cacheable = not (pic.file_path and os.path.isabs(pic.file_path))
-        if not is_heic and cacheable and (apply_wm or needs_transpose):
-            file_stem, file_ext = os.path.splitext(file_path)
-            suffix = WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX
-            wm_cache_path = f"{file_stem}{suffix}{file_ext}"
+        # None for a reference-folder picture, which renders per request.
+        wm_cache_path = ImageUtils.render_cache_path(
+            server.vault.image_root,
+            pic.file_path,
+            WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
+        )
+        if not is_heic and wm_cache_path and (apply_wm or needs_transpose):
             if os.path.isfile(wm_cache_path):
                 try:
                     if os.path.getmtime(wm_cache_path) >= os.path.getmtime(file_path):
