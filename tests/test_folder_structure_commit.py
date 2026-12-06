@@ -811,6 +811,42 @@ def test_local_import_skips_the_librarys_own_folders(owner_env):
     ]
 
 
+def test_the_read_and_the_local_import_agree_about_cached_renders(owner_env):
+    """The read's count is the commit's total, and a local import does not
+    index the renders the picture route caches beside the library's pictures."""
+    from sqlmodel import select
+
+    from pixlstash.db_models.picture import Picture
+
+    owner, server = owner_env["owner"], owner_env["server"]
+    root = os.path.join(server.vault.image_root, "render-parity")
+    _make_tree(root, {"Trip": ["a.jpg", "a_oriented-v2.jpg", "a_watermarked-v3.jpg"]})
+
+    started = owner.post(_READ, json={"path": root})
+    assert started.status_code == 200, started.text
+    read_task_id = started.json()["task_id"]
+    read = _drain_read(owner, read_task_id)
+    assert read["status"] == "completed", read
+
+    commit_started = owner.post(
+        _COMMIT,
+        json={"task_id": read_task_id, "assignments": [], "mode": "local_import"},
+    )
+    assert commit_started.status_code == 200, commit_started.text
+    body = _drain_commit(owner, commit_started.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "completed", body
+
+    indexed = server.vault.db.run_immediate_read_task(
+        lambda s: [
+            p
+            for p in s.exec(select(Picture.file_path)).all()
+            if p and p.startswith("render-parity/")
+        ]
+    )
+    assert indexed == ["render-parity/Trip/a.jpg"], indexed
+    assert read["result"]["picture_count"] == len(indexed)
+
+
 def test_local_import_mode_refuses_a_root_outside_image_root(owner_env):
     """local_import must never be reachable against an external folder - that
     is exactly what mode="reference" (register_reference_folder) is for, and

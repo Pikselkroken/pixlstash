@@ -45,6 +45,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils, THUMBNAIL_E
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import (
     has_hidden_component,
+    is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
 )
@@ -820,6 +821,11 @@ class ReferenceFolderScanTask(BaseTask):
                 )
 
         # --- Handle new files ---
+        if self._is_root:
+            # The picture route caches its renders beside the pictures. They are
+            # listed above so that a picture renamed to one is followed as a
+            # move, and are never imported as pictures of their own.
+            new_paths = {p for p in new_paths if not is_cached_render(p)}
         imported_picture_ids: list[int] = []
         if new_paths:
             pending_paths = sorted(new_paths)

@@ -43,7 +43,7 @@ import zstandard
 from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME, Library
-from pixlstash.utils.media_files import is_supported_media_file
+from pixlstash.utils.media_files import is_cached_render, is_supported_media_file
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
@@ -355,8 +355,9 @@ def _orphaned_media(
     The reverse of :func:`_verify_required_files`: that proves every catalogued
     picture is in the archive, this counts the pictures in the archive that the
     catalogue never heard of - copies left by a library split, files whose row
-    was deleted while the file stayed. Thumbnails, PixlStash's own folders and
-    non-media files are not pictures and are not counted.
+    was deleted while the file stayed. Thumbnails, the picture route's cached
+    renders, PixlStash's own folders and non-media files are not pictures and
+    are not counted.
     """
     orphans: set[str] = set()
     for absolute, _arcname in payload:
@@ -364,7 +365,7 @@ def _orphaned_media(
         top = relative.split(os.sep, 1)[0]
         if top.startswith(".") or top in ("snapshots", "tmp"):
             continue
-        if not is_supported_media_file(absolute):
+        if not is_supported_media_file(absolute) or is_cached_render(absolute):
             continue
         if os.path.normcase(os.path.abspath(absolute)) in required:
             continue

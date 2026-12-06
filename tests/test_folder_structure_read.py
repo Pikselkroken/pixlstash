@@ -256,6 +256,20 @@ def test_our_own_thumbnails_are_not_counted_or_sampled():
     assert _rows(result, 2)["Trip"]["direct_picture_count"] == 2
 
 
+def test_a_read_of_the_library_leaves_out_the_renders_cached_there():
+    """The picture route caches `<stem>_oriented-v2<ext>` beside a picture in
+    the library's own folder, and the import there skips it. In a reference
+    folder a file with that name is the owner's, and the scan indexes it."""
+    with _tree({"": [], "shoot": [*_CAPTIONED, "a_oriented-v2.jpg"]}) as root:
+        library = FolderStructureRead(root, in_library=True).run()
+        reference = FolderStructureRead(root).run()
+
+    assert library["picture_count"] == 3
+    proposal = _rows(library, 2)["shoot"]["proposal"]
+    assert _signal(proposal, "sidecars")["pictures"] == 3, "nor sampled"
+    assert reference["picture_count"] == 4
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
 def test_a_named_pipe_is_not_sampled():
     """Opening a named pipe to read waits for a writer, so sampling one named

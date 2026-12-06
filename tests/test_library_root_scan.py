@@ -16,9 +16,9 @@ from datetime import datetime, timezone
 
 import pytest
 from PIL import Image
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
-from pixlstash.db_models import Character, Picture, Tag
+from pixlstash.db_models import Character, Picture, ReferenceFolder, Tag
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.folder_mapping_commit import (
     STATE_DEFERRED,
@@ -27,12 +27,16 @@ from pixlstash.db_models.folder_mapping_commit import (
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.server import Server
+from pixlstash.services import folder_structure_commit_service as commit_service
 from pixlstash.services import move_reconciliation_service
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    RENDER_CACHE_SUFFIXES,
+    ImageUtils,
+)
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.utils.path_mapper import PathMapper
 
@@ -223,6 +227,106 @@ def test_the_root_scan_never_indexes_what_pixlstash_writes_itself(server):
 
     for folder in (".pixlstash-thumbnails", ".staging", "snapshots", "tmp"):
         assert _managed(server, f"{folder}/") == [], folder
+
+
+def test_the_root_scan_skips_the_picture_routes_cached_renders(server):
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "renders", "a.png"), (90, 10, 10))
+    # Distinct pixels, so no render can be taken for a copy of another file.
+    for shade, suffix in enumerate(RENDER_CACHE_SUFFIXES):
+        _make_image(os.path.join(root, "renders", f"a{suffix}.png"), (90, 20, shade))
+
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "renders/")] == ["renders/a.png"]
+
+
+def test_a_local_import_of_the_root_skips_the_cached_renders(server):
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "imported", "a.png"), (93, 10, 10))
+    _make_image(os.path.join(root, "imported", "a_oriented-v2.png"), (93, 20, 10))
+
+    commit_service.local_import_pictures(
+        server, os.path.join(root, "imported"), expected_pictures=1
+    )
+
+    assert [p.file_path for p in _managed(server, "imported/")] == ["imported/a.png"]
+
+
+def test_a_render_named_file_in_a_reference_folder_is_indexed(server):
+    """Renders are cached in the library's own folder only, so in a reference
+    folder a file with a render's name is the owner's."""
+    folder_dir = os.path.join(os.path.dirname(server.vault.image_root), "refs")
+    path = _make_image(os.path.join(folder_dir, "b_watermarked.png"), (91, 10, 10))
+
+    def _add(session: Session):
+        folder = ReferenceFolder(folder=folder_dir, label="refs", status="active")
+        session.add(folder)
+        session.commit()
+        return folder.id
+
+    def _drop(session: Session):
+        session.exec(delete(Picture).where(Picture.reference_folder_id == folder_id))
+        session.exec(delete(ReferenceFolder).where(ReferenceFolder.id == folder_id))
+        session.commit()
+
+    folder_id = server.vault.db.run_task(_add)
+    try:
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=folder_id,
+            folder_path=folder_dir,
+            resolved_path=folder_dir,
+        )._run_task()
+
+        indexed = server.vault.db.run_task(
+            lambda s: s.exec(
+                select(Picture.file_path).where(
+                    Picture.reference_folder_id == folder_id
+                )
+            ).all()
+        )
+    finally:
+        # The module shares one server, and its purge-sweep test needs every
+        # picture to be root-owned.
+        server.vault.db.run_task(_drop)
+    assert indexed == [path]
+
+
+def test_a_cached_render_indexed_as_a_picture_keeps_its_row(server):
+    """A row at a render's name is a picture: the scan skips only renders
+    nobody indexed, so the row and its tags stay."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "kept", "c.png"), (92, 10, 10))
+    _make_image(os.path.join(root, "kept", "c_watermarked.png"), (92, 20, 10))
+    render_id = _insert_managed(
+        server, "kept/c_watermarked.png", pixel_sha="kept-render", size_bytes=1
+    )
+
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "kept/")] == [
+        "kept/c_watermarked.png",
+        "kept/c.png",
+    ]
+    assert _managed(server, "kept/")[0].id == render_id
+
+
+def test_a_picture_renamed_to_a_render_name_keeps_its_row(server):
+    root = server.vault.image_root
+    original = _make_image(os.path.join(root, "rnr", "a.png"), (94, 10, 10))
+    _run_root_scan(server)
+    (pic,) = _managed(server, "rnr/")
+    _tag(server, pic.id, "portrait")
+
+    os.rename(original, os.path.join(root, "rnr", "a_watermarked.png"))
+    result = _run_root_scan(server)
+
+    assert pic.id in result["moved_picture_ids"]
+    (after,) = _managed(server, "rnr/")
+    assert after.id == pic.id
+    assert after.file_path == "rnr/a_watermarked.png"
+    assert _tags(server, pic.id) == ["portrait"]
 
 
 def test_an_owner_move_in_a_laid_out_root_is_queued_for_review(server):

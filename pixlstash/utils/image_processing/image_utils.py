@@ -102,6 +102,15 @@ VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
 # drop the EXIF (#3023, #3117).
 WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
 ORIENTED_CACHE_SUFFIX = "_oriented-v2"
+#: Every suffix a cached render has been written under. Only the first two are
+#: served; renders under the others stay on disk from earlier versions.
+RENDER_CACHE_SUFFIXES = (
+    WATERMARK_CACHE_SUFFIX,
+    ORIENTED_CACHE_SUFFIX,
+    "_watermarked-v2",
+    "_watermarked",
+    "_oriented",
+)
 
 
 class ImageUtils:

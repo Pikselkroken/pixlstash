@@ -10,7 +10,10 @@ import os
 
 from pixlstash.hub.registry import LIBRARY_MADE_ENTRIES
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION
+from pixlstash.utils.image_processing.image_utils import (
+    RENDER_CACHE_SUFFIXES,
+    THUMBNAIL_EXTENSION,
+)
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 
 logger = get_logger(__name__)
@@ -76,6 +79,17 @@ def is_pixlstash_thumbnail(name_or_path: str) -> bool:
     is migrated one picture at a time, so the old siblings stay excluded.
     """
     return name_or_path.lower().endswith(THUMBNAIL_SUFFIX)
+
+
+def is_cached_render(name_or_path: str) -> bool:
+    """True when the name is one the picture route caches a render under.
+
+    The route writes ``{stem}{suffix}{ext}`` beside a picture in the library's
+    own folder only, so only a walk of that folder needs this: in a reference
+    folder a file with such a name is the owner's.
+    """
+    stem = os.path.splitext(os.path.basename(name_or_path))[0]
+    return stem.endswith(RENDER_CACHE_SUFFIXES)
 
 
 def is_hidden_entry(name: str) -> bool:
