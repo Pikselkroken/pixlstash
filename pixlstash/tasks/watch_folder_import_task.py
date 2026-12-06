@@ -106,9 +106,9 @@ class WatchFolderImportTask(BaseTask):
         # which keeps a transient hash/import error (e.g. a momentary
         # PermissionError on a just-copied file) from dropping the file forever.
         failed_paths: list[str] = []
-        # Sampled hashes of this pass's new pictures. They are saved after the
+        # Full hashes of this pass's new pictures. They are saved after the
         # loop, so the library lookup below cannot see them.
-        pass_shas: set[str] = set()
+        pass_full_shas: set[str] = set()
 
         for candidate in self._candidate_files:
             if self._stop_event.is_set():
@@ -177,12 +177,21 @@ class WatchFolderImportTask(BaseTask):
                 ).first()
 
             existing = self._db.run_task(find_existing, pixel_sha)
-            if existing or pixel_sha in pass_shas:
+            if existing:
                 logger.debug("Already have picture with sha %s, skipping", pixel_sha)
                 self._processed_count += 1
                 continue
 
             try:
+                # The sampled hash leaves most of a large file unread, so two
+                # new files are the same picture only when their full hashes
+                # agree.
+                full_sha = ImageUtils.calculate_full_hash_from_file_path(file_path)
+                if full_sha in pass_full_shas:
+                    logger.debug(
+                        "This pass already took a copy of %s, skipping", file_path
+                    )
+                    continue
                 pic = ImageUtils.create_picture_from_file(
                     image_root_path=self._db.image_root,
                     source_file_path=file_path,
@@ -206,7 +215,7 @@ class WatchFolderImportTask(BaseTask):
                 attach_sidecars(pic, file_path)
 
                 new_pictures.append(pic)
-                pass_shas.add(pixel_sha)
+                pass_full_shas.add(full_sha)
 
                 # A manual workflow's run tags its output's name (#1688).
                 pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
