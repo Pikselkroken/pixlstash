@@ -71,8 +71,9 @@ class ApplyMovesResponse(BaseModel):
         default_factory=list,
         description=(
             "Rows that had a change to make but it could not be applied - a "
-            "set it changes is locked, or a set or person name is no longer "
-            "unique - and were cleared from the queue anyway, since they were "
+            "set it changes is locked, a set or person name is no longer "
+            "unique, or the picture has no face left for the person it adds - "
+            "and were cleared from the queue anyway, since they were "
             "explicitly acted on."
         ),
     )
