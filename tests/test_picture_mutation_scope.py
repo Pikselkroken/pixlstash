@@ -27,6 +27,7 @@ import gc
 import json
 import os
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -523,7 +524,10 @@ def test_a_face_box_is_bounded_as_shown_before_the_orientation_is_recorded(
     (EXIF 6), so it shows as 30x40."""
     server, client, picture_ids, _ = env
     target = picture_ids[1]
-    path = tmp_path / "turned.jpg"
+    # In the library: a stored path outside it and its reference folders is
+    # refused before the file is read.
+    path = Path(server.vault.image_root) / tmp_path.name / "turned.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
     exif = Image.Exif()
     exif[ORIENTATION_TAG] = 6
     Image.new("RGB", (40, 30)).save(path, exif=exif)

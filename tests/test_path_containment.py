@@ -1169,14 +1169,14 @@ def test_a_stored_path_outside_the_library_and_its_reference_folders_is_not_serv
     """FS-3: a row whose absolute path names a file no library root holds is
     refused with the same 404 as a missing file. Positive control: a picture
     under a reference folder is still served."""
-    secret = tmp_path / "outside" / "secret.png"
-    _write_png(str(secret))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_png(str(outside_file))
     folder = tmp_path / "refs"
     folder.mkdir()
     ok = folder / "ok.png"
     _write_png(str(ok))
     rf_id = _add_reference_folder(server, str(folder))
-    outside_id = _add_picture(server, str(secret))
+    outside_id = _add_picture(server, str(outside_file))
     inside_id = _add_picture(server, str(ok), rf_id)
 
     owner = _log_in(server)
@@ -1187,7 +1187,7 @@ def test_a_stored_path_outside_the_library_and_its_reference_folders_is_not_serv
         owner.close()
 
     assert refused.status_code == 404
-    assert secret.read_bytes() not in refused.content
+    assert outside_file.read_bytes() not in refused.content
     assert served.status_code == 200
     assert served.content == ok.read_bytes()
 
@@ -1219,14 +1219,14 @@ def test_an_owner_symlink_in_a_reference_folder_is_served_through_the_link(
 
 def test_a_stored_path_that_climbs_out_of_the_library_is_not_served(server, tmp_path):
     """A stored path whose `..` leads out of the library is refused by its
-    spelling. The secret exists, so a 404 here is the containment answer and not
+    spelling. The outside file exists, so a 404 here is the containment answer and not
     a missing file."""
-    secret = tmp_path / "secret.png"
-    _write_distinct_png(secret)
+    outside_file = tmp_path / "elsewhere.png"
+    _write_distinct_png(outside_file)
     # `x` must exist: a missing intermediate folder makes the file unreachable by
     # the kernel as well, and the 404 would then prove nothing about containment.
     (tmp_path / "x").mkdir()
-    climbing = os.path.join(str(tmp_path), "x", "..", "secret.png")
+    climbing = os.path.join(str(tmp_path), "x", "..", "elsewhere.png")
     pic_id = _add_picture(server, climbing)
     assert server.vault.library_picture_path(climbing) is None
     owner = _log_in(server)
@@ -1235,7 +1235,7 @@ def test_a_stored_path_that_climbs_out_of_the_library_is_not_served(server, tmp_
     finally:
         owner.close()
     assert refused.status_code == 404
-    assert secret.read_bytes() not in refused.content
+    assert outside_file.read_bytes() not in refused.content
 
 
 def test_a_library_symlink_pointing_outside_is_served_through_the_link(
@@ -1305,12 +1305,12 @@ def test_library_picture_path_is_the_containment_every_derivative_uses(
     folder.mkdir()
     ok = folder / "ok.png"
     _write_png(str(ok))
-    secret = tmp_path / "outside" / "secret.png"
-    _write_png(str(secret))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_png(str(outside_file))
     _add_reference_folder(server, str(folder))
 
     assert server.vault.library_picture_path(str(ok)) == str(ok)
-    assert server.vault.library_picture_path(str(secret)) is None
+    assert server.vault.library_picture_path(str(outside_file)) is None
     assert server.vault.library_picture_path("sub/x.png") == os.path.join(
         server.vault.image_root, "sub/x.png"
     )
@@ -1337,11 +1337,11 @@ def test_thumbnails_are_built_for_a_reference_picture_and_never_for_an_outside_o
     folder.mkdir()
     ok = folder / "ok.png"
     _write_png(str(ok))
-    secret = tmp_path / "outside" / "secret.png"
-    _write_distinct_png(secret)
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
     rf_id = _add_reference_folder(server, str(folder))
     ok_id = _add_picture(server, str(ok), rf_id)
-    outside_id = _add_picture(server, str(secret))
+    outside_id = _add_picture(server, str(outside_file))
 
     owner = _log_in(server)
     try:
@@ -1363,17 +1363,19 @@ def test_the_thumbnail_sweep_never_renders_an_outside_file(server, tmp_path):
     folder.mkdir()
     ok = folder / "ok.png"
     _write_png(str(ok))
-    secret = tmp_path / "outside" / "secret.png"
-    _write_distinct_png(secret)
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
     rf_id = _add_reference_folder(server, str(folder))
     _add_picture(server, str(ok), rf_id)
-    outside_id = _add_picture(server, str(secret))
+    outside_id = _add_picture(server, str(outside_file))
     image_root = server.vault.image_root
 
     # The start-up pass renders whatever has no bitmap; same rule.
     server._generate_missing_thumbnails()
     assert os.path.isfile(ImageUtils.get_thumbnail_path(image_root, str(ok)))
-    assert not os.path.exists(ImageUtils.get_thumbnail_path(image_root, str(secret)))
+    assert not os.path.exists(
+        ImageUtils.get_thumbnail_path(image_root, str(outside_file))
+    )
 
     finder = MissingThumbnailFinder(server.vault.db, server.vault.library_picture_path)
     task = finder.find_task()
@@ -1384,7 +1386,9 @@ def test_the_thumbnail_sweep_never_renders_an_outside_file(server, tmp_path):
         finder.on_task_complete(task, None)
 
     assert os.path.isfile(ImageUtils.get_thumbnail_path(image_root, str(ok)))
-    assert not os.path.exists(ImageUtils.get_thumbnail_path(image_root, str(secret)))
+    assert not os.path.exists(
+        ImageUtils.get_thumbnail_path(image_root, str(outside_file))
+    )
     owner = _log_in(server)
     try:
         refused = owner.get(f"/pictures/thumbnails/{outside_id}.webp")
@@ -1402,16 +1406,16 @@ def test_a_cached_bitmap_of_an_outside_file_is_never_served(server, tmp_path):
     folder.mkdir()
     ok = folder / "ok.mp4"
     ok.write_bytes(b"not decoded: the cache is served first")
-    secret = tmp_path / "outside" / "secret.mp4"
-    secret.parent.mkdir()
-    secret.write_bytes(b"outside")
+    outside_file = tmp_path / "outside" / "elsewhere.mp4"
+    outside_file.parent.mkdir()
+    outside_file.write_bytes(b"outside")
     rf_id = _add_reference_folder(server, str(folder))
     ok_id = _add_picture(server, str(ok), rf_id)
-    outside_id = _add_picture(server, str(secret))
+    outside_id = _add_picture(server, str(outside_file))
     image_root = server.vault.image_root
     cached = b"RIFF-cached-bitmap-of-the-outside-file"
-    ImageUtils.write_thumbnail_bytes(image_root, str(secret), cached)
-    for stored in (str(secret), str(ok)):
+    ImageUtils.write_thumbnail_bytes(image_root, str(outside_file), cached)
+    for stored in (str(outside_file), str(ok)):
         ImageUtils.write_derived_media_bytes(image_root, stored, "storyboard", cached)
 
     owner = _log_in(server)
@@ -1438,11 +1442,11 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
     folder.mkdir()
     ok = folder / "ok.png"
     _write_png(str(ok))
-    secret = tmp_path / "outside" / "secret.png"
-    _write_distinct_png(secret)
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
     rf_id = _add_reference_folder(server, str(folder))
     _add_picture(server, str(ok), rf_id)
-    _add_picture(server, str(secret))
+    _add_picture(server, str(outside_file))
 
     owner = _log_in(server)
     try:
@@ -1465,7 +1469,7 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
     with zipfile.ZipFile(BytesIO(downloaded.content)) as zf:
         contents = [zf.read(name) for name in zf.namelist()]
     assert ok.read_bytes() in contents
-    assert secret.read_bytes() not in contents
+    assert outside_file.read_bytes() not in contents
 
 
 # ---------------------------------------------------------------------------
@@ -1609,11 +1613,11 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     folder.mkdir()
     ok = folder / "ok.png"
     _write_png(str(ok))
-    secret = tmp_path / "outside" / "secret.png"
-    _write_distinct_png(secret)
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
     rf_id = _add_reference_folder(server, str(folder))
     ok_id = _add_picture(server, str(ok), rf_id)
-    outside_id = _add_picture(server, str(secret))
+    outside_id = _add_picture(server, str(outside_file))
 
     tokens = {
         "tok-ok": SimpleNamespace(resource_id=ok_id, watermark=False, user_id=None),
@@ -1623,7 +1627,9 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     }
     pictures = {
         ok_id: SimpleNamespace(id=ok_id, format="png", file_path=str(ok)),
-        outside_id: SimpleNamespace(id=outside_id, format="png", file_path=str(secret)),
+        outside_id: SimpleNamespace(
+            id=outside_id, format="png", file_path=str(outside_file)
+        ),
     }
     monkeypatch.setattr(
         share_service,
@@ -1648,7 +1654,7 @@ def test_the_share_link_serves_a_reference_picture_and_refuses_an_outside_path(
     assert served.status_code == 200
     assert served.content == ok.read_bytes()
     assert refused.status_code == 404
-    assert secret.read_bytes() not in refused.content
+    assert outside_file.read_bytes() not in refused.content
 
 
 def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path):
@@ -1656,7 +1662,7 @@ def test_lexical_containment_refuses_a_path_that_climbs_out_of_its_root(tmp_path
     outside. Positive control: the same `..` that stays inside is inside."""
     root = str(tmp_path / "library")
     assert not lexically_within(
-        os.path.join(root, "x", "..", "..", "secret.png"), [root]
+        os.path.join(root, "x", "..", "..", "elsewhere.png"), [root]
     )
     assert lexically_within(os.path.join(root, "x", "..", "ok.png"), [root])
     assert lexically_within(os.path.join(root, "a", "b.png"), [root])
@@ -1666,26 +1672,26 @@ def test_an_owner_symlink_with_a_dotdot_row_is_not_served_outside_the_library(
     server, tmp_path
 ):
     """FS-3 / N5 follow-up. The owner's link `fs6-nas` inside the library points
-    at `outside/photos`. A row `fs6-nas/../fs6-secret.png` would reach
-    `outside/fs6-secret.png` if the kernel followed the link and then `..`, but
-    the stored path lexically names `fs6-secret.png` in the library, which does
-    not exist. Expect the same 404 as a missing file and none of the secret's
+    at `outside/photos`. A row `fs6-nas/../fs6-outside_file.png` would reach
+    `outside/fs6-outside_file.png` if the kernel followed the link and then `..`, but
+    the stored path lexically names `fs6-outside_file.png` in the library, which does
+    not exist. Expect the same 404 as a missing file and none of the outside_file's
     bytes."""
     outside = tmp_path / "outside"
     photos = outside / "photos"
     photos.mkdir(parents=True)
-    secret = outside / "fs6-secret.png"
-    _write_distinct_png(secret)
+    outside_file = outside / "fs6-outside_file.png"
+    _write_distinct_png(outside_file)
     link = os.path.join(server.vault.image_root, "fs6-nas")
     os.symlink(photos, link)
     try:
-        pic_id = _add_picture(server, "fs6-nas/../fs6-secret.png")
+        pic_id = _add_picture(server, "fs6-nas/../fs6-outside_file.png")
         owner = _log_in(server)
         try:
             refused = owner.get(f"/pictures/{pic_id}.png")
         finally:
             owner.close()
         assert refused.status_code == 404
-        assert secret.read_bytes() not in refused.content
+        assert outside_file.read_bytes() not in refused.content
     finally:
         _cleanup(link)
