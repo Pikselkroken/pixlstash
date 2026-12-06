@@ -400,9 +400,9 @@ function onEnter(event) {
 // list is never taken by Tab: it would hold focus in the field.
 //
 // Both keys stop here when the field takes them: the menu around it (a
-// VMenu that stays open on a click inside) reads Enter and Tab as "focus the
-// next control, or close when there is none", so a tag typed before the
-// vocabulary arrived, or one with no match, closed the whole Filters menu.
+// VMenu that stays open on a click inside) closes on an Enter or a Tab with
+// nothing focusable after the field, so a tag typed before the vocabulary
+// arrived, or one with no match, closed the whole Filters menu.
 // An input method's Tab belongs to its composition, so it stops here too.
 function onTab(event) {
   if (isImeKey(event)) {
