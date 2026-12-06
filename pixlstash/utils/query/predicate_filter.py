@@ -263,6 +263,28 @@ def parse_colour_entry(entry: str) -> tuple[int, float]:
     return index, bound
 
 
+def parse_tag_confidence_entry(entry: str) -> tuple[str, float]:
+    """Read one ``tag_confidence_above``/``_below`` entry, ``<tag>:<confidence>``.
+
+    An entry with no ``:`` or a confidence that is not a number is a client
+    error: 422 with the reason, never a server fault.
+    """
+    tag, sep, raw_confidence = entry.rpartition(":")
+    try:
+        confidence = float(raw_confidence)
+    except ValueError:
+        confidence = None
+    if not sep or confidence is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid tag confidence {entry!r}: expected <tag>:<confidence> "
+                "with a number for the confidence"
+            ),
+        )
+    return tag, confidence
+
+
 # The spellings a route's declared ``bool`` query parameter accepts, in any case.
 _FLAG_SPELLINGS = {
     **dict.fromkeys(("1", "true", "t", "yes", "y", "on"), True),
@@ -674,8 +696,8 @@ class PredicateFilter(BaseModel):
 
         if self.tags_confidence_above_filter:
             for i, entry in enumerate(self.tags_confidence_above_filter):
-                tag, threshold = entry.rsplit(":", 1)
-                if float(threshold) <= 0.0:
+                tag, threshold = parse_tag_confidence_entry(entry)
+                if threshold <= 0.0:
                     # NOTE: the whole disjunction is wrapped in an extra outer pair of
                     # parentheses.  SQL ``AND`` binds tighter than ``OR``, so without
                     # the wrapper this clause leaks its ``OR`` when ANDed with the
@@ -693,7 +715,7 @@ class PredicateFilter(BaseModel):
                             f" AND NOT EXISTS (SELECT 1 FROM tag_prediction WHERE tag_prediction.picture_id = picture.id AND tag_prediction.tag = :ca_tag_{i})"
                             f"))"
                         ).bindparams(
-                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": float(threshold)}
+                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": threshold}
                         )
                     )
                 else:
@@ -703,21 +725,19 @@ class PredicateFilter(BaseModel):
                             f" AND tag_prediction.tag = :ca_tag_{i} AND tag_prediction.confidence >= :ca_thresh_{i})"
                             f" AND NOT EXISTS (SELECT 1 FROM tag WHERE tag.picture_id = picture.id AND tag.tag = :ca_tag_{i})"
                         ).bindparams(
-                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": float(threshold)}
+                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": threshold}
                         )
                     )
 
         if self.tags_confidence_below_filter:
             for i, entry in enumerate(self.tags_confidence_below_filter):
-                tag, threshold = entry.rsplit(":", 1)
+                tag, threshold = parse_tag_confidence_entry(entry)
                 preds.append(
                     text(
                         f"EXISTS (SELECT 1 FROM tag_prediction WHERE tag_prediction.picture_id = picture.id"
                         f" AND tag_prediction.tag = :cb_tag_{i} AND tag_prediction.confidence < :cb_thresh_{i})"
                         f" AND EXISTS (SELECT 1 FROM tag WHERE tag.picture_id = picture.id AND tag.tag = :cb_tag_{i})"
-                    ).bindparams(
-                        **{f"cb_tag_{i}": tag, f"cb_thresh_{i}": float(threshold)}
-                    )
+                    ).bindparams(**{f"cb_tag_{i}": tag, f"cb_thresh_{i}": threshold})
                 )
 
         # ComfyUI membership: AND of one EXISTS per model/LoRA (used by
