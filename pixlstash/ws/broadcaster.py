@@ -488,12 +488,19 @@ class WsBroadcasterMixin:
             except TimeoutError:
                 await self._drop_stalled_websocket(client)
             except Exception as exc:
-                logger.warning(
-                    "Dropped a websocket client: sending %s failed: %s",
-                    event_type.name,
-                    exc,
-                )
-                stale.append(client)
+                # Up to _MAX_PENDING_SENDS events can be in flight to one
+                # socket, and its handler drops a closed tab on its own; only
+                # the call that removes it logs.
+                with self._ws_clients_lock:
+                    registered = client in self._ws_clients
+                    if registered:
+                        self._ws_clients.remove(client)
+                if registered:
+                    logger.warning(
+                        "Dropped a websocket client: sending %s failed: %s",
+                        event_type.name,
+                        exc,
+                    )
             finally:
                 client["pending_sends"] -= 1
 

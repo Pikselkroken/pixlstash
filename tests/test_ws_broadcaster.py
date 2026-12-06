@@ -362,3 +362,24 @@ def test_a_client_whose_send_fails_is_dropped_with_a_log(caplog):
     (record,) = caplog.records
     assert "CHANGED_PICTURES" in record.getMessage()
     assert "example-send-refused" in record.getMessage()
+
+
+def test_a_client_whose_sends_fail_together_is_logged_once(caplog):
+    class _Ws:
+        async def send_json(self, payload):
+            await asyncio.sleep(0)
+            raise RuntimeError("example-send-refused")
+
+    hub = _hub_with(_Ws())
+
+    async def two_events():
+        await asyncio.gather(
+            hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [7]),
+            hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [8]),
+        )
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.ws.broadcaster"):
+        asyncio.run(two_events())
+
+    assert hub._ws_clients == []
+    assert len(caplog.records) == 1
