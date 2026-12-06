@@ -24,7 +24,12 @@ from pixlstash.utils.service.export_utils import (
     safe_archive_stem,
     _unique_export_stem,
 )
-from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
+from tests.utils import (
+    API_PREFIX,
+    bearer_client,
+    mint_read_token,
+    upload_pictures_and_wait,
+)
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -569,9 +574,8 @@ def test_export_status_unknown_task_returns_404():
         temp_dir.cleanup()
 
 
-def _exported_stems(client, params):
-    from tests.utils import API_PREFIX
-
+def _archive_names(client, params):
+    """The export's file names, in the archive's order."""
     resp = client.get(
         "/pictures/export",
         params=params + [("caption_mode", "none"), ("use_original_file_names", "true")],
@@ -582,7 +586,11 @@ def _exported_stems(client, params):
     resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
     assert resp.status_code == 200
     with zipfile.ZipFile(BytesIO(resp.content)) as zf:
-        return sorted(os.path.splitext(n)[0] for n in zf.namelist())
+        return zf.namelist()
+
+
+def _exported_stems(client, params):
+    return sorted(os.path.splitext(n)[0] for n in _archive_names(client, params))
 
 
 def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
@@ -640,6 +648,16 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         assert _exported_stems(client, selection) == ["Bad1"]
         assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
         assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]
+        # The archive keeps the order the selection names, a cover in its
+        # stack's place; ``Picture.find`` answers in database order.
+        assert _archive_names(client, [("id", loose), ("id", cover)]) == [
+            "Reference1.png",
+            "Bad1.png",
+        ]
+        assert _archive_names(client, [("id", cover), ("id", loose)]) == [
+            "Bad1.png",
+            "Reference1.png",
+        ]
 
         # A whole set view exports what the grid shows: its filters apply.
         resp = client.patch(f"/pictures/{cover}", json={"score": 4})
@@ -657,42 +675,6 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         assert _exported_stems(client, in_set) == ["Bad1", "Reference1"]
         assert _exported_stems(client, in_set + rated) == ["Bad1"]
         assert _exported_stems(client, in_set + rated + whole) == ["Bad1", "Bad2"]
-    finally:
-        server.close()
-        temp_dir.cleanup()
-        gc.collect()
-
-
-def test_a_selection_exports_in_the_order_it_names_its_pictures():
-    """``Picture.find`` answers in database order. Wrong if the archive lists
-    a selection in import order, or a stack's cover after the loose pictures."""
-    from tests.utils import API_PREFIX
-
-    def archive_names(selection):
-        resp = client.get(
-            "/pictures/export",
-            params=[("id", pid) for pid in selection]
-            + [("caption_mode", "none"), ("use_original_file_names", "true")],
-        )
-        assert resp.status_code == 200, resp.text
-        task_id = resp.json()["task_id"]
-        _wait_for_export(client, task_id)
-        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
-        assert resp.status_code == 200
-        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
-            return zf.namelist()
-
-    temp_dir, client, server = _setup()
-    try:
-        cover = _upload_picture(client, "Bad1.png")
-        member = _upload_picture(client, "Bad2.png")
-        first = _upload_picture(client, "Reference1.png")
-        second = _upload_picture(client, "Reference2.png")
-        resp = client.post("/stacks", json={"picture_ids": [cover, member]})
-        assert resp.status_code == 200, resp.text
-
-        assert archive_names([second, first]) == ["Reference2.png", "Reference1.png"]
-        assert archive_names([cover, first]) == ["Bad1.png", "Reference1.png"]
     finally:
         server.close()
         temp_dir.cleanup()
