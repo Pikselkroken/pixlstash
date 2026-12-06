@@ -84,8 +84,9 @@ _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 # ponytail: a list of today's writers; a new in-place writer into the library
 # writes through until it is added here.
 _IN_PLACE_CACHE_DIR = "tmp"  # set and face thumbnails
-# routes/pictures/_serving.py, with the names it used before, which a branch
-# from before a rename still writes.
+# The picture route's cached renders (WATERMARK_CACHE_SUFFIX and
+# ORIENTED_CACHE_SUFFIX in utils/image_processing/image_utils.py), with the
+# names it used before, which a branch from before a rename still writes.
 _IN_PLACE_TWINS = (
     "_watermarked-v3",
     "_watermarked-v2",

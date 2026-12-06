@@ -1,6 +1,7 @@
 """Caption, tag, and hidden-tag processing utilities."""
 
 import json
+import os
 import re
 from collections.abc import Collection
 
@@ -23,6 +24,7 @@ from pixlstash.utils.caption_file_utils import (
     write_sidecar,
     writeback_target,
 )
+from pixlstash.utils.path_utils import lexically_within
 
 _logger = get_logger(__name__)
 
@@ -173,8 +175,9 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
     Returns:
         ``(owner, image_path, folder, tags_suffix, description_suffix)``, with
         *folder* the one its sidecars are read inside (the reference folder or
-        the library's), or ``None`` when the picture has no file or both of the
-        owner's toggles are off.
+        the library's), or ``None`` when the picture has no file, both of the
+        owner's toggles are off, or a managed picture's stored path leaves the
+        library.
     """
     from pixlstash.db_models.library_settings import LibrarySettings
     from pixlstash.db_models.reference_folder import ReferenceFolder
@@ -193,9 +196,13 @@ def _sidecar_owner(server, session: Session, pic_db) -> tuple | None:
         # not a probe: the root has no convention to find, and probing
         # would open whatever .txt sits beside the picture.
         rf = session.exec(select(LibrarySettings)).first()
-        image_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic_db.file_path
+        # Normalised and contained like the legacy thumbnail: the sidecars go
+        # beside the path checked, and a row climbing out with `..` has none.
+        image_path = os.path.normpath(
+            ImageUtils.resolve_picture_path(server.vault.image_root, pic_db.file_path)
         )
+        if not lexically_within(image_path, (server.vault.image_root,)):
+            return None
         tags_suffix = (rf.tags_suffix if rf else None) or DEFAULT_TAGS_SUFFIX
         description_suffix = (
             rf.description_suffix if rf else None

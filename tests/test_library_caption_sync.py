@@ -231,6 +231,36 @@ def test_an_edit_in_pixlstash_is_written_beside_the_managed_picture(env):
     )
 
 
+def test_nothing_is_written_beside_a_stored_path_that_leaves_the_library(env, tmp_path):
+    """A managed picture's stored path is the database's word. One that leaves
+    the library gets no sidecar written beside it."""
+    server = env["server"]
+    outside = tmp_path / "outside"
+    _make_image(str(outside / "d.png"), (7, 8, 11))
+    rel = os.path.relpath(str(outside / "d.png"), server.vault.image_root)
+
+    def add(session: Session):
+        pic = Picture(file_path=rel)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    pic_id = server.vault.db.run_task(add)
+
+    def drop(session: Session):
+        session.exec(Tag.__table__.delete().where(Tag.picture_id == pic_id))
+        session.delete(session.get(Picture, pic_id))
+        session.commit()
+
+    try:
+        _give(server, pic_id, "square", description="A small blue square.")
+        _set_sync(server, sync_tags=True, sync_descriptions=True)
+        sync_picture_sidecar(server, pic_id)
+        assert os.listdir(outside) == ["d.png"]
+    finally:
+        server.vault.db.run_task(drop)
+
+
 def test_the_settings_route_reads_patches_and_refuses_bad_suffixes(env, monkeypatch):
     owner = env["owner"]
     server = env["server"]

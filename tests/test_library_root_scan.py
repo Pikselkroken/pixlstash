@@ -34,6 +34,7 @@ from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
     RENDER_CACHE_SUFFIXES,
     ImageUtils,
 )
@@ -167,6 +168,33 @@ def test_a_rename_in_the_root_keeps_the_row_and_carries_the_thumbnail(server):
     assert os.path.isfile(new_thumb), "the bitmap moved with the picture"
     assert not os.path.exists(old_thumb)
     assert after.thumbnail_width is not None, "carried, so nothing to re-render"
+
+
+def test_a_move_keeps_the_pictures_at_its_old_render_names(server):
+    """A file at one of a moved picture's old render names may be a picture:
+    the moved one itself, or another renamed in the same scan."""
+    root = server.vault.image_root
+    suffix = ORIENTED_CACHE_SUFFIX
+    folder = os.path.join(root, "rnd")
+    a = _make_image(os.path.join(folder, "a.png"), (150, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (150, 2, 2))
+    d = _make_image(os.path.join(folder, "d.png"), (150, 3, 3))
+    _run_root_scan(server)
+    ids = {p.file_path: p.id for p in _managed(server, "rnd/")}
+
+    os.rename(a, os.path.join(folder, f"a{suffix}.png"))
+    os.rename(c, os.path.join(folder, "b.png"))
+    os.rename(d, os.path.join(folder, f"c{suffix}.png"))
+    _run_root_scan(server)
+
+    after = {p.id: p.file_path for p in _managed(server, "rnd/")}
+    assert after == {
+        ids["rnd/a.png"]: f"rnd/a{suffix}.png",
+        ids["rnd/c.png"]: "rnd/b.png",
+        ids["rnd/d.png"]: f"rnd/c{suffix}.png",
+    }
+    missing = [p for p in after.values() if not os.path.isfile(os.path.join(root, p))]
+    assert missing == []
 
 
 def test_a_file_deleted_from_the_root_drops_its_row(server):
