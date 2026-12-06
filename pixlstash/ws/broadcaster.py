@@ -49,12 +49,6 @@ _WS_SNAPSHOT_EVENT_TYPES = {
     EventType.RESTORE_FAILED: "restore_failed",
 }
 
-# 1012 closes still waiting on their peer after their caller stopped waiting.
-# The event loop holds tasks only weakly, so this holds them until they
-# finish.
-_closes_awaiting_peer: set[asyncio.Task] = set()
-
-
 # Why a card changed, as the wire carries it (v1.12 B4). Closed on purpose and
 # degraded rather than rejected, exactly like ``CHANGE_KINDS`` below: an emit
 # site naming something else still says "look again", which is the whole of the
@@ -116,29 +110,18 @@ class WsBroadcasterMixin:
 
         The closes run together, each waited for at most the restore drain's
         per-socket bound, so a peer that stopped reading cannot hold the rest.
-        The close itself is shielded from that bound: it waits behind the
-        peer's full buffer and goes out when the peer reads again, so the tab
-        still gets the reason that makes it reload.
+        The close itself carries on past that bound
+        (``AuthService.close_websocket``): it waits behind the peer's full
+        buffer and goes out when the peer reads again, so the tab still gets
+        the reason that makes it reload.
         """
 
-        async def close(client) -> None:
-            # Logs its own failure: once the wait below has given up, nothing
-            # else retrieves the shielded close's exception.
-            try:
-                await client["ws"].close(code=1012, reason=reason)
-            except Exception as exc:
-                logger.debug("WebSocket close (%s) failed: %s", reason, exc)
-
         async def close_within_bound(client) -> None:
-            closing = asyncio.create_task(close(client))
-            _closes_awaiting_peer.add(closing)
-            closing.add_done_callback(_closes_awaiting_peer.discard)
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(closing),
-                    timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS,
-                )
-            except TimeoutError:
+            closing = self.auth.close_websocket(client["ws"], code=1012, reason=reason)
+            done, _ = await asyncio.wait(
+                {closing}, timeout=self.auth._RESTORE_SOCKET_EXIT_SECONDS
+            )
+            if not done:
                 logger.debug("WebSocket close with 1012 still waits on its peer.")
 
         await asyncio.gather(*(close_within_bound(client) for client in clients))
