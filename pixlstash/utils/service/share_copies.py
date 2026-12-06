@@ -27,14 +27,18 @@ import time
 import uuid
 from io import BytesIO
 
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_directory
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import png_text_after_turn
+from pixlstash.utils.image_processing.orientation import (
+    exif_transposed,
+    png_text_after_turn,
+    readable_exif,
+)
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.export_utils import (
     safe_archive_stem,
@@ -355,8 +359,9 @@ def _reencode(
         if not resized and not watermark_bytes:
             return None
         fmt = img.format if img.format in _REENCODE_FORMATS else "PNG"
-        exif = img.getexif()
-        out = ImageOps.exif_transpose(img)
+        # Before readable_exif: exif_transposed must read the EXIF first.
+        out = exif_transposed(img)
+        exif = readable_exif(img)
         # The turned image's: the turn also takes the orientation out of its
         # XMP and a PNG's ``Raw profile type exif`` chunk.
         info = dict(out.info)

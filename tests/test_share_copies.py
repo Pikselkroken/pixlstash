@@ -431,6 +431,27 @@ def test_a_resized_copy_is_turned_upright_rather_than_tagged(library):
         assert img.getexif().get(0x0112) is None
 
 
+@pytest.mark.parametrize("damage", ["header", "raw-profile-not-hex"])
+def test_a_resized_copy_of_a_picture_whose_exif_does_not_parse_is_made(library, damage):
+    """Pillow's ``getexif()`` raises on such a block. Wrong if the picture is
+    left out of the copies as unreadable, or the copy carries the block."""
+    kwargs = {"exif": b"XX*\x00\x08\x00\x00\x00"}
+    if damage == "raw-profile-not-hex":
+        kwargs = {"pnginfo": PngImagePlugin.PngInfo()}
+        kwargs["pnginfo"].add_text("Raw profile type exif", "\nexif\n   8\nnot hex\n")
+    buffer = BytesIO()
+    _pattern().save(buffer, format="PNG", **kwargs)
+    library["add"](buffer.getvalue(), "damaged.png")
+
+    result = _copy(library, max_long_edge=24, keep_generation_data=True)
+
+    assert result["skipped"] == []
+    (entry,) = result["files"]
+    with Image.open(entry["path"]) as img:
+        assert img.size == (24, 16)
+        assert len(img.getexif()) == 0
+
+
 ORIENTED_XMP = XMP.replace(
     b"<rdf:Description>",
     b'<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '

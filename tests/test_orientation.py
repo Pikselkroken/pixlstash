@@ -685,3 +685,43 @@ def test_face_boxes_on_a_turned_picture_scale_back_to_its_full_size(tmp_path, fm
 
     assert bgr.shape[:2] == (40, 30)
     assert inv_scale == 2.0
+
+
+def _png_whose_exif_does_not_parse(damage: str) -> bytes:
+    """An 80x60 PNG whose EXIF Pillow cannot read, one way per error it raises."""
+    kwargs = {}
+    if damage == "header":
+        kwargs["exif"] = b"XX*\x00\x08\x00\x00\x00"  # SyntaxError
+    elif damage == "cut-short":
+        kwargs["exif"] = b"II+\x00\x08\x00\x00\x00"  # struct.error
+    else:
+        pnginfo = PngImagePlugin.PngInfo()
+        pnginfo.add_text("Raw profile type exif", "\nexif\n   8\nnot hex\n")
+        kwargs["pnginfo"] = pnginfo  # ValueError
+    buffer = io.BytesIO()
+    Image.new("RGB", (80, 60)).save(buffer, "PNG", **kwargs)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("damage", ["header", "cut-short", "raw-profile-not-hex"])
+def test_a_picture_whose_exif_does_not_parse_imports_and_loads_as_stored(
+    tmp_path, damage
+):
+    """Pillow's ``getexif()`` raises on such a block. Wrong if the import stores
+    the picture as a video or fails it, or a loader gives nothing."""
+    data = _png_whose_exif_does_not_parse(damage)
+    path = tmp_path / "picture.png"
+    path.write_bytes(data)
+
+    picture = ImageUtils.create_picture_from_bytes(
+        image_root_path=str(tmp_path / "library"),
+        image_bytes=data,
+        picture_uuid="picture.png",
+    )
+
+    assert (picture.width, picture.height, picture.orientation) == (80, 60, 1)
+    assert picture.thumbnail_width is not None
+    assert ImageUtils.load_image_or_video(str(path)).shape[:2] == (60, 80)
+    assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (30, 40)
+    bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
+    assert bgr.shape[:2] == (30, 40)

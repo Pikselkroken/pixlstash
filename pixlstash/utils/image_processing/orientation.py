@@ -70,7 +70,7 @@ import zlib
 from io import BytesIO
 
 import piexif
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
 
@@ -214,6 +214,50 @@ def read_orientation(file_path: str) -> int:
         )
         return ORIENTATION_NORMAL
     return value
+
+
+#: What Pillow's ``getexif()`` raises for an EXIF block it cannot parse:
+#: ``SyntaxError`` for a TIFF header that is not one, ``struct.error`` for a
+#: block cut short, ``ValueError`` for a PNG ``Raw profile type exif`` that is
+#: not hex.
+EXIF_PARSE_ERRORS = (SyntaxError, struct.error, ValueError)
+
+
+def _warn_exif_does_not_parse(img: Image.Image, exc: Exception) -> None:
+    logger.warning(
+        "EXIF in %s does not parse (%s: %s); shown as stored",
+        getattr(img, "filename", "") or "an in-memory image",
+        type(exc).__name__,
+        exc,
+    )
+
+
+def readable_exif(img: Image.Image) -> Image.Exif:
+    """``img.getexif()``, or an empty block when its EXIF does not parse.
+
+    Such a block holds no orientation, so the picture is shown as stored.
+    """
+    try:
+        return img.getexif()
+    except EXIF_PARSE_ERRORS as exc:
+        _warn_exif_does_not_parse(img, exc)
+        return Image.Exif()
+
+
+def exif_transposed(img: Image.Image) -> Image.Image:
+    """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored and
+    without its EXIF block when that does not parse, as for an image without
+    one. Pillow raises on the first ``getexif()`` of an image only, so call
+    this before anything else reads the EXIF of *img*."""
+    try:
+        img.getexif()
+    except EXIF_PARSE_ERRORS as exc:
+        _warn_exif_does_not_parse(img, exc)
+        copy = img.copy()
+        copy.info.pop("exif", None)
+        copy.info.pop("Raw profile type exif", None)
+        return copy
+    return ImageOps.exif_transpose(img)
 
 
 def opens_upright(image_format: str | None) -> bool:
