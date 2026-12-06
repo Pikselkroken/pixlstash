@@ -88,6 +88,7 @@ class MissingQualityFinder(BaseTaskFinder):
         pictures = self._db.run_immediate_read_task(
             QualityTask._find_pictures_missing_quality,
             self._FETCH_LIMIT * 8,
+            self._db.unprocessable_images.active_suppressed_ids(),
         )
         if not pictures:
             self._ema_preload_rate = None

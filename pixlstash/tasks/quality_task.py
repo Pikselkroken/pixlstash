@@ -13,6 +13,7 @@ from pixlstash.db_models import Picture, Quality
 from pixlstash.utils.quality.quality_utils import QualityUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 
@@ -189,7 +190,15 @@ class QualityTask(BaseTask):
                 # Fallback: not preloaded (added after on_queued, or preload failed).
                 img = ImageUtils.load_image_reduced(file_path, self.FULL_IMAGE_MAX_SIDE)
             if img is None:
-                skipped_pics.append(pic)
+                # A picture on an unplugged drive is held, not scored: the finder
+                # looks only for a missing score, so a sentinel would stay after
+                # the drive is back. Another stage may have held it first.
+                registry = self._db.unprocessable_images
+                if not (
+                    registry.mark_unreachable(pic.id, file_path)
+                    or registry.is_suppressed(pic.id)
+                ):
+                    skipped_pics.append(pic)
             else:
                 shape_groups[img.shape].append((pic, img))
 
@@ -267,8 +276,10 @@ class QualityTask(BaseTask):
         }
 
     @staticmethod
-    def _find_pictures_missing_quality(session: Session, limit: int):
-        return session.exec(
+    def _find_pictures_missing_quality(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
+        stmt = (
             select(Picture)
             .outerjoin(
                 Quality,
@@ -277,13 +288,20 @@ class QualityTask(BaseTask):
             .where(Quality.sharpness.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-            .order_by(Picture.format, Picture.width, Picture.height)
-            .limit(limit)
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        return session.exec(
+            stmt.order_by(Picture.format, Picture.width, Picture.height).limit(limit)
         ).all()
 
     @staticmethod
-    def count_missing_quality(session: Session) -> int:
-        result = session.exec(
+    def count_missing_quality(
+        session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .outerjoin(
@@ -293,7 +311,12 @@ class QualityTask(BaseTask):
             .where(Quality.sharpness.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-        ).one()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0

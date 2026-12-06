@@ -10,6 +10,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.quality import Quality
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -51,6 +52,12 @@ class TextScoreTask(BaseTask):
             )
             img = ImageUtils.load_image_or_video(str(file_path))
             if img is None:
+                # Held, not scored: the finder looks only for a missing score.
+                registry = self._db.unprocessable_images
+                if registry.mark_unreachable(
+                    pic.id, str(file_path)
+                ) or registry.is_suppressed(pic.id):
+                    continue
                 score = -1.0
             else:
                 try:
@@ -97,26 +104,41 @@ class TextScoreTask(BaseTask):
         return changed
 
     @staticmethod
-    def find_pictures_missing_text_score(session: Session, limit: int) -> list:
-        """Return non-deleted pictures whose text_score is NULL."""
-        return session.exec(
+    def find_pictures_missing_text_score(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
+        """Return non-deleted pictures whose text_score is NULL, leaving out
+        *suppressed_ids*."""
+        stmt = (
             select(Picture)
             .where(Picture.text_score.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-            .limit(limit)
-        ).all()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        return session.exec(stmt.limit(limit)).all()
 
     @staticmethod
-    def count_missing_text_score(session: Session) -> int:
-        """Return the number of pictures still missing text_score."""
-        result = session.exec(
+    def count_missing_text_score(
+        session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Return the number of pictures still missing text_score, leaving out
+        *suppressed_ids*."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.text_score.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-        ).one()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0

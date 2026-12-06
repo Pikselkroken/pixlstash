@@ -3052,9 +3052,11 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_quality(session: Session) -> int:
-        return QualityTask.count_missing_quality(session)
+    def _count_missing_quality(self, session: Session) -> int:
+        """Mirrors ``MissingQualityFinder.find_task``, so the row can reach 0."""
+        return QualityTask.count_missing_quality(
+            session, self.db.unprocessable_images.active_suppressed_ids()
+        )
 
     @staticmethod
     def _count_total_described(session: Session) -> int:
@@ -3103,11 +3105,13 @@ class Vault:
     def _count_pending_likeness_parameters(session: Session) -> int:
         return LikenessParameterUtils.count_pending_parameters(session)
 
-    @staticmethod
-    def _count_missing_text_score(session: Session) -> int:
+    def _count_missing_text_score(self, session: Session) -> int:
+        """Mirrors ``MissingTextScoreFinder._fetch_candidates``, so the row can reach 0."""
         from pixlstash.tasks.text_score_task import TextScoreTask
 
-        return TextScoreTask.count_missing_text_score(session)
+        return TextScoreTask.count_missing_text_score(
+            session, self.db.unprocessable_images.active_suppressed_ids()
+        )
 
     @staticmethod
     def _count_pending_likeness_queue(session: Session) -> int:

@@ -32,9 +32,9 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event
-from sqlmodel import Session
+from sqlmodel import Session, select
 
-from pixlstash.db_models import Face, Picture, Tag
+from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
@@ -49,6 +49,7 @@ from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.quality_task import QualityTask
+from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
@@ -439,6 +440,45 @@ def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
     assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+@pytest.mark.parametrize(
+    "make_task, stored",
+    [
+        pytest.param(
+            lambda db, pic: QualityTask(db, [pic]),
+            lambda session, pid: session.exec(
+                select(Quality.sharpness).where(Quality.picture_id == pid)
+            ).first(),
+            id="quality",
+        ),
+        pytest.param(
+            lambda db, pic: TextScoreTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).text_score,
+            id="text-score",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
+)
+def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
+    unmounted_vault, make_task, stored, held_by_another_stage, request
+):
+    """A score is stored once: its finder looks only for a missing one, so a
+    score written while the drive was out would stay after it is back."""
+    vault, drive = unmounted_vault
+    path = str(drive / f"{request.node.callspec.id}.jpg")
+    pic_id = _seed_picture(vault, path)
+    pic = SimpleNamespace(id=pic_id, file_path=path, format="jpg", width=64, height=64)
+    if held_by_another_stage:
+        # Every stage that has the picture in a batch fails on it at once.
+        assert vault.db.unprocessable_images.mark_unreachable(pic_id, path)
+
+    make_task(vault.db, pic)._run_task()
+
+    assert vault.db.unprocessable_images.is_suppressed(pic_id)
+    assert vault.db.run_task(lambda session: stored(session, pic_id)) is None
+
+
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     tmp_path, monkeypatch
 ):
@@ -631,6 +671,30 @@ _HELD_SET_QUERIES = [
             session, 10, held
         ),
         id="pixel-sha",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, held: QualityTask._find_pictures_missing_quality(
+            session, 10, held
+        ),
+        id="quality",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_quality(session),
+        id="quality-count",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, held: TextScoreTask.find_pictures_missing_text_score(
+            session, 10, held
+        ),
+        id="text-score",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_text_score(session),
+        id="text-score-count",
     ),
 ]
 
