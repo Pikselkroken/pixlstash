@@ -139,6 +139,9 @@ class FaceUtils:
         img = None
         try:
             img = Image.open(file_path)
+        except Image.DecompressionBombError as exc:
+            logger.warning("Not cropping a face from %s: %s", file_path, exc)
+            return None
         except Exception:
             img = None
 

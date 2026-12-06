@@ -794,6 +794,9 @@ class ImageUtils:
                 else:
                     c = len(img.getbands())
                 return (h, w, c)
+        except Image.DecompressionBombError as exc:
+            logger.error("Failed to read metadata for %s: %s", file_path, exc)
+            return None
         except Exception as exc:
             logger.debug("PIL failed to read metadata for %s: %s", file_path, exc)
         try:
@@ -817,6 +820,8 @@ class ImageUtils:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
                     return np.array(img.convert("RGB"))
+            except Image.DecompressionBombError:
+                raise
             except Exception as exc:
                 logger.debug(
                     "PIL failed to load image %s; trying video: %s", file_path, exc
@@ -850,6 +855,8 @@ class ImageUtils:
                     img.draft("RGB", (max_side, max_side))
                     img = exif_transposed(img)
                     arr = np.array(img.convert("RGB"))
+            except Image.DecompressionBombError:
+                raise
             except Exception as exc:
                 logger.debug(
                     "PIL failed to load image %s for reduced load; trying video: %s",
@@ -1305,6 +1312,8 @@ class ImageUtils:
                         "square_crop_y": crop["y"],
                         "square_crop_side": crop["side"],
                     }
+        except Image.DecompressionBombError as exc:
+            raise ValueError(str(exc)) from exc
         except Exception:
             is_video = True
 
