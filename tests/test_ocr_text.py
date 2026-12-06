@@ -159,6 +159,9 @@ def server():
                     TaskType.IMAGE_EMBEDDING,
                     TaskType.TAGGER,
                     TaskType.DESCRIPTION,
+                    TaskType.THUMBNAIL_GENERATION,
+                    TaskType.COLOUR_SHARES,
+                    TaskType.DRAWN_FACES,
                 ]
             )
             yield srv

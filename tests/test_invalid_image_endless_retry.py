@@ -28,6 +28,7 @@ import os
 import shutil
 import sqlite3
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event
@@ -35,6 +36,9 @@ from sqlmodel import Session
 
 from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.inference.anime_face_detector import AnimeFaceDetector
+from pixlstash.tasks.colour_shares_task import ColourSharesTask
+from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
@@ -45,6 +49,7 @@ from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.quality_task import QualityTask
+from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
@@ -395,6 +400,39 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
         _run_failed_decode(vault, pic_id, path)
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+@pytest.fixture(scope="module")
+def unmounted_vault(tmp_path_factory):
+    """One vault whose pictures live in a folder that does not exist."""
+    root = tmp_path_factory.mktemp("unmounted")
+    with Vault(image_root=str(root)) as vault:
+        yield vault, root / "drive"
+
+
+@pytest.mark.parametrize(
+    "make_task",
+    [
+        lambda db, pic: ThumbnailGenerationTask(db, [pic]),
+        lambda db, pic: ColourSharesTask(db, [pic]),
+        lambda db, pic: DrawnFaceTask(db, None, [pic]),
+    ],
+    ids=["thumbnail", "colour-shares", "drawn-faces"],
+)
+def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
+    unmounted_vault, monkeypatch, make_task, request
+):
+    monkeypatch.setattr(
+        AnimeFaceDetector, "session", classmethod(lambda cls, engine, cpu=False: None)
+    )
+    vault, drive = unmounted_vault
+    path = str(drive / f"{request.node.callspec.id}.jpg")
+    pic_id = _seed_picture(vault, path)
+    pic = SimpleNamespace(id=pic_id, file_path=path, faces=[])
+
+    make_task(vault.db, pic)._run_task()
+
+    assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(

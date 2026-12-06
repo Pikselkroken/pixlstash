@@ -74,12 +74,18 @@ class ThumbnailGenerationTask(BaseTask):
 
         Writes the thumbnail file as a side effect. Returns ``None`` when the
         source is missing/unreadable (the missing-file purge finder owns cleanup).
+        A source whose folder is gone or empty is held until the folder is back.
         """
         file_path = getattr(pic, "file_path", None)
         if not file_path:
             return None
         resolved = ImageUtils.resolve_picture_path(self._db.image_root, file_path)
-        if not resolved or not os.path.exists(resolved):
+        if not resolved:
+            return None
+        if not os.path.exists(resolved):
+            registry = getattr(self._db, "unprocessable_images", None)
+            if registry is not None:
+                registry.mark_unreachable(getattr(pic, "id", None), str(resolved))
             return None
 
         img = ImageUtils.load_image_or_video(resolved)
