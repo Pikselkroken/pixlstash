@@ -413,7 +413,11 @@ def unmounted_vault(tmp_path_factory):
 @pytest.mark.parametrize(
     "make_task",
     [
-        lambda db, pic: ThumbnailGenerationTask(db, [pic]),
+        lambda db, pic: ThumbnailGenerationTask(
+            db,
+            [pic],
+            lambda stored: ImageUtils.resolve_picture_path(db.image_root, stored),
+        ),
         lambda db, pic: ColourSharesTask(db, [pic]),
         lambda db, pic: DrawnFaceTask(db, None, [pic]),
     ],
