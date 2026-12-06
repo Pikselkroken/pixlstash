@@ -43,6 +43,7 @@ from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.authz.policy import AccessPolicy, RoutePolicy
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.server import Server
+from pixlstash.tasks.task_type import TaskType
 from tests.authz_guard import (  # noqa: F401
     assert_real_route,
     no_spa_fallback,
@@ -927,11 +928,14 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkey
     r = owner.post(f"{API}/characters", json={"name": "D", "project_ids": [proj_id]})
     assert r.status_code == 200, r.text
     char_d = r.json()["character"]["id"]
-    # Face extraction finishing on pic A consumes its pending character, which
-    # would empty the column between two reads below: hold that step off.
+    # The pipeline consumes both columns written by hand below, which would
+    # empty one between two reads: face extraction finishing on pic A takes its
+    # pending character, and the source-likeness task its source picture.
     monkeypatch.setattr(
         server.vault, "_process_pending_character_assignments", lambda ids: None
     )
+    server.vault._planner_work_finders.pop(TaskType.SOURCE_FACE_LIKENESS)
+    server.vault._work_planner.detach_finders([TaskType.SOURCE_FACE_LIKENESS])
     # pic A: its source (pic B) is outside the project, its pending character
     # (D) inside it.
     _set_columns(
