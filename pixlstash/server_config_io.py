@@ -25,6 +25,12 @@ DEVICE_ON_DISK_KEY = "_default_device_on_disk"
 #: older hub back, drops it (``library_restore_service``).
 SHARE_LINK_RESET_KEY = "set_and_person_share_links_reset"
 
+#: The libraries whose renders cached under retired names have been removed
+#: (``retired_render_sweep.sweep_retired_renders_once``). It vouches for the
+#: library folder beside this file, so a library restore, which brings back a
+#: folder holding such renders, drops it too.
+RETIRED_RENDER_SWEEP_KEY = "retired_render_names_swept"
+
 
 def persist_server_config(path: str, config: dict) -> None:
     """Write *config* to *path*, minus what only this process decided.

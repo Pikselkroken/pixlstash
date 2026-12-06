@@ -49,7 +49,7 @@ from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.pixl_logging import get_logger
-from pixlstash.server_config_io import SHARE_LINK_RESET_KEY
+from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
@@ -726,8 +726,10 @@ def _write_server_config(plan: RestorePlan, preserved: bool) -> None:
     config["image_root"] = plan.library_folder
     # The reset marker vouches for the hub it was written beside, not for the
     # archived one replacing it, which can hold set and person links from
-    # before the reset: every library in it runs the reset again.
+    # before the reset: every library in it runs the reset again. The render
+    # sweep's marker likewise vouches for the folder the archive replaces.
     config.pop(SHARE_LINK_RESET_KEY, None)
+    config.pop(RETIRED_RENDER_SWEEP_KEY, None)
     destination = os.path.join(plan.config_dir, SERVER_CONFIG_FILENAME)
     try:
         with open(destination, "w", encoding="utf-8") as handle:

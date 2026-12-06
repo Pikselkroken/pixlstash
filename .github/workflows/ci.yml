@@ -656,6 +656,7 @@ jobs:
           tests/test_resource_arbiter.py
           tests/test_resources_routes.py
           tests/test_restore.py
+          tests/test_retired_render_sweep.py
           tests/test_reviews_api.py
           tests/test_rocm_device_check.py
           tests/test_root_scan_first_import.py
