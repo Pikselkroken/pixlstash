@@ -379,8 +379,6 @@ def test_confidence_below(session):
     ],
 )
 def test_a_malformed_confidence_entry_is_a_422(field, entry):
-    from fastapi import HTTPException
-
     with pytest.raises(HTTPException) as caught:
         PredicateFilter(**{field: [entry]}).apply(select(Picture.id))
     assert caught.value.status_code == 422
