@@ -643,6 +643,22 @@ def create_router(server) -> APIRouter:
 
         return server.vault.db.run_task(fetch_member) is not None
 
+    def _stack_payload(stack, pictures, scope_allowed: set[int] | None) -> dict:
+        """The stack row and its ordered member ids, as the reader may see them.
+
+        A resource-scoped token gets no ``name``, ``created_at`` or
+        ``updated_at``: the owner's name labels the whole stack, ``updated_at``
+        moves when a member outside the grant is added, removed or reordered,
+        and ``created_at`` can predate every member the grant shows.
+        """
+        payload = safe_model_dict(stack)
+        payload["picture_ids"] = [pic.id for pic in pictures]
+        if scope_allowed is not None:
+            payload["name"] = None
+            payload["created_at"] = None
+            payload["updated_at"] = None
+        return payload
+
     def _stack_order_key(pic, smart_score_by_id: dict[int, float]):
         score = pic.score or 0
         smart_score = smart_score_by_id.get(pic.id, 0.0)
@@ -786,10 +802,7 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(status_code=404, detail="Stack not found")
 
         pictures = _ensure_stack_positions(request, stack_id, pictures)
-
-        payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
-        return payload
+        return _stack_payload(stack, pictures, scope_allowed)
 
     @router.get(
         "/stacks/{stack_id}/pictures",
@@ -916,10 +929,7 @@ def create_router(server) -> APIRouter:
             pictures = [pic for pic in pictures if pic.id in scope_allowed]
 
         pictures = _ensure_stack_positions(request, stack_id, pictures)
-
-        payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
-        return payload
+        return _stack_payload(stack, pictures, scope_allowed)
 
     @router.post(
         "/stacks",

@@ -3890,6 +3890,47 @@ class TestResourceScopedReadTokenIsolation:
         finally:
             env.server.vault.db.run_task(_remove_third, pic_c)
 
+    def test_a_share_link_reads_a_stack_without_its_name_or_times(self, env):
+        """Both stack reads give a share link no ``name``, ``created_at`` or
+        ``updated_at``; the owner gets them as stored. The link sees every
+        member here, yet one removed or scrapheaped earlier also moved
+        ``updated_at``, the name may describe it, and the stack may have been
+        made before any member the link sees."""
+        self._stack_after_membership(env.server, [env.pic_a, env.pic_b])
+
+        def _name_and_share(session: Session) -> int:
+            stack_id = session.get(Picture, env.pic_a).stack_id
+            session.exec(
+                update(PictureStack)
+                .where(PictureStack.id == stack_id)
+                .values(
+                    name="Owner's label",
+                    created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    updated_at=datetime(2026, 3, 1, tzinfo=timezone.utc),
+                )
+            )
+            session.add(PictureSetMember(set_id=env.set_a, picture_id=env.pic_b))
+            session.commit()
+            return stack_id
+
+        stack_id = env.server.vault.db.run_task(_name_and_share)
+        client = TestClient(env.server.api)
+        client.headers["Authorization"] = f"Bearer {env.token_a}"
+        for http, expected in (
+            (env.owner_client, ("Owner's label", "2026-01-01", "2026-03-01")),
+            (client, (None, None, None)),
+        ):
+            for path in (f"/stacks/{stack_id}", f"/pictures/{env.pic_a}/stack"):
+                r = http.get(f"{API}{path}")
+                assert r.status_code == 200, r.text
+                body = r.json()
+                assert body["picture_ids"] == [env.pic_a, env.pic_b], path
+                assert (
+                    body["name"],
+                    body["created_at"] and body["created_at"][:10],
+                    body["updated_at"] and body["updated_at"][:10],
+                ) == expected, path
+
     def test_a_share_link_sorts_stacks_by_the_members_it_sees(self, env):
         """The recently-changed-stacks sort ranks a picture with the stacks only
         when the link sees its stack.
