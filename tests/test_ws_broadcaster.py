@@ -9,7 +9,9 @@ so this test guards against it directly.
 """
 
 import asyncio
+import logging
 import threading
+import time
 
 from pixlstash.event_types import EventType
 from pixlstash.utils.request_origin import origin_client_id_var
@@ -307,3 +309,56 @@ def test_models_arrived_says_whether_the_downloads_intake_moved_them():
 
     assert sent[0]["from_downloads"] is True
     assert sent[1]["from_downloads"] is False
+
+
+def _hub_with(ws):
+    hub = WsBroadcasterMixin()
+    hub._ws_clients_lock = threading.Lock()
+    hub._ws_clients = [{"ws": ws, "owner": True}]
+    return hub
+
+
+def test_a_broadcast_that_raises_is_logged_with_its_event(caplog):
+    """The broadcast runs on the websocket loop from a worker thread; its
+    exception lands on a future no caller holds, so it must log itself."""
+
+    class _Ws:
+        async def send_json(self, payload):
+            raise AssertionError("an event that cannot be built is not sent")
+
+    loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=loop.run_forever, daemon=True)
+    runner.start()
+    hub = _hub_with(_Ws())
+    hub._ws_loop = loop
+    try:
+        with caplog.at_level(logging.ERROR, logger="pixlstash.ws.broadcaster"):
+            hub.handle_vault_event(
+                EventType.MODELS_ARRIVED, {"model_ids": ["not-an-id"]}
+            )
+            deadline = time.monotonic() + 5
+            while not caplog.records and time.monotonic() < deadline:
+                time.sleep(0.01)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join(5)
+        loop.close()
+
+    (record,) = caplog.records
+    assert "MODELS_ARRIVED" in record.getMessage()
+    assert isinstance(record.exc_info[1], ValueError)
+
+
+def test_a_client_whose_send_fails_is_dropped_with_a_log(caplog):
+    class _Ws:
+        async def send_json(self, payload):
+            raise RuntimeError("example-send-refused")
+
+    hub = _hub_with(_Ws())
+    with caplog.at_level(logging.WARNING, logger="pixlstash.ws.broadcaster"):
+        asyncio.run(hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [7]))
+
+    assert hub._ws_clients == []
+    (record,) = caplog.records
+    assert "CHANGED_PICTURES" in record.getMessage()
+    assert "example-send-refused" in record.getMessage()
