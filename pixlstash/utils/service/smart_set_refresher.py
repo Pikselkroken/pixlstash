@@ -65,10 +65,19 @@ def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]
     from pixlstash.routes.pictures import select_pictures_for_listing
 
     scopes = [str(pid) for pid in project_ids] or [None]
+    # The request is the owner's, as a cookie session's is: only the owner
+    # saves a rule (`POST /picture_sets` is owner-only), and `face_cluster`
+    # refuses a request without an unscoped owner.
+    owner = server.auth.get_user()
     found: set[int] = set()
     for project_id in scopes:
         request = Request(
-            {"type": "http", "query_string": query.encode(), "headers": []}
+            {
+                "type": "http",
+                "query_string": query.encode(),
+                "headers": [],
+                "state": {"auth_user_id": owner.id if owner else None},
+            }
         )
         found.update(
             select_pictures_for_listing(

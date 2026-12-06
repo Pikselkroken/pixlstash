@@ -14,10 +14,11 @@ import threading
 import time
 import uuid
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from pixlstash.db_models import Picture, PictureSetMember, Tag
+from pixlstash.db_models import Face, Picture, PictureSetMember, Tag
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
@@ -304,6 +305,34 @@ def test_a_sets_projects_scope_its_filter(env):
     # Out of every project, the filter covers the whole library.
     client.patch(f"/picture_sets/{set_id}", json={"project_ids": []})
     assert _members(client, set_id) == {inside, outside}
+
+
+def test_a_face_cluster_rule_is_refreshed(env):
+    server, client = env
+    a, b, c, apart = _pictures(server, "smart-cluster", [3, 3, 3, 3])
+    r = client.post("/characters", json={"name": "Smart cluster"})
+    assert r.status_code == 200, r.text
+    person = r.json()["character"]["id"]
+    looks = {a: [1, 0, 0], b: [0.95, 0.3, 0], c: [0.95, -0.3, 0], apart: [0, 0, 1]}
+
+    def add_faces(session):
+        for picture_id, look in looks.items():
+            features = np.asarray(look, dtype=np.float32)
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=person,
+                    bbox=[0, 0, 10, 10],
+                    features=(features / np.linalg.norm(features)).tobytes(),
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+    set_id = _smart(client, "One look", f"character_id={person}&face_cluster=1")
+    assert _members(client, set_id) == {a, b, c}
 
 
 def test_a_library_event_refreshes_smart_sets(env, monkeypatch):
