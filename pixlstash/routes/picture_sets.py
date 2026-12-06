@@ -77,7 +77,7 @@ from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
-from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
 
 logger = get_logger(__name__)
 
@@ -403,7 +403,7 @@ def create_router(server) -> APIRouter:
         )
 
     def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if request.query_params.get("apply_tag_filter", "").lower() != "true":
+        if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
             return []
         try:
             user = server.auth.get_user_for_request(request)

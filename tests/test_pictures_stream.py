@@ -54,6 +54,19 @@ def _setup_server():
     return tmp, client, server
 
 
+@pytest.fixture(scope="module")
+def shared_server():
+    """One logged-in server for the tests that assert on their own pictures
+    alone, so the pictures the others add do not change their answers."""
+    tmp, client, server = _setup_server()
+    try:
+        yield client, server
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
 def _seed_pictures(server, total: int, hidden_every: int | None = None):
     """Insert `total` pictures.
 
@@ -451,6 +464,79 @@ def test_count_endpoint_excludes_hidden_tagged_pictures_when_filter_enabled():
         server.close()
         tmp.cleanup()
         gc.collect()
+
+
+def test_apply_tag_filter_1_hides_the_hidden_tags_wherever_it_is_read(shared_server):
+    """``apply_tag_filter=1`` reads as ``true`` on every route that reads the
+    raw parameter, as it does where a route declares it a ``bool``."""
+    client, server = shared_server
+    ids, hidden_ids = _seed_pictures(server, total=8, hidden_every=4)
+    resp = client.patch("/users/me/config", json={"hidden_tags": ["hide_me"]})
+    assert resp.status_code == 200, resp.text
+    try:
+        resp = client.post("/picture_sets", json={"name": "Everything"})
+        set_id = resp.json()["picture_set"]["id"]
+        for pic_id in ids:
+            resp = client.post(f"/picture_sets/{set_id}/members/{pic_id}")
+            assert resp.status_code == 200, resp.text
+
+        resp = client.get("/pictures?fields=grid&apply_tag_filter=1")
+        assert resp.status_code == 200, resp.text
+        listed = {p["id"] for p in resp.json()}
+        assert set(ids) - hidden_ids <= listed
+        assert not hidden_ids & listed
+        resp = client.get(f"/picture_sets/{set_id}?info=true&apply_tag_filter=1")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_count"] == len(ids) - len(hidden_ids)
+        # These count the whole library, so 1 is held against true and false.
+        for url in ("/characters/ALL/summary", "/projects/UNASSIGNED/summary"):
+            counts = {}
+            for value in ("1", "true", "false"):
+                resp = client.get(f"{url}?apply_tag_filter={value}")
+                assert resp.status_code == 200, (url, resp.text)
+                counts[value] = resp.json()["image_count"]
+            assert counts["1"] == counts["true"] < counts["false"], (url, counts)
+    finally:
+        client.patch("/users/me/config", json={"hidden_tags": []})
+
+
+def test_descending_and_shared_only_read_as_a_declared_bool(shared_server, monkeypatch):
+    """``descending=1`` sorts high to low in the listing and in search, and
+    ``shared_only=false`` (or ``0``) lists every picture."""
+    client, server = shared_server
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda q: None)
+
+    def _insert(session):
+        by_score = {}
+        for score in (1, 2, 3):
+            pic = Picture(
+                file_path=f"scored_{score}.jpg",
+                score=score,
+                imported_at=datetime.now(timezone.utc),
+            )
+            session.add(pic)
+            session.flush()
+            session.add(Tag(picture_id=pic.id, tag="coffee"))
+            by_score[score] = pic.id
+        session.commit()
+        return by_score
+
+    by_score = server.vault.db.run_task(_insert, priority=DBPriority.IMMEDIATE)
+    high_to_low = [by_score[3], by_score[2], by_score[1]]
+
+    def ours(resp):
+        assert resp.status_code == 200, resp.text
+        return [p["id"] for p in resp.json() if p["id"] in high_to_low]
+
+    assert ours(client.get("/pictures?fields=grid&sort=SCORE&descending=1")) == (
+        high_to_low
+    )
+    search = "/pictures/search?query=coffee&threshold=0.01&sort=SCORE&descending=1"
+    assert ours(client.get(search)) == high_to_low
+    for value in ("false", "0"):
+        listed = ours(client.get(f"/pictures?fields=grid&shared_only={value}"))
+        assert sorted(listed) == sorted(high_to_low), value
 
 
 def test_listing_routes_read_offset_and_limit_as_the_route_types_them():

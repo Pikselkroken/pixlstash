@@ -76,6 +76,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
@@ -732,7 +733,7 @@ def create_router(server) -> APIRouter:
         enforce_character_scope(server, request, character_id)
 
     def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if request.query_params.get("apply_tag_filter", "").lower() != "true":
+        if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
             return []
         try:
             user = server.auth.get_user_for_request(request)
