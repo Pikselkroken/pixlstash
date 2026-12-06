@@ -89,6 +89,8 @@
         <div v-if="SEARCHED.includes(sub)" class="tbm-section">
           <div class="tbm-input-wrap">
             <v-icon size="16" class="tbm-input-icon">mdi-magnify</v-icon>
+            <!-- Enter stops at the field: the menu around it reads Enter as
+                 "focus the next control, or close when there is none". -->
             <input
               v-model="query"
               class="tbm-input tbm-input--with-icon"
@@ -96,6 +98,7 @@
               :aria-label="`Find a ${KINDS[sub].noun}`"
               autocomplete="off"
               @keydown.down.prevent="focusChosen"
+              @keydown.enter.stop
             />
           </div>
         </div>
