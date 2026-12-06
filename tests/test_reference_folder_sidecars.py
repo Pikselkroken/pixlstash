@@ -1078,6 +1078,49 @@ def test_a_description_edit_reads_in_a_changed_file_in_a_mapped_folder(
     assert _picture(server, pic_id).description == "A black cat."
 
 
+def _mapped_folder(server, tmp_path, monkeypatch):
+    """A folder saved by its host path, whose pictures are at its container path."""
+    host_dir = str(tmp_path / "host" / "refs")
+    folder_dir = str(tmp_path / "container" / "refs")
+    os.makedirs(folder_dir)
+    monkeypatch.setattr(server, "path_mapper", PathMapper({host_dir: folder_dir}))
+    return _make_folder(server, host_dir), folder_dir
+
+
+def test_metadata_export_writes_the_captions_of_a_mapped_folder(
+    server, tmp_path, monkeypatch
+):
+    client = _login_client(server)
+    folder_id, folder_dir = _mapped_folder(server, tmp_path, monkeypatch)
+    img = _make_image(folder_dir, "cat.png")
+    _index_picture(server, folder_id, img, tags=["cat"])
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/export", json={"types": ["tags"]}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tags_count"] == 1
+    assert _read(os.path.join(folder_dir, "cat_tags.txt")) == "cat"
+
+
+def test_metadata_import_reads_the_captions_of_a_mapped_folder(
+    server, tmp_path, monkeypatch
+):
+    client = _login_client(server)
+    folder_id, folder_dir = _mapped_folder(server, tmp_path, monkeypatch)
+    img = _make_image(folder_dir, "cat.png")
+    pic_id = _index_picture(server, folder_id, img, tags=["old"])
+    _write(os.path.join(folder_dir, "cat_tags.txt"), "black cat")
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/import", json={"types": ["tags"]}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, pic_id) == ["black cat"]
+
+
 def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
     server, tmp_path
 ):
