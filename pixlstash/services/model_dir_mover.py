@@ -507,8 +507,8 @@ def _copy(
         _verify(plan, partial, on_bytes=on_bytes)
         if cancelled():
             raise _CopyCancelled()
-        # The copy and its verify can take minutes; the removal of the source
-        # below would follow a link swapped in meanwhile.
+        # The copy and its verify can take minutes; a folder on the way may have
+        # been swapped for a link meanwhile.
         require_as_planned(plan.source_path)
         _refuse_if_taken(plan)
         os.rename(partial, plan.destination_path)
@@ -564,6 +564,9 @@ def _copy(
     # Exactly the files just compared, never ``rmtree``: a file written after
     # the comparison is in no copy, so it and the directories holding it stay.
     try:
+        # Again, after the repoint: a folder on the way swapped for a link to the
+        # same files, such as the copy itself, passes the comparison above.
+        require_as_planned(plan.source_path)
         for relpath in source_files:
             os.unlink(os.path.join(plan.source_path, relpath))
     except OSError as exc:

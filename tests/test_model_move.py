@@ -2083,6 +2083,29 @@ def test_a_folder_swapped_for_a_link_during_a_directory_copy_is_left_alone(
     assert not list(dir_tree["destination_dir"].glob("*" + PARTIAL_SUFFIX))
 
 
+def test_a_folder_swapped_for_a_link_to_the_copy_is_not_removed_through(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The source is removed by name after the rows are repointed. A folder on
+    the way swapped for a link to the copy by then passes the size and time
+    comparison, and removing the source through it would remove the copy."""
+    repoint = dir_mover_module._repoint
+
+    def repoint_then_a_swap(hub, plan):
+        moved = repoint(hub, plan)
+        _swap_for_a_link(dir_tree["source_dir"], dir_tree["destination_dir"])
+        return moved
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", repoint_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    copy = dir_tree["destination_dir"] / "sdxl"
+    assert (copy / "alice.safetensors").is_file()
+    assert (copy / "notes.txt").read_text() == "trained on 40 pictures"
+    assert outcome.status == STATUS_MOVED
+    assert "could not be removed" in outcome.detail
+
+
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):
     plan = plan_directory_move(
         dir_tree["hub"],
