@@ -518,6 +518,30 @@ def test_full_restore_is_refused_while_a_task_does_not_stop(
     assert later in _live_picture_paths(server)
 
 
+def test_full_restore_starts_the_planner_again_when_the_drain_times_out(
+    server, task_runner, monkeypatch
+):
+    """Background work is paused before the restore drains authenticated
+    requests. A request that outlasts the drain refuses the restore, and the
+    paused work must start again."""
+    cp, later = _snapshot_then_add_a_later_picture(server, "drained")
+    planner = WorkPlanner(task_runner=task_runner, task_finders={})
+    monkeypatch.setattr(server.vault, "_work_planner", planner)
+
+    def drain_times_out(restore_request_lease=None):
+        raise RuntimeError("Timed out draining authenticated traffic")
+
+    monkeypatch.setattr(server.auth, "close_auth_for_restore", drain_times_out)
+    try:
+        with pytest.raises(RuntimeError, match="Timed out draining"):
+            server.vault.restore_service.restore_full(cp.id)
+        assert planner.is_running()
+    finally:
+        planner.stop()
+
+    assert later in _live_picture_paths(server)
+
+
 class _QueueingTask(BaseTask):
     """Queues its last write when asked to stop and returns without waiting
     for it, the way face extraction stores its rows. Another write holds the

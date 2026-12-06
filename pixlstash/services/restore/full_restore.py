@@ -443,382 +443,382 @@ class FullRestoreMixin:
             planner.stop()
             logger.info("RestoreService: WorkPlanner stopped for full restore.")
 
-        if task_runner is not None:
-            cancelled = task_runner.cancel_pending_tasks()
-            if cancelled:
-                logger.info(
-                    "RestoreService: cancelled %d pending background task(s).",
-                    cancelled,
-                )
-            # A running task keeps writing, and marking pictures, by id; after
-            # the swap those ids name the restored library's pictures.
-            if not task_runner.stop_running_tasks(_RUNNING_TASKS_STOP_S):
-                if planner is not None:
-                    planner.start()
-                raise RuntimeError(
-                    "A background task was still running "
-                    f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
-                    "refusing to overwrite the live DB."
-                )
-            # A stopped task can leave its last writes queued; the swap runs
-            # at IMMEDIATE and would go ahead of them, so they would land on
-            # the restored library. A LOW write runs after every one queued.
-            db.run_task(lambda _session: None, priority=DBPriority.LOW)
-
-        # 3e. Capture the RESOLVED paths of every LIVE, non-deleted picture. These
-        #     are the files currently in active use - including content that was
-        #     (re-)added AFTER the target snapshot. If the snapshot holds a
-        #     scrapheap (``deleted=True``) row that resolves to one of these
-        #     files, the swap would RESURRECT that stale ghost on top of a file
-        #     the user is actively using: the row's real content was overwritten
-        #     after the snapshot, so the entry is unrestorable, but emptying the
-        #     scrapheap would then hard-delete the live file (data loss - the file
-        #     was legitimately added after the snapshot and is NOT in
-        #     deleted_file_log). ``_post_restore_cleanup`` drops such ghosts
-        #     (keeping the file). deleted_file_log only guards intentionally-
-        #     purged content; this closes the sibling gap for content re-added
-        #     after deletion.
-        #
-        #     The match is resolution-aware and mirrors EXACTLY what the scrapheap
-        #     deleter does (``routes/pictures/_crud.py`` →
-        #     ``resolve_picture_path(image_root, file_path)`` then ``os.remove``):
-        #     resolve against the SAME ``vault_root``, then ``realpath`` +
-        #     ``normcase`` so a stored path that differs as a STRING but names the
-        #     same on-disk file is still caught. This is a real scenario here -
-        #     reference-folder pictures store ABSOLUTE ``file_path`` while
-        #     imported/managed pictures store RELATIVE - and also covers ``./`` /
-        #     ``//`` prefixes, symlinks, and case differences. Raw file_paths are
-        #     read under the DB lock (cheap); the filesystem resolution runs here,
-        #     off the lock. Captured AFTER the planner/task-runner are stopped so a
-        #     background import in the capture→swap window can't add a live picture
-        #     the guard would miss.
-        from pixlstash.utils.image_processing.image_utils import ImageUtils
-
-        def _resolved_key(fp: Optional[str]) -> Optional[str]:
-            resolved = ImageUtils.resolve_picture_path(vault_root, fp)
-            if not resolved:
-                return None
-            return os.path.normcase(os.path.realpath(resolved))
-
-        def _confirmably_differs(snap_sha: Optional[str], live_shas: set) -> bool:
-            # True only when BOTH sides are known and none match - i.e. the file
-            # on disk is provably DIFFERENT content from the snapshot row (the
-            # CSO's purge-evasion case: content C1 was purged, different content
-            # C2 is alive at the same path). A NULL ``pixel_sha`` on either side
-            # is unconfirmable, so we do NOT claim a difference: the caller then
-            # rescues/keeps, which never re-drops a not-yet-hashed reference
-            # picture (the deliberately non-strict variant).
-            if snap_sha is None:
-                return False
-            if None in live_shas:
-                return False
-            return snap_sha not in live_shas
-
-        # Resolved path (resolve → realpath → normcase) → set of ``pixel_sha`` of
-        # every LIVE, non-deleted picture at that path. The set may include
-        # ``None`` (a picture imported/indexed but not yet hashed). Both the
-        # shadow-ghost guard (path membership) and the ledger rescue (content
-        # comparison) read this map, so the two decisions share one capture.
-        live_active_rows: list[tuple] = self._vault.db.run_immediate_read_task(
-            lambda s: [
-                (fp, sha)
-                for fp, sha in s.exec(
-                    select(Picture.file_path, Picture.pixel_sha).where(
-                        Picture.deleted.is_(False)
-                    )
-                ).all()
-                if fp
-            ]
-        )
-        live_active_map: dict[str, set] = {}
-        for fp, sha in live_active_rows:
-            key = _resolved_key(fp)
-            if key is None:
-                continue
-            live_active_map.setdefault(key, set()).add(sha)
-
-        logger.info(
-            "RestoreService: swapping live DB with snapshot (snapshot id=%d)",
-            snapshot_id,
-        )
-
-        def _do_swap():
-            # Runs as a control task - the writer thread does NOT open a
-            # Session for this op, so there is no session bound to the
-            # soon-to-be-disposed engine. _swap_database holds
-            # exclusive_engine_access internally to fence out readers.
-            self._swap_database(live_db_path, upgraded_snapshot)
-            # Holds are keyed by picture id, and in the restored library an id
-            # names another picture, or none until an import takes it back.
-            holds = self._vault.db.unprocessable_images
-            for picture_id in holds.snapshot():
-                holds.discard(picture_id)
-
-        def _post_restore_cleanup(session):
-            # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
-            # rows whose file_path RESOLVES to a LIVE, non-deleted file (a file
-            # re-added after the snapshot). Resurrecting these on top of an
-            # active file lets a later "empty scrapheap" hard-delete that live
-            # file - the exact data-loss vector for content added after the
-            # snapshot. Drop the ghost rows (the swap NEVER touches image files,
-            # so the live file is preserved and simply becomes an orphan, the
-            # same safe outcome as any other added-after picture). Both sides use
-            # the same ``_resolved_key`` (resolve → realpath → normcase) so the
-            # guard and the deleter can never disagree on which on-disk file a
-            # stored path refers to. We match in Python to sidestep SQLite's
-            # bound-variable limit and because the scrapheap is normally a small
-            # fraction of the library.
-            shadow_ids: set[int] = set()
-            if live_active_map:
-                for pid, fp in session.execute(
-                    sa_select(Picture.id, Picture.file_path).where(
-                        Picture.deleted.is_(True)
-                    )
-                ).all():
-                    key = _resolved_key(fp)
-                    if key is not None and key in live_active_map:
-                        shadow_ids.add(pid)
-
-            # Rescue ledger-matched pictures that are CURRENTLY alive and active,
-            # but ONLY when the on-disk content actually matches (content-aware).
-            # ``deleted_ids`` drops any SNAPSHOT picture whose path/content sha is
-            # in ``deleted_file_log`` so intentionally-purged content is never
-            # resurrected. But the ledger is keyed by path/content, not by picture
-            # identity: a path (or content hash) purged in the past - its file kept
-            # on disk because the reference folder is protected
-            # (``allow_delete_file=False``) - that the user has since RE-INDEXED is
-            # alive again. Dropping it is silent data loss. Here the row is
-            # ``deleted=False``: if its file resolves to one the LIVE DB is
-            # actively using (``live_active_map``), the user is keeping it.
-            #
-            # Content-aware (CSO purge-evasion guard): rescue only when the
-            # snapshot row is NOT ``_confirmably_differs`` from the live content at
-            # that path - i.e. the shas MATCH, or either side is NULL
-            # (not-yet-hashed → unconfirmable → keep, never re-drop a reference
-            # picture). When BOTH shas are known and DIFFER, the on-disk file is
-            # genuinely different content that merely shares a purged path, so the
-            # stale snapshot row stays dropped and is not resurrected. The ledger
-            # still drops any purged path with no live active picture
-            # (``test_full_restore_skips_permanently_deleted_picture``: row removed
-            # from live, file lingers - its path is NOT in ``live_active_map``).
-            # Genuinely missing files (``missing_ids``) are never rescued: there is
-            # no file to protect, and the check is independent of the ledger.
-            rescued_ids: set[int] = set()
-            ledger_only = set(deleted_ids) - set(missing_ids)
-            if live_active_map and ledger_only:
-                ledger_list = sorted(ledger_only)
-                # Chunk the id filter to stay under SQLite's bound-variable limit
-                # (the ledger can hold far more than 999 entries).
-                for i in range(0, len(ledger_list), 900):
-                    chunk = ledger_list[i : i + 900]
-                    for pid, fp, sha in session.execute(
-                        sa_select(
-                            Picture.id, Picture.file_path, Picture.pixel_sha
-                        ).where(Picture.id.in_(chunk))
-                    ).all():
-                        key = _resolved_key(fp)
-                        if key is None or key not in live_active_map:
-                            continue
-                        if not _confirmably_differs(sha, live_active_map[key]):
-                            rescued_ids.add(pid)
-            if rescued_ids:
-                # Keep the report honest: these were counted as permanently
-                # deleted before the live-active cross-check ran.
-                report.permanently_deleted_count -= len(rescued_ids)
-                logger.info(
-                    "RestoreService: kept %d ledger-matched picture(s) after "
-                    "restore - their file resolves to a live, actively-used "
-                    "picture (re-indexed after an earlier purge), so the "
-                    "permanent-deletion ledger must not drop them.",
-                    len(rescued_ids),
-                )
-
-            # Read here, after the swap, so the lock state is the restored one.
-            kept_locked = self._kept_missing_ids(session, missing_ids, deleted_ids)
-            if kept_locked:
-                logger.info(
-                    "RestoreService: keeping %d missing-file picture(s) a locked "
-                    "set holds %s",
-                    len(kept_locked),
-                    sorted(kept_locked),
-                )
-
-            all_drop_ids = sorted(
-                (set(drop_ids) - rescued_ids - kept_locked) | shadow_ids
-            )
-            if all_drop_ids:
-                # Drop dependents explicitly in FK-safe order, then the
-                # pictures. SQLite FK CASCADE would normally take care of
-                # this, but doing it explicitly keeps the cleanup robust to
-                # relationship-config drift and prevents one failing ORM
-                # cascade from rolling back the entire post-restore task and
-                # silently leaving the dropped rows behind. ``all_drop_ids``
-                # covers missing-on-disk files, permanent deletions (minus
-                # live-active rescues), and scrapheap ghosts that shadow a live
-                # added-after file.
-                for child_model in (
-                    Tag,
-                    Face,
-                    PictureSetMember,
-                    PictureProjectMember,
-                ):
-                    for chunk in chunked(all_drop_ids):
-                        session.execute(
-                            sa_delete(child_model).where(
-                                child_model.picture_id.in_(chunk)
-                            )
-                        )
-                dropped = 0
-                for chunk in chunked(all_drop_ids):
-                    dropped += session.execute(
-                        sa_delete(Picture).where(Picture.id.in_(chunk))
-                    ).rowcount
-                logger.info(
-                    "RestoreService: dropped %d picture row(s) after restore "
-                    "(%d missing-file, %d permanently deleted, %d scrapheap "
-                    "ghost(s) shadowing a live added-after file - files kept; "
-                    "%d ledger match(es) rescued as live).",
-                    dropped,
-                    len(missing_ids) - len(kept_locked),
-                    len(deleted_ids) - len(rescued_ids),
-                    len(shadow_ids),
-                    len(rescued_ids),
-                )
-            # Re-arm the scrapheap retention clock. The swapped-in snapshot DB
-            # carries each scrapheap row's ORIGINAL ``deleted_at``, which for any
-            # snapshot older than the retention window is already expired - the
-            # first 15-minute sweep after the restore would then permanently
-            # destroy the very scrapheap the user just restored AND write
-            # ``file_removed=True``, so a second restore could not bring it back.
-            # That is the same failure family as the logged restore data-loss
-            # incident. Re-stamping to now gives every restored scrapheap picture
-            # a FULL fresh window, exactly as migration 0079 does for pre-existing
-            # rows at upgrade. This only ever moves a deadline LATER, so it cannot
-            # weaken any existing restore/ledger invariant: rows the ledger or the
-            # ghost/missing-file guards decided to drop were already deleted
-            # above, and ``deleted`` itself is untouched.
-            rearmed = session.execute(
-                sa_update(Picture)
-                .where(Picture.deleted.is_(True))
-                .values(deleted_at=datetime.now(timezone.utc))
-            )
-            if rearmed.rowcount:
-                logger.info(
-                    "RestoreService: re-armed the scrapheap retention clock on "
-                    "%d restored scrapheap picture(s) - each gets a full "
-                    "retention window from the restore, never a resumed one.",
-                    rearmed.rowcount,
-                )
-
-            # NOTE: derived columns (embeddings + scores) are NOT NULL-reset
-            # here. Snapshots now carry these blobs, so the swapped-in DB
-            # already holds the real values and the WorkPlanner has nothing to
-            # regenerate. Pictures whose blobs were genuinely NULL at snapshot
-            # time stay NULL and get picked up by the finders as usual.
-
-            # Replay the pre-swap likeness pipeline state into the swapped
-            # DB, dropping entries for pictures that no longer exist in
-            # the post-restore picture set. Then ensure every (possibly
-            # new) picture has a frontier row so the pipeline picks them
-            # up.
-            live_pic_ids = set(session.exec(select(Picture.id)).all())
-            for pic_id, queued_at in live_likeness_queue:
-                if pic_id in live_pic_ids:
-                    session.add(
-                        PictureLikenessQueue(picture_id=pic_id, queued_at=queued_at)
-                    )
-            for pic_id_a, j_max in live_likeness_frontier:
-                if pic_id_a in live_pic_ids:
-                    session.add(
-                        PictureLikenessFrontier(picture_id_a=pic_id_a, j_max=j_max)
-                    )
-            session.commit()
-            # ensure_all does its own commit; runs AFTER replay so existing
-            # frontier rows aren't double-inserted (it skips keys already
-            # present in the table).
-            PictureLikenessFrontier.ensure_all(session)
-
-            # Replay the pre-swap snapshot index. The restored DB only knows
-            # about snapshots that existed when the target snapshot was taken;
-            # re-insert any captured row whose file still exists on disk and
-            # isn't already present (deduped by relative_path). This brings the
-            # newer snapshots - and the safety snapshot from step 1 - back into
-            # the list so they remain valid restore points.
-            existing_snapshot_paths = set(
-                session.exec(select(Snapshot.relative_path)).all()
-            )
-            reinserted_snapshots = 0
-            for snap in live_snapshots:
-                if snap["relative_path"] in existing_snapshot_paths:
-                    continue
-                try:
-                    abs_snap = resolve_path_within(vault_root, snap["relative_path"])
-                except ValueError as exc:
-                    logger.warning(
-                        "RestoreService: snapshot index row %s points outside "
-                        "the vault root; not re-inserting it after restore: %s",
-                        snap["relative_path"],
-                        exc,
-                    )
-                    continue
-                if not os.path.exists(abs_snap):
-                    # File was pruned/deleted since capture - skip rather than
-                    # leave a dangling index row pointing at nothing.
-                    logger.warning(
-                        "RestoreService: snapshot file %s missing on disk; "
-                        "not re-inserting its index row after restore.",
-                        abs_snap,
-                    )
-                    continue
-                session.add(Snapshot(**snap))
-                reinserted_snapshots += 1
-            if reinserted_snapshots:
-                session.commit()
-                logger.info(
-                    "RestoreService: re-inserted %d snapshot index row(s) "
-                    "hidden by the DB swap (newer snapshots + safety snapshot).",
-                    reinserted_snapshots,
-                )
-
-            # Replay the permanent-deletion ledger. The swapped-in DB only
-            # knows about files deleted up to the target snapshot's time;
-            # re-insert any live entry it is missing (deduped by path_sha)
-            # so the record of permanently-deleted, unrestorable content is
-            # never lost by rolling back to an older snapshot.
-            existing_path_shas = set(
-                session.exec(select(DeletedFileLog.path_sha)).all()
-            )
-            reinserted_deleted = 0
-            for entry in live_deleted_log:
-                if entry["path_sha"] in existing_path_shas:
-                    continue
-                session.add(DeletedFileLog(**entry))
-                existing_path_shas.add(entry["path_sha"])
-                reinserted_deleted += 1
-            if reinserted_deleted:
-                session.commit()
-                logger.info(
-                    "RestoreService: replayed %d permanent-deletion ledger "
-                    "row(s) hidden by the DB swap.",
-                    reinserted_deleted,
-                )
-
-        # Close authentication before the database cutover.  The swap and
-        # token deletion are separate writer-queue jobs; without this gate, an
-        # old cookie or cached token can authenticate in the gap between them.
-        # The gate deliberately stays closed after any swap/finalisation
-        # failure.  At that point the process cannot prove its in-memory auth
-        # state matches the live database, so only a successful recovery/reset
-        # (or a process restart) may admit credentials again.
-        auth_service = getattr(self._vault, "auth_service", None)
-        if auth_service is not None:
-            auth_service.close_auth_for_restore(restore_request_lease)
-
-        # Steps 4-8 wrapped in try/finally so the planner always restarts -
-        # if _do_swap or the cleanup raises, leaving the planner stopped
+        # Everything after the pause runs in try/finally so the planner always
+        # restarts - if a step below raises, leaving the planner stopped
         # would silently halt every background worker (daily snapshots,
         # missing-file detection, embedding generation, ...) until restart.
         try:
+            if task_runner is not None:
+                cancelled = task_runner.cancel_pending_tasks()
+                if cancelled:
+                    logger.info(
+                        "RestoreService: cancelled %d pending background task(s).",
+                        cancelled,
+                    )
+                # A running task keeps writing, and marking pictures, by id; after
+                # the swap those ids name the restored library's pictures.
+                if not task_runner.stop_running_tasks(_RUNNING_TASKS_STOP_S):
+                    raise RuntimeError(
+                        "A background task was still running "
+                        f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
+                        "refusing to overwrite the live DB."
+                    )
+                # A stopped task can leave its last writes queued; the swap runs
+                # at IMMEDIATE and would go ahead of them, so they would land on
+                # the restored library. A LOW write runs after every one queued.
+                db.run_task(lambda _session: None, priority=DBPriority.LOW)
+
+            # 3e. Capture the RESOLVED paths of every LIVE, non-deleted picture. These
+            #     are the files currently in active use - including content that was
+            #     (re-)added AFTER the target snapshot. If the snapshot holds a
+            #     scrapheap (``deleted=True``) row that resolves to one of these
+            #     files, the swap would RESURRECT that stale ghost on top of a file
+            #     the user is actively using: the row's real content was overwritten
+            #     after the snapshot, so the entry is unrestorable, but emptying the
+            #     scrapheap would then hard-delete the live file (data loss - the file
+            #     was legitimately added after the snapshot and is NOT in
+            #     deleted_file_log). ``_post_restore_cleanup`` drops such ghosts
+            #     (keeping the file). deleted_file_log only guards intentionally-
+            #     purged content; this closes the sibling gap for content re-added
+            #     after deletion.
+            #
+            #     The match is resolution-aware and mirrors EXACTLY what the scrapheap
+            #     deleter does (``routes/pictures/_crud.py`` →
+            #     ``resolve_picture_path(image_root, file_path)`` then ``os.remove``):
+            #     resolve against the SAME ``vault_root``, then ``realpath`` +
+            #     ``normcase`` so a stored path that differs as a STRING but names the
+            #     same on-disk file is still caught. This is a real scenario here -
+            #     reference-folder pictures store ABSOLUTE ``file_path`` while
+            #     imported/managed pictures store RELATIVE - and also covers ``./`` /
+            #     ``//`` prefixes, symlinks, and case differences. Raw file_paths are
+            #     read under the DB lock (cheap); the filesystem resolution runs here,
+            #     off the lock. Captured AFTER the planner/task-runner are stopped so a
+            #     background import in the capture→swap window can't add a live picture
+            #     the guard would miss.
+            from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+            def _resolved_key(fp: Optional[str]) -> Optional[str]:
+                resolved = ImageUtils.resolve_picture_path(vault_root, fp)
+                if not resolved:
+                    return None
+                return os.path.normcase(os.path.realpath(resolved))
+
+            def _confirmably_differs(snap_sha: Optional[str], live_shas: set) -> bool:
+                # True only when BOTH sides are known and none match - i.e. the file
+                # on disk is provably DIFFERENT content from the snapshot row (the
+                # CSO's purge-evasion case: content C1 was purged, different content
+                # C2 is alive at the same path). A NULL ``pixel_sha`` on either side
+                # is unconfirmable, so we do NOT claim a difference: the caller then
+                # rescues/keeps, which never re-drops a not-yet-hashed reference
+                # picture (the deliberately non-strict variant).
+                if snap_sha is None:
+                    return False
+                if None in live_shas:
+                    return False
+                return snap_sha not in live_shas
+
+            # Resolved path (resolve → realpath → normcase) → set of ``pixel_sha`` of
+            # every LIVE, non-deleted picture at that path. The set may include
+            # ``None`` (a picture imported/indexed but not yet hashed). Both the
+            # shadow-ghost guard (path membership) and the ledger rescue (content
+            # comparison) read this map, so the two decisions share one capture.
+            live_active_rows: list[tuple] = self._vault.db.run_immediate_read_task(
+                lambda s: [
+                    (fp, sha)
+                    for fp, sha in s.exec(
+                        select(Picture.file_path, Picture.pixel_sha).where(
+                            Picture.deleted.is_(False)
+                        )
+                    ).all()
+                    if fp
+                ]
+            )
+            live_active_map: dict[str, set] = {}
+            for fp, sha in live_active_rows:
+                key = _resolved_key(fp)
+                if key is None:
+                    continue
+                live_active_map.setdefault(key, set()).add(sha)
+
+            logger.info(
+                "RestoreService: swapping live DB with snapshot (snapshot id=%d)",
+                snapshot_id,
+            )
+
+            def _do_swap():
+                # Runs as a control task - the writer thread does NOT open a
+                # Session for this op, so there is no session bound to the
+                # soon-to-be-disposed engine. _swap_database holds
+                # exclusive_engine_access internally to fence out readers.
+                self._swap_database(live_db_path, upgraded_snapshot)
+                # Holds are keyed by picture id, and in the restored library an id
+                # names another picture, or none until an import takes it back.
+                holds = self._vault.db.unprocessable_images
+                for picture_id in holds.snapshot():
+                    holds.discard(picture_id)
+
+            def _post_restore_cleanup(session):
+                # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
+                # rows whose file_path RESOLVES to a LIVE, non-deleted file (a file
+                # re-added after the snapshot). Resurrecting these on top of an
+                # active file lets a later "empty scrapheap" hard-delete that live
+                # file - the exact data-loss vector for content added after the
+                # snapshot. Drop the ghost rows (the swap NEVER touches image files,
+                # so the live file is preserved and simply becomes an orphan, the
+                # same safe outcome as any other added-after picture). Both sides use
+                # the same ``_resolved_key`` (resolve → realpath → normcase) so the
+                # guard and the deleter can never disagree on which on-disk file a
+                # stored path refers to. We match in Python to sidestep SQLite's
+                # bound-variable limit and because the scrapheap is normally a small
+                # fraction of the library.
+                shadow_ids: set[int] = set()
+                if live_active_map:
+                    for pid, fp in session.execute(
+                        sa_select(Picture.id, Picture.file_path).where(
+                            Picture.deleted.is_(True)
+                        )
+                    ).all():
+                        key = _resolved_key(fp)
+                        if key is not None and key in live_active_map:
+                            shadow_ids.add(pid)
+
+                # Rescue ledger-matched pictures that are CURRENTLY alive and active,
+                # but ONLY when the on-disk content actually matches (content-aware).
+                # ``deleted_ids`` drops any SNAPSHOT picture whose path/content sha is
+                # in ``deleted_file_log`` so intentionally-purged content is never
+                # resurrected. But the ledger is keyed by path/content, not by picture
+                # identity: a path (or content hash) purged in the past - its file kept
+                # on disk because the reference folder is protected
+                # (``allow_delete_file=False``) - that the user has since RE-INDEXED is
+                # alive again. Dropping it is silent data loss. Here the row is
+                # ``deleted=False``: if its file resolves to one the LIVE DB is
+                # actively using (``live_active_map``), the user is keeping it.
+                #
+                # Content-aware (CSO purge-evasion guard): rescue only when the
+                # snapshot row is NOT ``_confirmably_differs`` from the live content at
+                # that path - i.e. the shas MATCH, or either side is NULL
+                # (not-yet-hashed → unconfirmable → keep, never re-drop a reference
+                # picture). When BOTH shas are known and DIFFER, the on-disk file is
+                # genuinely different content that merely shares a purged path, so the
+                # stale snapshot row stays dropped and is not resurrected. The ledger
+                # still drops any purged path with no live active picture
+                # (``test_full_restore_skips_permanently_deleted_picture``: row removed
+                # from live, file lingers - its path is NOT in ``live_active_map``).
+                # Genuinely missing files (``missing_ids``) are never rescued: there is
+                # no file to protect, and the check is independent of the ledger.
+                rescued_ids: set[int] = set()
+                ledger_only = set(deleted_ids) - set(missing_ids)
+                if live_active_map and ledger_only:
+                    ledger_list = sorted(ledger_only)
+                    # Chunk the id filter to stay under SQLite's bound-variable limit
+                    # (the ledger can hold far more than 999 entries).
+                    for i in range(0, len(ledger_list), 900):
+                        chunk = ledger_list[i : i + 900]
+                        for pid, fp, sha in session.execute(
+                            sa_select(
+                                Picture.id, Picture.file_path, Picture.pixel_sha
+                            ).where(Picture.id.in_(chunk))
+                        ).all():
+                            key = _resolved_key(fp)
+                            if key is None or key not in live_active_map:
+                                continue
+                            if not _confirmably_differs(sha, live_active_map[key]):
+                                rescued_ids.add(pid)
+                if rescued_ids:
+                    # Keep the report honest: these were counted as permanently
+                    # deleted before the live-active cross-check ran.
+                    report.permanently_deleted_count -= len(rescued_ids)
+                    logger.info(
+                        "RestoreService: kept %d ledger-matched picture(s) after "
+                        "restore - their file resolves to a live, actively-used "
+                        "picture (re-indexed after an earlier purge), so the "
+                        "permanent-deletion ledger must not drop them.",
+                        len(rescued_ids),
+                    )
+
+                # Read here, after the swap, so the lock state is the restored one.
+                kept_locked = self._kept_missing_ids(session, missing_ids, deleted_ids)
+                if kept_locked:
+                    logger.info(
+                        "RestoreService: keeping %d missing-file picture(s) a locked "
+                        "set holds %s",
+                        len(kept_locked),
+                        sorted(kept_locked),
+                    )
+
+                all_drop_ids = sorted(
+                    (set(drop_ids) - rescued_ids - kept_locked) | shadow_ids
+                )
+                if all_drop_ids:
+                    # Drop dependents explicitly in FK-safe order, then the
+                    # pictures. SQLite FK CASCADE would normally take care of
+                    # this, but doing it explicitly keeps the cleanup robust to
+                    # relationship-config drift and prevents one failing ORM
+                    # cascade from rolling back the entire post-restore task and
+                    # silently leaving the dropped rows behind. ``all_drop_ids``
+                    # covers missing-on-disk files, permanent deletions (minus
+                    # live-active rescues), and scrapheap ghosts that shadow a live
+                    # added-after file.
+                    for child_model in (
+                        Tag,
+                        Face,
+                        PictureSetMember,
+                        PictureProjectMember,
+                    ):
+                        for chunk in chunked(all_drop_ids):
+                            session.execute(
+                                sa_delete(child_model).where(
+                                    child_model.picture_id.in_(chunk)
+                                )
+                            )
+                    dropped = 0
+                    for chunk in chunked(all_drop_ids):
+                        dropped += session.execute(
+                            sa_delete(Picture).where(Picture.id.in_(chunk))
+                        ).rowcount
+                    logger.info(
+                        "RestoreService: dropped %d picture row(s) after restore "
+                        "(%d missing-file, %d permanently deleted, %d scrapheap "
+                        "ghost(s) shadowing a live added-after file - files kept; "
+                        "%d ledger match(es) rescued as live).",
+                        dropped,
+                        len(missing_ids) - len(kept_locked),
+                        len(deleted_ids) - len(rescued_ids),
+                        len(shadow_ids),
+                        len(rescued_ids),
+                    )
+                # Re-arm the scrapheap retention clock. The swapped-in snapshot DB
+                # carries each scrapheap row's ORIGINAL ``deleted_at``, which for any
+                # snapshot older than the retention window is already expired - the
+                # first 15-minute sweep after the restore would then permanently
+                # destroy the very scrapheap the user just restored AND write
+                # ``file_removed=True``, so a second restore could not bring it back.
+                # That is the same failure family as the logged restore data-loss
+                # incident. Re-stamping to now gives every restored scrapheap picture
+                # a FULL fresh window, exactly as migration 0079 does for pre-existing
+                # rows at upgrade. This only ever moves a deadline LATER, so it cannot
+                # weaken any existing restore/ledger invariant: rows the ledger or the
+                # ghost/missing-file guards decided to drop were already deleted
+                # above, and ``deleted`` itself is untouched.
+                rearmed = session.execute(
+                    sa_update(Picture)
+                    .where(Picture.deleted.is_(True))
+                    .values(deleted_at=datetime.now(timezone.utc))
+                )
+                if rearmed.rowcount:
+                    logger.info(
+                        "RestoreService: re-armed the scrapheap retention clock on "
+                        "%d restored scrapheap picture(s) - each gets a full "
+                        "retention window from the restore, never a resumed one.",
+                        rearmed.rowcount,
+                    )
+
+                # NOTE: derived columns (embeddings + scores) are NOT NULL-reset
+                # here. Snapshots now carry these blobs, so the swapped-in DB
+                # already holds the real values and the WorkPlanner has nothing to
+                # regenerate. Pictures whose blobs were genuinely NULL at snapshot
+                # time stay NULL and get picked up by the finders as usual.
+
+                # Replay the pre-swap likeness pipeline state into the swapped
+                # DB, dropping entries for pictures that no longer exist in
+                # the post-restore picture set. Then ensure every (possibly
+                # new) picture has a frontier row so the pipeline picks them
+                # up.
+                live_pic_ids = set(session.exec(select(Picture.id)).all())
+                for pic_id, queued_at in live_likeness_queue:
+                    if pic_id in live_pic_ids:
+                        session.add(
+                            PictureLikenessQueue(picture_id=pic_id, queued_at=queued_at)
+                        )
+                for pic_id_a, j_max in live_likeness_frontier:
+                    if pic_id_a in live_pic_ids:
+                        session.add(
+                            PictureLikenessFrontier(picture_id_a=pic_id_a, j_max=j_max)
+                        )
+                session.commit()
+                # ensure_all does its own commit; runs AFTER replay so existing
+                # frontier rows aren't double-inserted (it skips keys already
+                # present in the table).
+                PictureLikenessFrontier.ensure_all(session)
+
+                # Replay the pre-swap snapshot index. The restored DB only knows
+                # about snapshots that existed when the target snapshot was taken;
+                # re-insert any captured row whose file still exists on disk and
+                # isn't already present (deduped by relative_path). This brings the
+                # newer snapshots - and the safety snapshot from step 1 - back into
+                # the list so they remain valid restore points.
+                existing_snapshot_paths = set(
+                    session.exec(select(Snapshot.relative_path)).all()
+                )
+                reinserted_snapshots = 0
+                for snap in live_snapshots:
+                    if snap["relative_path"] in existing_snapshot_paths:
+                        continue
+                    try:
+                        abs_snap = resolve_path_within(
+                            vault_root, snap["relative_path"]
+                        )
+                    except ValueError as exc:
+                        logger.warning(
+                            "RestoreService: snapshot index row %s points outside "
+                            "the vault root; not re-inserting it after restore: %s",
+                            snap["relative_path"],
+                            exc,
+                        )
+                        continue
+                    if not os.path.exists(abs_snap):
+                        # File was pruned/deleted since capture - skip rather than
+                        # leave a dangling index row pointing at nothing.
+                        logger.warning(
+                            "RestoreService: snapshot file %s missing on disk; "
+                            "not re-inserting its index row after restore.",
+                            abs_snap,
+                        )
+                        continue
+                    session.add(Snapshot(**snap))
+                    reinserted_snapshots += 1
+                if reinserted_snapshots:
+                    session.commit()
+                    logger.info(
+                        "RestoreService: re-inserted %d snapshot index row(s) "
+                        "hidden by the DB swap (newer snapshots + safety snapshot).",
+                        reinserted_snapshots,
+                    )
+
+                # Replay the permanent-deletion ledger. The swapped-in DB only
+                # knows about files deleted up to the target snapshot's time;
+                # re-insert any live entry it is missing (deduped by path_sha)
+                # so the record of permanently-deleted, unrestorable content is
+                # never lost by rolling back to an older snapshot.
+                existing_path_shas = set(
+                    session.exec(select(DeletedFileLog.path_sha)).all()
+                )
+                reinserted_deleted = 0
+                for entry in live_deleted_log:
+                    if entry["path_sha"] in existing_path_shas:
+                        continue
+                    session.add(DeletedFileLog(**entry))
+                    existing_path_shas.add(entry["path_sha"])
+                    reinserted_deleted += 1
+                if reinserted_deleted:
+                    session.commit()
+                    logger.info(
+                        "RestoreService: replayed %d permanent-deletion ledger "
+                        "row(s) hidden by the DB swap.",
+                        reinserted_deleted,
+                    )
+
+            # Close authentication before the database cutover.  The swap and
+            # token deletion are separate writer-queue jobs; without this gate, an
+            # old cookie or cached token can authenticate in the gap between them.
+            # The gate deliberately stays closed after any swap/finalisation
+            # failure.  At that point the process cannot prove its in-memory auth
+            # state matches the live database, so only a successful recovery/reset
+            # (or a process restart) may admit credentials again.
+            auth_service = getattr(self._vault, "auth_service", None)
+            if auth_service is not None:
+                auth_service.close_auth_for_restore(restore_request_lease)
+
             db.run_control_task(_do_swap)
             # Clear API tokens before anything else touches the swapped-in DB,
             # so no later failure in the cleanup below can leave a restored
