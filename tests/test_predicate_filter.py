@@ -10,6 +10,8 @@ every picture, and covers the documented tricky cases.
 import json
 
 import pytest
+from fastapi import HTTPException
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -709,8 +711,6 @@ def test_from_query_params_unscored_flag_spellings(raw, expected):
 
 @pytest.mark.parametrize("raw", ["", "maybe"])
 def test_from_query_params_refuses_a_flag_no_declared_bool_accepts(raw):
-    from fastapi import HTTPException
-
     with pytest.raises(HTTPException) as caught:
         PredicateFilter.from_query_params(_FakeRequest([("unscored", raw)]))
     assert caught.value.status_code == 422
@@ -723,9 +723,6 @@ def test_from_query_params_refuses_a_flag_no_declared_bool_accepts(raw):
 )
 def test_a_flag_reads_as_a_declared_bool_reads_it(raw):
     """The spellings a route's declared ``bool`` takes, and no others."""
-    from fastapi import HTTPException
-    from pydantic import TypeAdapter, ValidationError
-
     try:
         declared = TypeAdapter(bool).validate_python(raw)
     except ValidationError:
@@ -763,8 +760,6 @@ def test_from_query_params_malformed_score_raises_422_not_500(param):
     raised an unhandled ValueError and the route returned 500. It must raise an
     HTTPException with a 4xx status and a clear message instead.
     """
-    from fastapi import HTTPException
-
     req = _FakeRequest([(param, "abc")])
     with pytest.raises(HTTPException) as excinfo:
         PredicateFilter.from_query_params(req)
