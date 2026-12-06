@@ -266,20 +266,21 @@ def parse_colour_entry(entry: str) -> tuple[int, float]:
 def parse_tag_confidence_entry(entry: str) -> tuple[str, float]:
     """Read one ``tag_confidence_above``/``_below`` entry, ``<tag>:<confidence>``.
 
-    An entry with no ``:`` or a confidence that is not a number is a client
-    error: 422 with the reason, never a server fault.
+    An entry with no ``:``, or a confidence that is not a number from 0 to 1,
+    is a client error: 422 with the reason, never a server fault.
     """
     tag, sep, raw_confidence = entry.rpartition(":")
     try:
         confidence = float(raw_confidence)
     except ValueError:
         confidence = None
-    if not sep or confidence is None:
+    # ``not 0 <= x <= 1`` also refuses nan, which fails every comparison.
+    if not sep or confidence is None or not 0.0 <= confidence <= 1.0:
         raise HTTPException(
             status_code=422,
             detail=(
                 f"Invalid tag confidence {entry!r}: expected <tag>:<confidence> "
-                "with a number for the confidence"
+                "with a number from 0 to 1 for the confidence"
             ),
         )
     return tag, confidence

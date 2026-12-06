@@ -376,12 +376,21 @@ def test_confidence_below(session):
         ("tags_confidence_above_filter", "sunset"),
         ("tags_confidence_above_filter", "0.5"),
         ("tags_confidence_below_filter", "sunset:high"),
+        ("tags_confidence_above_filter", "sunset:nan"),
+        ("tags_confidence_above_filter", "sunset:-0.1"),
+        ("tags_confidence_below_filter", "sunset:inf"),
+        ("tags_confidence_below_filter", "sunset:1.5"),
     ],
 )
 def test_a_malformed_confidence_entry_is_a_422(field, entry):
     with pytest.raises(HTTPException) as caught:
         PredicateFilter(**{field: [entry]}).apply(select(Picture.id))
     assert caught.value.status_code == 422
+
+
+def test_a_confidence_of_1_is_kept():
+    """The range is inclusive at the top, as 0 is at the bottom."""
+    PredicateFilter(tags_confidence_below_filter=["sunset:1"]).apply(select(Picture.id))
 
 
 # --------------------------------------------------------------------------- #
