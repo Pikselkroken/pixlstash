@@ -663,7 +663,12 @@ def test_audio_peaks_reads_the_tone_and_answers_none_for_silence(tmp_path):
 
 def test_describe_names_the_codec_or_the_container(tmp_path):
     info = VideoUtils.describe(_ffmpeg_clip(str(tmp_path / "a.mp4"), sound=False))
-    assert info == {"pixel_frames": 10 * 64 * 32, "duration": 1.0, "format": "MPEG-4"}
+    assert info == {
+        "pixel_frames": 10 * 64 * 32,
+        "frame_pixels": 64 * 32,
+        "duration": 1.0,
+        "format": "MPEG-4",
+    }
     exe = ffmpeg_utils.ffmpeg_executable()
     mkv = str(tmp_path / "b.mkv")
     subprocess.run(
@@ -1321,6 +1326,19 @@ def test_no_h264_encoder_means_no_copy_but_a_waveform(
         == "unavailable"
     )
     assert len(copier.get(WAVEFORM.format(id=pic)).json()["peaks"]) == 512
+
+
+def test_a_video_with_frames_larger_than_a_picture_gets_no_copy(
+    copier, server, tmp_path, monkeypatch
+):
+    pic = _library_clip(server, tmp_path, frames=3)
+    monkeypatch.setattr(_thumbnails, "ffmpeg_executable", lambda: "ffmpeg")
+    monkeypatch.setattr(ffmpeg_utils, "h264_encoder", lambda: "libx264")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    status = _status(copier, pic)
+    assert status["state"] == "unavailable" and "larger" in status["detail"]
+    answer = copier.post(COPY.format(id=pic), json={"confirm": True}).json()
+    assert answer["state"] == "unavailable"
 
 
 def test_ffmpeg_never_inherits_pixlstash_variables(
