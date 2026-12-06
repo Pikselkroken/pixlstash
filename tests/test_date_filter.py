@@ -151,15 +151,58 @@ def test_the_route_rejects_a_bad_date_with_422(client, param):
 @pytest.mark.parametrize(
     "path", ["/api/v1/pictures", "/api/v1/pictures/count", "/api/v1/pictures/stream"]
 )
-@pytest.mark.parametrize("param", ["tags", "faces", "find"])
-def test_a_non_column_picture_attribute_is_a_400_not_a_500(client, path, param):
-    # #3034: ``?tags=`` (a relationship) reached ``Picture.find``'s column
-    # filter and SQLAlchemy raised, an Internal Server Error.
-    response = client.get(path, params={param: "x"})
+@pytest.mark.parametrize(
+    "param",
+    [
+        # #3034: a relationship reached ``Picture.find``'s column filter and
+        # SQLAlchemy raised, an Internal Server Error.
+        "tags",
+        "faces",
+        "find",
+        # #3038: columns the rows do not show, or show narrowed to a link.
+        "full_sha",
+        "ocr_text",
+        "library_id",
+        "width",
+        "stack_id",
+        "stack_position",
+        # ``find``'s own arguments, which the URL must not set.
+        "include_deleted",
+        "select_fields",
+        "session",
+        # The names the listing's parsing fills in, never the URL (``tag`` is).
+        "tags_filter",
+        "comfyui_loras_filter",
+    ],
+)
+def test_an_undeclared_picture_filter_is_a_400(client, path, param):
+    response = client.get(path, params={param: "1"})
     assert response.status_code == 400, response.text
     assert f"'{param}'" in response.json()["detail"]
-    # A real column still filters through the same generic path.
-    assert client.get(path, params={"width": "1"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/v1/pictures", "/api/v1/pictures/count", "/api/v1/pictures/stream"]
+)
+def test_the_declared_column_filters_still_filter(client, pictures, path):
+    jan = pictures["jan"]
+
+    def ids(**params):
+        response = client.get(path, params={"id": list(pictures.values()), **params})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if "count" in body:
+            return body["count"]
+        rows = body["pictures"] if isinstance(body, dict) else body
+        return len(rows)
+
+    assert ids() == 4
+    assert ids(id=[jan]) == 1
+    assert ids(reference_folder_id="999999") == 0
+    assert ids(import_source_folder="/home/me/nowhere") == 0
+    # A key ``find`` ignores stays ignored.
+    assert ids(cb="1") == 4
+    assert ids(search="1") == 4
 
 
 def test_the_stats_sidebar_counts_the_range(client, pictures):
