@@ -348,6 +348,13 @@ class FaceModelRefreshTask(BaseTask):
                     with open(file_path, "rb") as handle:
                         handle.read(1)
                 except OSError as exc:
+                    logger.warning(
+                        "FaceModelRefreshTask: cannot read %s (picture %s): %s; "
+                        "its faces are kept for a later refresh.",
+                        file_path,
+                        pic.id,
+                        exc,
+                    )
                     registry = self._db.unprocessable_images
                     if not registry.mark_unreachable(
                         pic.id, file_path
