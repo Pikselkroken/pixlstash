@@ -278,6 +278,14 @@ describe("the Edit tab", () => {
     expect(
       wrapper.find("[role=menuitemradio][aria-checked=true]").exists(),
     ).toBe(false);
+    // So is the arrow that moves through its candidates.
+    const focus = vi.spyOn(wrapper.find(".ctx-item").element, "focus");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "ArrowDown", ...init });
+    }
+    expect(focus).not.toHaveBeenCalled();
+    await find.trigger("keydown", { key: "ArrowDown" });
+    expect(focus).toHaveBeenCalledOnce();
   });
 
   it("says why when there is nothing to run the picture through", async () => {

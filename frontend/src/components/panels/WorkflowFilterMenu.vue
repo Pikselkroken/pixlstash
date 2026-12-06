@@ -33,7 +33,9 @@
           placeholder="Filter workflows by name…"
           label="Filter workflows by name"
           @update:model-value="(name) => store.setFilters({ name })"
-          @keydown.down.prevent="rowRefs[ROW_ORDER[0]]?.focus()"
+          @keydown.down.prevent="
+            !isImeKey($event) && rowRefs[ROW_ORDER[0]]?.focus()
+          "
         />
       </div>
 
@@ -88,7 +90,7 @@
               placeholder="Find a checkpoint…"
               aria-label="Find a checkpoint"
               autocomplete="off"
-              @keydown.down.prevent="focusChosen"
+              @keydown.down.prevent="!isImeKey($event) && focusChosen()"
             />
           </div>
         </div>
@@ -166,6 +168,7 @@ import {
 import { useCascadeMenu } from "../../composables/useCascadeMenu";
 import OptionRows from "../widgets/OptionRows.vue";
 import NameFilterField from "../widgets/NameFilterField.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   // The v-menu keeps its content mounted, so a closed menu says so here and

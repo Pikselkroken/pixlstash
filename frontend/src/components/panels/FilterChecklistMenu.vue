@@ -28,8 +28,8 @@
           :aria-activedescendant="
             shown[highlight] ? `${listId}-${highlight}` : undefined
           "
-          @keydown.down.prevent="move(1)"
-          @keydown.up.prevent="move(-1)"
+          @keydown.down.prevent="!isImeKey($event) && move(1)"
+          @keydown.up.prevent="!isImeKey($event) && move(-1)"
           @keydown.enter.prevent.stop="!isImeKey($event) && toggleHighlighted()"
         />
       </div>

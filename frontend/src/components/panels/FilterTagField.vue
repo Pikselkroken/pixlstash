@@ -30,8 +30,8 @@
             items[highlight] ? `${listId}-${highlight}` : undefined
           "
           :aria-describedby="`${listId}-hint`"
-          @keydown.down.prevent="move(1)"
-          @keydown.up.prevent="move(-1)"
+          @keydown.down.prevent="!isImeKey($event) && move(1)"
+          @keydown.up.prevent="!isImeKey($event) && move(-1)"
           @keydown.right="onRight"
           @keydown.enter.prevent.stop="onEnter"
           @keydown.tab="onTab"
