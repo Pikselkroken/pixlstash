@@ -51,6 +51,7 @@ from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
 from pixlstash.tasks.pixel_sha_task import read_error_is_transient
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 
 logger = get_logger(__name__)
@@ -212,7 +213,7 @@ class FaceModelRefreshTask(BaseTask):
                 return []
             units.append((0, img, inv_scale))
         elif is_multiframe:
-            cap = cv2.VideoCapture(file_path)
+            cap = VideoUtils.open_capture(file_path)
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             if frame_count < 1:
                 logger.warning(

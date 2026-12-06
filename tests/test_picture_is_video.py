@@ -28,6 +28,7 @@ import sqlite3
 import tempfile
 from io import BytesIO
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -36,11 +37,13 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.server import Server
 from pixlstash.services.folder_structure_commit_service import _build_managed_picture
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.vault import Vault
 from tests.utils import (
     MIGRATIONS_DIR,
@@ -68,6 +71,9 @@ class _FakeVideoCapture:
             return False, None
         self._read = True
         return True, np.zeros((32, 48, 3), dtype=np.uint8)
+
+    def get(self, _prop):
+        return 0.0
 
     def release(self):
         return None
@@ -168,6 +174,51 @@ def test_a_loader_reads_no_frame_from_a_picture_pillow_refuses_as_too_large(
 
     assert load(str(refused)) is None
     assert load(str(clip)) is not None
+
+
+def _write_clip(path, side: int) -> str:
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (side, side)
+    )
+    for i in range(4):
+        writer.write(np.full((side, side, 3), i * 60, dtype=np.uint8))
+    writer.release()
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "reads_a_frame",
+    [
+        lambda path: VideoUtils.read_first_video_frame_bgr(path) is not None,
+        lambda path: bool(VideoUtils.extract_video_frames(path)),
+        lambda path: bool(VideoUtils.extract_storyboard_frames(path, 2)),
+        lambda path: ImageUtils.load_metadata(path) is not None,
+        lambda path: (
+            FaceUtils.load_and_crop_square_image_with_face(path, [0, 0, 8, 8])
+            is not None
+        ),
+        lambda path: ImageLoadingDatasetPrepper([path])[0] is not None,
+    ],
+    ids=[
+        "first_frame",
+        "video_frames",
+        "storyboard",
+        "load_metadata",
+        "face_crop",
+        "tagger_dataset",
+    ],
+)
+def test_no_frame_is_read_from_a_video_larger_than_pillow_allows_a_picture(
+    tmp_path, monkeypatch, reads_a_frame
+):
+    """FFmpeg decodes a frame of whatever size the file declares, and a
+    reference-folder video never goes through Pillow."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    within = _write_clip(tmp_path / "within.avi", 32)
+    over = _write_clip(tmp_path / "over.avi", 64)
+
+    assert reads_a_frame(within)
+    assert not reads_a_frame(over)
 
 
 class TestIsVideoColumnShape:

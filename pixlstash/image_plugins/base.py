@@ -18,6 +18,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from pixlstash.utils.image_processing.video_utils import VideoUtils
+
 ProgressCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[dict[str, Any]], None]
 
@@ -342,7 +344,7 @@ class ImagePlugin(ABC):
             ValueError: The source cannot be opened, reports invalid dimensions,
                 yields no frames, or no output writer could be opened.
         """
-        cap = cv2.VideoCapture(source_path)
+        cap = VideoUtils.open_capture(source_path)
         if not cap.isOpened():
             raise ValueError(f"Failed to open video file: {source_path}")
 

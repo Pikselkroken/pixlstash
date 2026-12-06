@@ -362,6 +362,32 @@ class VideoUtils:
         }
 
     @staticmethod
+    def open_capture(file_path: str, *args) -> cv2.VideoCapture:
+        """``cv2.VideoCapture(file_path, *args)``, released unread when its
+        frames are larger than Pillow decodes a still (twice
+        ``Image.MAX_IMAGE_PIXELS``).
+
+        A released capture reads as one that did not open, which callers
+        already handle. Opening decodes one frame to probe the stream; the
+        check spares every read after it.
+        """
+        cap = cv2.VideoCapture(file_path, *args)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        limit = 2 * Image.MAX_IMAGE_PIXELS
+        if width * height > limit:
+            logger.warning(
+                "Not reading %s: its %dx%d frames are over the %d-pixel limit "
+                "for a picture",
+                file_path,
+                width,
+                height,
+                limit,
+            )
+            cap.release()
+        return cap
+
+    @staticmethod
     def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
         """Read the first frame of a video file and return it as a BGR numpy array.
 
@@ -371,7 +397,9 @@ class VideoUtils:
         busy machine that made the read several times slower than a single
         thread, for the same pixels (#2844).
         """
-        cap = cv2.VideoCapture(file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1])
+        cap = VideoUtils.open_capture(
+            file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1]
+        )
         ret, frame = cap.read()
         cap.release()
         if ret and frame is not None:
@@ -392,7 +420,7 @@ class VideoUtils:
             List of PIL.Image objects.
         """
         frames = []
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
         if frame_indices is not None:
@@ -444,7 +472,7 @@ class VideoUtils:
         A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
         through (see there); a longer one is sought tile by tile.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         try:
             if not cap.isOpened():
                 logger.warning("Storyboard: could not open video %s", file_path)
@@ -488,7 +516,7 @@ class VideoUtils:
         One pass counts the frames that can really be decoded, so the last tile
         is the clip's true final frame; a second keeps the tiles' frames.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         try:
             total = 0
             while cap.grab():
@@ -505,7 +533,7 @@ class VideoUtils:
         tile_indices = VideoUtils.storyboard_frame_indices(total, count)
         wanted = set(tile_indices)
         frames = {}
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         try:
             for idx in range(tile_indices[-1] + 1):
                 ret = cap.grab()
