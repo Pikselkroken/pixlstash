@@ -86,6 +86,10 @@ _ERROR_SHARING_VIOLATION = 32
 # survives; another SQLite connection does not, and the swap then refuses.
 _SIDECAR_REMOVE_RETRY_DELAYS_S = (0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
 
+# How long the tasks still running at the restore have to stop. A batch that
+# cannot stop early finishes first; one that outlasts this refuses the restore.
+_RUNNING_TASKS_STOP_S = 60.0
+
 
 class FullRestoreMixin:
     """Full-database restore behaviour.
@@ -445,6 +449,16 @@ class FullRestoreMixin:
                 logger.info(
                     "RestoreService: cancelled %d pending background task(s).",
                     cancelled,
+                )
+            # A running task keeps writing, and marking pictures, by id; after
+            # the swap those ids name the restored library's pictures.
+            if not task_runner.stop_running_tasks(_RUNNING_TASKS_STOP_S):
+                if planner is not None:
+                    planner.start()
+                raise RuntimeError(
+                    "A background task was still running "
+                    f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
+                    "refusing to overwrite the live DB."
                 )
 
         # 3e. Capture the RESOLVED paths of every LIVE, non-deleted picture. These

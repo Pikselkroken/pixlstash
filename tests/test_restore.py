@@ -44,11 +44,14 @@ from pixlstash.trusted_sqlite import TrustedSQLiteLocation
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
+from pixlstash.task_runner import TaskRunner
+from pixlstash.tasks.base_task import BaseTask
 from pixlstash.utils.snapshot_compression import (
     compress_snapshot,
     materialize_snapshot,
     snapshot_scratch_dir,
 )
+from pixlstash.work_planner import WorkPlanner
 from tests.utils import (
     delete_characters,
     delete_projects,
@@ -396,6 +399,98 @@ def test_full_restore_refuses_to_swap_under_an_open_connection(
     report = server.vault.restore_service.restore_full(cp.id)
     assert not report.errors, f"Restore errors: {report.errors}"
     assert later not in _live_picture_paths(server)
+
+
+@pytest.fixture
+def task_runner(server, monkeypatch):
+    """A started runner in place of the one this module's server goes without."""
+    runner = TaskRunner(name="restore-test")
+    runner.start()
+    monkeypatch.setattr(server.vault, "_task_runner", runner)
+    yield runner
+    runner.stop()
+
+
+class _DescribingTask(BaseTask):
+    """Works until asked to stop, then writes to its picture by id, the way a
+    decoder marks the picture it failed on."""
+
+    def __init__(self, db, picture_id):
+        super().__init__(task_type="ThumbnailTask")
+        self._db = db
+        self._picture_id = picture_id
+        self.started = threading.Event()
+        self.finished = threading.Event()
+        self.asked_to_stop = False
+
+    def _run_task(self):
+        self.started.set()
+        self.asked_to_stop = self._cancel_event.wait(5)
+
+        def describe(session):
+            pic = session.get(Picture, self._picture_id)
+            pic.description = "written for the replaced library"
+            session.add(pic)
+            session.commit()
+
+        try:
+            self._db.run_task(describe)
+        finally:
+            self.finished.set()
+
+
+class _HeldTask(BaseTask):
+    """A batch that cannot stop early: it ends only when released."""
+
+    def __init__(self):
+        super().__init__(task_type="TagTask")
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def _run_task(self):
+        self.started.set()
+        self.release.wait(10)
+
+
+def test_full_restore_stops_a_running_task_before_the_swap(server, task_runner):
+    """Cancelling the queues leaves a running task running. Wrong if what it
+    writes as it ends lands on the restored picture that holds its id."""
+    _create_file(server, "kept.jpg")
+    kept = _add_picture(server, filename="kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    task = _DescribingTask(server.vault.db, kept.id)
+    task_runner.submit(task)
+    assert task.started.wait(5)
+
+    report = server.vault.restore_service.restore_full(cp.id)
+    assert not report.errors, f"Restore errors: {report.errors}"
+
+    assert task.finished.wait(10)
+    assert task.asked_to_stop
+    assert _get_picture(server, kept.id).description is None
+
+
+def test_full_restore_is_refused_while_a_task_does_not_stop(
+    server, task_runner, monkeypatch
+):
+    """Swapping under the task would bring back the case above, so the restore
+    refuses, and the background work it paused starts again."""
+    cp, later = _snapshot_then_add_a_later_picture(server, "held")
+    planner = WorkPlanner(task_runner=task_runner, task_finders={})
+    monkeypatch.setattr(server.vault, "_work_planner", planner)
+    monkeypatch.setattr(full_restore_module, "_RUNNING_TASKS_STOP_S", 0.3)
+    task = _HeldTask()
+    task_runner.submit(task)
+    assert task.started.wait(5)
+    try:
+        with pytest.raises(RuntimeError, match="still running"):
+            server.vault.restore_service.restore_full(cp.id)
+        assert planner.is_running()
+    finally:
+        task.release.set()
+        planner.stop()
+
+    assert later in _live_picture_paths(server)
 
 
 @pytest.mark.parametrize("handle_goes_away", [True, False])
