@@ -987,12 +987,13 @@ def test_registration_still_allowed_from_loopback_in_docker(server, monkeypatch)
 
 
 def test_uvicorn_forwarded_allow_ips_keeps_loopback_and_adds_configured_proxies():
-    """AN-2. uvicorn trusts forwarded headers from loopback, as its default does,
-    plus exactly the configured proxies, and from nothing else."""
+    """AN-2. uvicorn trusts forwarded headers from both loopback peers, so a
+    same-machine proxy on IPv6 does not turn every client into ``::1``, plus
+    exactly the configured proxies, and from nothing else."""
     from pixlstash.auth import uvicorn_forwarded_allow_ips
 
-    assert uvicorn_forwarded_allow_ips([]) == "127.0.0.1"
-    assert uvicorn_forwarded_allow_ips([LAN_IPV4]) == f"127.0.0.1,{LAN_IPV4}"
+    assert uvicorn_forwarded_allow_ips([]) == "127.0.0.1,::1"
+    assert uvicorn_forwarded_allow_ips([LAN_IPV4]) == f"127.0.0.1,::1,{LAN_IPV4}"
 
 
 def test_concurrent_login_failures_each_count_once(server, monkeypatch):

@@ -490,11 +490,14 @@ def uvicorn_forwarded_allow_ips(trusted_proxies: list[str]) -> str:
     """Return the ``forwarded_allow_ips`` value for a uvicorn listener.
 
     uvicorn rewrites the client address from ``X-Forwarded-For`` only when the
-    TCP peer is listed here. The loopback peer stays listed, as uvicorn's own
-    default has it, and every configured ``trusted_proxies`` entry is added, so
-    the transport and :func:`get_real_client_ip` trust the same hops.
+    TCP peer is listed here. Both loopback peers stay listed (uvicorn's own
+    default has only ``127.0.0.1``): a reverse proxy on this machine that
+    connects over IPv6 would otherwise make every client read as ``::1``, which
+    is local, and its TLS as plain HTTP. Every configured ``trusted_proxies``
+    entry is added, so the transport and :func:`get_real_client_ip` trust the
+    same hops.
     """
-    return ",".join(["127.0.0.1", *trusted_proxies])
+    return ",".join(["127.0.0.1", "::1", *trusted_proxies])
 
 
 def get_real_client_ip(request: Request, trusted_proxies: list[str]) -> str:
