@@ -650,17 +650,16 @@ class ExportUtils:
         The leader is the cover the grid shows, the lowest ``stack_position``;
         a stack without positions falls back to the newest picture by
         ``created_at`` (ties broken by highest ``id``). Pictures not in any
-        stack are passed through unchanged.
+        stack are passed through unchanged. The order is kept: a leader takes
+        the place of its stack's first picture in *pics*.
         """
         by_stack: dict = {}
-        result = []
         for pic in pics:
             stack_id = getattr(pic, "stack_id", None)
-            if stack_id is None:
-                result.append(pic)
-            else:
+            if stack_id is not None:
                 by_stack.setdefault(stack_id, []).append(pic)
 
+        leaders: dict = {}
         for stack_id, members in by_stack.items():
             newest = sorted(
                 members,
@@ -677,8 +676,15 @@ class ExportUtils:
                     p.stack_position or 0,
                 ),
             )
-            result.append(leader)
+            leaders[stack_id] = leader
 
+        result = []
+        for pic in pics:
+            stack_id = getattr(pic, "stack_id", None)
+            if stack_id is None:
+                result.append(pic)
+            elif stack_id in leaders:
+                result.append(leaders.pop(stack_id))
         return result
 
     @staticmethod
@@ -800,6 +806,12 @@ class ExportUtils:
                 select_fields=select_fields,
                 include_deleted=True,
             )
+            # Back into the order named: ``Picture.find`` answers in database
+            # order. The ids are the query string's, so they are keyed as text.
+            named_at: dict[str, int] = {}
+            for index, pid in enumerate(picture_ids):
+                named_at.setdefault(pid, index)
+            pics.sort(key=lambda pic: named_at.get(str(pic.id), len(named_at)))
         # A set export from the grid goes through the listing below, so the
         # view's filters (min score, media type, ...) apply as the grid shows
         # them. The whole set is taken only for the training builder (no
