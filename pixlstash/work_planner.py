@@ -282,6 +282,10 @@ class WorkPlanner:
         # folder-structure read and a VRAM lease making room hold it at once.
         self._holds: dict[str, float] = {}
         self._lock = threading.Lock()
+        # Names of the finders whose find_task() is running. detach_finders()
+        # waits for its finders to leave it.
+        self._finding: list[str] = []
+        self._finding_done = threading.Condition(self._lock)
         # Serialises start()/stop() so a restart cannot interleave with a
         # shutdown that is still joining the outgoing thread.
         self._lifecycle_lock = threading.RLock()
@@ -347,6 +351,10 @@ class WorkPlanner:
         so a finder that `depends_on()` one of them is not blocked for ever
         waiting for a report that will never come again.
 
+        It returns once no `find_task()` of theirs is running, and a cycle
+        under way gives them no further turn. Tasks they already found are
+        left alone.
+
         The `_finder_name_by_task_type` entry is deliberately kept: it is how
         `depends_on()` resolves a TaskType to the name `_finder_exhausted` is
         keyed by. Popping it made the exhausted flag written below unreachable,
@@ -366,6 +374,10 @@ class WorkPlanner:
                 self._pass_stats.pop(name, None)
                 removed.add(name)
             self._finder_order_idx = 0
+            # A cycle under way may be in one of their find_task() calls, which
+            # could read what the caller changes once this returns.
+            while any(name in removed for name in self._finding):
+                self._finding_done.wait()
         return removed
 
     def registered_finder_names(self) -> set:
@@ -578,10 +590,17 @@ class WorkPlanner:
         while True:
             with self._lock:
                 inflight_count = int(self._inflight_by_finder.get(finder_name, 0))
-            if inflight_count >= max_inflight:
-                break
-
-            task = finder.find_task()
+                # The cycle walks a snapshot, which still holds a finder that
+                # detach_finders() has since removed.
+                if inflight_count >= max_inflight or finder not in self._task_finders:
+                    break
+                self._finding.append(finder_name)
+            try:
+                task = finder.find_task()
+            finally:
+                with self._lock:
+                    self._finding.remove(finder_name)
+                    self._finding_done.notify_all()
             if task is None:
                 with self._lock:
                     self._finder_exhausted[finder_name] = True
