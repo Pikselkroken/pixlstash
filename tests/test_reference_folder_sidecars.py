@@ -322,6 +322,35 @@ def test_a_caption_linked_out_of_its_folder_is_not_read(tmp_path):
     assert read_caption_text(str(folder / "dog_tags.txt"), refs) == "dog"
 
 
+def test_a_caption_linked_out_of_its_folder_is_logged_once(tmp_path, caplog):
+    """A scan asks about the same caption file on every pass, so a link out of
+    the folder is logged the first time it is refused, and again only after it
+    has read in bounds."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write(str(tmp_path / "secret.txt"), "test-hunter2")
+    _write(str(folder / "dog.txt"), "dog")
+    link = folder / "cat_tags.txt"
+    os.symlink(tmp_path / "secret.txt", link)
+    refs = str(folder)
+
+    def logged() -> int:
+        return sum("Not reading caption file" in m for m in caplog.messages)
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.utils.caption_file_utils"):
+        for _ in range(2):
+            assert read_caption_text(str(link), refs) is None
+            assert sniff_caption(str(link), refs) is None
+        assert logged() == 1
+        link.unlink()
+        os.symlink(folder / "dog.txt", link)
+        assert read_caption_text(str(link), refs) == "dog"
+        link.unlink()
+        os.symlink(tmp_path / "secret.txt", link)
+        assert read_caption_text(str(link), refs) is None
+        assert logged() == 2
+
+
 def test_a_caption_linked_into_a_system_directory_is_not_read(tmp_path):
     """A folder can hold a system directory (a folder read rooted at ``/``),
     so a link into one stays inside it: it is still not read, and an ordinary
