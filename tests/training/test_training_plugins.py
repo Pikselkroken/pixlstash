@@ -26,7 +26,7 @@ from pixlstash.services.training_service import TrainingService, handle_for_run
 from pixlstash.training import presets, registry
 from pixlstash.utils.service.export_utils import ExportUtils
 from tests.training.fake_trainer_plugin import RECIPE_ID, FakeTrainer, write_recipe
-from tests.training.test_training_service import _StubLease
+from tests.arbiter_fakes import StubLease
 
 _ENV: dict = {}
 _COUNT_TRAINING_PICTURES = ExportUtils.count_training_pictures
@@ -62,7 +62,7 @@ def env():
     )
     registry.register(Fake)
     vault = server.vault
-    lease = _StubLease()
+    lease = StubLease()
     service = TrainingService(
         vault.hub,
         vault.library_uuid,

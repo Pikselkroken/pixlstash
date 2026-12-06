@@ -19,7 +19,7 @@ from pixlstash.tagger_plugins.clip_service import (
 )
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.vault import Vault
-from tests.test_model_downloads import serve_bytes
+from tests.utils import serve_bytes
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 

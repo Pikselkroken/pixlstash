@@ -33,7 +33,7 @@ from pixlstash.services.model_folder_scanner import (
 )
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
-from tests.test_checkpoint_hash_finder import queued
+from tests.utils import queued
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,

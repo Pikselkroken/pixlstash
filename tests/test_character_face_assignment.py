@@ -27,8 +27,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service
-from tests.test_server import random_images
-from tests.utils import API_PREFIX, upload_pictures_and_wait
+from tests.utils import API_PREFIX, random_png, upload_pictures_and_wait
 
 ALONG_X = np.asarray([1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32).tobytes()
 ALONG_Y = np.asarray([0, 1, 0, 0, 0, 0, 0, 0], dtype=np.float32).tobytes()
@@ -76,7 +75,7 @@ def _face_character_ids(server, face_ids):
 def _upload(client, count):
     """Upload ``count`` noise pictures and return their picture ids."""
     images = [
-        ("file", (f"img{i}.png", random_images[i], "image/png")) for i in range(count)
+        ("file", (f"img{i}.png", random_png(i), "image/png")) for i in range(count)
     ]
     import_status = upload_pictures_and_wait(client, images)
     assert import_status["status"] == "completed"

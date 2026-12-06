@@ -1,12 +1,20 @@
 import contextlib
+import functools
+import json
 import os
 import stat
+import struct
+import subprocess
 import sys
 import threading
 import time
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 
+import numpy as np
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import func, update
 from sqlmodel import delete, select, text
 
@@ -537,3 +545,213 @@ def named_pipe(path):
             fd = os.open(path, os.O_RDWR)
             os.unlink(path)
             os.close(fd)
+
+
+@functools.cache
+def random_png(index: int) -> bytes:
+    """A 1024x1024 PNG of random pixels, the same bytes for *index* within a run.
+
+    Built on first use, so a module that needs two pictures builds two.
+    """
+    pixels = np.random.randint(0, 256, (1024, 1024, 3), dtype=np.uint8)
+    buf = BytesIO()
+    Image.fromarray(pixels).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@contextlib.contextmanager
+def serve_bytes(
+    body,
+    content_type="application/octet-stream",
+    gate=None,
+    length=None,
+    encoding=None,
+    asked=None,
+    status=200,
+    headers=None,
+):
+    """Serve *body* at a loopback URL; *gate*, when set, holds the second half.
+
+    *length* is the Content-Length claimed, the body's own unless given;
+    ``-1`` sends none. *encoding* is a Content-Encoding to claim, and *asked*,
+    a list, collects each request's headers. *status* and *headers* are the
+    answer's status and any further headers.
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if asked is not None:
+                asked.append(dict(self.headers))
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
+            if length != -1:
+                self.send_header(
+                    "Content-Length", str(len(body) if length is None else length)
+                )
+            self.end_headers()
+            half = len(body) // 2
+            self.wfile.write(body[:half])
+            self.wfile.flush()
+            if gate is not None:
+                gate.wait(10)
+            try:
+                self.wfile.write(body[half:])
+            except OSError as exc:
+                # The client hung up on a cancel: expected here.
+                print(f"serve_bytes: client went away ({exc})")
+
+        def log_message(self, *args):
+            return
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}/model.safetensors"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def tensor_entry(shape):
+    """A safetensors header entry for an F16 tensor of *shape*, with no data."""
+    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
+
+
+def write_safetensors(path, tensors, metadata=None, payload=b""):
+    """Write a safetensors file whose tensor data is *payload*, none by default."""
+    header = dict(tensors)
+    if metadata is not None:
+        header["__metadata__"] = metadata
+    blob = json.dumps(header).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(blob)) + blob + payload)
+    return str(path)
+
+
+def write_adapter(path, *, name=None, base_model=None, triggers=None, pad=0):
+    """A file with LoRA tensor markers, so it is *proven* to be an adapter."""
+    tensors = {
+        f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2 + pad)
+    }
+    tensors["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
+    metadata = {"format": "pt"}
+    if name:
+        metadata["ss_output_name"] = name
+    if base_model:
+        metadata["ss_base_model_version"] = base_model
+    if triggers:
+        metadata["ss_tag_frequency"] = json.dumps({"1_set": {t: 1 for t in triggers}})
+    return write_safetensors(path, tensors, metadata)
+
+
+def write_checkpoint(path):
+    """Marker-free and far over the checkpoint parameter threshold."""
+    return write_safetensors(path, {"model.weight": tensor_entry([40000, 40000])})
+
+
+def write_complete_adapter(path):
+    """A LoRA whose header states 16 bytes of tensor data, and has them."""
+    tensors = {
+        "blocks.0.lora_A.weight": {
+            "dtype": "F16",
+            "shape": [2, 2],
+            "data_offsets": [0, 8],
+        },
+        "blocks.0.lora_B.weight": {
+            "dtype": "F16",
+            "shape": [2, 2],
+            "data_offsets": [8, 16],
+        },
+    }
+    return write_safetensors(path, tensors, payload=b"\x00" * 16)
+
+
+def insert_model_folder(hub, path, kind, is_default=0):
+    """Insert *path* into *hub* as a model folder of *kind*; returns its id."""
+    with hub.transaction() as conn:
+        cursor = conn.execute(
+            "INSERT INTO model_folder (path, kind, movable, is_default, created_at) "
+            "VALUES (?, ?, 'per_item', ?, '2026-10-14T00:00:00+00:00')",
+            (str(path), kind, is_default),
+        )
+        return int(cursor.lastrowid)
+
+
+def queued(hub, model_id, path):
+    """The batch entry the checkpoint hash finder hands out for *model_id* at *path*."""
+    row = hub.fetchone(
+        "SELECT m.file_size, mf.file_mtime FROM model m "
+        "JOIN model_file mf ON mf.model_id = m.id WHERE m.id = ?",
+        (model_id,),
+    )
+    return (model_id, str(path), row["file_size"], row["file_mtime"])
+
+
+@contextlib.contextmanager
+def authz_enforcing(server):
+    """Turn the authorization gate on for the block, and back as it was after."""
+    prev = server.authz._enforcing
+    server.authz._enforcing = True
+    try:
+        yield
+    finally:
+        server.authz._enforcing = prev
+
+
+@contextlib.contextmanager
+def remote_host_ops(server, enabled):
+    """Toggle the live ``allow_remote_host_ops`` flag (the property reads the
+    config dict live, so mutating it is enough)."""
+    cfg = server.auth._server_config
+    prev = cfg.get("allow_remote_host_ops")
+    cfg["allow_remote_host_ops"] = enabled
+    try:
+        yield
+    finally:
+        if prev is None:
+            cfg.pop("allow_remote_host_ops", None)
+        else:
+            cfg["allow_remote_host_ops"] = prev
+
+
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+MIGRATIONS_DIR = os.path.join(os.path.dirname(__file__), "..", "pixlstash")
+
+
+def run_alembic(args, db_url, cwd):
+    """Run ``alembic`` with *args* against *db_url* from *cwd*; returns the result."""
+    env = {**os.environ, "PIXLSTASH_DB_URL": db_url, "PYTHONPATH": _PROJECT_ROOT}
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini"] + args,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return result
+
+
+def insert_minimal_row(conn, table, **overrides):
+    """Insert one row into *table*, filling every NOT NULL column it declares.
+
+    Driven off ``PRAGMA table_info`` rather than a hand-written column list, so
+    it does not go stale the next time a NOT NULL column is added.
+    """
+    columns, values = [], []
+    for _cid, name, col_type, notnull, default, pk in conn.execute(
+        f"PRAGMA table_info({table})"
+    ):
+        if name in overrides:
+            columns.append(name)
+            values.append(overrides[name])
+        elif notnull and not pk and default is None:
+            columns.append(name)
+            values.append(0 if "INT" in col_type.upper() else "")
+    placeholders = ", ".join("?" for _ in values)
+    conn.execute(
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", values
+    )

@@ -81,6 +81,7 @@ from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.server import BuildAssets, Server
 from tests.utils import (
     bearer_client,
+    random_png,
     seed_likeness_stable,
     upload_pictures_and_wait,
     wait_for_faces,
@@ -93,16 +94,8 @@ _REGRESSION_DIR = Path(__file__).resolve().parent / "regression"
 # CI runs in a reduced-size mode, but some tests intentionally reference
 # fixture indices up to 15.
 TEST_SIZE = 16 if os.getenv("GITHUB_ACTIONS") == "true" else 50
-random_images = []
-total_bytes = 0
-for i in range(TEST_SIZE):
-    arr = np.random.randint(0, 256, (1024, 1024, 3), dtype=np.uint8)
-    img = Image.fromarray(arr)
-    buf = BytesIO()
-    img.save(buf, format="PNG")
-    img_bytes = buf.getvalue()
-    random_images.append(img_bytes)
-    total_bytes += len(img_bytes)
+random_images = [random_png(i) for i in range(TEST_SIZE)]
+total_bytes = sum(len(img) for img in random_images)
 
 
 def get_project_version():

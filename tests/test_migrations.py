@@ -13,21 +13,10 @@ import tempfile
 import pytest
 from sqlmodel import text
 
+from tests.utils import MIGRATIONS_DIR, insert_minimal_row, run_alembic
 
-_MIGRATIONS_DIR = os.path.join(os.path.dirname(__file__), "..", "pixlstash")
+
 _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-
-
-def _run_alembic(args, db_url, cwd):
-    env = {**os.environ, "PIXLSTASH_DB_URL": db_url, "PYTHONPATH": _PROJECT_ROOT}
-    result = subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic.ini"] + args,
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    return result
 
 
 def test_alembic_upgrade_head_fresh_db():
@@ -35,7 +24,7 @@ def test_alembic_upgrade_head_fresh_db():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"alembic upgrade head failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
@@ -60,7 +49,7 @@ def test_alembic_downgrade_and_reupgrade_multi_library_lane():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, (
             f"alembic upgrade head failed:\nstdout: {up.stdout}\nstderr: {up.stderr}"
         )
@@ -72,10 +61,10 @@ def test_alembic_downgrade_and_reupgrade_multi_library_lane():
             }
         assert len(head) == 1, f"the lane must resolve to exactly one head, got {head}"
 
-        down = _run_alembic(
+        down = run_alembic(
             ["downgrade", "0096_add_picture_is_video"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert down.returncode == 0, (
             "alembic downgrade below the multi-library lane failed:\n"
@@ -89,7 +78,7 @@ def test_alembic_downgrade_and_reupgrade_multi_library_lane():
             }
         assert revisions == {"0096_add_picture_is_video"}
 
-        reup = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        reup = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert reup.returncode == 0, (
             f"alembic re-upgrade failed:\nstdout: {reup.stdout}\nstderr: {reup.stderr}"
         )
@@ -127,7 +116,7 @@ def test_alembic_upgrade_from_v1_4_1_preserves_data():
         # plain ``upgrade 0048`` would still create snapshot/changelog/
         # metadata_hash from the *current* model graph - defeating the
         # point of the test).
-        up_to_head = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up_to_head = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up_to_head.returncode == 0, (
             f"initial upgrade failed:\nstdout: {up_to_head.stdout}\nstderr: {up_to_head.stderr}"
         )
@@ -174,7 +163,7 @@ def test_alembic_upgrade_from_v1_4_1_preserves_data():
             conn.commit()
 
         # Step 3 - upgrade to head; 0049 must run against the existing DB.
-        up_to_head = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up_to_head = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up_to_head.returncode == 0, (
             f"alembic upgrade head from 0048 failed:\n"
             f"stdout: {up_to_head.stdout}\nstderr: {up_to_head.stderr}"
@@ -257,7 +246,7 @@ def test_alembic_0051_migrates_deleted_file_log_to_path_sha():
         finally:
             conn.close()
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"upgrade failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
@@ -336,7 +325,7 @@ def test_alembic_0075_leaves_existing_ground_truth_null():
         finally:
             conn.close()
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"upgrade failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
@@ -430,7 +419,7 @@ def test_alembic_0087_backfills_entity_project_membership():
         finally:
             conn.close()
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"upgrade failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
@@ -484,41 +473,19 @@ _REVISION_BEFORE_TOKEN_RESET = "0085_recompute_smart_score_restored_builtin_anch
 _REVISION_AFTER_THE_SPLICE = "0089_add_dedupverdict_reopen_batch_id"
 
 
-def _insert_minimal_row(conn, table, **overrides):
-    """Insert one row into *table*, filling every NOT NULL column it declares.
-
-    Driven off ``PRAGMA table_info`` rather than a hand-written column list, so
-    it does not go stale the next time a NOT NULL column is added.
-    """
-    columns, values = [], []
-    for _cid, name, col_type, notnull, default, pk in conn.execute(
-        f"PRAGMA table_info({table})"
-    ):
-        if name in overrides:
-            columns.append(name)
-            values.append(overrides[name])
-        elif notnull and not pk and default is None:
-            columns.append(name)
-            values.append(0 if "INT" in col_type.upper() else "")
-    placeholders = ", ".join("?" for _ in values)
-    conn.execute(
-        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", values
-    )
-
-
 def _seed_pre_reset_rows(db_path):
     """Populate a 0085 database with tokens, guest rows and stored addresses."""
     with contextlib.closing(sqlite3.connect(db_path)) as conn:
         conn.execute("PRAGMA foreign_keys = OFF")
         row = conn.execute("SELECT id FROM user ORDER BY id LIMIT 1").fetchone()
         if row is None:
-            _insert_minimal_row(conn, "user", id=1)
+            insert_minimal_row(conn, "user", id=1)
             row = (1,)
         conn.execute(
             "UPDATE user SET public_url = ?, comfyui_url = ? WHERE id = ?",
             ("https://example.invalid", "http://example.invalid:8188", row[0]),
         )
-        _insert_minimal_row(
+        insert_minimal_row(
             conn,
             "usertoken",
             id=1,
@@ -528,7 +495,7 @@ def _seed_pre_reset_rows(db_path):
             scope="ALL",
             created_at="2026-01-01 00:00:00",
         )
-        _insert_minimal_row(conn, "picture", id=1, file_path="seed.jpg")
+        insert_minimal_row(conn, "picture", id=1, file_path="seed.jpg")
         guest_session_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(guest_session)")
         }
@@ -584,8 +551,8 @@ def test_token_reset_clears_tokens_guest_rows_and_stored_addresses():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        stepped = _run_alembic(
-            ["upgrade", _REVISION_BEFORE_TOKEN_RESET], db_url, _MIGRATIONS_DIR
+        stepped = run_alembic(
+            ["upgrade", _REVISION_BEFORE_TOKEN_RESET], db_url, MIGRATIONS_DIR
         )
         assert stepped.returncode == 0, (
             f"upgrade to {_REVISION_BEFORE_TOKEN_RESET} failed:\n"
@@ -602,7 +569,7 @@ def test_token_reset_clears_tokens_guest_rows_and_stored_addresses():
             "http://example.invalid:8188",
         )
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"alembic upgrade head failed:\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
@@ -627,17 +594,17 @@ def test_token_reset_runs_on_already_empty_tables():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        first = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        first = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert first.returncode == 0, (
             f"first upgrade failed:\nstdout: {first.stdout}\nstderr: {first.stderr}"
         )
-        down = _run_alembic(
-            ["downgrade", _REVISION_BEFORE_TOKEN_RESET], db_url, _MIGRATIONS_DIR
+        down = run_alembic(
+            ["downgrade", _REVISION_BEFORE_TOKEN_RESET], db_url, MIGRATIONS_DIR
         )
         assert down.returncode == 0, (
             f"downgrade failed:\nstdout: {down.stdout}\nstderr: {down.stderr}"
         )
-        second = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        second = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert second.returncode == 0, (
             f"re-upgrade failed:\nstdout: {second.stdout}\nstderr: {second.stderr}"
         )
@@ -668,8 +635,8 @@ def test_a_pre_splice_dev_database_is_recovered_by_stamping_back_to_0085():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        stepped = _run_alembic(
-            ["upgrade", _REVISION_AFTER_THE_SPLICE], db_url, _MIGRATIONS_DIR
+        stepped = run_alembic(
+            ["upgrade", _REVISION_AFTER_THE_SPLICE], db_url, MIGRATIONS_DIR
         )
         assert stepped.returncode == 0, (
             f"upgrade to {_REVISION_AFTER_THE_SPLICE} failed:\n"
@@ -685,7 +652,7 @@ def test_a_pre_splice_dev_database_is_recovered_by_stamping_back_to_0085():
         assert before["guest_score"] == 1
 
         # Upgrading alone changes nothing: the database is already at head.
-        untouched = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        untouched = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert untouched.returncode == 0, (
             f"upgrade failed:\nstdout: {untouched.stdout}\nstderr: {untouched.stderr}"
         )
@@ -696,13 +663,13 @@ def test_a_pre_splice_dev_database_is_recovered_by_stamping_back_to_0085():
         )
 
         # The recovery route: stamp back to 0085, then upgrade.
-        stamped = _run_alembic(
-            ["stamp", _REVISION_BEFORE_TOKEN_RESET], db_url, _MIGRATIONS_DIR
+        stamped = run_alembic(
+            ["stamp", _REVISION_BEFORE_TOKEN_RESET], db_url, MIGRATIONS_DIR
         )
         assert stamped.returncode == 0, (
             f"stamp back failed:\nstdout: {stamped.stdout}\nstderr: {stamped.stderr}"
         )
-        replayed = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        replayed = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert replayed.returncode == 0, (
             "re-running 0086..0089 over an already-migrated database must be a "
             f"no-op, not an error:\nstdout: {replayed.stdout}\n"
@@ -782,8 +749,8 @@ def test_0090_backfills_public_id_without_disturbing_existing_tokens():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        stepped = _run_alembic(
-            ["upgrade", _REVISION_BEFORE_PUBLIC_ID], db_url, _MIGRATIONS_DIR
+        stepped = run_alembic(
+            ["upgrade", _REVISION_BEFORE_PUBLIC_ID], db_url, MIGRATIONS_DIR
         )
         assert stepped.returncode == 0, (
             f"upgrade to {_REVISION_BEFORE_PUBLIC_ID} failed:\n"
@@ -795,7 +762,7 @@ def test_0090_backfills_public_id_without_disturbing_existing_tokens():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("PRAGMA foreign_keys = OFF")
             for token_id in (2, 5):
-                _insert_minimal_row(
+                insert_minimal_row(
                     conn,
                     "usertoken",
                     id=token_id,
@@ -807,7 +774,7 @@ def test_0090_backfills_public_id_without_disturbing_existing_tokens():
                 )
             conn.commit()
 
-        result = _run_alembic(["upgrade", _REVISION_PUBLIC_ID], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", _REVISION_PUBLIC_ID], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"alembic upgrade head failed:\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
@@ -855,16 +822,16 @@ def test_0090_public_id_uniqueness_is_enforced():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"alembic upgrade head failed:\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
         )
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("PRAGMA foreign_keys = OFF")
-            _insert_minimal_row(conn, "user", id=1)
+            insert_minimal_row(conn, "user", id=1)
             for token_id in (1, 2):
-                _insert_minimal_row(
+                insert_minimal_row(
                     conn,
                     "usertoken",
                     id=token_id,
@@ -901,15 +868,15 @@ def test_0090_replay_does_not_reissue_existing_public_ids():
         db_url = f"sqlite:///{db_path}"
 
         assert (
-            _run_alembic(
-                ["upgrade", _REVISION_PUBLIC_ID], db_url, _MIGRATIONS_DIR
+            run_alembic(
+                ["upgrade", _REVISION_PUBLIC_ID], db_url, MIGRATIONS_DIR
             ).returncode
             == 0
         )
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("PRAGMA foreign_keys = OFF")
-            _insert_minimal_row(conn, "user", id=1)
-            _insert_minimal_row(
+            insert_minimal_row(conn, "user", id=1)
+            insert_minimal_row(
                 conn,
                 "usertoken",
                 id=1,
@@ -926,15 +893,13 @@ def test_0090_replay_does_not_reissue_existing_public_ids():
         # Stamp back rather than downgrade: a downgrade drops the column, so it
         # could not show whether the backfill respects an existing value. This
         # is the same recovery route the pre-splice test documents.
-        stamped = _run_alembic(
-            ["stamp", _REVISION_BEFORE_PUBLIC_ID], db_url, _MIGRATIONS_DIR
+        stamped = run_alembic(
+            ["stamp", _REVISION_BEFORE_PUBLIC_ID], db_url, MIGRATIONS_DIR
         )
         assert stamped.returncode == 0, (
             f"stamp back failed:\nstdout: {stamped.stdout}\nstderr: {stamped.stderr}"
         )
-        replayed = _run_alembic(
-            ["upgrade", _REVISION_PUBLIC_ID], db_url, _MIGRATIONS_DIR
-        )
+        replayed = run_alembic(["upgrade", _REVISION_PUBLIC_ID], db_url, MIGRATIONS_DIR)
         assert replayed.returncode == 0, (
             "re-running 0090 over an already-migrated database must be a no-op, "
             f"not an error:\nstdout: {replayed.stdout}\nstderr: {replayed.stderr}"
@@ -949,8 +914,8 @@ def test_0093_rebuilds_guest_tables_onto_token_public_id_and_clears_rows():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
-        before = _run_alembic(
-            ["upgrade", "0098_add_library_settings"], db_url, _MIGRATIONS_DIR
+        before = run_alembic(
+            ["upgrade", "0098_add_library_settings"], db_url, MIGRATIONS_DIR
         )
         assert before.returncode == 0, before.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -976,10 +941,10 @@ def test_0093_rebuilds_guest_tables_onto_token_public_id_and_clears_rows():
             )
             conn.commit()
 
-        result = _run_alembic(
+        result = run_alembic(
             ["upgrade", "0099_guest_tables_reference_token_public_id"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert result.returncode == 0, result.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1002,20 +967,20 @@ def test_0118_hands_back_only_the_pictures_that_carry_a_workflow():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("DROP TABLE generation_input")
             conn.execute("DROP TABLE generation")
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn,
                 "picture",
                 file_path="made.png",
                 workflow_instance_hash="an-instance",
                 workflow_hash_version="v1",
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="plain.png", workflow_hash_version="v1"
             )
             conn.execute(
@@ -1025,8 +990,8 @@ def test_0118_hands_back_only_the_pictures_that_carry_a_workflow():
             conn.commit()
 
         # To 0118 alone: 0119 hands unkeyed pictures back for a different reason.
-        up = _run_alembic(
-            ["upgrade", "0118_add_generation_tables"], db_url, _MIGRATIONS_DIR
+        up = run_alembic(
+            ["upgrade", "0118_add_generation_tables"], db_url, MIGRATIONS_DIR
         )
         assert up.returncode == 0, up.stderr
 
@@ -1053,27 +1018,27 @@ def test_0119_hands_back_only_pictures_that_carry_no_workflow():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn,
                 "picture",
                 file_path="comfy.png",
                 workflow_instance_hash="an-instance",
                 workflow_hash_version="v1",
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="a1111.PNG", workflow_hash_version="v1"
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="photo.jpg", workflow_hash_version="v1"
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="shot.webp", workflow_hash_version="v1"
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="clip.mp4", workflow_hash_version="v1"
             )
             conn.execute(
@@ -1083,10 +1048,10 @@ def test_0119_hands_back_only_pictures_that_carry_no_workflow():
 
         # To 0119 alone: 0122 hands the keyed pictures back for another reason,
         # and would clear the very stamp this test is about.
-        up = _run_alembic(
+        up = run_alembic(
             ["upgrade", "0119_rescan_pictures_for_a1111_recipes"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert up.returncode == 0, up.stderr
 
@@ -1115,18 +1080,18 @@ def test_0122_hands_back_every_picture_that_carries_a_workflow():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn,
                 "picture",
                 file_path="keyed.png",
                 workflow_instance_hash="an-instance",
                 workflow_hash_version="v2",
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="plain.png", workflow_hash_version="v2"
             )
             conn.execute(
@@ -1134,7 +1099,7 @@ def test_0122_hands_back_every_picture_that_carries_a_workflow():
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1143,8 +1108,8 @@ def test_0122_hands_back_every_picture_that_carries_a_workflow():
             )
         assert stamps == {"keyed.png": None, "plain.png": "v2"}
 
-        down = _run_alembic(
-            ["downgrade", "0121_add_saved_recipe"], db_url, _MIGRATIONS_DIR
+        down = run_alembic(
+            ["downgrade", "0121_add_saved_recipe"], db_url, MIGRATIONS_DIR
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1169,7 +1134,7 @@ def test_0123_hands_back_every_gif_for_re_embedding():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         done = dict(
@@ -1179,15 +1144,15 @@ def test_0123_hands_back_every_gif_for_re_embedding():
             size_bin_index=7,
         )
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            _insert_minimal_row(conn, "picture", file_path="a/anim.GIF", **done)
-            _insert_minimal_row(conn, "picture", file_path="a/photo.png", **done)
+            insert_minimal_row(conn, "picture", file_path="a/anim.GIF", **done)
+            insert_minimal_row(conn, "picture", file_path="a/photo.png", **done)
             conn.execute(
                 "UPDATE alembic_version SET version_num = "
                 "'0122_rescan_pictures_for_controlnet_model_names'"
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1274,7 +1239,7 @@ def test_0121_creates_saved_recipe_on_a_fresh_and_on_an_existing_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1286,13 +1251,13 @@ def test_0121_creates_saved_recipe_on_a_fresh_and_on_an_existing_vault():
             # replayed 0121 does not create; left in place it breaks 0140's
             # ALTER of picture, so rewind it with the table.
             conn.execute("DROP TRIGGER lib_saved_recipe_source_picture_id_parent")
-            _insert_minimal_row(conn, "picture", file_path="source.png")
+            insert_minimal_row(conn, "picture", file_path="source.png")
             conn.execute(
                 "UPDATE alembic_version SET version_num = '0120_add_picture_ocr_text'"
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1326,7 +1291,7 @@ def test_0124_adds_workflow_id_and_models_on_a_fresh_and_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             columns = {
@@ -1334,8 +1299,8 @@ def test_0124_adds_workflow_id_and_models_on_a_fresh_and_a_populated_vault():
             }
         assert {"workflow_id", "models"} <= columns
 
-        down = _run_alembic(
-            ["downgrade", "0123_resample_animated_gifs"], db_url, _MIGRATIONS_DIR
+        down = run_alembic(
+            ["downgrade", "0123_resample_animated_gifs"], db_url, MIGRATIONS_DIR
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1350,7 +1315,7 @@ def test_0124_adds_workflow_id_and_models_on_a_fresh_and_a_populated_vault():
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             _assert_saved_recipe_shape(conn, "migration 0124")
@@ -1374,23 +1339,23 @@ def test_0126_adds_run_workflow_id_on_a_fresh_and_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert shape(conn) == (True, True), "the baseline's create_all()"
 
-        down = _run_alembic(
+        down = run_alembic(
             ["downgrade", "0125_refile_recipes_off_hand_made_workflows"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert shape(conn) == (False, False)
-            _insert_minimal_row(conn, "picture", file_path="before.png")
+            insert_minimal_row(conn, "picture", file_path="before.png")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert shape(conn) == (True, True), "migration 0126"
@@ -1411,21 +1376,21 @@ def test_0127_adds_run_workflow_version_once_on_a_fresh_and_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_column(conn), "the baseline's create_all()"
 
-        down = _run_alembic(
-            ["downgrade", "0126_add_picture_run_workflow_id"], db_url, _MIGRATIONS_DIR
+        down = run_alembic(
+            ["downgrade", "0126_add_picture_run_workflow_id"], db_url, MIGRATIONS_DIR
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert not has_column(conn)
-            _insert_minimal_row(conn, "picture", file_path="before.png")
+            insert_minimal_row(conn, "picture", file_path="before.png")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_column(conn), "migration 0127"
@@ -1439,7 +1404,7 @@ def test_0127_adds_run_workflow_version_once_on_a_fresh_and_a_populated_vault():
                 ("0126_add_picture_run_workflow_id",),
             )
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1455,21 +1420,21 @@ def test_0133_adds_mouse_preferences_on_a_fresh_and_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_columns(conn), "the baseline's create_all()"
 
-        down = _run_alembic(
-            ["downgrade", "0132_add_picture_pending_person"], db_url, _MIGRATIONS_DIR
+        down = run_alembic(
+            ["downgrade", "0132_add_picture_pending_person"], db_url, MIGRATIONS_DIR
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert not has_columns(conn)
-            _insert_minimal_row(conn, "user", username="owner")
+            insert_minimal_row(conn, "user", username="owner")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_columns(conn), "migration 0133"
@@ -1481,7 +1446,7 @@ def test_0133_adds_mouse_preferences_on_a_fresh_and_a_populated_vault():
                 ("0132_add_picture_pending_person",),
             )
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1498,19 +1463,19 @@ def test_0140_drops_picture_unseen_and_its_index_keeping_the_pictures():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert unseen_parts(conn) == (False, False), "the baseline"
 
-        down = _run_alembic(["downgrade", before], db_url, _MIGRATIONS_DIR)
+        down = run_alembic(["downgrade", before], db_url, MIGRATIONS_DIR)
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert unseen_parts(conn) == (True, True)
-            _insert_minimal_row(conn, "picture", file_path="a.png", unseen=1)
+            insert_minimal_row(conn, "picture", file_path="a.png", unseen=1)
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert unseen_parts(conn) == (False, False), "migration 0140"
@@ -1519,7 +1484,7 @@ def test_0140_drops_picture_unseen_and_its_index_keeping_the_pictures():
             ]
             conn.execute("UPDATE alembic_version SET version_num = ?", (before,))
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1535,19 +1500,19 @@ def test_0139_adds_keep_workflow_on_export_on_a_fresh_and_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_column(conn), "the baseline's create_all()"
 
-        down = _run_alembic(["downgrade", before], db_url, _MIGRATIONS_DIR)
+        down = run_alembic(["downgrade", before], db_url, MIGRATIONS_DIR)
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert not has_column(conn)
-            _insert_minimal_row(conn, "user", username="owner")
+            insert_minimal_row(conn, "user", username="owner")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_column(conn), "migration 0139"
@@ -1556,7 +1521,7 @@ def test_0139_adds_keep_workflow_on_export_on_a_fresh_and_a_populated_vault():
             ).fetchall() == [("owner", None)]
             conn.execute("UPDATE alembic_version SET version_num = ?", (before,))
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1572,22 +1537,22 @@ def test_0136_adds_comfyui_connections_and_keeps_the_saved_address():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_column(conn), "the baseline's create_all()"
 
         before = "0135_add_training_presets_auto_check"
-        down = _run_alembic(["downgrade", before], db_url, _MIGRATIONS_DIR)
+        down = run_alembic(["downgrade", before], db_url, MIGRATIONS_DIR)
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert not has_column(conn)
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "user", username="owner", comfyui_url="http://127.0.0.1:8188/"
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert has_column(conn), "migration 0136"
@@ -1596,7 +1561,7 @@ def test_0136_adds_comfyui_connections_and_keeps_the_saved_address():
             ).fetchall() == [("http://127.0.0.1:8188/", None)]
             conn.execute("UPDATE alembic_version SET version_num = ?", (before,))
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1611,22 +1576,22 @@ def test_0144_adds_review_source_and_existing_reviews_read_near_neighbor():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert set(columns) <= present_columns(conn), "the baseline's create_all()"
 
-        down = _run_alembic(
-            ["downgrade", "0143_add_whats_changed"], db_url, _MIGRATIONS_DIR
+        down = run_alembic(
+            ["downgrade", "0143_add_whats_changed"], db_url, MIGRATIONS_DIR
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             for column in columns:
                 assert column not in present_columns(conn), column
-            _insert_minimal_row(conn, "review", tag="blurry")
+            insert_minimal_row(conn, "review", tag="blurry")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert conn.execute(
@@ -1645,15 +1610,15 @@ def test_0143_adds_whats_changed_on_a_fresh_and_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert set(columns) <= present_columns(conn), "the baseline's create_all()"
 
-        down = _run_alembic(
+        down = run_alembic(
             ["downgrade", "0142_recompute_smart_score_for_face_resolution"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1661,10 +1626,10 @@ def test_0143_adds_whats_changed_on_a_fresh_and_a_populated_vault():
             # the other behind, which a combined check would not see.
             for column in columns:
                 assert column not in present_columns(conn), column
-            _insert_minimal_row(conn, "user", username="owner")
+            insert_minimal_row(conn, "user", username="owner")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             for column in columns:
@@ -1677,7 +1642,7 @@ def test_0143_adds_whats_changed_on_a_fresh_and_a_populated_vault():
                 ("0142_recompute_smart_score_for_face_resolution",),
             )
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1692,16 +1657,16 @@ def test_0152_adds_guide_welcome_seen_to_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
-        down = _run_alembic(["downgrade", previous], db_url, _MIGRATIONS_DIR)
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert "guide_welcome_seen" not in present_columns(conn)
-            _insert_minimal_row(conn, "user", username="owner")
+            insert_minimal_row(conn, "user", username="owner")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert conn.execute(
@@ -1709,7 +1674,7 @@ def test_0152_adds_guide_welcome_seen_to_a_populated_vault():
             ).fetchall() == [("owner", None)]
             conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1724,18 +1689,18 @@ def test_0145_adds_control_state_to_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
-        down = _run_alembic(["downgrade", previous], db_url, _MIGRATIONS_DIR)
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert "control_state" not in columns(conn, "tag_suggestion")
-            _insert_minimal_row(conn, "picture", id=1)
-            _insert_minimal_row(conn, "tag_suggestion", id=1, picture_id=1, tag="t")
+            insert_minimal_row(conn, "picture", id=1)
+            insert_minimal_row(conn, "tag_suggestion", id=1, picture_id=1, tag="t")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert conn.execute(
@@ -1743,7 +1708,7 @@ def test_0145_adds_control_state_to_a_populated_vault():
             ).fetchall() == [(None,)]
             conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1758,17 +1723,17 @@ def test_0147_adds_building_to_a_populated_vault_as_finished_sets():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
-        down = _run_alembic(["downgrade", previous], db_url, _MIGRATIONS_DIR)
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert "building" not in columns(conn, "pictureset")
-            _insert_minimal_row(conn, "pictureset", id=1, name="Old set")
+            insert_minimal_row(conn, "pictureset", id=1, name="Old set")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert conn.execute("SELECT building FROM pictureset").fetchall() == [
@@ -1776,7 +1741,7 @@ def test_0147_adds_building_to_a_populated_vault_as_finished_sets():
             ]
             conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1792,23 +1757,23 @@ def test_0128_adds_prompt_match_once_on_a_fresh_and_a_populated_vault():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert shape(conn) == (True, True), "the baseline's create_all()"
 
-        down = _run_alembic(
+        down = run_alembic(
             ["downgrade", "0127_add_picture_run_workflow_version"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert shape(conn) == (False, False)
-            _insert_minimal_row(conn, "picture", file_path="before.png")
+            insert_minimal_row(conn, "picture", file_path="before.png")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert shape(conn) == (True, True), "migration 0128"
@@ -1820,7 +1785,7 @@ def test_0128_adds_prompt_match_once_on_a_fresh_and_a_populated_vault():
                 ("0127_add_picture_run_workflow_version",),
             )
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -1835,15 +1800,15 @@ def test_0129_hands_back_every_video_and_no_still():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         scanned = dict(workflow_hash_version="v2", comfyui_models="[]")
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="clip.mp4", is_video=1, **scanned
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "picture", file_path="still.png", is_video=0, **scanned
             )
             conn.execute(
@@ -1852,7 +1817,7 @@ def test_0129_hands_back_every_video_and_no_still():
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1874,19 +1839,19 @@ def test_0130_hands_back_a_picture_with_a_graph_and_no_prompt():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         scanned = dict(workflow_hash_version="v2", comfyui_models="[]")
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn,
                 "picture",
                 file_path="no-prompt.mp4",
                 workflow_instance_hash="a" * 64,
                 **scanned,
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn,
                 "picture",
                 file_path="prompted.png",
@@ -1894,14 +1859,14 @@ def test_0130_hands_back_a_picture_with_a_graph_and_no_prompt():
                 comfyui_positive_prompt="a castle",
                 **scanned,
             )
-            _insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
+            insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
             conn.execute(
                 "UPDATE alembic_version SET version_num = "
                 "'0129_rescan_videos_for_embedded_workflows'"
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1926,22 +1891,22 @@ def test_0131_rescores_only_pictures_carrying_malformed_eyes():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             for name in ("tagged", "human-pos", "predicted-only", "teeth"):
-                _insert_minimal_row(
+                insert_minimal_row(
                     conn, "picture", file_path=f"{name}.png", smart_score=3.0
                 )
             ids = dict(conn.execute("SELECT file_path, id FROM picture"))
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "tag", picture_id=ids["tagged.png"], tag="Malformed Eyes"
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn, "tag", picture_id=ids["teeth.png"], tag="malformed teeth"
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn,
                 "tag_prediction",
                 picture_id=ids["human-pos.png"],
@@ -1949,7 +1914,7 @@ def test_0131_rescores_only_pictures_carrying_malformed_eyes():
                 label_source="human",
                 label_state="POS",
             )
-            _insert_minimal_row(
+            insert_minimal_row(
                 conn,
                 "tag_prediction",
                 picture_id=ids["predicted-only.png"],
@@ -1962,7 +1927,7 @@ def test_0131_rescores_only_pictures_carrying_malformed_eyes():
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1981,13 +1946,11 @@ def test_0125_resets_only_recipes_on_a_hand_made_workflow():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        assert (
-            _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR).returncode == 0
-        )
-        down = _run_alembic(
+        assert run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR).returncode == 0
+        down = run_alembic(
             ["downgrade", "0124_saved_recipe_models_and_workflow_id"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert down.returncode == 0, down.stderr
         automatic = "auto:" + "a" * 64
@@ -1999,7 +1962,7 @@ def test_0125_resets_only_recipes_on_a_hand_made_workflow():
                 [("auto", 0, automatic), ("group", 1, "b" * 32), ("none", 2, None)],
             )
             conn.commit()
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert dict(conn.execute("SELECT name, workflow_id FROM saved_recipe")) == {
@@ -2019,7 +1982,7 @@ def test_the_migration_chain_has_exactly_one_head():
     """
     with tempfile.TemporaryDirectory() as tmp:
         db_url = f"sqlite:///{os.path.join(tmp, 'test_vault.db')}"
-        result = _run_alembic(["heads"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["heads"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"alembic heads failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
@@ -2041,10 +2004,10 @@ def test_alembic_0094_adds_telemetry_consent_columns_defaulting_off():
 
         # A real pre-0094 install: upgrade to the parent revision, then plant a
         # user row the way an existing owner account would look.
-        up = _run_alembic(
+        up = run_alembic(
             ["upgrade", "0093_invalidate_stackcohesion_inputs"],
             db_url,
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert up.returncode == 0, (
             f"upgrade to 0093 failed:\nstdout: {up.stdout}\nstderr: {up.stderr}"
@@ -2091,7 +2054,7 @@ def test_alembic_0094_adds_telemetry_consent_columns_defaulting_off():
         finally:
             conn.close()
 
-        head = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        head = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert head.returncode == 0, (
             f"upgrade to head failed:\nstdout: {head.stdout}\nstderr: {head.stderr}"
         )
@@ -2195,7 +2158,7 @@ def test_a_library_carrying_dangling_rows_still_opens():
         db_path = os.path.join(tmp, "vault.db")
         shutil.copyfile(_E2E_FIXTURE, db_path)
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            _insert_minimal_row(conn, "quality", id=999999, picture_id=999999)
+            insert_minimal_row(conn, "quality", id=999999, picture_id=999999)
             conn.commit()
             assert conn.execute("PRAGMA foreign_key_check").fetchall(), (
                 "the row must be an actual violation for this to test anything"
@@ -2236,13 +2199,13 @@ def downgrade() -> None:
 
 def _database_at_head_with_a_character_in_a_project(db_path):
     """Upgrade *db_path* to head and give it one valid character -> project row."""
-    result = _run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", _MIGRATIONS_DIR)
+    result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", MIGRATIONS_DIR)
     assert result.returncode == 0, (
         f"alembic upgrade head failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     )
     with contextlib.closing(sqlite3.connect(db_path)) as conn:
-        _insert_minimal_row(conn, "project", id=1, name="orphan-maker")
-        _insert_minimal_row(conn, "character", id=1, name="orphan", project_id=1)
+        insert_minimal_row(conn, "project", id=1, name="orphan-maker")
+        insert_minimal_row(conn, "character", id=1, name="orphan", project_id=1)
         conn.commit()
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == [], (
             "the seed rows must be valid, or the guard has nothing new to catch"
@@ -2257,11 +2220,11 @@ def _migration_tree_that_breaks_a_foreign_key(db_path):
 
     with tempfile.TemporaryDirectory() as tree:
         shutil.copytree(
-            os.path.join(_MIGRATIONS_DIR, "migrations"),
+            os.path.join(MIGRATIONS_DIR, "migrations"),
             os.path.join(tree, "migrations"),
         )
         shutil.copyfile(
-            os.path.join(_MIGRATIONS_DIR, "alembic.ini"),
+            os.path.join(MIGRATIONS_DIR, "alembic.ini"),
             os.path.join(tree, "alembic.ini"),
         )
         with open(
@@ -2343,7 +2306,7 @@ def test_the_standalone_engine_refuses_a_broken_foreign_key_too():
         _database_at_head_with_a_character_in_a_project(db_path)
 
         with _migration_tree_that_breaks_a_foreign_key(db_path) as tree:
-            result = _run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", tree)
+            result = run_alembic(["upgrade", "head"], f"sqlite:///{db_path}", tree)
 
         assert result.returncode != 0, (
             f"the broken migration was accepted:\nstdout: {result.stdout}"
@@ -2381,25 +2344,25 @@ def test_0155_scopes_a_populated_vault_to_its_one_library():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             # Read from the live models, so an edge added later without its
             # triggers fails here.
             assert _scope_triggers(conn) == expected_triggers
 
-        down = _run_alembic(["downgrade", previous], db_url, _MIGRATIONS_DIR)
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
         assert down.returncode == 0, down.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert _scope_triggers(conn) == set()
             assert "library_id" not in {
                 row[1] for row in conn.execute("PRAGMA table_info(picture)")
             }
-            _insert_minimal_row(conn, "picture", id=7)
-            _insert_minimal_row(conn, "tag", picture_id=7, tag="cat")
+            insert_minimal_row(conn, "picture", id=7)
+            insert_minimal_row(conn, "tag", picture_id=7, tag="cat")
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             assert conn.execute("SELECT id FROM library").fetchall() == [(1,)]
@@ -2419,7 +2382,7 @@ def test_0155_scopes_a_populated_vault_to_its_one_library():
             assert {f"ix_{table}_library_id" for table in scoped_tables()} <= indexes
 
             # An insert that leaves library_id out still lands in library 1.
-            _insert_minimal_row(conn, "tag", picture_id=7, tag="dog")
+            insert_minimal_row(conn, "tag", picture_id=7, tag="dog")
             for statement in (
                 "INSERT INTO tag (picture_id, tag, library_id) VALUES (7, 'x', 2)",
                 "UPDATE tag SET library_id = 2 WHERE tag = 'cat'",
@@ -2434,7 +2397,7 @@ def test_0155_scopes_a_populated_vault_to_its_one_library():
             ).fetchall() == [("cat", 1), ("dog", 1)]
             conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
             conn.commit()
-        again = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert again.returncode == 0, again.stderr
 
 
@@ -2541,10 +2504,10 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         shutil.copyfile(_E2E_FIXTURE, db_path)
-        up = _run_alembic(
+        up = run_alembic(
             ["upgrade", "0155_library_id_on_vault_tables"],
             f"sqlite:///{db_path}",
-            _MIGRATIONS_DIR,
+            MIGRATIONS_DIR,
         )
         assert up.returncode == 0, up.stderr
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -2567,10 +2530,10 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
             assert sequence["picture"] == newest
 
             conn.execute("PRAGMA foreign_keys = ON")
-            _insert_minimal_row(conn, "project", name="newest")
+            insert_minimal_row(conn, "project", name="newest")
             gone = conn.execute("SELECT MAX(id) FROM project").fetchone()[0]
             conn.execute("DELETE FROM project WHERE id = ?", (gone,))
-            _insert_minimal_row(conn, "project", name="next")
+            insert_minimal_row(conn, "project", name="next")
             reissued = conn.execute(
                 "SELECT id FROM project WHERE name = 'next'"
             ).fetchone()[0]
@@ -2585,20 +2548,20 @@ def test_0157_gives_a_video_with_no_format_its_extension():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             for path in ("clip.mp4", "CLIP.MOV", "clip.flv"):
-                _insert_minimal_row(conn, "picture", file_path=path, format=None)
-            _insert_minimal_row(conn, "picture", file_path="kept.mp4", format="MOV")
+                insert_minimal_row(conn, "picture", file_path=path, format=None)
+            insert_minimal_row(conn, "picture", file_path="kept.mp4", format="MOV")
             conn.execute(
                 "UPDATE alembic_version SET version_num = "
                 "'0156_autoincrement_vault_ids'"
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -2619,7 +2582,7 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "vault.db")
         db_url = f"sqlite:///{db_path}"
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         rendered = dict(
@@ -2639,7 +2602,7 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
         )
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             for path, fmt, orientation in seeded:
-                _insert_minimal_row(
+                insert_minimal_row(
                     conn,
                     "picture",
                     file_path=path,
@@ -2652,7 +2615,7 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             )
             conn.commit()
 
-        up = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, up.stderr
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:

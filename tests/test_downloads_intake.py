@@ -1,10 +1,8 @@
 """The watched Downloads folder: what is taken, where it goes, what stays."""
 
-import json
 import logging
 import os
 import sqlite3
-import struct
 
 import pytest
 
@@ -24,39 +22,11 @@ from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.tasks import downloads_intake_finder
 from pixlstash.tasks.downloads_intake_finder import DownloadsIntakeFinder
 from pixlstash.utils import reference_folder_validator
-
-
-def _write_safetensors(path, tensors, payload=b""):
-    blob = json.dumps(tensors).encode("utf-8")
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob + payload)
-    return str(path)
-
-
-def write_adapter(path):
-    """A LoRA whose header states 16 bytes of tensor data, and has them."""
-    tensors = {
-        "blocks.0.lora_A.weight": {
-            "dtype": "F16",
-            "shape": [2, 2],
-            "data_offsets": [0, 8],
-        },
-        "blocks.0.lora_B.weight": {
-            "dtype": "F16",
-            "shape": [2, 2],
-            "data_offsets": [8, 16],
-        },
-    }
-    return _write_safetensors(path, tensors, payload=b"\x00" * 16)
-
-
-def _register(hub, path, kind, is_default=0):
-    with hub.transaction() as conn:
-        cursor = conn.execute(
-            "INSERT INTO model_folder (path, kind, movable, is_default, created_at) "
-            "VALUES (?, ?, 'per_item', ?, '2026-10-14T00:00:00+00:00')",
-            (str(path), kind, is_default),
-        )
-        return int(cursor.lastrowid)
+from tests.utils import (
+    insert_model_folder,
+    write_complete_adapter,
+    write_safetensors,
+)
 
 
 @pytest.fixture
@@ -67,9 +37,9 @@ def folders(hub, tmp_path):
     other = tmp_path / "other"
     for path in (downloads, default, other):
         path.mkdir()
-    _register(hub, downloads, "downloads")
-    _register(hub, other, "user")
-    default_id = _register(hub, default, "user", is_default=1)
+    insert_model_folder(hub, downloads, "downloads")
+    insert_model_folder(hub, other, "user")
+    default_id = insert_model_folder(hub, default, "user", is_default=1)
     return downloads, default, default_id
 
 
@@ -89,7 +59,7 @@ def test_the_marked_folder_is_the_default_and_the_managed_store_is_not(hub, fold
 
 def test_a_finished_download_is_moved_into_the_default_folder(hub, folders):
     downloads, default, default_id = folders
-    source = write_adapter(downloads / "Jimmy.safetensors")
+    source = write_complete_adapter(downloads / "Jimmy.safetensors")
 
     outcome, model_id = take_in(hub, source)
 
@@ -102,10 +72,10 @@ def test_a_finished_download_is_moved_into_the_default_folder(hub, folders):
 def test_a_moved_download_records_its_arrival_and_a_scan_does_not(hub, folders):
     """The template picker's "new" reads this; a scan is not an arrival."""
     downloads, default, default_id = folders
-    _, moved = take_in(hub, write_adapter(downloads / "Arrived.safetensors"))
+    _, moved = take_in(hub, write_complete_adapter(downloads / "Arrived.safetensors"))
     scanned = ModelFolderScanner(hub).register_file(
         default_id,
-        _write_safetensors(
+        write_safetensors(
             default / "Scanned.safetensors",
             {"w": {"dtype": "F16", "shape": [2], "data_offsets": [0, 4]}},
             payload=b"\x01" * 4,
@@ -124,7 +94,7 @@ def test_across_drives_it_is_copied_verified_and_only_then_removed(
     hub, folders, monkeypatch
 ):
     downloads, default, default_id = folders
-    source = write_adapter(downloads / "Across.safetensors")
+    source = write_complete_adapter(downloads / "Across.safetensors")
     monkeypatch.setattr(downloads_intake, "same_device", lambda *_: False)
 
     outcome, model_id = take_in(hub, source)
@@ -138,7 +108,7 @@ def test_across_drives_it_is_copied_verified_and_only_then_removed(
 
 def test_a_name_taken_in_the_default_folder_leaves_the_download_alone(hub, folders):
     downloads, default, default_id = folders
-    source = write_adapter(downloads / "Taken.safetensors")
+    source = write_complete_adapter(downloads / "Taken.safetensors")
     (default / "Taken.safetensors").write_bytes(b"the owner's own file")
 
     assert take_in(hub, source) == (OUTCOME_LEFT, None)
@@ -162,14 +132,14 @@ def test_a_file_that_is_not_a_model_goes_back_to_downloads(hub, folders):
 
 def test_a_busy_shelf_is_a_retry_not_a_refusal(hub, folders):
     downloads, _, _ = folders
-    source = write_adapter(downloads / "Later.safetensors")
+    source = write_complete_adapter(downloads / "Later.safetensors")
     with SHELF_IO_LOCK:
         assert take_in(hub, source) == (OUTCOME_RETRY, None)
     assert os.path.exists(source)
 
 
 def test_a_truncated_safetensors_is_not_complete(tmp_path):
-    whole = write_adapter(tmp_path / "whole.safetensors")
+    whole = write_complete_adapter(tmp_path / "whole.safetensors")
     assert safetensors_complete(whole)
     with open(whole, "rb") as handle:
         data = handle.read()
@@ -185,16 +155,16 @@ def test_a_truncated_safetensors_is_not_complete(tmp_path):
 def test_only_finished_model_files_at_the_top_are_candidates(tmp_path):
     folder = tmp_path / "Downloads"
     (folder / "nested").mkdir(parents=True)
-    keep = write_adapter(folder / "keep.safetensors")
+    keep = write_complete_adapter(folder / "keep.safetensors")
     (folder / "keep.gguf").write_bytes(b"GGUF")
     # Firefox: an empty file at the final name beside the real `.part`.
     (folder / "firefox.safetensors").write_bytes(b"")
     (folder / "firefox.safetensors.part").write_bytes(b"x")
     # Chrome: the real name exists only once the download is done, but a file
     # beside a `.crdownload` of the same name is still in flight.
-    write_adapter(folder / "chrome.safetensors")
+    write_complete_adapter(folder / "chrome.safetensors")
     (folder / "chrome.safetensors.crdownload").write_bytes(b"x")
-    write_adapter(folder / "nested" / "deep.safetensors")
+    write_complete_adapter(folder / "nested" / "deep.safetensors")
     (folder / "notes.txt").write_text("not a model")
     os.symlink(keep, folder / "link.safetensors")
 
@@ -210,7 +180,7 @@ def test_the_finder_waits_for_a_file_to_settle_then_moves_it(hub, folders, monke
     monkeypatch.setattr(DownloadsIntakeFinder, "SETTLE_SECONDS", 0.0)
     events = []
     finder = DownloadsIntakeFinder(hub, notifier=lambda *a: events.append(a))
-    write_adapter(downloads / "Settled.safetensors")
+    write_complete_adapter(downloads / "Settled.safetensors")
 
     assert finder.find_task() is None, "the first sighting only starts the clock"
     task = finder.find_task()
@@ -235,7 +205,7 @@ def test_a_downloads_folder_the_path_rules_now_refuse_is_left_alone(
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
     monkeypatch.setattr(DownloadsIntakeFinder, "SETTLE_SECONDS", 0.0)
     finder = DownloadsIntakeFinder(hub)
-    write_adapter(downloads / "Settled.safetensors")
+    write_complete_adapter(downloads / "Settled.safetensors")
     # On macOS tmp_path is under /private/var/folders, which the aliases allow.
     monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
     monkeypatch.setattr(
@@ -260,7 +230,7 @@ def test_a_default_folder_the_path_rules_now_refuse_takes_in_nothing(
     """Retried, as for an unplugged default folder, so the file goes once the
     rules allow the folder."""
     downloads, default, default_id = folders
-    source = write_adapter(downloads / "Jimmy.safetensors")
+    source = write_complete_adapter(downloads / "Jimmy.safetensors")
     monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
     monkeypatch.setattr(
         reference_folder_validator,
@@ -282,7 +252,7 @@ def test_the_finder_never_hands_out_a_file_still_changing(hub, folders, monkeypa
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
     monkeypatch.setattr(DownloadsIntakeFinder, "SETTLE_SECONDS", 3600.0)
     finder = DownloadsIntakeFinder(hub)
-    write_adapter(downloads / "Slow.safetensors")
+    write_complete_adapter(downloads / "Slow.safetensors")
     assert finder.find_task() is None
     assert finder.find_task() is None
 
@@ -292,7 +262,7 @@ def test_a_file_kept_out_by_a_busy_shelf_is_offered_again(hub, folders, monkeypa
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
     monkeypatch.setattr(DownloadsIntakeFinder, "SETTLE_SECONDS", 0.0)
     finder = DownloadsIntakeFinder(hub)
-    write_adapter(downloads / "Retry.safetensors")
+    write_complete_adapter(downloads / "Retry.safetensors")
     finder.find_task()
     task = finder.find_task()
     with SHELF_IO_LOCK:
@@ -312,7 +282,7 @@ def test_a_file_left_in_downloads_is_not_retried_every_sweep(hub, folders, monke
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
     monkeypatch.setattr(DownloadsIntakeFinder, "SETTLE_SECONDS", 0.0)
     finder = DownloadsIntakeFinder(hub)
-    write_adapter(downloads / "Clash.safetensors")
+    write_complete_adapter(downloads / "Clash.safetensors")
     (default / "Clash.safetensors").write_bytes(b"already here")
     finder.find_task()
     task = finder.find_task()
@@ -329,13 +299,13 @@ def test_a_deleted_copy_left_as_a_tombstone_does_not_refuse_a_new_download(
     """The scanner keeps a deleted file's row as `missing`; downloading the
     same model again must take that row back over, not be refused by it."""
     downloads, default, default_id = folders
-    first = write_adapter(downloads / "Again.safetensors")
+    first = write_complete_adapter(downloads / "Again.safetensors")
     assert take_in(hub, first)[0] == OUTCOME_MOVED
     os.unlink(default / "Again.safetensors")
     with hub.transaction() as conn:
         conn.execute("UPDATE model_file SET state = 'missing'")
 
-    again = write_adapter(downloads / "Again.safetensors")
+    again = write_complete_adapter(downloads / "Again.safetensors")
     assert take_in(hub, again)[0] == OUTCOME_MOVED
     row = hub.fetchone(
         "SELECT state FROM model_file WHERE model_folder_id = ? AND relpath = ?",
@@ -349,7 +319,7 @@ def test_a_hub_that_refuses_the_row_undoes_the_move(
     hub, folders, monkeypatch, across_drives
 ):
     downloads, default, default_id = folders
-    source = write_adapter(downloads / "Locked.safetensors")
+    source = write_complete_adapter(downloads / "Locked.safetensors")
     monkeypatch.setattr(downloads_intake, "same_device", lambda *_: not across_drives)
 
     def locked(*_args, **_kwargs):
@@ -366,7 +336,7 @@ def test_across_drives_a_download_that_grew_during_the_copy_is_kept(
     hub, folders, monkeypatch
 ):
     downloads, default, default_id = folders
-    source = write_adapter(downloads / "Growing.safetensors")
+    source = write_complete_adapter(downloads / "Growing.safetensors")
     monkeypatch.setattr(downloads_intake, "same_device", lambda *_: False)
     real_copy = downloads_intake.copy_and_digest
 
@@ -390,7 +360,7 @@ def test_an_unplugged_default_folder_is_retried_once_it_is_back(
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
     monkeypatch.setattr(DownloadsIntakeFinder, "SETTLE_SECONDS", 0.0)
     finder = DownloadsIntakeFinder(hub)
-    write_adapter(downloads / "Wait.safetensors")
+    write_complete_adapter(downloads / "Wait.safetensors")
     away = tmp_path / "unplugged"
     default.rename(away)
 
@@ -412,7 +382,7 @@ def test_an_unplugged_default_folder_is_retried_once_it_is_back(
 def test_a_malformed_header_is_incomplete_not_a_crash(tmp_path, bad_end):
     """The header is the download's own claim: a non-integer or negative end
     must neither raise nor make any length pass."""
-    path = _write_safetensors(
+    path = write_safetensors(
         tmp_path / "bad.safetensors",
         {"t": {"dtype": "F16", "shape": [1], "data_offsets": [0, bad_end]}},
         payload=b"\x00" * 16,
@@ -433,7 +403,7 @@ def test_a_settled_corrupt_file_is_read_once_until_it_changes(
         lambda path: reads.append(path) or safetensors_complete(path),
     )
     finder = DownloadsIntakeFinder(hub)
-    _write_safetensors(
+    write_safetensors(
         downloads / "Corrupt.safetensors",
         {"t": {"dtype": "F16", "shape": [1], "data_offsets": [0, "x"]}},
         payload=b"\x00" * 16,
@@ -448,4 +418,4 @@ def test_the_hub_holds_at_most_one_downloads_folder(hub, folders, tmp_path):
     against two registrations racing past that check."""
     (tmp_path / "second").mkdir()
     with pytest.raises(sqlite3.IntegrityError):
-        _register(hub, tmp_path / "second", "downloads")
+        insert_model_folder(hub, tmp_path / "second", "downloads")
