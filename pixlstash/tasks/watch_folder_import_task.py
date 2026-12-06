@@ -106,9 +106,10 @@ class WatchFolderImportTask(BaseTask):
         # which keeps a transient hash/import error (e.g. a momentary
         # PermissionError on a just-copied file) from dropping the file forever.
         failed_paths: list[str] = []
-        # Full hashes of this pass's new pictures. They are saved after the
-        # loop, so the library lookup below cannot see them.
-        pass_full_shas: set[str] = set()
+        # Full hashes of this pass's new pictures, to the file each came from.
+        # They are saved after the loop, so the library lookup below cannot
+        # see them.
+        pass_full_shas: dict[str, str] = {}
 
         for candidate in self._candidate_files:
             if self._stop_event.is_set():
@@ -178,7 +179,12 @@ class WatchFolderImportTask(BaseTask):
 
             existing = self._db.run_task(find_existing, pixel_sha)
             if existing:
-                logger.debug("Already have picture with sha %s, skipping", pixel_sha)
+                logger.info(
+                    "Not importing watched file %s: the library already has it "
+                    "as picture %s",
+                    file_path,
+                    existing.id,
+                )
                 self._processed_count += 1
                 continue
 
@@ -188,8 +194,11 @@ class WatchFolderImportTask(BaseTask):
                 # agree.
                 full_sha = ImageUtils.calculate_full_hash_from_file_path(file_path)
                 if full_sha in pass_full_shas:
-                    logger.debug(
-                        "This pass already took a copy of %s, skipping", file_path
+                    logger.info(
+                        "Not importing watched file %s: it is a copy of %s, "
+                        "imported in the same pass",
+                        file_path,
+                        pass_full_shas[full_sha],
                     )
                     continue
                 pic = ImageUtils.create_picture_from_file(
@@ -215,7 +224,7 @@ class WatchFolderImportTask(BaseTask):
                 attach_sidecars(pic, file_path, folder)
 
                 new_pictures.append(pic)
-                pass_full_shas.add(full_sha)
+                pass_full_shas[full_sha] = file_path
 
                 # A manual workflow's run tags its output's name (#1688).
                 pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
