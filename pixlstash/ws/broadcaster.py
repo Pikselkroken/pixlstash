@@ -103,23 +103,6 @@ class WsBroadcasterMixin:
             lambda done: self._log_broadcast_failure(event_type, done)
         )
 
-    @staticmethod
-    def _log_broadcast_failure(event_type: EventType, future) -> None:
-        """Log what a broadcast raised, since nothing reads its future.
-
-        A broadcast cancelled with its loop, as at shutdown, is not a failure.
-        """
-        if future.cancelled():
-            return
-        exc = future.exception()
-        if exc is not None:
-            logger.error(
-                "Broadcasting websocket event %s failed: %s",
-                event_type.name,
-                exc,
-                exc_info=exc,
-            )
-
     async def _close_all_websockets(self) -> None:
         """Close and forget every connection after publishing a new library."""
         with self._ws_clients_lock:
@@ -692,3 +675,20 @@ class WsBroadcasterMixin:
                     if client is not None and client in self._ws_clients:
                         self._ws_clients.remove(client)
                 self.auth.unregister_authenticated_websocket(admission_lease)
+
+    @staticmethod
+    def _log_broadcast_failure(event_type: EventType, future) -> None:
+        """Log what a broadcast raised, since nothing reads its future.
+
+        A broadcast cancelled with its loop, as at shutdown, is not a failure.
+        """
+        if future.cancelled():
+            return
+        exc = future.exception()
+        if exc is not None:
+            logger.error(
+                "Broadcasting websocket event %s failed: %s",
+                event_type.name,
+                exc,
+                exc_info=exc,
+            )
