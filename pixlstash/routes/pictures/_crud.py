@@ -1216,7 +1216,7 @@ def register_routes(router, server):
         # the AuthzGate has already run (issue #721, §16.6).
         require_servable_field(Picture, field, PICTURE_EXTRA_SERVABLE_FIELDS)
 
-        pics = server.vault.db.run_task(
+        pics = server.vault.db.run_immediate_read_task(
             lambda session: Picture.find(
                 session,
                 id=id,

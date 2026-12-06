@@ -686,7 +686,7 @@ def test_the_shelf_lists_answer_while_the_vault_writer_is_held(shelf_env):
     writer = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
     executor = ThreadPoolExecutor(max_workers=3)
     try:
-        assert writer_started.wait(timeout=2)
+        assert writer_started.wait(timeout=20)
         listed = executor.submit(shelf_env.owner.get, f"{API}/adapters")
         filtered = executor.submit(
             shelf_env.owner.get,

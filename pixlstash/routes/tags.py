@@ -264,7 +264,7 @@ def create_router(server) -> APIRouter:
                 pic_id = int(id)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=400, detail="Invalid picture id")
-            pic_list = server.vault.db.run_task(
+            pic_list = server.vault.db.run_immediate_read_task(
                 lambda session: Picture.find(
                     session,
                     id=pic_id,

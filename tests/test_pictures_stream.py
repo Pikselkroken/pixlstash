@@ -372,7 +372,7 @@ def test_every_grid_listing_branch_answers_while_the_writer_is_held():
 def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
     shared_server, monkeypatch
 ):
-    """Text search, ``/tags`` and the bulk tag read do not queue on the writer.
+    """Text search, the tag reads and the result thumbnails skip the writer queue.
 
     On a library still being tagged the writer is rarely idle, so a search that
     waited behind it ran past the client's 60 s timeout (#3230).
@@ -402,9 +402,10 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         assert release_writer.wait(timeout=20)
 
     writer_future = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
-    executor = ThreadPoolExecutor(max_workers=3)
+    executor = ThreadPoolExecutor(max_workers=6)
     try:
-        assert writer_started.wait(timeout=2)
+        # Generous: the shared server's own background work may be queued ahead.
+        assert writer_started.wait(timeout=20)
         search = executor.submit(
             client.get,
             "/pictures/search",
@@ -416,6 +417,11 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
             "/pictures/tags/bulk_fetch",
             json={"picture_ids": [picture_id]},
         )
+        own_tags = executor.submit(client.get, f"/pictures/{picture_id}/tags")
+        score = executor.submit(client.get, f"/pictures/{picture_id}/score")
+        thumbs = executor.submit(
+            client.post, "/pictures/thumbnails", json={"ids": [picture_id]}
+        )
         found = search.result(timeout=5)
         assert found.status_code == 200, found.text
         assert picture_id in {row["id"] for row in found.json()}
@@ -425,6 +431,14 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         fetched = bulk.result(timeout=5)
         assert fetched.status_code == 200, fetched.text
         assert [t["tag"] for t in fetched.json()[0]["tags"]] == ["heldwriterteapot"]
+        own = own_tags.result(timeout=5)
+        assert own.status_code == 200, own.text
+        assert [t["tag"] for t in own.json()["tags"]] == ["heldwriterteapot"]
+        scored = score.result(timeout=5)
+        assert scored.status_code == 200, scored.text
+        thumbnails = thumbs.result(timeout=5)
+        assert thumbnails.status_code == 200, thumbnails.text
+        assert str(picture_id) in thumbnails.json(), thumbnails.text
         assert writer_future.done() is False
     finally:
         release_writer.set()
