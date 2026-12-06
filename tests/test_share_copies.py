@@ -37,7 +37,11 @@ from pixlstash.utils.service.share_copies import (
     sweep_share_copies,
 )
 from pixlstash.utils.service.export_utils import ExportUtils
-from tests.utils import API_PREFIX, upload_pictures_and_wait
+from tests.utils import (
+    API_PREFIX,
+    exif_that_does_not_write_back,
+    upload_pictures_and_wait,
+)
 
 COMFY_PROMPT = json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 1}}})
 COMFY_WORKFLOW = json.dumps({"nodes": [{"id": 3, "type": "KSampler"}]})
@@ -458,6 +462,23 @@ def test_a_resized_copy_of_a_picture_whose_exif_does_not_parse_is_made(library, 
     with Image.open(entry["path"]) as img:
         assert img.size == (24, 16)
         assert len(img.getexif()) == 0
+
+
+def test_a_resized_copy_of_a_picture_whose_exif_does_not_write_back_is_made(
+    library,
+):
+    """Pillow parses the block but raises when it writes it back. Wrong if the
+    picture is left out of the copies as unreadable."""
+    buffer = BytesIO()
+    _pattern().save(buffer, format="JPEG", exif=exif_that_does_not_write_back(1))
+    library["add"](buffer.getvalue(), "odd-exif.jpg")
+
+    result = _copy(library, max_long_edge=24, keep_generation_data=True)
+
+    assert result["skipped"] == []
+    (entry,) = result["files"]
+    with Image.open(entry["path"]) as img:
+        assert img.size == (24, 16)
 
 
 ORIENTED_XMP = XMP.replace(
