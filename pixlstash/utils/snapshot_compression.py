@@ -101,11 +101,13 @@ def sweep_snapshot_scratch(vault_root: str) -> None:
     cutoff = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS
     prefixes = (SNAPSHOT_SCRATCH_PREFIX, RESTORE_SCRATCH_PREFIX)
     for entry in entries:
-        if not entry.name.startswith(prefixes) or not entry.is_dir(
-            follow_symlinks=False
-        ):
+        if not entry.name.startswith(prefixes):
             continue
         try:
+            # is_dir stats the entry when the listing gave no type, and that
+            # stat can fail like any other.
+            if not entry.is_dir(follow_symlinks=False):
+                continue
             if entry.stat().st_mtime >= cutoff:
                 continue
             shutil.rmtree(entry.path)

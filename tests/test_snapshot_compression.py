@@ -1,7 +1,9 @@
 """Unit tests for the snapshot zstd compression helpers."""
 
+import errno
 import os
 import time
+import types
 
 import pytest
 import zstandard
@@ -106,3 +108,38 @@ def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path):
     assert (fresh / "snapshot.sqlite").exists()
     assert (stranger / "snapshot.sqlite").exists()
     assert link.is_symlink() and (elsewhere / "snapshot.sqlite").exists()
+
+
+def test_sweep_goes_on_past_an_entry_whose_type_cannot_be_read(tmp_path, monkeypatch):
+    """When the listing gives no entry type, ``is_dir`` stats the entry, and
+    that can fail. The sweep runs while the server starts, so such an entry is
+    skipped and the next one is still removed."""
+    scratch = tmp_path / "snapshots" / ".tmp"
+    unprobed = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}a"
+    old = scratch / f"{RESTORE_SCRATCH_PREFIX}b"
+    past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+    for folder in (unprobed, old):
+        folder.mkdir(parents=True)
+        os.utime(folder, (past, past))
+
+    def _probe_fails(follow_symlinks=True):
+        raise PermissionError(errno.EACCES, "Permission denied", str(unprobed))
+
+    real_scandir = os.scandir
+
+    def _scandir(path="."):
+        if path != str(scratch):
+            return real_scandir(path)
+        with real_scandir(path) as listing:
+            rest = [entry for entry in listing if entry.name == old.name]
+        first = types.SimpleNamespace(
+            name=unprobed.name, path=str(unprobed), is_dir=_probe_fails
+        )
+        return [first, *rest]
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+
+    sweep_snapshot_scratch(str(tmp_path))
+
+    assert unprobed.exists()
+    assert not old.exists()
