@@ -13,6 +13,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import logging
 import tempfile
 import threading
 import time
@@ -180,6 +181,37 @@ def test_updates_ignores_a_message_that_is_not_an_object(server, owner_client):
         assert "after-a-list" in client_ids, (
             "a message that was not an object ended the handler"
         )
+
+
+def test_updates_closes_on_a_binary_frame_with_one_warning(
+    server, owner_client, monkeypatch, caplog
+):
+    """The app sends only JSON text, so a binary frame closes the socket with
+    1003 (unsupported data). The frames after it log nothing more."""
+    with caplog.at_level(logging.WARNING, logger=broadcaster_module.__name__):
+        updates_context = owner_client.websocket_connect(WS_UPDATES)
+        updates_ws = updates_context.__enter__()
+        try:
+            server_socket = _registered_ws(server, broadcast=True)
+            assert server_socket, "the socket must be tracked before it is sent to"
+            close_codes = _record_closes(monkeypatch, server_socket)
+            for _ in range(3):
+                updates_ws.send_bytes(b"\x00\x01")
+            deadline = time.monotonic() + 5
+            while not close_codes and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:
+            with contextlib.suppress(WebSocketDisconnect, *_HARNESS_TEARDOWN):
+                updates_context.__exit__(None, None, None)
+
+    assert close_codes == [(1003, None)]
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == broadcaster_module.__name__
+        and record.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == 1, [record.getMessage() for record in warnings]
 
 
 def test_updates_accepts_read_token_via_query(server, owner_client):
