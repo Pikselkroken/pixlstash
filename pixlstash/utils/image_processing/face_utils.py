@@ -218,7 +218,7 @@ class FaceUtils:
 
         if img is None:
             try:
-                cap = cv2.VideoCapture(file_path)
+                cap = VideoUtils.open_capture(file_path)
                 ret, frame = cap.read()
                 cap.release()
                 if ret and frame is not None:
