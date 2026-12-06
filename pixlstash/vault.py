@@ -3086,14 +3086,20 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_comfyui_extraction(session: Session) -> int:
-        result = session.exec(
+    def _count_missing_comfyui_extraction(self, session: Session) -> int:
+        """Leaves out held pictures, as the finder does, so the row can reach 0."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.comfyui_models.is_(None))
             .where(Picture.deleted.is_(False))
-        ).one()
+        )
+        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0

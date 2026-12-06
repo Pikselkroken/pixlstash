@@ -38,10 +38,14 @@ from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
+from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
+from pixlstash.tasks.missing_comfyui_extraction_finder import (
+    MissingComfyUIExtractionFinder,
+)
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
@@ -469,6 +473,11 @@ class _NoCaptionWorkflow:
             lambda session, pid: session.get(Picture, pid).description,
             id="description",
         ),
+        pytest.param(
+            lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
+            lambda session, pid: session.get(Picture, pid).comfyui_models,
+            id="comfyui",
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -751,6 +760,18 @@ _HELD_SET_QUERIES = [
         None,
         lambda vault, session, _: vault._count_missing_descriptions(session),
         id="description-count",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: MissingComfyUIExtractionFinder(
+            vault.db, vault.image_root
+        )._fetch_candidates(session, 10),
+        id="comfyui",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_comfyui_extraction(session),
+        id="comfyui-count",
     ),
 ]
 
