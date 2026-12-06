@@ -3186,7 +3186,7 @@ def test_export_reads_only_deleted_1_as_the_scrapheap(server, tmp_path):
 def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
     server, tmp_path
 ):
-    """A bad flag is the caller's 422, not an export task that fails."""
+    """A malformed filter is refused by the route, not an export task that fails."""
     client = _client(server)
     started = set(server.export_tasks)
 
@@ -3197,6 +3197,14 @@ def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
         params={"destination": str(tmp_path), "unscored": "maybe"},
     )
     assert resp.status_code == 422, resp.text
+    # Read by the listing and by the task, not by the PredicateFilter.
+    for bad, status in (({"set_mode": "maybe"}, 400), ({"only_deleted": "maybe"}, 422)):
+        resp = client.get("/pictures/export", params=bad)
+        assert resp.status_code == status, resp.text
+        resp = client.post(
+            "/pictures/export/folder", params={"destination": str(tmp_path), **bad}
+        )
+        assert resp.status_code == status, resp.text
     assert set(server.export_tasks) == started
 
 
