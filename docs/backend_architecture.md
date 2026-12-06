@@ -5370,7 +5370,6 @@ heading, so it reads as a question rather than as one more line of start-up.
    - Once the vault's workers have started, `_start_edit_copies()` imports any edit saved while the server was down (`reconcile_all`), then sweeps Open-with edit sessions untouched for a day, and starts the `EditCopyWatcher` (`Server.DEFAULT_WATCH_EDIT_COPIES`, off in the test suite). `close()` stops it before the vault closes; `stop()` waits out an import in flight and no callback starts after it, so nothing writes into a closed database.
 4. A retained `uvicorn.Server` listener enters the **lifespan** (Electron retains both listeners):
    - Optional `_cleanup_missing_pictures()`.
-   - Optional `_generate_missing_thumbnails()`.
     - Logs server readiness and serves requests.
 5. `InferenceEngine` is created lazily (first task flow that needs it, e.g. via `Vault.get_worker_future(...)`, or explicitly via `Vault.ensure_ready()`).
 6. On shutdown:
@@ -6432,10 +6431,9 @@ and updates `file_path` on the existing row instead.
   it that form and never the resolved one. Before 1.11.1 a managed picture's
   bitmap sat beside it as `<stem>_thumb.webp` and a reference picture's under
   `.ref_thumbs/`. Nothing migrates them in one go: `find_thumbnail` moves a
-  legacy bitmap home the first time it is looked for, the startup pass in
-  `maintenance.py` looks for every one, and `remove_thumbnail` deletes at every
-  location a picture's bitmap could be. `is_pixlstash_thumbnail` keeps excluding
-  the old siblings from every walk until they have all moved.
+  legacy bitmap home the first time it is looked for, and `remove_thumbnail`
+  deletes at every location a picture's bitmap could be. `is_pixlstash_thumbnail`
+  keeps excluding the old siblings from every walk until they have all moved.
 - **The library's own root is scanned by the same task, under `folder_id=None`.**
   A laid-out root is a folder tree the owner reorganises in their file manager,
   and until this scan existed a rename there was a row `MissingFilePurgeFinder`

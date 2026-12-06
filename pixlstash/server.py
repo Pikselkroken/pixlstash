@@ -1691,8 +1691,6 @@ class Server(
                     server_config["cors_origins"] = []
                 if "max_attachment_size_mb" not in server_config:
                     server_config["max_attachment_size_mb"] = 50
-                if "generate_thumbnails_on_startup" not in server_config:
-                    server_config["generate_thumbnails_on_startup"] = True
                 if "filesystem_roots" not in server_config:
                     server_config["filesystem_roots"] = []
                 if "daily_snapshots" not in server_config:

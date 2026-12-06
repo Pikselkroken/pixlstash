@@ -101,7 +101,6 @@ def _build_minimal_server_config(config_path: str, image_root: str) -> None:
         "min_free_vram_mb": 0.0,
         "cors_origins": [],
         "max_attachment_size_mb": 50,
-        "generate_thumbnails_on_startup": False,
     }
     with open(config_path, "w", encoding="utf-8") as fh:
         json.dump(config, fh, indent=2)
