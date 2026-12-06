@@ -910,7 +910,7 @@ def test_integration_cross_object_fields_are_null_for_scoped_tokens(env):
         assert r.status_code == 403, r.text
 
 
-def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
+def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkeypatch):
     """AZ-3 / N4. Every payload that carries another object's id shows it to a
     scoped token only when that object is in the token's scope, and nulls it
     otherwise: the picture detail, the character detail, the by-name character
@@ -927,6 +927,11 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env):
     r = owner.post(f"{API}/characters", json={"name": "D", "project_ids": [proj_id]})
     assert r.status_code == 200, r.text
     char_d = r.json()["character"]["id"]
+    # Face extraction finishing on pic A consumes its pending character, which
+    # would empty the column between two reads below: hold that step off.
+    monkeypatch.setattr(
+        server.vault, "_process_pending_character_assignments", lambda ids: None
+    )
     # pic A: its source (pic B) is outside the project, its pending character
     # (D) inside it.
     _set_columns(
