@@ -353,10 +353,15 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       expect(reload).not.toHaveBeenCalled();
       expect(socketCount).toBe(2);
       expect(refetchInPlace).not.toHaveBeenCalled();
+      const wsStore = useWsStore();
+      wsStore.addPendingExternalImportIds([5]);
+      wsStore.addSortChangedExternalIds([3]);
 
       socket.onopen();
       expect(refetchInPlace).toHaveBeenCalledOnce();
       expect(refreshSidebar).toHaveBeenCalledOnce();
+      expect(wsStore.pendingExternalImportIds).toEqual([]);
+      expect(wsStore.sortChangedExternalIds).toEqual([]);
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

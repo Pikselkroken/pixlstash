@@ -382,6 +382,7 @@ export function useUpdatesSocket({
       if (refetchOnOpen) {
         refetchOnOpen = false;
         gridApi.refetchInPlace();
+        clearPillIds();
         refreshSidebar();
       }
     };
@@ -886,16 +887,14 @@ export function useUpdatesSocket({
     },
   );
 
-  // A grid rebuild has reconciled whatever the pills were offering, so the
-  // queued ids are stale.
-  watch(
-    () => gridStore.gridVersion,
-    () => {
-      wsStore.clearPendingExternalImportIds();
-      wsStore.clearSortChangedExternalIds();
-      heldSortChangedIds.clear();
-    },
-  );
+  // A grid rebuild or re-read has reconciled whatever the pills were offering,
+  // so the queued ids are stale.
+  function clearPillIds() {
+    wsStore.clearPendingExternalImportIds();
+    wsStore.clearSortChangedExternalIds();
+    heldSortChangedIds.clear();
+  }
+  watch(() => gridStore.gridVersion, clearPillIds);
 
   onUnmounted(() => {
     // The held ids are the one piece of state here the store does not already
