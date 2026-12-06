@@ -574,19 +574,19 @@ def create_backup(
                 library.path, library_payload, required_files
             )
             orphan_count = len(orphans)
-            if orphans:
-                if include_orphans is None:
-                    include_orphans = (
-                        ask_orphans(
-                            f"{orphan_count} picture file(s) in the library folder "
-                            "are not in the catalogue (no PixlStash record). "
-                            "Include them in the backup?"
-                        )
-                        if ask_orphans is not None
-                        else True
+            if orphans and include_orphans is None:
+                include_orphans = (
+                    ask_orphans(
+                        f"{orphan_count} picture file(s) in the library folder "
+                        "are not in the catalogue (no PixlStash record). "
+                        "Include them in the backup?"
                     )
-                orphans_included = bool(include_orphans)
-            if include_orphans is False:
+                    if ask_orphans is not None
+                    else True
+                )
+            # One answer for the manifest and the archive, so the two agree.
+            orphans_included = include_orphans is not False
+            if not orphans_included:
                 left_out = orphans | renders
                 library_payload = [
                     entry for entry in library_payload if entry[0] not in left_out

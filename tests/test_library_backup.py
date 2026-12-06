@@ -613,10 +613,11 @@ class TestOrphanedFiles:
             include_orphans=False,
         )
 
-        assert result.orphan_count == 0
+        assert result.orphan_count == 0 and not result.orphans_included
         archive = read_archive(result.path)
         assert "images/0_oriented-v2.png" not in archive
         assert "images/1_oriented-v2.png" in archive, "a catalogued picture stays"
+        assert not json.loads(archive["manifest.json"])["orphans_included"]
 
     def test_a_clean_library_asks_nothing(self, registry, library, tmp_path):
         def never(message):
