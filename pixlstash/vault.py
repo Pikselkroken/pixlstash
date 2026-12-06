@@ -959,10 +959,13 @@ class Vault:
 
         The one resolution for a sink that reads a picture's original or builds
         a derivative from it. A relative path is joined to ``image_root``; the
-        result must resolve, through symlinks, under
-        :meth:`library_picture_roots`. Anything else answers ``None``, which
-        every caller already reads as a missing source. So does a list that
-        cannot be read: for an allowlist an unknown answer refuses.
+        result, with ``..`` collapsed, must lie under
+        :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
+        Symlinks in the path are not followed: one the owner made inside a root
+        is served, by design (§13, "Stored path containment"). Anything else
+        answers ``None``, which every caller already reads as a missing
+        source. So does a list that cannot be read: for an allowlist an
+        unknown answer refuses.
 
         Args:
             stored_path: ``Picture.file_path`` as stored.
