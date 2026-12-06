@@ -245,13 +245,18 @@ def readable_exif(img: Image.Image) -> Image.Exif:
 
 
 def exif_transposed(img: Image.Image) -> Image.Image:
-    """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored when its
-    EXIF does not parse, as for an image without the tag."""
+    """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored and
+    without its EXIF block when that does not parse, as for an image without
+    one. Pillow raises on the first ``getexif()`` of an image only, so call
+    this before anything else reads the EXIF of *img*."""
     try:
         img.getexif()
     except EXIF_PARSE_ERRORS as exc:
         _warn_exif_does_not_parse(img, exc)
-        return img.copy()
+        copy = img.copy()
+        copy.info.pop("exif", None)
+        copy.info.pop("Raw profile type exif", None)
+        return copy
     return ImageOps.exif_transpose(img)
 
 

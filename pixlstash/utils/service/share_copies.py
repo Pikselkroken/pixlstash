@@ -359,8 +359,9 @@ def _reencode(
         if not resized and not watermark_bytes:
             return None
         fmt = img.format if img.format in _REENCODE_FORMATS else "PNG"
-        exif = readable_exif(img)
+        # Before readable_exif: exif_transposed must read the EXIF first.
         out = exif_transposed(img)
+        exif = readable_exif(img)
         # The turned image's: the turn also takes the orientation out of its
         # XMP and a PNG's ``Raw profile type exif`` chunk.
         info = dict(out.info)
