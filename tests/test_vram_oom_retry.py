@@ -15,6 +15,10 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from onnxruntime.capi.onnxruntime_pybind11_state import (
+    RuntimeException as OrtRuntimeException,
+)
+from PIL import Image
 
 from pixlstash.event_types import EventType
 from pixlstash import task_runner as task_runner_module
@@ -22,6 +26,7 @@ from pixlstash.resources import ledger as ledger_module
 from pixlstash.resources.ledger import Ledger
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskStatus
+from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.ws.broadcaster import WsBroadcasterMixin
@@ -381,6 +386,31 @@ def test_an_oom_leaves_existing_descriptions_alone():
         "a dog in a hat",
     ]
     assert task.status == TaskStatus.FAILED
+
+
+#: What ONNX Runtime raised for the WD14 batch in #3272.
+_ARENA_LIMIT = (
+    "Non-zero status code returned while running MatMul node. Status Message: "
+    "Available memory of 2132754688 is smaller than requested bytes of 4303360000"
+)
+
+
+def test_a_wd14_batch_that_runs_out_of_gpu_memory_fails_its_task():
+    """A logged error and no tags completed the task with nothing retried."""
+
+    def run(_outputs, _feed):
+        raise OrtRuntimeException(_ARENA_LIMIT)
+
+    service = WD14Service(
+        device="cuda", model_dir="/nonexistent", batch_size_fn=lambda: 2
+    )
+    service._ort_sess = SimpleNamespace(run=run)
+    service._input_name = "input"
+    images = {name: Image.new("RGB", (8, 8)) for name in ("a.png", "b.png")}
+
+    with pytest.raises(OrtRuntimeException) as raised:
+        service.tag_images(list(images), preloaded_map=images)
+    assert is_vram_oom(raised.value)
 
 
 class _FakeNvml:

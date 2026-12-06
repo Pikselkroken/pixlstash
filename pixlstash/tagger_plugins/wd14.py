@@ -25,6 +25,7 @@ from pixlstash.utils.accelerator import (
     onnx_execution_providers,
 )
 from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
+from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
@@ -398,6 +399,11 @@ class WD14Service:
         try:
             probs = self._ort_sess.run(None, {self._input_name: imgs})[0]
         except Exception as exc:
+            if is_vram_oom(exc):
+                # For the task runner, which retries a GPU out-of-memory
+                # failure and tells the user. Returned as no tags, it would
+                # complete the task and the same pictures would come back.
+                raise
             logger.error("Error running ONNX model: %s", exc)
             logger.error("Images causing error: %s", [p for p, _ in path_imgs])
             return None

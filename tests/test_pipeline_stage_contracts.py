@@ -964,8 +964,8 @@ def test_a_whole_batch_transient_failure_deletes_nothing(tmp_path):
     """The trigger that makes retiring an unresolved picture unsafe.
 
     `wd14.tag_images` returns ``{}`` for the WHOLE batch when its DataLoader
-    fails, and `_run_batch` swallows any ONNX exception - an arena OOM
-    included - and returns ``None``. Every picture in the batch is then
+    fails, and `_run_batch` swallows any ONNX exception other than running
+    out of GPU memory and returns ``None``. Every picture in the batch is then
     unresolved through no fault of its own. Retiring them would delete their
     pending sentinels permanently, because only import and an explicit retag
     ever write one; the batch must simply be retried instead.
