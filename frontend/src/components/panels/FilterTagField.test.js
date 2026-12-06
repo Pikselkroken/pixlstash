@@ -208,6 +208,8 @@ describe("FilterTagField: BY GROUP", () => {
   it("leaves the Enter and Tab that end an input method's composition to it", async () => {
     filedGroups();
     const wrapper = mountField();
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
     const field = wrapper.find("input");
     await field.setValue("ha");
     for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
@@ -215,5 +217,7 @@ describe("FilterTagField: BY GROUP", () => {
       await field.trigger("keydown", { key: "Tab", ...init });
     }
     expect(wrapper.emitted("add")).toBeUndefined();
+    // Nor do they reach the menu, which closes on a Tab from its last control.
+    expect(reached).toEqual([]);
   });
 });

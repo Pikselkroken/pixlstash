@@ -403,9 +403,14 @@ function onEnter(event) {
 // VMenu that stays open on a click inside) reads Enter and Tab as "focus the
 // next control, or close when there is none", so a tag typed before the
 // vocabulary arrived, or one with no match, closed the whole Filters menu.
+// An input method's Tab belongs to its composition, so it stops here too.
 function onTab(event) {
+  if (isImeKey(event)) {
+    event.stopPropagation();
+    return;
+  }
   const item = suggestions.value[highlight.value];
-  if (!item || isImeKey(event)) return;
+  if (!item) return;
   event.preventDefault();
   event.stopPropagation();
   activate(item, event.shiftKey);
