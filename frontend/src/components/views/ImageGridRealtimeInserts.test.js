@@ -300,3 +300,30 @@ describe("the View changed externally pill", () => {
     wrapper.unmount();
   });
 });
+
+describe("the re-read after missed updates", () => {
+  it("reads a scrolled grid's view again", async () => {
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    // Past half a row, where a live update's reload is skipped.
+    wrapper.vm.gridEl.scrollTop = 5000;
+    apiGet.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 2000);
+      wrapper.vm.refetchInPlace();
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await settle(wrapper);
+
+    // The listing's first request is its count of stack leaders.
+    const urls = apiGet.mock.calls.map(([url]) => String(url ?? ""));
+    expect(
+      urls.some((url) => url.startsWith("/pictures/count?stack_leaders_only")),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+});

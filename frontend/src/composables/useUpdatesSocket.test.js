@@ -343,17 +343,19 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     });
     try {
       const refreshSidebar = vi.fn();
-      connect({ refreshSidebar });
-      const gridStore = useGridStore();
+      // The grid's own re-read: its reload for a live update is skipped while
+      // the grid is scrolled.
+      const refetchInPlace = vi.fn();
+      connect({ refreshSidebar, gridContainer: ref({ refetchInPlace }) });
 
       socket.onclose({ code: 1012, reason: "Missed updates" });
       await vi.advanceTimersByTimeAsync(2000);
       expect(reload).not.toHaveBeenCalled();
       expect(socketCount).toBe(2);
-      expect(gridStore.gridVersion).toBe(0);
+      expect(refetchInPlace).not.toHaveBeenCalled();
 
       socket.onopen();
-      expect(gridStore.gridVersion).toBe(1);
+      expect(refetchInPlace).toHaveBeenCalledOnce();
       expect(refreshSidebar).toHaveBeenCalledOnce();
     } finally {
       Object.defineProperty(window, "location", {

@@ -308,6 +308,7 @@ export function useUpdatesSocket({
       gridContainer.value?.hasPendingGridImages?.() === true,
     refreshSmartScoreForImage: (id) =>
       gridContainer.value?.refreshSmartScoreForImage?.(id),
+    refetchInPlace: () => gridContainer.value?.refetchInPlace?.(),
     removeImagesById: (ids) => gridContainer.value?.removeImagesById?.(ids),
     isImagesLoading: () => gridContainer.value?.isImagesLoading?.() ?? false,
     isSearchResultsActive: () =>
@@ -376,10 +377,11 @@ export function useUpdatesSocket({
     ws.onopen = () => {
       sendUpdatesFilters();
       // Refetch once open, not at the close, so the events sent while the
-      // socket was down are covered too.
+      // socket was down are covered too. Not through fullGridReload: a grid
+      // scrolled past half a row skips that reload.
       if (refetchOnOpen) {
         refetchOnOpen = false;
-        fullGridReload();
+        gridApi.refetchInPlace();
         refreshSidebar();
       }
     };

@@ -6138,6 +6138,19 @@ function runDeferredGridRefreshAfterImport() {
   fetchAllPicturesCount();
 }
 
+// Re-read the view and keep the scroll position. Unlike a live update's
+// reload, this is not skipped for a scrolled grid: the caller has nothing else
+// that tells it what changed.
+function refetchInPlace() {
+  if (pauseGridAutoUpdates.value) {
+    pendingGridRefreshAfterImport.value = true;
+    return;
+  }
+  preserveScrollOnNextFetch.value = true;
+  debouncedFetchAllGridImages({ force: true });
+  fetchAllPicturesCount();
+}
+
 function handleImportCancelled() {
   pauseGridAutoUpdates.value = false;
   emit("import-ended");
@@ -8912,6 +8925,7 @@ defineExpose({
   // the two refreshes by hand.
   applyRotatedCards,
   refreshSmartScoreForImage,
+  refetchInPlace,
   isImagesLoading: () => imagesLoading.value,
   isSearchResultsActive: () => searchResultsActive.value,
   isLightboxOpen: () => lightboxOpen.value,
