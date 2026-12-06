@@ -157,10 +157,16 @@ def classify_sidecar(path: str, folder: str) -> str | None:
     return sniffed and sniffed[0]
 
 
+# The refusal last logged for each caption path. A scan asks about the same
+# file on every pass, so a refusal is logged once, and again after the path has
+# read in bounds.
+_refused_captions: dict[str, str] = {}
+
+
 def _out_of_bounds(path: str, folder: str) -> bool:
     """Whether *path*, through any link on it, resolves outside *folder* or into
     a restricted system directory (`validate_reference_folder_path`) that
-    *folder* is not itself in; logged.
+    *folder* is not itself in; logged the first time it is refused.
 
     A caption is text, so nothing in a file tells a caption from any other file
     a link may lead to: the folder the caption was found in is the bound, and
@@ -179,7 +185,10 @@ def _out_of_bounds(path: str, folder: str) -> bool:
             if validate_reference_folder_path(folder)
             else validate_reference_folder_path(resolved)
         )
-    if refusal:
+    if not refusal:
+        _refused_captions.pop(path, None)
+    elif _refused_captions.get(path) != refusal:
+        _refused_captions[path] = refusal
         logger.warning("Not reading caption file %s: %s", path, refusal)
     return bool(refusal)
 
