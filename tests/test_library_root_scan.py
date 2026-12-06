@@ -293,7 +293,7 @@ def test_a_local_import_takes_a_render_name_with_no_picture_beside_it(server):
         server, os.path.join(root, "owners"), expected_pictures=2
     )
 
-    assert [p.file_path for p in _managed(server, "owners/")] == [
+    assert sorted(p.file_path for p in _managed(server, "owners/")) == [
         "owners/a.png",
         "owners/beach_oriented.png",
     ]
