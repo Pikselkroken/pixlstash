@@ -117,6 +117,9 @@ class BackupResult:
     orphan_count: int = 0
     #: Whether those files went into the archive (see ``create_backup``).
     orphans_included: bool = True
+    #: Files named like the picture route's cached renders that went where the
+    #: orphans went: out of the archive.
+    renders_left_out: int = 0
 
     @property
     def has_external_folders(self) -> bool:
@@ -523,6 +526,7 @@ def create_backup(
     required_files: set[str] = set()
     orphan_count = 0
     orphans_included = True
+    renders_left_out = 0
     try:
         # Databases first: the archived catalogue then names only images that
         # already exist, and the file pass below collects them.
@@ -587,6 +591,7 @@ def create_backup(
             # One answer for the manifest and the archive, so the two agree.
             orphans_included = include_orphans is not False
             if not orphans_included:
+                renders_left_out = len(renders)
                 left_out = orphans | renders
                 library_payload = [
                     entry for entry in library_payload if entry[0] not in left_out
@@ -652,6 +657,7 @@ def create_backup(
         reference_folders=references,
         orphan_count=orphan_count,
         orphans_included=orphans_included,
+        renders_left_out=renders_left_out,
     )
 
 

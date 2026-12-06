@@ -656,6 +656,10 @@ class TestOrphanedFiles:
             in captured.err
         )
         assert "NOT included" in captured.err
+        assert (
+            "1 file(s) named like a picture's cached render are NOT in the archive"
+            in captured.err
+        )
         assert "images/stray.png" not in read_archive(str(tmp_path / "out.tar.zst"))
 
 
