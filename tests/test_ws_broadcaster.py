@@ -12,6 +12,10 @@ import asyncio
 import logging
 import threading
 import time
+from pathlib import Path
+
+import pytest
+from fastapi import WebSocket
 
 from pixlstash.event_types import EventType
 from pixlstash.utils.request_origin import origin_client_id_var
@@ -383,3 +387,39 @@ def test_a_client_whose_sends_fail_together_is_logged_once(caplog):
 
     assert hub._ws_clients == []
     assert len(caplog.records) == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [Path("example-output.png"), "example-\udcff.png"],
+    ids=["path", "surrogate"],
+)
+def test_a_plugin_value_a_socket_cannot_send_drops_no_tab(value):
+    """A plugin fills the progress payload. A value the socket cannot send
+    fails that broadcast, and the tab still gets the next event."""
+    frames = []
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        if "text" in message:
+            # The ASGI server encodes a text frame as strict UTF-8.
+            frames.append(message["text"].encode("utf-8"))
+
+    async def broadcast():
+        ws = WebSocket({"type": "websocket"}, receive, send)
+        await ws.accept()
+        hub = _hub_with(ws)
+        with pytest.raises((TypeError, ValueError)):
+            await hub._broadcast_ws_event(EventType.PLUGIN_PROGRESS, {"output": value})
+        await hub._broadcast_ws_event(
+            EventType.PLUGIN_PROGRESS, {"output": "example-output.png"}
+        )
+        return hub
+
+    hub = asyncio.run(broadcast())
+
+    assert len(hub._ws_clients) == 1
+    (frame,) = frames
+    assert b"example-output.png" in frame

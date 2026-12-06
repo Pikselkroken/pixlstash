@@ -469,6 +469,10 @@ class WsBroadcasterMixin:
         change_kind = self._change_kind_from(data)
         if change_kind:
             payload["change_kind"] = change_kind
+        # Encoded once, as a socket's send would encode it, because a send that
+        # fails below drops its socket as dead. A plugin fills the progress
+        # payload, so a value it cannot carry fails the broadcast here instead.
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
         stale = []
 
         async def send(client) -> None:
