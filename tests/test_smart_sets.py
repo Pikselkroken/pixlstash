@@ -305,7 +305,7 @@ def test_a_stored_rule_the_listing_refuses_is_logged_once(env, caplog):
     """A rule saved before the listing refused one of its values fails every
     refresh the same way: one warning, without a traceback."""
     server, client = env
-    _pictures(server, "smart-refused", [5])
+    [picture] = _pictures(server, "smart-refused", [5])
     set_id = _smart(client, "Refused", "tag=smart-refused")
 
     def store_refused_rule(session):
@@ -323,6 +323,7 @@ def test_a_stored_rule_the_listing_refuses_is_logged_once(env, caplog):
     warnings = [r for r in caplog.records if r.name == smart_set_refresher.__name__]
     assert len(warnings) == 1
     assert warnings[0].exc_info is None
+    assert _members(client, set_id) == {picture}
 
 
 def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, caplog):
