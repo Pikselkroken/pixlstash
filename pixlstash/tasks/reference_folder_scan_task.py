@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import io
+import json
 import os
 import time
 from datetime import datetime, timezone
@@ -13,7 +14,11 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
+from pixlstash.db_models.reference_folder import (
+    ReferenceFolder,
+    ReferenceFolderStatus,
+    parse_mount_points,
+)
 from pixlstash.db_models.tag import (
     Tag,
     TAG_PENDING_SENTINEL,
@@ -350,6 +355,13 @@ class ReferenceFolderScanTask(BaseTask):
                 exc,
             )
 
+        # Mount points at or below the folder (ReferenceFolder.mount_points):
+        # the ones recorded by earlier scans, and the ones this walk sees.
+        recorded_mounts = set() if self._is_root else self._fetch_mount_points()
+        found_mounts: set[str] = set()
+        if not self._is_root and os.path.ismount(os.path.realpath(resolved)):
+            found_mounts.add(".")
+
         for root, dirs, files in os.walk(resolved, topdown=True, onerror=_walk_error):
             # Prune subdirectories that are roots of other reference folders so
             # their files are only indexed by their own scan task; dot-folders,
@@ -377,6 +389,8 @@ class ReferenceFolderScanTask(BaseTask):
                     # under it was looked at either.
                     unscanned_roots.append(full)
                     continue
+                if not self._is_root and os.path.ismount(full):
+                    found_mounts.add(os.path.relpath(full, resolved))
                 kept.append(name)
             dirs[:] = kept
             # Prune a PixlStash Views tree. Every file under it is a link to a
@@ -416,6 +430,23 @@ class ReferenceFolderScanTask(BaseTask):
                             logger.debug(
                                 "Root scan: could not stat %s: %s", full_path, exc
                             )
+
+        # An unplugged drive leaves its mount point behind as an ordinary
+        # folder, empty or holding a guard file, so nothing under it was
+        # really looked at.
+        for relative in sorted(recorded_mounts - found_mounts):
+            mount = os.path.normpath(os.path.join(resolved, relative))
+            if not os.path.ismount(os.path.realpath(mount)):
+                unscanned_roots.append(mount)
+                logger.warning(
+                    "Reference folder %s: %s was a mount point and is not "
+                    "mounted now; the records under it are kept rather than "
+                    "removed.",
+                    self._folder_path,
+                    mount,
+                )
+        if found_mounts - recorded_mounts:
+            self._record_mount_points(recorded_mounts | found_mounts)
 
         # Fetch all picture paths already indexed for this reference folder,
         # including scrapheap (deleted=True) pictures.  Scrapheap pictures must
@@ -1562,6 +1593,42 @@ class ReferenceFolderScanTask(BaseTask):
                     )
                 else:
                     rf.description_suffix = description_suffix
+            session.add(rf)
+            session.commit()
+
+        self._db.run_task(update, priority=DBPriority.LOW)
+
+    def _fetch_mount_points(self) -> set[str]:
+        """The mount points earlier scans recorded for this folder."""
+
+        def fetch(session: Session):
+            rf = session.get(ReferenceFolder, self._folder_id)
+            return rf.mount_points if rf is not None else None
+
+        return parse_mount_points(self._db.run_task(fetch, priority=DBPriority.LOW))
+
+    def _record_mount_points(self, mounts: set[str]) -> None:
+        """Store the folder's mount points.
+
+        Only ever added to: a mount point whose drive is unplugged looks like a
+        plain folder, so a scan that no longer sees it must not forget it.
+        """
+        # ponytail: a mount point removed for good stays recorded, so files
+        # deleted under the plain folder left behind keep their rows; add a
+        # way to forget one if that turns up in practice.
+        logger.info(
+            "Reference folder %s: recording mount points %s",
+            self._folder_path,
+            sorted(mounts),
+        )
+
+        def update(session: Session) -> None:
+            rf = session.get(ReferenceFolder, self._folder_id)
+            if rf is None:
+                return
+            rf.mount_points = json.dumps(
+                sorted(mounts | parse_mount_points(rf.mount_points))
+            )
             session.add(rf)
             session.commit()
 

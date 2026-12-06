@@ -2456,14 +2456,28 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
             }
 
 
-def _schema_and_rows(conn):
+def _schema_and_rows(conn, known=None):
+    """The schema and rows of every table.
+
+    ``known`` is an earlier result: given one, only its tables and columns are
+    reported, so what a later migration adds is not read as a change.
+    """
     tables = [
         row[0]
         for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' "
             "AND name NOT IN ('sqlite_sequence', 'alembic_version')"
         )
+        if known is None or row[0] in known["columns"]
     ]
+    columns = {
+        t: [
+            col
+            for col in conn.execute(f'PRAGMA table_info("{t}")').fetchall()
+            if known is None or col in known["columns"][t]
+        ]
+        for t in tables
+    }
     return {
         "dependents": sorted(
             conn.execute(
@@ -2471,9 +2485,7 @@ def _schema_and_rows(conn):
                 "WHERE type IN ('index', 'trigger', 'view')"
             ).fetchall()
         ),
-        "columns": {
-            t: conn.execute(f'PRAGMA table_info("{t}")').fetchall() for t in tables
-        },
+        "columns": columns,
         "foreign_keys": {
             t: conn.execute(f'PRAGMA foreign_key_list("{t}")').fetchall()
             for t in tables
@@ -2481,7 +2493,11 @@ def _schema_and_rows(conn):
         # repr, because a NaN score never compares equal to itself.
         "rows": {
             t: repr(
-                conn.execute(f'SELECT rowid, * FROM "{t}" ORDER BY rowid').fetchall()
+                conn.execute(
+                    "SELECT rowid, "
+                    + ", ".join(f'"{col[1]}"' for col in columns[t])
+                    + f' FROM "{t}" ORDER BY rowid'
+                ).fetchall()
             )
             for t in tables
         },
@@ -2522,7 +2538,7 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
             # ``changelog`` is a table from before the baseline that no code
             # reads; the fixture still carries it and 0156 leaves it alone.
             assert _rowid_tables_without_autoincrement(conn) == ["changelog"]
-            after = _schema_and_rows(conn)
+            after = _schema_and_rows(conn, known=before)
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
             sequence = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))

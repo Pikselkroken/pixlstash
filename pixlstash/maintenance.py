@@ -38,6 +38,7 @@ class MaintenanceMixin:
             return
 
         roots = (self.vault.image_root, *self.vault.reference_folder_roots())
+        mounts = self.vault.reference_folder_mount_points()
         missing_ids = []
         for row in rows:
             pic_id, file_path = row
@@ -46,7 +47,7 @@ class MaintenanceMixin:
                 resolved = ImageUtils.resolve_picture_path(
                     self.vault.image_root, file_path
                 )
-            if not resolved or picture_file_is_gone(resolved, roots):
+            if not resolved or picture_file_is_gone(resolved, roots, mounts):
                 missing_ids.append(pic_id)
 
         if not missing_ids:

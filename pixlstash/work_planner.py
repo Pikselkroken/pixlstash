@@ -54,6 +54,7 @@ class WorkPlanner:
         notifier=None,
         revoke_share_links=None,
         reference_folder_roots=None,
+        reference_folder_mount_points=None,
         *,
         library_picture_path,
     ):
@@ -185,6 +186,7 @@ class WorkPlanner:
                 is_ready=reference_folder_scan_finder.root_scan_complete,
                 revoke_removed=revoke_share_links,
                 reference_folder_roots=reference_folder_roots,
+                reference_folder_mount_points=reference_folder_mount_points,
             ),
             TaskType.SNAPSHOT_IDENTITY_SCRUB: MissingSnapshotIdentityScrubFinder(
                 database=database,

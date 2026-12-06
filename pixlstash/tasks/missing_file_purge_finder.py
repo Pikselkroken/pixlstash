@@ -22,7 +22,12 @@ class MissingFilePurgeFinder(BaseTaskFinder):
     SCAN_COOLDOWN_S: float = 3600.0  # one full pass at most once per hour
 
     def __init__(
-        self, database, is_ready=None, revoke_removed=None, reference_folder_roots=None
+        self,
+        database,
+        is_ready=None,
+        revoke_removed=None,
+        reference_folder_roots=None,
+        reference_folder_mount_points=None,
     ):
         """Initialise the finder.
 
@@ -45,12 +50,14 @@ class MissingFilePurgeFinder(BaseTaskFinder):
             revoke_removed: Handed to each task; see ``MissingFilePurgeTask``.
             reference_folder_roots: Handed to each task; see
                 ``MissingFilePurgeTask``.
+            reference_folder_mount_points: Handed to each task likewise.
         """
         super().__init__()
         self._db = database
         self._is_ready = is_ready
         self._revoke_removed = revoke_removed
         self._reference_folder_roots = reference_folder_roots
+        self._reference_folder_mount_points = reference_folder_mount_points
         self._cursor_id: int = 0
         self._cooldown_start: float = 0.0
 
@@ -90,6 +97,7 @@ class MissingFilePurgeFinder(BaseTaskFinder):
             pictures=pictures,
             revoke_removed=self._revoke_removed,
             reference_folder_roots=self._reference_folder_roots,
+            reference_folder_mount_points=self._reference_folder_mount_points,
         )
 
     @staticmethod
