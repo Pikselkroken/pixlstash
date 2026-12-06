@@ -864,6 +864,10 @@ def test_integration_cross_object_fields_are_null_for_scoped_tokens(env):
         env["set_id"],
         env["char_id"],
     )
+    # The source-likeness task consumes the source picture written by hand
+    # below, which would empty the column before the owner reads it.
+    server.vault._planner_work_finders.pop(TaskType.SOURCE_FACE_LIKENESS)
+    server.vault._work_planner.detach_finders([TaskType.SOURCE_FACE_LIKENESS])
     # pic A names pic B (outside the set token's grant) as its source.
     _set_columns(server, Picture, pic_a, source_picture_id=pic_b)
     # The character names the set as its reference set and pic B as thumbnail.
