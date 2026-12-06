@@ -29,14 +29,9 @@ download — use whichever fits your setup:
 
 - **Docker:** `docker pull ghcr.io/pikselkroken/pixlstash` (CPU) or
   `…:X.Y.Z-gpu` (NVIDIA CUDA)
-- **PyPI:** `pip install pixlstash`, then run `pixlstash`
-
-### Other install options
-
-- **PyPI + a native window:** `pip install pixlstash[desktop]`, then run
-  `pixlstash-desktop` — opens the server in the OS's native webview, no Electron
-  download. On Linux use `pixlstash[desktop-qt]` for a pip-only backend, or
-  install system WebKitGTK.
+- **PyPI:** `pip install pixlstash`, then run `pixlstash-server` and open
+  <http://localhost:9537> (the default port) in a browser. The PyPI package
+  is the server only: for the desktop window, use the downloads above.
 
 > **About the Windows warning:** the installers are Authenticode-signed, so
 > Windows names the publisher instead of saying "Unknown publisher". SmartScreen
