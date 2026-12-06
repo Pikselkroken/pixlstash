@@ -370,6 +370,20 @@ def test_confidence_below(session):
     _assert_matches_agrees(session, flt, {a.id})
 
 
+@pytest.mark.parametrize(
+    ("field", "entry"),
+    [
+        ("tags_confidence_above_filter", "sunset"),
+        ("tags_confidence_above_filter", "0.5"),
+        ("tags_confidence_below_filter", "sunset:high"),
+    ],
+)
+def test_a_malformed_confidence_entry_is_a_422(field, entry):
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter(**{field: [entry]}).apply(select(Picture.id))
+    assert caught.value.status_code == 422
+
+
 # --------------------------------------------------------------------------- #
 # ComfyUI / face predicates
 # --------------------------------------------------------------------------- #
