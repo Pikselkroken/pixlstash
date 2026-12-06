@@ -113,23 +113,25 @@ describe("api/snapshots", () => {
     );
   });
 
-  it("executeRestoreBatch defaults the dependency confirmation to false", async () => {
+  it("executeRestoreBatch defaults the dependency confirmation to false, with no client timeout", async () => {
     apiClient.post.mockResolvedValue({ data: { job: 2 } });
     const resources = [{ kind: "PICTURE", id: 9 }];
     await executeRestoreBatch(5, resources);
-    expect(apiClient.post).toHaveBeenCalledWith("/snapshots/5/restore/batch", {
-      resources,
-      confirm_restore_dependencies: false,
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/snapshots/5/restore/batch",
+      { resources, confirm_restore_dependencies: false },
+      { timeout: 0 },
+    );
   });
 
   it("executeRestoreBatch forwards an explicit dependency confirmation", async () => {
     apiClient.post.mockResolvedValue({ data: { job: 3 } });
     const resources = [{ kind: "PICTURE", id: 9 }];
     await executeRestoreBatch(5, resources, true);
-    expect(apiClient.post).toHaveBeenCalledWith("/snapshots/5/restore/batch", {
-      resources,
-      confirm_restore_dependencies: true,
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/snapshots/5/restore/batch",
+      { resources, confirm_restore_dependencies: true },
+      { timeout: 0 },
+    );
   });
 });
