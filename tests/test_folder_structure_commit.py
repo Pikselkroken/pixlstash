@@ -18,7 +18,9 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from sqlmodel import select
 
+from pixlstash.db_models import Picture
 from pixlstash.server import Server
 from tests.utils import named_pipe
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
@@ -609,10 +611,6 @@ def test_local_import_does_not_read_a_caption_linked_out_of_the_library(
 ):
     """A caption file that is a link to a file outside the library is not
     read into the picture; a caption file in the library still is."""
-    from sqlmodel import select
-
-    from pixlstash.db_models import Picture
-
     server = owner_env["server"]
     owner = owner_env["owner"]
     secret = str(tmp_path / "secret.txt")
