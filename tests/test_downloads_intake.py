@@ -277,6 +277,33 @@ def test_a_default_folder_the_path_rules_now_refuse_takes_in_nothing(
     assert (default / "Jimmy.safetensors").is_file()
 
 
+def test_a_default_folder_holding_downloads_is_logged_once_per_hold(
+    hub, folders, caplog
+):
+    """Every held file is offered again each check, so a reason logged per file
+    and per retry fills the log; once a file gets past it, the next hold is
+    logged again."""
+    downloads, default, _ = folders
+    first = write_adapter(downloads / "First.safetensors")
+    second = write_adapter(downloads / "Second.safetensors")
+    away = default.with_name("unplugged")
+
+    def logged():
+        return sum(str(default) in record.getMessage() for record in caplog.records)
+
+    with caplog.at_level(logging.WARNING, logger=downloads_intake.__name__):
+        default.rename(away)
+        for _ in range(2):
+            assert take_in(hub, first) == (OUTCOME_RETRY, None)
+            assert take_in(hub, second) == (OUTCOME_RETRY, None)
+        assert logged() == 1
+        away.rename(default)
+        assert take_in(hub, first)[0] == OUTCOME_MOVED
+        default.rename(away)
+        assert take_in(hub, second) == (OUTCOME_RETRY, None)
+        assert logged() == 2
+
+
 def test_the_finder_never_hands_out_a_file_still_changing(hub, folders, monkeypatch):
     downloads, _, _ = folders
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
