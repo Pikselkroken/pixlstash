@@ -759,6 +759,7 @@ class Layer:
 
 class Transformer:
     def __init__(self):
+        self.early = Layer()
         self.first = Layer()
         self.last = Layer()
         self.last.modulation = torch.nn.Parameter()
@@ -818,6 +819,9 @@ def test_the_trainer_hook_loads_a_preview_lora_the_model_class_does_not(tmp_path
     hub = tmp_path / "hub"
     (hub / "sub").mkdir(parents=True)
     weights = {
+        # A smaller rank first: the network takes the largest.
+        "diffusion_model.early.lora_A.weight": [8, 64],
+        "diffusion_model.early.lora_B.weight": [64, 8],
         "diffusion_model.first.lora_A.weight": [16, 64],
         "diffusion_model.first.lora_B.weight": [64, 16],
         "diffusion_model.last.modulation.lora_A.weight": [2, 64],
@@ -850,6 +854,8 @@ def test_the_trainer_hook_loads_a_preview_lora_the_model_class_does_not(tmp_path
         ("someone/turbo-lora", "sub/turbo.safetensors")
     }
     assert got["loaded"] == [
+        "transformer.early.lora_A.weight",
+        "transformer.early.lora_B.weight",
         "transformer.first.lora_A.weight",
         "transformer.first.lora_B.weight",
     ]

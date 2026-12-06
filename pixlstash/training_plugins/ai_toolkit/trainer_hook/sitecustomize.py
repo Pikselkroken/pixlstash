@@ -99,9 +99,11 @@ def _attach_preview_lora(model) -> None:
             }
         )
         state = {k: v for k, v in state.items() if k.rsplit(".lora_", 1)[0] not in bare}
-        rank = next(
+        # The largest rank: ai-toolkit pads a smaller layer with zeros, which
+        # keeps it exact, but cuts a larger one down to the network's rank.
+        rank = max(
             (v.shape[0] for k, v in state.items() if k.endswith("lora_A.weight")),
-            None,
+            default=None,
         )
         if rank is None:
             raise ValueError("it holds no lora_A weights")
