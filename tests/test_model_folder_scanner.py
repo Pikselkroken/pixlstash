@@ -35,7 +35,9 @@ from pixlstash.services.model_folder_scanner import (
     ModelFolderScanner,
 )
 from pixlstash.hub.schema import _backfill_base_model_canonical
+from pixlstash.services.managed_model_store import ensure_managed_folder
 from pixlstash.services.model_shelf_service import update_models
+from pixlstash.tasks import model_folder_scan_finder as finder_module
 from pixlstash.utils import reference_folder_validator
 from tests.utils import named_pipe
 
@@ -2009,8 +2011,6 @@ class TestModelFolderScanFinder:
         """A row saved before a path rule existed, or whose link has come to lead
         where the rules refuse, is left alone; one warning names it, not one per
         check, and the folder beside it is still scanned and watched."""
-        from pixlstash.tasks import model_folder_scan_finder as finder_module
-
         refused_dir = tmp_path / "refused"
         allowed_dir = tmp_path / "allowed"
         refused_dir.mkdir()
@@ -2049,8 +2049,6 @@ class TestModelFolderScanFinder:
         """It sits beside the server config, which the operator may keep under a
         refused prefix such as ``/etc``; PixlStash chose that path, not a
         request."""
-        from pixlstash.services.managed_model_store import ensure_managed_folder
-
         store = ensure_managed_folder(hub, str(tmp_path))
         monkeypatch.setattr(
             reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
