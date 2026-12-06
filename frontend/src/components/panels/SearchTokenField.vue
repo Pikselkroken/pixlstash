@@ -724,7 +724,7 @@ function onKeydown(event) {
     runTextSearch();
     return;
   }
-  if (event.key === "Tab") {
+  if (event.key === "Tab" && !isImeKey(event)) {
     // With nothing to add, Tab moves focus as usual: never a keyboard trap.
     // Recent searches (an empty field) are not filters: they take a click.
     if (!listVisible.value || !query.value || !rows.value.length) return;

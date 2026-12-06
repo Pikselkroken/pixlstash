@@ -533,7 +533,12 @@ function onKeydown(event) {
   } else if (event.key === "ArrowUp") {
     event.preventDefault();
     move(-1);
-  } else if (event.key === " " && !props.pick && activeKey.value != null) {
+  } else if (
+    event.key === " " &&
+    !isImeKey(event) &&
+    !props.pick &&
+    activeKey.value != null
+  ) {
     // Space ticks once the arrows have put a cursor down; before that it is a
     // space in the filter, since names have them.
     event.preventDefault();

@@ -376,6 +376,7 @@ function onKeydown(event) {
     index.value = Math.min(index.value, rowCount.value - 2);
   } else if (
     event.key === "Tab" &&
+    !isImeKey(event) &&
     !event.shiftKey &&
     menuShown.value &&
     !props.openOnFocus

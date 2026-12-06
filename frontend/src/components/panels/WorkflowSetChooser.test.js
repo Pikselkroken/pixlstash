@@ -109,3 +109,24 @@ describe("the slot picker's favourites (#1578)", () => {
     wrapper.unmount();
   });
 });
+
+describe("the checklist's keys", () => {
+  beforeEach(() => {
+    listFavourites.mockReset().mockResolvedValue({ model: [], workflow: [], set: [] });
+  });
+
+  it("leaves an input method's Space to it", async () => {
+    const wrapper = mountChooser();
+    await wrapper.setProps({ pick: false });
+    const field = wrapper.find("input");
+    const ticked = () => wrapper.findAll('[aria-selected="true"]').length;
+    await field.trigger("keydown", { key: "ArrowDown" });
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: " ", ...init });
+      expect(ticked()).toBe(0);
+    }
+    await field.trigger("keydown", { key: " " });
+    expect(ticked()).toBe(1);
+    wrapper.unmount();
+  });
+});

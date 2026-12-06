@@ -1528,7 +1528,7 @@ function onKey(event) {
     if (!suggestionsOpen.value) return;
     event.preventDefault();
     suggestionIndex.value = Math.max(suggestionIndex.value - 1, -1);
-  } else if (event.key === "Tab") {
+  } else if (event.key === "Tab" && !isImeKey(event)) {
     // Tab completes, never writes. With nothing to complete it falls through
     // and focus moves on (WCAG 2.1.2).
     if (!suggestionsOpen.value) return;
