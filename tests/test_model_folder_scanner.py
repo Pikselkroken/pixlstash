@@ -39,7 +39,13 @@ from pixlstash.services.managed_model_store import ensure_managed_folder
 from pixlstash.services.model_shelf_service import update_models
 from pixlstash.tasks import model_folder_scan_finder as finder_module
 from pixlstash.utils import reference_folder_validator
-from tests.utils import named_pipe
+from tests.utils import (
+    named_pipe,
+    tensor_entry,
+    write_adapter,
+    write_checkpoint,
+    write_safetensors,
+)
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -47,42 +53,10 @@ SKIP_AS_ROOT = pytest.mark.skipif(
 )
 
 
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
-def _write_safetensors(path, tensors, metadata=None):
-    """Write a header-only safetensors file. The payload is never read."""
-    header = dict(tensors)
-    if metadata is not None:
-        header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob)
-    return str(path)
-
-
-def write_adapter(path, *, name=None, base_model=None, triggers=None, pad=0):
-    """A file with LoRA tensor markers, so it is *proven* to be an adapter."""
-    tensors = {f"blocks.{i}.lora_A.weight": _tensor([8, 16]) for i in range(2 + pad)}
-    tensors["blocks.0.lora_B.weight"] = _tensor([16, 8])
-    metadata = {"format": "pt"}
-    if name:
-        metadata["ss_output_name"] = name
-    if base_model:
-        metadata["ss_base_model_version"] = base_model
-    if triggers:
-        metadata["ss_tag_frequency"] = json.dumps({"1_set": {t: 1 for t in triggers}})
-    return _write_safetensors(path, tensors, metadata)
-
-
-def write_checkpoint(path):
-    """Marker-free and far over the checkpoint parameter threshold."""
-    return _write_safetensors(path, {"model.weight": _tensor([40000, 40000])})
-
-
 def write_unknown(path):
-    """Marker-free and far under it: the band the shelf must show as unknown."""
-    return _write_safetensors(path, {"vae.weight": _tensor([64, 64])})
+    """Marker-free and far under the checkpoint parameter threshold: the band
+    the shelf must show as unknown."""
+    return write_safetensors(path, {"vae.weight": tensor_entry([64, 64])})
 
 
 def _not_empty(folder):
@@ -366,8 +340,9 @@ class TestCheckpointsAndUnknowns:
         with hub.transaction() as conn:
             conn.execute("UPDATE model SET sha256 = 'deadbeef', hashed_at = 'then'")
 
-        _write_safetensors(
-            path, {"model.weight": _tensor([40000, 40000]), "extra": _tensor([2])}
+        write_safetensors(
+            path,
+            {"model.weight": tensor_entry([40000, 40000]), "extra": tensor_entry([2])},
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -1162,7 +1137,7 @@ class TestHeaderFacts:
 
     @staticmethod
     def _vae(path, dtype="BF16"):
-        return _write_safetensors(
+        return write_safetensors(
             path,
             {"decoder.conv_in.weight": {"dtype": dtype, "shape": [512, 16, 3, 3]}},
         )
@@ -1460,9 +1435,9 @@ class TestBaseModelIdentification:
         folder.mkdir()
         write_adapter(folder / "MyFlux2LoRA.safetensors")
         write_adapter(folder / "example.safetensors", base_model="SDXL_Base_V1-0")
-        _write_safetensors(
+        write_safetensors(
             folder / "Style_v2.safetensors",
-            {"blocks.0.lora_A.weight": _tensor([8, 16])},
+            {"blocks.0.lora_A.weight": tensor_entry([8, 16])},
             {"modelspec.architecture": "stable-diffusion-xl-v1-base/lora"},
         )
         folder_id = register_folder(hub, folder)
@@ -1631,9 +1606,9 @@ class TestCuratedBaseModel:
         # for the scan, which reads the header of the unchanged file once.
         folder = tmp_path / "loras"
         folder.mkdir()
-        _write_safetensors(
+        write_safetensors(
             folder / "myqwenlora.safetensors",
-            {"blocks.0.lora_A.weight": _tensor([8, 16])},
+            {"blocks.0.lora_A.weight": tensor_entry([8, 16])},
             {"modelspec.architecture": "stable-diffusion-xl-v1-base/lora"},
         )
         folder_id = register_folder(hub, folder)
@@ -1681,7 +1656,12 @@ class TestScansThatRunByThemselves:
         (folder / "fresh.safetensors.part").write_bytes(b"")
         truncated = folder / "short.safetensors"
         blob = json.dumps(
-            {"blocks.0.lora_A.weight": {**_tensor([8, 16]), "data_offsets": [0, 4096]}}
+            {
+                "blocks.0.lora_A.weight": {
+                    **tensor_entry([8, 16]),
+                    "data_offsets": [0, 4096],
+                }
+            }
         ).encode("utf-8")
         truncated.write_bytes(struct.pack("<Q", len(blob)) + blob)
         write_adapter(folder / "whole.safetensors")

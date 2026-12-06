@@ -83,14 +83,14 @@ from pixlstash.tasks.saved_recipe_convert_task import _core_successor_map
 from pixlstash.tasks.workflow_card_backfill_finder import WorkflowCardBackfillFinder
 from pixlstash.tasks.workflow_card_backfill_task import FamilyReidentifyTask
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY
-from tests.test_workflow_identity import (
+from tests.workflow_graphs import (
     CORE_V2_TWINS,
     CORE_V3_TWINS,
     CORE_V4_TWINS,
-    _FIRST_PASS_SAVE,
-    _graph,
-    _second_pass,
-    _split_loaders,
+    FIRST_PASS_SAVE,
+    make_graph,
+    second_pass,
+    split_loaders,
 )
 from tests.utils import quiesce_background_work
 
@@ -161,21 +161,21 @@ def world(tmp_path):
         return record_api_graph(hub, graph, library_uuid=LIB)
 
     # One base-model family throughout, so only the core decides the grouping.
-    speed = _graph(ckpt=SDXL, loras=(SPEED_LORA,))
+    speed = make_graph(ckpt=SDXL, loras=(SPEED_LORA,))
     speed["L0"]["inputs"]["strength_model"] = 0.5
     # Filed first, so the slot's mark freezes `structural` on the speed LoRA.
     w.s = file(speed)
-    w.a1 = file(_graph(ckpt="sdxl_a.safetensors"))
-    w.b1 = file(_graph(ckpt="sdxl_b.safetensors"))
-    w.d = file(_graph(ckpt=SDXL, face_detailer=True))
-    w.p = file(_graph(ckpt=SDXL, preview=True))
-    w.i = file(_graph(img2img=True, loras=(CHARACTER_LORA,)))
-    w.i_second = file(_graph(img2img=True, loras=(OTHER_CHARACTER_LORA,)))
+    w.a1 = file(make_graph(ckpt="sdxl_a.safetensors"))
+    w.b1 = file(make_graph(ckpt="sdxl_b.safetensors"))
+    w.d = file(make_graph(ckpt=SDXL, face_detailer=True))
+    w.p = file(make_graph(ckpt=SDXL, preview=True))
+    w.i = file(make_graph(img2img=True, loras=(CHARACTER_LORA,)))
+    w.i_second = file(make_graph(img2img=True, loras=(OTHER_CHARACTER_LORA,)))
     w.ic = file(
-        _graph(img2img=True, loras=(CHARACTER_LORA,), ckpt="sdxl_c.safetensors")
+        make_graph(img2img=True, loras=(CHARACTER_LORA,), ckpt="sdxl_c.safetensors")
     )
-    w.iu = file(_graph(img2img=True, upscale=True))
-    w.x = file(_graph(img2img=True, preview=True))
+    w.iu = file(make_graph(img2img=True, upscale=True))
+    w.x = file(make_graph(img2img=True, preview=True))
     for name in ("s", "a1", "b1", "d", "p", "i", "ic", "iu", "x"):
         setattr(w, f"{name}_key", _card(hub, getattr(w, name)))
     assert _card(hub, w.i_second) == w.i_key, "a character LoRA forked the card"
@@ -501,12 +501,12 @@ def _step_7_world(tmp_path):
     hub = HubDatabase(str(tmp_path / "hub.db"))
     folder = tmp_path / "user"
     folder.mkdir()
-    api = record_api_graph(hub, _graph(), library_uuid=LIB)
+    api = record_api_graph(hub, make_graph(), library_uuid=LIB)
     topology = record_ui_graph(hub, _EDITOR)
     for name, document in (
-        ("api.json", _graph()),
+        ("api.json", make_graph()),
         ("editor.json", _EDITOR),
-        ("pulled.json", _graph(ckpt="pulled.safetensors")),
+        ("pulled.json", make_graph(ckpt="pulled.safetensors")),
     ):
         (folder / name).write_text(json.dumps(document), encoding="utf-8")
     (folder / "editor.json.api").write_text(
@@ -874,19 +874,19 @@ def step_8(tmp_path):
     """
     hub = HubDatabase(str(tmp_path / "hub.db"))
     w = SimpleNamespace(hub=hub)
-    w.plain = record_api_graph(hub, _graph(ckpt=FLUX), library_uuid=LIB)
+    w.plain = record_api_graph(hub, make_graph(ckpt=FLUX), library_uuid=LIB)
     w.lora = record_api_graph(
-        hub, _graph(ckpt=FLUX, loras=("x.safetensors",)), library_uuid=LIB
+        hub, make_graph(ckpt=FLUX, loras=("x.safetensors",)), library_uuid=LIB
     )
-    w.qwen = record_api_graph(hub, _graph(ckpt=QWEN), library_uuid=LIB)
+    w.qwen = record_api_graph(hub, make_graph(ckpt=QWEN), library_uuid=LIB)
     w.orphan = record_api_graph(
         hub,
-        _graph(ckpt=FLUX, extra=CORE_V2_TWINS["orphan-encoder"][1]),
+        make_graph(ckpt=FLUX, extra=CORE_V2_TWINS["orphan-encoder"][1]),
         library_uuid=LIB,
     )
     w.sve = record_api_graph(
         hub,
-        _graph(ckpt=FLUX, extra=CORE_V2_TWINS["seed-variance"][1]),
+        make_graph(ckpt=FLUX, extra=CORE_V2_TWINS["seed-variance"][1]),
         library_uuid=LIB,
     )
     assert w.qwen.topology_hash == w.plain.topology_hash
@@ -1298,23 +1298,25 @@ def step_10(tmp_path):
     """
     hub = HubDatabase(str(tmp_path / "hub.db"))
     w = SimpleNamespace(hub=hub)
-    w.plain = record_api_graph(hub, _no_negative(_graph(ckpt=FLUX)), library_uuid=LIB)
+    w.plain = record_api_graph(
+        hub, _no_negative(make_graph(ckpt=FLUX)), library_uuid=LIB
+    )
     w.seed = record_api_graph(
         hub,
-        _no_negative(_graph(ckpt=FLUX, extra=CORE_V3_TWINS["seed"][1])),
+        _no_negative(make_graph(ckpt=FLUX, extra=CORE_V3_TWINS["seed"][1])),
         library_uuid=LIB,
     )
     w.aura = record_api_graph(
         hub,
-        _no_negative(_graph(ckpt=FLUX, extra=CORE_V3_TWINS["aura-flow"][1])),
+        _no_negative(make_graph(ckpt=FLUX, extra=CORE_V3_TWINS["aura-flow"][1])),
         library_uuid=LIB,
     )
-    second = _graph()["5"]
+    second = make_graph()["5"]
     second["inputs"]["latent_image"] = ["5", 0]
     w.two_pass = record_api_graph(
         hub,
         _no_negative(
-            _graph(
+            make_graph(
                 ckpt=FLUX,
                 extra={
                     "8": second,
@@ -1460,7 +1462,7 @@ def test_step_10_a_card_split_by_family_follows_each_old_workflow(step_10):
     runs = [
         record_api_graph(
             w.hub,
-            _graph(ckpt=FLUX, loras=(lora,), extra=CORE_V3_TWINS["seed"][1]),
+            make_graph(ckpt=FLUX, loras=(lora,), extra=CORE_V3_TWINS["seed"][1]),
             library_uuid=LIB,
         )
         for lora in ("a.safetensors", "b.safetensors")
@@ -1503,7 +1505,7 @@ def test_step_10_keeps_a_map_an_earlier_run_already_composed(step_10):
     w = step_10
     advanced = record_api_graph(
         w.hub,
-        _graph(ckpt=FLUX, extra=CORE_V3_TWINS["ksampler-advanced"][1]),
+        make_graph(ckpt=FLUX, extra=CORE_V3_TWINS["ksampler-advanced"][1]),
         library_uuid=LIB,
     )
     document = get_document(w.hub, advanced.structural_hash)
@@ -1582,18 +1584,20 @@ def step_13(tmp_path):
     w = SimpleNamespace(hub=hub)
 
     def checkpoint(**extra):
-        graph = _split_loaders({"class_type": "CheckpointLoaderSimple", "inputs": {}})
+        graph = split_loaders({"class_type": "CheckpointLoaderSimple", "inputs": {}})
         graph["1"]["inputs"]["ckpt_name"] = FLUX
         return _no_negative(dict(graph, **extra))
 
     patch = CORE_V4_TWINS["model-patch"][1]
-    w.plain = record_api_graph(hub, _no_negative(_graph(ckpt=FLUX)), library_uuid=LIB)
+    w.plain = record_api_graph(
+        hub, _no_negative(make_graph(ckpt=FLUX)), library_uuid=LIB
+    )
     w.patched = record_api_graph(
-        hub, _no_negative(_graph(ckpt=FLUX, extra=patch)), library_uuid=LIB
+        hub, _no_negative(make_graph(ckpt=FLUX, extra=patch)), library_uuid=LIB
     )
     w.seeded = record_api_graph(
         hub,
-        _no_negative(_graph(ckpt=FLUX, extra=CORE_V4_TWINS["seed-generator"][1])),
+        _no_negative(make_graph(ckpt=FLUX, extra=CORE_V4_TWINS["seed-generator"][1])),
         library_uuid=LIB,
     )
     w.loader = record_api_graph(hub, checkpoint(), library_uuid=LIB)
@@ -1747,9 +1751,9 @@ def step_15(tmp_path):
     zero_out = {
         "3": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["2", 0]}}
     }
-    w.typed = record_api_graph(hub, _graph(ckpt=FLUX), library_uuid=LIB)
+    w.typed = record_api_graph(hub, make_graph(ckpt=FLUX), library_uuid=LIB)
     w.zeroed = record_api_graph(
-        hub, _graph(ckpt=FLUX, extra=zero_out), library_uuid=LIB
+        hub, make_graph(ckpt=FLUX, extra=zero_out), library_uuid=LIB
     )
     w.v4_id, w.v4_labels = {}, {}
     with hub.transaction() as conn:
@@ -1822,10 +1826,8 @@ def test_the_hub_open_runs_step_15_and_reads_the_stages_again(step_15):
     """A hub already on v4 (data version 13 or 14) was written before an
     intermediate save was a stage: step 15 rewrites every row's stages."""
     w = step_15
-    two_pass = _graph(ckpt="step-15-stage.safetensors", extra=_second_pass(("5", 0)))
-    saved = record_api_graph(
-        w.hub, dict(two_pass, **_FIRST_PASS_SAVE), library_uuid=LIB
-    )
+    two_pass = make_graph(ckpt="step-15-stage.safetensors", extra=second_pass(("5", 0)))
+    saved = record_api_graph(w.hub, dict(two_pass, **FIRST_PASS_SAVE), library_uuid=LIB)
     v4 = _core_strip_v4(get_document(w.hub, saved.structural_hash))
     path = w.hub.path
     with w.hub.transaction() as conn:
@@ -2016,14 +2018,14 @@ _OBJECT_INFO = {
 def test_a_recipe_saved_on_a_checkpoint_b_card_still_runs_on_b(run_env, monkeypatch):
     server = run_env.server
     library = server.vault.library_uuid
-    second_a = _graph(ckpt="sdxl_a.safetensors")
+    second_a = make_graph(ckpt="sdxl_a.safetensors")
     second_a["5"]["inputs"]["steps"] = 21
     # Two distinct runs of A to B's one: A is the default recipe's checkpoint.
     a_runs = [
-        record_api_graph(server.hub, _graph(ckpt="sdxl_a.safetensors"), library),
+        record_api_graph(server.hub, make_graph(ckpt="sdxl_a.safetensors"), library),
         record_api_graph(server.hub, second_a, library),
     ]
-    b_run = record_api_graph(server.hub, _graph(ckpt="sdxl_b.safetensors"), library)
+    b_run = record_api_graph(server.hub, make_graph(ckpt="sdxl_b.safetensors"), library)
     b_key = _card(server.hub, b_run)
     assert b_key != _card(server.hub, a_runs[0])
     sampler, core_sampler = _labels(server.hub, b_run, "5")
@@ -2118,11 +2120,11 @@ def test_a_saved_recipe_runs_the_graph_it_was_saved_on(run_env, monkeypatch):
     server = run_env.server
     library = server.vault.library_uuid
     detailed = record_api_graph(
-        server.hub, _graph(ckpt="sdxl_a.safetensors", face_detailer=True), library
+        server.hub, make_graph(ckpt="sdxl_a.safetensors", face_detailer=True), library
     )
     with server.hub.transaction() as conn:
         convert_card_state(conn)
-    plain = record_api_graph(server.hub, _graph(ckpt="sdxl_a.safetensors"), library)
+    plain = record_api_graph(server.hub, make_graph(ckpt="sdxl_a.safetensors"), library)
     plain_key = _card(server.hub, plain)
     with server.hub.transaction() as conn:
         conn.execute(
@@ -2353,12 +2355,12 @@ def test_a_recipe_on_a_v1_workflow_is_refiled_onto_v2_with_its_addresses(run_env
     server = run_env.server
     hub = server.hub
     library = server.vault.library_uuid
-    plain = record_api_graph(hub, _graph(hires=True), library)
-    orphan_graph = _graph(hires=True, extra=CORE_V2_TWINS["orphan-encoder"][1])
+    plain = record_api_graph(hub, make_graph(hires=True), library)
+    orphan_graph = make_graph(hires=True, extra=CORE_V2_TWINS["orphan-encoder"][1])
     orphan = record_api_graph(hub, orphan_graph, library)
     qwen = record_api_graph(
         hub,
-        _graph(hires=True, ckpt=QWEN, extra=CORE_V2_TWINS["orphan-encoder"][1]),
+        make_graph(hires=True, ckpt=QWEN, extra=CORE_V2_TWINS["orphan-encoder"][1]),
         library,
     )
     assert qwen.topology_hash == orphan.topology_hash
@@ -2436,9 +2438,9 @@ def test_a_refiled_recipe_keeps_a_stage_address_on_this_librarys_base(run_env):
     hub = server.hub
     library = server.vault.library_uuid
     extra = CORE_V2_TWINS["orphan-encoder"][1]
-    pictured = record_api_graph(hub, _graph(hires=True, extra=extra), library)
+    pictured = record_api_graph(hub, make_graph(hires=True, extra=extra), library)
     richer = record_api_graph(
-        hub, _graph(hires=True, loras=("x.safetensors",), extra=extra), library
+        hub, make_graph(hires=True, loras=("x.safetensors",), extra=extra), library
     )
     v1 = _back_to_v1(hub, pictured, richer)
     old_id, old_labels = v1[pictured.topology_hash]
@@ -2520,7 +2522,7 @@ def test_a_recipe_on_a_v3_workflow_keeps_a_patch_address_as_a_stage_slot(run_env
     extra["92"] = {"class_type": "TeaCache", "inputs": {"model": ["90", 0]}}
     extra["5"]["inputs"]["model"] = ["92", 0]
     patched = record_api_graph(
-        hub, _graph(ckpt="step-13-recipe.safetensors", extra=extra), library
+        hub, make_graph(ckpt="step-13-recipe.safetensors", extra=extra), library
     )
     v3 = _core_strip_v3(get_document(hub, patched.structural_hash))
     old_labels = node_labels(v3, rounds=None)
@@ -2588,9 +2590,9 @@ def test_an_unknown_family_the_shelf_learns_moves_with_its_state(run_env):
     server = run_env.server
     hub = server.hub
     library = server.vault.library_uuid
-    known = record_api_graph(hub, _graph(ckpt=QWEN, upscale=True), library)
+    known = record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), library)
     unknown = record_api_graph(
-        hub, _graph(ckpt="house-finetune-v7.safetensors", upscale=True), library
+        hub, make_graph(ckpt="house-finetune-v7.safetensors", upscale=True), library
     )
     qwen_id = workflow_of_variant(hub, known.structural_hash)
     unknown_id = workflow_of_variant(hub, unknown.structural_hash)
@@ -2719,8 +2721,10 @@ def _share_an_unknown_workflow(hub, library, moving_ckpt, staying_ckpt):
     workflow; its own checkpoint is a different unknown, so a shelf that
     learns *moving_ckpt* moves one variant and leaves the other.
     """
-    moving = record_api_graph(hub, _graph(ckpt=moving_ckpt, upscale=True), library)
-    staying = record_api_graph(hub, _graph(ckpt=staying_ckpt, upscale=True), library)
+    moving = record_api_graph(hub, make_graph(ckpt=moving_ckpt, upscale=True), library)
+    staying = record_api_graph(
+        hub, make_graph(ckpt=staying_ckpt, upscale=True), library
+    )
     assert moving.topology_hash == staying.topology_hash
     with hub.transaction() as conn:
         conn.execute(
@@ -2829,7 +2833,7 @@ def test_a_moved_recipe_goes_where_the_move_says_not_where_a_variant_is(
     hub = server.hub
     keys = record_api_graph(
         hub,
-        _graph(ckpt="house-finetune-v15.safetensors", upscale=True),
+        make_graph(ckpt="house-finetune-v15.safetensors", upscale=True),
         server.vault.library_uuid,
     )
     here = workflow_of_variant(hub, keys.structural_hash)
@@ -2954,7 +2958,7 @@ def test_a_recipe_on_a_workflow_live_again_is_left_where_it_is(run_env):
     hub = server.hub
     keys = record_api_graph(
         hub,
-        _graph(ckpt="house-finetune-v9.safetensors", hires=True),
+        make_graph(ckpt="house-finetune-v9.safetensors", hires=True),
         server.vault.library_uuid,
     )
     live = workflow_of_variant(hub, keys.structural_hash)
@@ -3020,8 +3024,8 @@ def test_an_adopted_file_with_no_pictures_lists_once_as_its_manual_workflow(
     library = server.vault.library_uuid
     folder = tmp_path / "user"
     folder.mkdir()
-    empty = _graph(ckpt="twin-empty.safetensors", upscale=True, preview=True)
-    used = _graph(ckpt="twin-used.safetensors", face_detailer=True, preview=True)
+    empty = make_graph(ckpt="twin-empty.safetensors", upscale=True, preview=True)
+    used = make_graph(ckpt="twin-used.safetensors", face_detailer=True, preview=True)
     keys = {}
     for name, graph in (("twin-empty.json", empty), ("twin-used.json", used)):
         (folder / name).write_text(json.dumps(graph), encoding="utf-8")
@@ -3051,7 +3055,7 @@ def test_an_adopted_file_with_no_pictures_lists_once_as_its_manual_workflow(
     # A variant of the twin's card in another family is another automatic
     # workflow, and no file of it was adopted: it has no twin and lists.
     sibling = record_api_graph(
-        hub, _graph(ckpt="twin-sibling.safetensors", upscale=True, preview=True)
+        hub, make_graph(ckpt="twin-sibling.safetensors", upscale=True, preview=True)
     )
     with hub.transaction() as conn:
         conn.execute(
@@ -3352,7 +3356,9 @@ def test_a_saved_over_workflow_keeps_its_id_through_a_new_core_rule(step_10):
     later = record_api_graph(
         w.hub,
         _no_negative(
-            _graph(ckpt="flux1-dev.safetensors", extra=CORE_V3_TWINS["aura-flow"][1])
+            make_graph(
+                ckpt="flux1-dev.safetensors", extra=CORE_V3_TWINS["aura-flow"][1]
+            )
         ),
         library_uuid=LIB,
     )
@@ -3431,12 +3437,12 @@ def test_a_saved_over_workflow_keeps_its_id_through_a_family_pass(tmp_path):
     over stays as it is, the other joins the known family's workflow."""
     hub = HubDatabase(str(tmp_path / "hub.db"))
     try:
-        known = record_api_graph(hub, _graph(ckpt=QWEN, upscale=True), LIB)
+        known = record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), LIB)
         kept = record_api_graph(
-            hub, _graph(ckpt="house-kept-v1.safetensors", upscale=True), LIB
+            hub, make_graph(ckpt="house-kept-v1.safetensors", upscale=True), LIB
         )
         moving = record_api_graph(
-            hub, _graph(ckpt="house-moving-v1.safetensors", upscale=True), LIB
+            hub, make_graph(ckpt="house-moving-v1.safetensors", upscale=True), LIB
         )
         qwen_id = workflow_of_variant(hub, known.structural_hash)
         kept_id = workflow_of_variant(hub, kept.structural_hash)
@@ -3530,9 +3536,9 @@ def test_a_kept_variant_whose_family_the_shelf_learns_is_not_moved(tmp_path):
     says what the shelf knows, and it stays in the workflow keeping it."""
     hub = HubDatabase(str(tmp_path / "hub.db"))
     try:
-        known = record_api_graph(hub, _graph(ckpt=QWEN, upscale=True), LIB)
+        known = record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), LIB)
         unknown = record_api_graph(
-            hub, _graph(ckpt="house-held-v1.safetensors", upscale=True), LIB
+            hub, make_graph(ckpt="house-held-v1.safetensors", upscale=True), LIB
         )
         computed = workflow_of_variant(hub, unknown.structural_hash)
         keeper = "auto:" + "9" * 64
@@ -3570,7 +3576,7 @@ def test_a_kept_variant_does_not_keep_another_workflow_alive(tmp_path):
         moving, staying, old_id = _share_an_unknown_workflow(
             hub, LIB, "house-leaving-v1.safetensors", "house-staying-v1.safetensors"
         )
-        record_api_graph(hub, _graph(ckpt=QWEN, upscale=True), LIB)
+        record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), LIB)
         elsewhere = "auto:" + "9" * 64
         with hub.transaction() as conn:
             conn.execute(
@@ -3598,7 +3604,7 @@ def test_a_kept_variant_revives_no_retired_id(tmp_path):
     list: for a kept variant that is never the id the rule computes."""
     hub = HubDatabase(str(tmp_path / "hub.db"))
     try:
-        keys = record_api_graph(hub, _graph(ckpt=QWEN, upscale=True), LIB)
+        keys = record_api_graph(hub, make_graph(ckpt=QWEN, upscale=True), LIB)
         computed = workflow_of_variant(hub, keys.structural_hash)
         heir, keeper = "auto:" + "8" * 64, "auto:" + "9" * 64
         with hub.transaction() as conn:

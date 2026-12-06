@@ -26,12 +26,12 @@ from pixlstash.scoring.character_likeness import count_pictures_by_character_lik
 from pixlstash.services import search_query_service
 from pixlstash.tasks import TaskType
 from tests.utils import (
+    API_PREFIX,
+    poll_until_zero,
+    random_png,
     upload_pictures_and_wait,
     wait_for_faces,
-    poll_until_zero,
-    API_PREFIX,
 )
-from tests.test_server import random_images
 
 
 def _wait_for_image_embeddings(server, picture_ids, timeout_s=120):
@@ -61,8 +61,8 @@ def test_likeness_search_basic():
             assert response.status_code == 200
 
             images = [
-                ("file", ("img1.png", random_images[0], "image/png")),
-                ("file", ("img2.png", random_images[1], "image/png")),
+                ("file", ("img1.png", random_png(0), "image/png")),
+                ("file", ("img2.png", random_png(1), "image/png")),
             ]
             import_status = upload_pictures_and_wait(client, images)
             assert import_status["status"] == "completed"
@@ -103,8 +103,8 @@ def test_score_character_likeness_basic():
             character_id = resp.json()["character"]["id"]
 
             files = [
-                ("files", ("a.png", random_images[0], "image/png")),
-                ("files", ("b.png", random_images[1], "image/png")),
+                ("files", ("a.png", random_png(0), "image/png")),
+                ("files", ("b.png", random_png(1), "image/png")),
             ]
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
@@ -159,7 +159,7 @@ def test_score_character_likeness_combine_param():
             # test_score_character_likeness_basic.)
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
-                files=[("files", ("a.png", random_images[0], "image/png"))],
+                files=[("files", ("a.png", random_png(0), "image/png"))],
                 data={"reference_character_id": character_id, "combine": "max"},
             )
             assert resp.status_code != 400, resp.text
@@ -168,7 +168,7 @@ def test_score_character_likeness_combine_param():
             # scoring or inference is attempted.
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
-                files=[("files", ("a.png", random_images[0], "image/png"))],
+                files=[("files", ("a.png", random_png(0), "image/png"))],
                 data={"reference_character_id": character_id, "combine": "bogus"},
             )
             assert resp.status_code == 400, resp.text
@@ -212,7 +212,7 @@ def test_score_character_likeness_requires_auth():
             client = TestClient(server.api)
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
-                files=[("files", ("a.png", random_images[0], "image/png"))],
+                files=[("files", ("a.png", random_png(0), "image/png"))],
                 data={"reference_character_id": 1},
             )
             assert resp.status_code == 401, resp.text
@@ -260,7 +260,7 @@ def _seed_likeness_stack_scenario(client, server):
         (x_id, ref_id, ids) where ids is a dict of picture ids by key a-e, r.
     """
     images = [
-        ("file", (f"{key}.png", random_images[i], "image/png"))
+        ("file", (f"{key}.png", random_png(i), "image/png"))
         for i, key in enumerate(["a", "b", "c", "d", "e", "r"])
     ]
     import_status = upload_pictures_and_wait(client, images)
@@ -413,8 +413,8 @@ def test_face_search_basic():
             assert response.status_code == 200
 
             images = [
-                ("file", ("img1.png", random_images[0], "image/png")),
-                ("file", ("img2.png", random_images[1], "image/png")),
+                ("file", ("img1.png", random_png(0), "image/png")),
+                ("file", ("img2.png", random_png(1), "image/png")),
             ]
             import_status = upload_pictures_and_wait(client, images)
             assert import_status["status"] == "completed"
@@ -490,7 +490,7 @@ def _seed_character_face_search_scenario(client, server):
     """
     keys = ["ref1", "ref2", "near", "far", "two_faces"]
     images = [
-        ("file", (f"{key}.png", random_images[i], "image/png"))
+        ("file", (f"{key}.png", random_png(i), "image/png"))
         for i, key in enumerate(keys)
     ]
     import_status = upload_pictures_and_wait(client, images)
@@ -638,7 +638,7 @@ def test_face_search_reference_scores_expose_per_reference_agreement():
 
             keys = ["ref_x", "ref_y", "only_x", "both"]
             images = [
-                ("file", (f"{key}.png", random_images[i], "image/png"))
+                ("file", (f"{key}.png", random_png(i), "image/png"))
                 for i, key in enumerate(keys)
             ]
             import_status = upload_pictures_and_wait(client, images)
@@ -925,7 +925,7 @@ def set_env():
             assert resp.status_code == 200
 
             images = [
-                ("file", (f"{key}.png", random_images[i], "image/png"))
+                ("file", (f"{key}.png", random_png(i), "image/png"))
                 for i, key in enumerate(_SET_KEYS)
             ]
             import_status = upload_pictures_and_wait(client, images)
@@ -1400,7 +1400,7 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     resp = client.post(
         f"{API_PREFIX}/pictures/likeness-search",
         params={"top_n": 500},
-        files=[("files", ("query.png", random_images[0], "image/png"))],
+        files=[("files", ("query.png", random_png(0), "image/png"))],
     )
 
     assert resp.status_code == 200, resp.text

@@ -16,99 +16,30 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import time
 from types import SimpleNamespace
 
 import psutil
 import pytest
 
 from pixlstash.training_plugins.ai_toolkit import adapter as local_ai_toolkit_module
-from pixlstash.training.backend import TrainingHandle, TrainingSpec
+from pixlstash.training.backend import TrainingHandle
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin, safe_job_stem
 
+from tests.training.ai_toolkit_harness import (
+    job_status,
+    make_backend,
+    make_spec,
+    poll_until,
+)
 from tests.training.fake_run import _init_loss_db, _log_step
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-# A trimmed, fast template (12 steps, save_every 4) used to drive the stub.
-# We adjust steps/save_every per test by writing a derived template, rather
-# than via config_overrides: deep_merge replaces a list (process[]) wholesale,
-# so patching process[0] would drop the placeholders it carries, and that
-# wholesale-replacement contract is covered in test_config_render.py instead.
-_FAST_TEMPLATE_PATH = os.path.join(_THIS_DIR, "fast_template.json")
-
-
-def _make_backend() -> AiToolkitPlugin:
-    """Construct a AiToolkitPlugin pointed at the in-tree fake run script."""
-    return AiToolkitPlugin(
-        ai_toolkit_repo_path=_THIS_DIR,
-        ai_toolkit_python=sys.executable,
-        run_script="fake_run.py",
-    )
-
-
-def _write_template(tmp_path, *, steps: int, save_every: int) -> str:
-    """Write a per-test copy of the fast template with the given step config.
-
-    Args:
-        tmp_path: Pytest tmp dir to write the derived template into.
-        steps: Value for ``train.steps``.
-        save_every: Value for ``save.save_every``.
-
-    Returns:
-        Path to the written template JSON.
-    """
-    with open(_FAST_TEMPLATE_PATH, encoding="utf-8") as fh:
-        template = json.load(fh)
-    process = template["config"]["process"][0]
-    process["train"]["steps"] = steps
-    process["save"]["save_every"] = save_every
-    path = os.path.join(str(tmp_path), "template.json")
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(template, fh)
-    return path
-
-
-def _make_spec(tmp_path, *, steps: int = 12, save_every: int = 4, **kwargs):
-    """Build a TrainingSpec with sensible defaults for the fast stub run."""
-    dataset_dir = os.path.join(str(tmp_path), "dataset")
-    os.makedirs(dataset_dir, exist_ok=True)
-    defaults = dict(
-        job_id="job-uuid-1234",
-        job_name="testjob",
-        template_path=_write_template(tmp_path, steps=steps, save_every=save_every),
-        dataset_dir=dataset_dir,
-        trigger_word="ohwx_person",
-        work_dir=os.path.join(str(tmp_path), "work"),
-        gpu_ids="0",
-        config_overrides=None,
-    )
-    defaults.update(kwargs)
-    return TrainingSpec(**defaults)
-
-
-def _poll_until(predicate, *, timeout=15.0, interval=0.02):
-    """Poll *predicate* until it returns truthy or *timeout* elapses.
-
-    Args:
-        predicate: Zero-arg callable; its truthy return ends the wait.
-        timeout: Max seconds to wait.
-        interval: Sleep between polls.
-
-    Returns:
-        The truthy value, or the final (falsy) value on timeout.
-    """
-    deadline = time.monotonic() + timeout
-    value = predicate()
-    while not value and time.monotonic() < deadline:
-        time.sleep(interval)
-        value = predicate()
-    return value
 
 
 def test_prepare_creates_db_row_and_config(tmp_path):
     """prepare() lays out paths, creates the Job table + queued row, writes config."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
 
     handle = backend.prepare(spec)
 
@@ -154,8 +85,8 @@ def test_prepare_creates_db_row_and_config(tmp_path):
 def test_prepare_adds_sample_now_to_a_job_db_made_before_it(tmp_path):
     """A pass re-prepares in the same work dir: an older Job table gains the
     column the trainer polls, and keeps its row."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     db_path = backend.handle_for(
         spec.work_dir, spec.job_id, spec.job_name
     ).sqlite_db_path
@@ -186,8 +117,8 @@ def test_prepare_adds_sample_now_to_a_job_db_made_before_it(tmp_path):
 
 def test_config_written_ascii_only(tmp_path):
     """A non-ASCII trigger word is escaped to \\uXXXX in the written config."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path, trigger_word="naïve_café")
+    backend = make_backend()
+    spec = make_spec(tmp_path, trigger_word="naïve_café")
 
     handle = backend.prepare(spec)
 
@@ -200,8 +131,8 @@ def test_config_written_ascii_only(tmp_path):
 
 def test_submit_spawns_and_records_pid(tmp_path):
     """submit() launches the process, records a pid, and sets status running."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
@@ -210,7 +141,7 @@ def test_submit_spawns_and_records_pid(tmp_path):
         assert handle.pid > 0
         # pid.txt recorded.
         pid_file = os.path.join(handle.work_dir, "pid.txt")
-        assert _poll_until(lambda: os.path.exists(pid_file))
+        assert poll_until(lambda: os.path.exists(pid_file))
         with open(pid_file, encoding="utf-8") as fh:
             assert int(fh.read().strip()) == handle.pid
     finally:
@@ -220,14 +151,14 @@ def test_submit_spawns_and_records_pid(tmp_path):
 
 def test_full_run_progresses_to_completed(tmp_path):
     """Polling shows running→completed, advancing step, loss curve, artifacts."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
 
     # Observe at least one running snapshot with a real step before completion.
-    saw_running = _poll_until(
+    saw_running = poll_until(
         lambda: (
             backend.progress(handle).status == "running"
             and backend.progress(handle).step >= 1
@@ -235,7 +166,7 @@ def test_full_run_progresses_to_completed(tmp_path):
     )
     assert saw_running, "never observed a running snapshot with step >= 1"
 
-    assert _poll_until(lambda: backend.progress(handle).status == "completed")
+    assert poll_until(lambda: backend.progress(handle).status == "completed")
     progress = backend.progress(handle)
     assert progress.status == "completed", f"status was {progress.status!r}"
     assert progress.step == 12
@@ -258,7 +189,7 @@ def test_full_run_progresses_to_completed(tmp_path):
     assert len(progress.samples) >= 1
 
     # Process should have exited on its own.
-    assert _poll_until(lambda: not backend.is_alive(handle))
+    assert poll_until(lambda: not backend.is_alive(handle))
 
 
 # Launches a run from a backend whose stdout/stderr are pipes, prints the handle
@@ -282,7 +213,7 @@ def test_a_run_outlives_the_backend_and_its_closed_streams(tmp_path, monkeypatch
     BrokenPipeError and the run dies mid-way.
     """
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.05")
-    spec = _make_spec(tmp_path, steps=20, save_every=0)
+    spec = make_spec(tmp_path, steps=20, save_every=0)
     launcher = subprocess.Popen(
         [
             sys.executable,
@@ -303,10 +234,10 @@ def test_a_run_outlives_the_backend_and_its_closed_streams(tmp_path, monkeypatch
     launcher.wait(timeout=30)
     assert line, "the launcher printed no handle"
     handle = TrainingHandle(**json.loads(line))
-    backend = _make_backend()
+    backend = make_backend()
     try:
-        assert _poll_until(lambda: not backend.is_alive(handle), timeout=30)
-        assert _job_status(handle) == "completed"
+        assert poll_until(lambda: not backend.is_alive(handle), timeout=30)
+        assert job_status(handle) == "completed"
         with open(os.path.join(handle.work_dir, "trainer_output.log")) as fh:
             output = fh.read()
         assert "step 20/20" in output
@@ -317,17 +248,17 @@ def test_a_run_outlives_the_backend_and_its_closed_streams(tmp_path, monkeypatch
 
 def test_cancel_midrun_stops_job_and_kills_process(tmp_path, monkeypatch):
     """cancel() mid-run leaves Job status 'stopped' and the process dead."""
-    backend = _make_backend()
+    backend = make_backend()
     # Slow each step down and use plenty of steps so cancel reliably lands
     # mid-run (the stub inherits this env from the parent at submit time).
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.02")
-    spec = _make_spec(tmp_path, steps=500, save_every=50)
+    spec = make_spec(tmp_path, steps=500, save_every=50)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
 
     # Wait until it is genuinely running and has advanced at least one step.
-    assert _poll_until(
+    assert poll_until(
         lambda: (
             backend.progress(handle).status == "running"
             and backend.progress(handle).step >= 1
@@ -337,27 +268,16 @@ def test_cancel_midrun_stops_job_and_kills_process(tmp_path, monkeypatch):
     backend.cancel(handle)
 
     # The process must be dead.
-    assert _poll_until(lambda: not backend.is_alive(handle)), "process still alive"
+    assert poll_until(lambda: not backend.is_alive(handle)), "process still alive"
 
     # Status must be 'stopped' (cooperative), not 'completed'.
-    assert _poll_until(lambda: backend.progress(handle).status in {"stopped", "error"})
+    assert poll_until(lambda: backend.progress(handle).status in {"stopped", "error"})
     progress = backend.progress(handle)
     assert progress.status == "stopped", (
         f"expected cooperative stop, got {progress.status!r}"
     )
     # It stopped before reaching the full step count.
     assert progress.step < 500
-
-
-def _job_status(handle) -> str:
-    """The Job row's status, read from the job's own database."""
-    conn = sqlite3.connect(handle.sqlite_db_path)
-    try:
-        return conn.execute(
-            "SELECT status FROM Job WHERE id=?", (handle.job_id,)
-        ).fetchone()[0]
-    finally:
-        conn.close()
 
 
 def test_cancel_never_signals_a_pid_that_is_not_the_trainer(tmp_path):
@@ -368,8 +288,8 @@ def test_cancel_never_signals_a_pid_that_is_not_the_trainer(tmp_path):
     process: its cmdline names neither the run script nor the job's config. It
     must survive, and the job is marked stopped.
     """
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
     AiToolkitPlugin._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
     sleeper = subprocess.Popen(
@@ -379,7 +299,7 @@ def test_cancel_never_signals_a_pid_that_is_not_the_trainer(tmp_path):
         handle.pid = sleeper.pid
         backend.cancel(handle)
         assert sleeper.poll() is None, "cancel signalled a process that is not ours"
-        assert _job_status(handle) == "stopped"
+        assert job_status(handle) == "stopped"
         assert not backend.is_alive(handle)
     finally:
         sleeper.kill()
@@ -392,8 +312,8 @@ def test_an_unverifiable_inherited_pid_stays_alive_but_is_never_signalled(
     """Where the cmdline cannot be read (macOS has no /proc), liveness falls back
     to the pid existing - calling a running trainer dead would finalise it
     mid-run - while cancel still refuses to signal what it cannot verify."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
     AiToolkitPlugin._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
     monkeypatch.setattr(AiToolkitPlugin, "_is_our_trainer", lambda self, h: None)
@@ -418,8 +338,8 @@ def test_trainer_identity_is_read_through_psutil_not_proc(tmp_path, monkeypatch)
     cmdline. A process that names another run, or that cannot be read, is not
     verified.
     """
-    backend = _make_backend()
-    handle = backend.prepare(_make_spec(tmp_path))
+    backend = make_backend()
+    handle = backend.prepare(make_spec(tmp_path))
     handle.pid = 987_654_321  # no such pid on any platform
     argv_for = {}
 
@@ -451,8 +371,8 @@ def test_cancel_still_signals_an_inherited_trainer_it_can_verify(tmp_path, monke
     monkeypatch.setattr(
         "pixlstash.training_plugins.ai_toolkit.adapter._CANCEL_GRACE_SECONDS", 0.2
     )
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
     AiToolkitPlugin._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
     trainer = subprocess.Popen(
@@ -482,11 +402,11 @@ def _submit_loading(tmp_path, monkeypatch):
         "pixlstash.training_plugins.ai_toolkit.adapter._CANCEL_GRACE_SECONDS", 0.2
     )
     monkeypatch.setenv("FAKE_RUN_LOAD_SECONDS", "15")
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
     backend.submit(handle, spec)
-    assert _poll_until(lambda: backend.progress(handle).info == "Loading model")
+    assert poll_until(lambda: backend.progress(handle).info == "Loading model")
     return backend, handle
 
 
@@ -536,7 +456,7 @@ def test_ending_the_trainer_tree_ends_the_processes_it_started():
     trainer = psutil.Process(parent.pid)
     workers = []
     try:
-        workers = _poll_until(lambda: trainer.children(recursive=True))
+        workers = poll_until(lambda: trainer.children(recursive=True))
         assert workers, "the trainer never started its worker"
 
         AiToolkitPlugin._end_process_tree(parent.pid, force=False)
@@ -583,8 +503,8 @@ def test_the_trainer_gets_expandable_segments_unless_the_owner_chose(
         return _Process()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     backend.submit(backend.prepare(spec), spec)
 
     got = {
@@ -680,8 +600,8 @@ def test_the_trainer_does_not_inherit_the_backends_python_path_or_secrets(
         return _Process()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     backend.submit(backend.prepare(spec), spec)
 
     # Only the folder of the hook that writes its memory peaks, which holds no
@@ -697,15 +617,15 @@ def test_the_trainer_does_not_inherit_the_backends_python_path_or_secrets(
 
 def test_hf_token_never_written_to_log(tmp_path):
     """The HF token value must never appear in the trainer log file."""
-    backend = _make_backend()
+    backend = make_backend()
     secret = "fake-hf-token-value-123"
-    spec = _make_spec(tmp_path, hf_token=secret)
+    spec = make_spec(tmp_path, hf_token=secret)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
     try:
         # Let the run finish so the full log is written.
-        assert _poll_until(lambda: not backend.is_alive(handle))
+        assert poll_until(lambda: not backend.is_alive(handle))
         assert os.path.exists(handle.log_path)
         with open(handle.log_path, encoding="utf-8") as fh:
             log_contents = fh.read()
@@ -718,8 +638,8 @@ def test_hf_token_never_written_to_log(tmp_path):
 
 def test_reconcile_marks_interrupted_when_dead_and_nonterminal(tmp_path):
     """reconcile() flags a dead, non-terminal job as error (interrupted)."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
 
     # Simulate a server that launched a job, recorded a (now-dead) pid, and left
@@ -818,8 +738,8 @@ def test_safe_job_stem_caps_length():
 
 def test_prepare_confines_malicious_name_under_work_dir(tmp_path):
     """A traversal-style name lands under work_dir, not outside it."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path, job_name="../../etc/passwd")
+    backend = make_backend()
+    spec = make_spec(tmp_path, job_name="../../etc/passwd")
 
     handle = backend.prepare(spec)
 
@@ -845,14 +765,14 @@ def test_malicious_name_run_completes_and_handle_round_trips(tmp_path):
     checkpoint scan, and (c) a handle reconstructed from the stored display name
     via handle_for (the cancel/reattach/reconcile path).
     """
-    backend = _make_backend()
+    backend = make_backend()
     display_name = "a/b/c"
-    spec = _make_spec(tmp_path, job_name=display_name)
+    spec = make_spec(tmp_path, job_name=display_name)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
 
-    assert _poll_until(lambda: backend.progress(handle).status == "completed")
+    assert poll_until(lambda: backend.progress(handle).status == "completed")
     progress = backend.progress(handle)
     assert progress.status == "completed", f"status was {progress.status!r}"
     # Final checkpoint stem is the sanitised stem, under save_root.
@@ -930,7 +850,7 @@ def test_scan_checkpoints_survives_a_checkpoint_pruned_mid_scan(tmp_path, monkey
     monkeypatch.setattr(os.path, "getmtime", pruned_getmtime)
     handle = SimpleNamespace(save_root=str(save_root))
 
-    intermediate, final = _make_backend()._scan_checkpoints(handle)
+    intermediate, final = make_backend()._scan_checkpoints(handle)
 
     assert intermediate == [str(save_root / "run_000000200.safetensors")]
     assert final is None
@@ -952,7 +872,7 @@ def test_a_loss_that_is_not_finite_is_flagged_in_the_curve(tmp_path):
     finally:
         writer.close()
 
-    curve, max_step = _make_backend()._read_loss_db(handle)
+    curve, max_step = make_backend()._read_loss_db(handle)
 
     flagged = [{"step": s, "loss": None, "non_finite": True} for s in (2, 3, 4)]
     assert curve == [{"step": 1, "loss": 0.9}, *flagged, {"step": 5, "loss": 0.6}]

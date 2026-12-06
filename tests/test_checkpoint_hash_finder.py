@@ -31,7 +31,7 @@ from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
 from pixlstash.utils.path_utils import open_unchanged
 from pixlstash.work_planner import WorkPlanner
-from tests.utils import named_pipe
+from tests.utils import named_pipe, queued
 
 
 def register(
@@ -84,16 +84,6 @@ def register(
             ),
         )
     return model_id
-
-
-def queued(hub, model_id, path):
-    """The batch entry the finder hands out for *model_id* at *path*."""
-    row = hub.fetchone(
-        "SELECT m.file_size, mf.file_mtime FROM model m "
-        "JOIN model_file mf ON mf.model_id = m.id WHERE m.id = ?",
-        (model_id,),
-    )
-    return (model_id, str(path), row["file_size"], row["file_mtime"])
 
 
 def rows(hub):
