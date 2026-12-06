@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, persist_server_config
+from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 from pixlstash.utils.path_utils import path_is_within
 
 logger = get_logger(__name__)
@@ -24,34 +25,49 @@ logger = get_logger(__name__)
 #: Every suffix the picture route has cached a render under and no longer
 #: reads, newest first. A suffix retired from ``image_utils`` belongs here.
 RETIRED_RENDER_SUFFIXES = ("_watermarked-v2", "_watermarked", "_oriented")
+#: What the route cached renders of: images, but never HEIC, which it
+#: transcodes per request.
+_RENDERED_EXTS = SUPPORTED_IMAGE_EXTS - {".heic", ".heif"}
 
 
 def remove_retired_renders(image_root: str, file_paths: Iterable[Optional[str]]) -> int:
     """Delete the retired-name renders beside each picture; count removed.
 
-    Only the exact paths the route wrote, beside a picture stored relative to
-    *image_root*: a reference-folder picture's path is absolute and nothing was
-    cached beside it, and a stored path that leaves *image_root* is not this
-    library's. A file at a render's name that is itself a picture is kept: an
-    older scan indexed renders as pictures, and those rows may carry tags and
-    set memberships. Failures are logged, not raised; the file stays for the
-    owner to remove, and the next deletion of its picture does not reach it.
+    Only at the paths the route wrote, beside an image (not HEIC, which the
+    route never cached) stored relative to *image_root*: a reference-folder
+    picture's path is absolute and nothing was cached beside it, and a stored
+    path that leaves *image_root* - lexically or through a symlinked folder -
+    is not this library's. A file at a render's name that is itself a picture
+    is kept: an older scan indexed renders as pictures, and those rows may
+    carry tags and set memberships. Names are compared on resolved folders
+    and case-folded, so a row spelled through another case or alias still
+    keeps its file. Failures are logged, not raised; the file stays for the
+    owner to remove.
     """
+    real_root = os.path.realpath(image_root)
+    real_dirs: dict[str, str] = {}
+
+    def resolved(path: str) -> str:
+        folder = os.path.dirname(path)
+        if folder not in real_dirs:
+            real_dirs[folder] = os.path.realpath(folder)
+        return os.path.join(real_dirs[folder], os.path.basename(path))
+
     paths = [p for p in file_paths if p]
-    pictures = {
-        os.path.normcase(os.path.abspath(os.path.join(image_root, p))) for p in paths
-    }
+    pictures = {resolved(os.path.join(image_root, p)).casefold() for p in paths}
     removed = 0
     for file_path in paths:
         if os.path.isabs(file_path):
             continue
         picture = os.path.join(image_root, file_path)
-        if not path_is_within(picture, image_root):
-            continue
         stem, ext = os.path.splitext(picture)
+        if ext.lower() not in _RENDERED_EXTS:
+            continue
+        if not path_is_within(resolved(picture), real_root):
+            continue
         for suffix in RETIRED_RENDER_SUFFIXES:
             render = f"{stem}{suffix}{ext}"
-            if os.path.normcase(os.path.abspath(render)) in pictures:
+            if resolved(render).casefold() in pictures:
                 continue
             if not os.path.isfile(render):
                 continue

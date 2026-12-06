@@ -42,8 +42,19 @@ def test_only_retired_names_beside_a_library_picture_go(tmp_path):
     reference = tmp_path / "refs"
     _touch(reference / "c.png")
     owners = _touch(reference / "c_watermarked.png")
-    # A stored path that leaves the library reaches nothing outside it.
+    # A stored path that leaves the library reaches nothing outside it, nor
+    # does one through a folder in the library that links outside it.
     outside = _touch(tmp_path / "d_oriented.png")
+    linked = tmp_path / "linked"
+    _touch(linked / "e.png")
+    through_link = _touch(linked / "e_oriented.png")
+    os.symlink(linked, root / "Link")
+    # A row spelled in another case still keeps its file.
+    other_case = _touch(root / "Mira" / "f_oriented.png")
+    _touch(root / "Mira" / "f.png")
+    # Nothing was cached beside a video.
+    _touch(root / "Mira" / "g.mp4")
+    video = _touch(root / "Mira" / "g_oriented.mp4")
 
     removed = remove_retired_renders(
         str(root),
@@ -53,13 +64,18 @@ def test_only_retired_names_beside_a_library_picture_go(tmp_path):
             "Mira/b_oriented.png",
             str(reference / "c.png"),
             "../d.png",
+            "Link/e.png",
+            "Mira/f.png",
+            "Mira/F_Oriented.png",
+            "Mira/g.mp4",
             None,
         ],
     )
 
     assert removed == len(retired)
     assert [p for p in retired if os.path.exists(p)] == []
-    assert all(os.path.exists(p) for p in [*current, indexed, owners, outside])
+    kept = [*current, indexed, owners, outside, through_link, other_case, video]
+    assert [p for p in kept if not os.path.exists(p)] == []
 
 
 class _Db:
