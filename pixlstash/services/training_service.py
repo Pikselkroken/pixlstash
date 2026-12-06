@@ -929,9 +929,11 @@ class TrainingService:
                 self._finalize(backend, handle, info, progress)
         except Exception:
             logger.exception("Re-attached job %s failed during polling", info["uuid"])
-            # Every status but stopped, as in _run_job: a Stop that landed
-            # first is the run's end.
-            self._update_job(
+            # Every status a re-attached run can hold but stopped: a Stop that
+            # landed first is the run's end. The startup reconcile re-attaches
+            # only runs left running, stopping, or completed but not imported,
+            # so it is never queued.
+            if self._update_job(
                 info["uuid"],
                 status="error",
                 error="Polling failed after re-attach",
@@ -940,7 +942,12 @@ class TrainingService:
                     "completed",
                     "error",
                 ),
-            )
+            ):
+                self._emit_progress(
+                    info["uuid"],
+                    status="error",
+                    message="Polling failed after re-attach",
+                )
         finally:
             with self._active_lock:
                 # Only the run that holds the slot clears it: a later run may
