@@ -12,6 +12,7 @@ import sys
 import threading
 from typing import Iterable
 
+from fastapi import HTTPException
 from starlette.requests import Request
 
 from pixlstash.database import DBPriority
@@ -51,6 +52,11 @@ REFRESH_WINDOW_S = 2.0
 # How many times one refresh re-runs while a pass still changes something: a
 # smart set whose rule names another smart set sees that set's new members.
 MAX_PASSES = 3
+
+# The rules the listing refused, as (set id, rule), each logged once: a stored
+# rule holding a value the listing has since refused fails every refresh the
+# same way.
+_refused: set[tuple[int, str]] = set()
 
 
 def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]:
@@ -124,6 +130,16 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
                     project_ids,
                     priority=DBPriority.IMMEDIATE,
                 )
+            except HTTPException as exc:
+                if (set_id, query) not in _refused:
+                    _refused.add((set_id, query))
+                    logger.warning(
+                        "Smart set %s is not refreshed: the listing refuses its "
+                        "filter %r: %s",
+                        set_id,
+                        query,
+                        exc.detail,
+                    )
             except Exception as exc:
                 logger.warning(
                     "Smart set %s was not refreshed (filter %r): %s",

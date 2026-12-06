@@ -23,6 +23,7 @@ from pixlstash.db_models import (
     Face,
     Picture,
     PictureProjectMember,
+    PictureSet,
     PictureSetMember,
     Tag,
 )
@@ -298,6 +299,30 @@ def test_a_locked_custom_set_refuses_a_reset(env):
     assert r.status_code == 423, r.text
     client.patch(f"/picture_sets/{set_id}", json={"locked": False})
     assert _members(client, set_id) == {b}
+
+
+def test_a_stored_rule_the_listing_refuses_is_logged_once(env, caplog):
+    """A rule saved before the listing refused one of its values fails every
+    refresh the same way: one warning, without a traceback."""
+    server, client = env
+    _pictures(server, "smart-refused", [5])
+    set_id = _smart(client, "Refused", "tag=smart-refused")
+
+    def store_refused_rule(session):
+        picture_set = session.get(PictureSet, set_id)
+        picture_set.smart = {
+            **picture_set.smart,
+            "filter": "tag=smart-refused&tag_confidence_below=hat%3A1.5",
+        }
+        session.commit()
+
+    server.vault.db.run_task(store_refused_rule)
+    with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
+        refresh_smart_sets(server, [set_id])
+        refresh_smart_sets(server, [set_id])
+    warnings = [r for r in caplog.records if r.name == smart_set_refresher.__name__]
+    assert len(warnings) == 1
+    assert warnings[0].exc_info is None
 
 
 def test_a_sets_projects_scope_its_filter(env):
