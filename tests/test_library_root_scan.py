@@ -293,8 +293,8 @@ def test_a_render_named_file_in_a_reference_folder_is_indexed(server):
 
 
 def test_a_cached_render_indexed_as_a_picture_keeps_its_row(server):
-    """The scan deletes a row whose file it did not list, so a render indexed
-    before it was skipped would otherwise lose its row, tags and all."""
+    """A row at a render's name is a picture: the scan skips only renders
+    nobody indexed, so the row and its tags stay."""
     root = server.vault.image_root
     _make_image(os.path.join(root, "kept", "c.png"), (92, 10, 10))
     _make_image(os.path.join(root, "kept", "c_watermarked.png"), (92, 20, 10))
@@ -307,6 +307,23 @@ def test_a_cached_render_indexed_as_a_picture_keeps_its_row(server):
         "kept/c.png",
     ]
     assert _managed(server, "kept/")[0].id == render_id
+
+
+def test_a_picture_renamed_to_a_render_name_keeps_its_row(server):
+    root = server.vault.image_root
+    original = _make_image(os.path.join(root, "rnr", "a.png"), (94, 10, 10))
+    _run_root_scan(server)
+    (pic,) = _managed(server, "rnr/")
+    _tag(server, pic.id, "portrait")
+
+    os.rename(original, os.path.join(root, "rnr", "a_watermarked.png"))
+    result = _run_root_scan(server)
+
+    assert pic.id in result["moved_picture_ids"]
+    (after,) = _managed(server, "rnr/")
+    assert after.id == pic.id
+    assert after.file_path == "rnr/a_watermarked.png"
+    assert _tags(server, pic.id) == ["portrait"]
 
 
 def test_an_owner_move_in_a_laid_out_root_is_queued_for_review(server):
