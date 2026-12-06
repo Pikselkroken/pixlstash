@@ -1717,7 +1717,7 @@ class _ClosingSocket:
         self.closed.set()
 
 
-_RESTORE_CLOSE = {"code": 1012, "reason": "Database restore in progress"}
+_RESTORE_CLOSE = {"code": 1012, "reason": "Database restore in progress", "lease": None}
 
 
 def _auth_service(exit_seconds: float) -> AuthService:
@@ -1773,32 +1773,134 @@ def test_the_restore_barrier_cancels_a_handler_that_does_not_end():
     assert socket.closed.is_set()
 
 
-def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
-    """A close that never returns, as to a peer that stopped reading, still
-    ends the handler within the bound, so its lease cannot hold the drain."""
+class _PeerNotReadingSocket(_ClosingSocket):
+    """A socket whose peer stopped reading: as on uvicorn, the close frame is
+    not written until the peer reads again, and only then is the handler
+    woken. A cancelled close never writes it."""
+
+    def __init__(self):
+        super().__init__()
+        self.reading = asyncio.Event()
+        self.frames = []
+
+    async def close(self, code, reason):
+        if self.application_state is WebSocketState.DISCONNECTED:
+            raise RuntimeError('Cannot call "send" once a close message has been sent.')
+        # Starlette marks the socket closed before handing the close on.
+        self.application_state = WebSocketState.DISCONNECTED
+        await self.reading.wait()
+        self.frames.append((code, reason))
+        self.closed.set()
+
+
+def test_the_restore_drain_does_not_wait_on_a_close_to_a_stalled_tab():
+    """A tab that stopped reading cannot be sent its restore close within the
+    bound. Its handler is not cancelled, which would drop the connection with
+    no reason and send the tab down the plain reconnect path; its lease is
+    released instead, so the drain goes on. When the tab reads again it gets
+    the reason, and its handler ends by itself."""
+    auth = _auth_service(exit_seconds=0.1)
+    auth._RESTORE_DRAIN_TIMEOUT_SECONDS = 5.0
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    socket = _PeerNotReadingSocket()
+    session = WebSocketAuth(user_id=1, is_owner=True, session_id="example-session")
+
+    async def handler():
+        lease = auth.register_authenticated_websocket(
+            socket, session, auth.admission_generation()
+        )
+        try:
+            await socket.closed.wait()
+        finally:
+            auth.unregister_authenticated_websocket(lease)
+
+    try:
+        handler_task = asyncio.run_coroutine_threadsafe(_start(handler()), loop).result(
+            timeout=5
+        )
+        while not auth._active_restore_websockets:
+            time.sleep(0.01)
+
+        auth.close_auth_for_restore()
+
+        assert not auth._active_restore_websockets
+        assert socket.frames == [], "the close went out before the tab read"
+        assert not handler_task.done(), "the handler ended while its close waited"
+
+        loop.call_soon_threadsafe(socket.reading.set)
+        asyncio.run_coroutine_threadsafe(
+            asyncio.wait({handler_task}, timeout=5), loop
+        ).result(timeout=10)
+        assert socket.frames == [(1012, "Database restore in progress")]
+        assert handler_task.done() and not handler_task.cancelled()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+
+
+async def _start(coro):
+    task = asyncio.ensure_future(coro)
+    await asyncio.sleep(0)
+    return task
+
+
+def test_a_second_close_joins_one_still_waiting_on_its_peer():
+    """A broadcast's close to a stalled tab, then a restore and a credential
+    end, all reach one socket. The later ones join the first close rather than
+    giving up on it and ending the handler, so the tab still gets the first
+    reason and the handler is never cancelled."""
     auth = _auth_service(exit_seconds=0.05)
-
-    class _StuckSocket:
-        application_state = WebSocketState.CONNECTED
-
-        async def close(self, code, reason):
-            await asyncio.Event().wait()
+    socket = _PeerNotReadingSocket()
 
     async def run():
-        task = asyncio.create_task(asyncio.Event().wait())
-        await asyncio.sleep(0)
-        termination = asyncio.create_task(
-            auth._terminate_authenticated_websocket(
-                _StuckSocket(), task, **_RESTORE_CLOSE
+        handler = await _start(socket.closed.wait())
+        first = auth.close_websocket(socket, code=1012, reason="Missed updates")
+        terminations = [
+            asyncio.create_task(
+                auth._terminate_authenticated_websocket(socket, handler, **close)
             )
-        )
-        await asyncio.wait({task}, timeout=2)
-        ended = task.cancelled()
-        termination.cancel()
-        task.cancel()
-        return ended
+            for close in (
+                _RESTORE_CLOSE,
+                {"code": 1008, "reason": "Credential ended", "lease": None},
+            )
+        ]
+        await asyncio.sleep(0.3)
+        cancelled_while_waiting = handler.cancelled()
+        socket.reading.set()
+        await asyncio.wait_for(asyncio.gather(first, *terminations), timeout=5)
+        return cancelled_while_waiting, handler.cancelled()
 
-    assert asyncio.run(run()), "a close that never returned kept the handler running"
+    cancelled_while_waiting, cancelled = asyncio.run(run())
+    assert not cancelled_while_waiting, "a later close ended the handler"
+    assert not cancelled
+    assert socket.frames == [(1012, "Missed updates")]
+
+
+def test_a_handler_still_running_after_a_late_close_is_cancelled():
+    """The handler bound still applies once a late close has gone out: a
+    handler that ignores it is cancelled, the bound after the frame."""
+    auth = _auth_service(exit_seconds=0.05)
+    socket = _PeerNotReadingSocket()
+
+    async def run():
+        handler = await _start(asyncio.Event().wait())
+        termination = asyncio.create_task(
+            auth._terminate_authenticated_websocket(socket, handler, **_RESTORE_CLOSE)
+        )
+        await asyncio.sleep(0.2)
+        waited = not handler.done()
+        socket.reading.set()
+        await asyncio.wait_for(termination, timeout=5)
+        await asyncio.wait({handler}, timeout=5)
+        return waited, handler.cancelled()
+
+    waited, cancelled = asyncio.run(run())
+    assert waited, "the handler was ended before its close went out"
+    assert cancelled, "a handler that ignored its close was left running"
+    assert socket.frames == [(1012, "Database restore in progress")]
 
 
 @pytest.mark.parametrize(
@@ -1830,6 +1932,7 @@ def test_a_scheduled_close_that_raises_is_logged(credential, named):
             WebSocketAuth(user_id=1, is_owner=False, **credential),
             code=1008,
             reason="Credential ended",
+            lease=None,
         )
         for _ in range(200):
             if auth._logger.error.called:
@@ -1937,6 +2040,7 @@ def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():
         WebSocketAuth(user_id=1, is_owner=False, token_public_id="tok-public"),
         code=1008,
         reason="Credential ended",
+        lease=None,
     )
 
     auth._logger.error.assert_called_once()

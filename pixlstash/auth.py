@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import hashlib
 import ipaddress
 import os
@@ -886,8 +885,14 @@ class AuthService:
         self._RESTORE_DRAIN_TIMEOUT_SECONDS = 30.0
         # How long the restore lets one handler end by itself after closing its
         # socket before cancelling it. uvicorn hands the handler its disconnect
-        # as it sends the close, so only a stuck handler waits this out.
+        # as it writes the close, so only a stuck handler, or a close waiting
+        # on a tab that stopped reading, waits this out.
         self._RESTORE_SOCKET_EXIT_SECONDS = 2.0
+        # Closes still waiting on a peer that stopped reading, by ``id`` of
+        # their socket, so a second close of that socket joins the first and
+        # nothing ends its handler while the frame waits. The event loop holds
+        # tasks only weakly, so this also keeps them alive until they finish.
+        self._closes_awaiting_peer: dict[int, asyncio.Task] = {}
         # A socket's expiry timer runs on the loop's clock, which stops while
         # the machine sleeps, so it wakes at least this often to compare the
         # expiry with the wall clock.
@@ -1023,7 +1028,7 @@ class AuthService:
                     )
                 return
         self._schedule_websocket_termination(
-            websocket, loop, task, auth, code=1008, reason="Token expired"
+            websocket, loop, task, auth, code=1008, reason="Token expired", lease=lease
         )
 
     def unregister_authenticated_websocket(self, lease: Optional[int]) -> None:
@@ -1036,6 +1041,37 @@ class AuthService:
             _websocket, _loop, _task, _auth, expiry = entry
             if expiry is not None:
                 expiry.cancel()
+
+    def close_websocket(self, websocket, *, code: int, reason: str) -> asyncio.Task:
+        """Start closing ``websocket``, or join a close of it already waiting.
+
+        uvicorn writes no frame while the peer's buffer is full, so a close to
+        a tab that stopped reading waits for it to read again. The close runs
+        in its own task, which no caller cancels: cancelled, the frame is never
+        written. A failure is logged here, since a caller may have stopped
+        waiting; a caller that awaits the task sees it too.
+
+        Call on the socket's event loop.
+        """
+        key = id(websocket)
+        closing = self._closes_awaiting_peer.get(key)
+        if closing is not None:
+            return closing
+        closing = asyncio.ensure_future(websocket.close(code=code, reason=reason))
+        self._closes_awaiting_peer[key] = closing
+
+        def _done(task: asyncio.Task) -> None:
+            self._closes_awaiting_peer.pop(key, None)
+            if not task.cancelled() and task.exception() is not None:
+                self._logger.warning(
+                    "WebSocket close (%s, code %d) failed: %s",
+                    reason,
+                    code,
+                    task.exception(),
+                )
+
+        closing.add_done_callback(_done)
+        return closing
 
     def _close_websockets_of_ended_credentials(
         self, token_public_ids: Iterable[str] = ()
@@ -1055,9 +1091,9 @@ class AuthService:
         with self._restore_admission_condition:
             self._admission_generation += 1
             ended = [
-                (websocket, loop, task, auth)
-                for websocket, loop, task, auth, _expiry in (
-                    self._active_restore_websockets.values()
+                (lease, websocket, loop, task, auth)
+                for lease, (websocket, loop, task, auth, _expiry) in (
+                    self._active_restore_websockets.items()
                 )
                 if (
                     auth.session_id is not None
@@ -1065,9 +1101,15 @@ class AuthService:
                 )
                 or auth.token_public_id in removed
             ]
-        for websocket, loop, task, auth in ended:
+        for lease, websocket, loop, task, auth in ended:
             self._schedule_websocket_termination(
-                websocket, loop, task, auth, code=1008, reason="Credential ended"
+                websocket,
+                loop,
+                task,
+                auth,
+                code=1008,
+                reason="Credential ended",
+                lease=lease,
             )
 
     def _schedule_websocket_termination(
@@ -1079,13 +1121,14 @@ class AuthService:
         *,
         code: int,
         reason: str,
+        lease: Optional[int],
     ) -> None:
         """Run :meth:`_terminate_authenticated_websocket` on the socket's loop.
 
         A failure is logged with the socket's peer and its token's public id.
         """
         termination = self._terminate_authenticated_websocket(
-            websocket, handler_task, code=code, reason=reason
+            websocket, handler_task, code=code, reason=reason, lease=lease
         )
         try:
             future = asyncio.run_coroutine_threadsafe(termination, loop)
@@ -1136,24 +1179,44 @@ class AuthService:
             )
 
     async def _terminate_authenticated_websocket(
-        self, websocket, handler_task, *, code: int, reason: str
+        self, websocket, handler_task, *, code: int, reason: str, lease: Optional[int]
     ) -> None:
         """Close one established socket and let its handler end by itself.
 
-        A handler still running after ``_RESTORE_SOCKET_EXIT_SECONDS`` is
-        cancelled, as is a close that has not returned by then.
+        A handler still running ``_RESTORE_SOCKET_EXIT_SECONDS`` after the
+        close began is cancelled, unless the close is still waiting on a peer
+        that stopped reading. Ending the handler then would close the
+        connection without the frame, and the tab picks its next step from the
+        frame's reason: it reconnects at once without one. So the handler is
+        left until the frame goes out, which hands it its disconnect, or the
+        connection ends; once the bound has passed, its lease is released,
+        since nothing can be sent on a socket closed from this side, and a
+        restore's drain does not wait on that tab.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._RESTORE_SOCKET_EXIT_SECONDS
+        # A restore, an expiry, a broadcast and more than one credential end
+        # can each reach one socket. Only the first closes it; the rest join
+        # its close while it waits, and a second close would raise.
+        closing = self._closes_awaiting_peer.get(id(websocket))
+        if (
+            closing is None
+            and websocket.application_state is not WebSocketState.DISCONNECTED
+        ):
+            closing = self.close_websocket(websocket, code=code, reason=reason)
         try:
-            # A restore, an expiry and more than one credential end can each
-            # reach one socket, and a second close raises.
-            if websocket.application_state is not WebSocketState.DISCONNECTED:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        websocket.close(code=code, reason=reason),
-                        timeout=self._RESTORE_SOCKET_EXIT_SECONDS,
-                    )
+            if closing is not None:
+                done, _ = await asyncio.wait(
+                    {closing}, timeout=self._RESTORE_SOCKET_EXIT_SECONDS
+                )
+                if not done:
+                    self.unregister_authenticated_websocket(lease)
+                    # ponytail: no bound past here. The close ends when the tab
+                    # reads or its connection dies, which also bounds the old
+                    # transport; add one if lingering handlers ever add up.
+                    await asyncio.wait({closing})
+                    deadline = loop.time() + self._RESTORE_SOCKET_EXIT_SECONDS
+                closing.result()
         finally:
             current = asyncio.current_task()
             if handler_task is not None and handler_task is not current:
@@ -1198,6 +1261,7 @@ class AuthService:
                 auth,
                 code=1012,
                 reason="Database restore in progress",
+                lease=lease,
             )
 
         with self._restore_admission_condition:
