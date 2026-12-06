@@ -69,6 +69,11 @@ _RESOLVED_ALIASES: frozenset[str] = frozenset(
     ]
 )
 
+# udisks2 mounts removable drives under `/run/media/<user>` on Fedora, Arch and
+# openSUSE. Debian and Ubuntu mount them under `/media/<user>`, which no entry
+# blocks. The rest of `/run` is runtime state and stays blocked.
+_REMOVABLE_MEDIA = "/run/media"
+
 _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
     [
         "C:\\Windows",
@@ -116,9 +121,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # pending-mount callers working.
     norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
 
-    for alias in _RESOLVED_ALIASES:
-        alias_norm = os.path.normcase(os.path.normpath(alias))
-        if norm == alias_norm or norm.startswith(alias_norm + os.sep):
+    for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
+        allowed_norm = os.path.normcase(os.path.normpath(allowed))
+        if norm == allowed_norm or norm.startswith(allowed_norm + os.sep):
             return None
 
     for blocked in _get_blocklist():

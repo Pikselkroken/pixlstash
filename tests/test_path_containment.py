@@ -218,6 +218,21 @@ def test_blocklist_allows_a_resolved_alias_that_is_not_a_system_directory():
     assert validate_reference_folder_path("/usr/homework") is not None
 
 
+def test_blocklist_allows_a_removable_drive_under_run_media():
+    """udisks2 mounts a removable drive at `/run/media/<user>` on Fedora and Arch.
+
+    Debian and Ubuntu mount the same drive at `/media/<user>`, which is not
+    blocked, so the drive must be accepted under either. The rest of `/run` is
+    runtime state and still refuses.
+    """
+    assert validate_reference_folder_path("/run/media/me/USB/Pictures") is None
+    assert validate_reference_folder_path("/run/media") is None
+
+    assert validate_reference_folder_path("/run") is not None
+    assert validate_reference_folder_path("/run/user/1000") is not None
+    assert validate_reference_folder_path("/run/mediax") is not None
+
+
 def test_macos_private_prefix_blocks_system_paths_but_not_the_temp_aliases(
     monkeypatch,
 ):
