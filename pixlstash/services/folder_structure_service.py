@@ -71,6 +71,7 @@ from pixlstash.utils.caption_file_utils import (
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.media_files import (
     SUPPORTED_IMAGE_EXTS,
+    is_cached_render,
     is_hidden_entry,
     is_pixlstash_thumbnail,
     is_supported_media_file,
@@ -375,6 +376,10 @@ class FolderStructureRead:
         exclude: Absolute paths the walk must not descend into, matched on
             realpath. Used for the library's own ``snapshots/`` tree, which is
             not the owner's pictures.
+        in_library: *root* is the library's own folder or inside it, where
+            the picture route caches its renders beside the pictures. The
+            import skips those, so the count and the sample do too. In a
+            reference folder a file with such a name is the owner's.
     """
 
     def __init__(
@@ -386,9 +391,11 @@ class FolderStructureRead:
         progress: Optional[Callable[[str, int, int], None]] = None,
         deadline_s: float = DEFAULT_DEADLINE_S,
         exclude: Optional[set[str]] = None,
+        in_library: bool = False,
     ) -> None:
         self._root = root
         self._exclude = {os.path.realpath(p) for p in (exclude or ())}
+        self._in_library = in_library
         self._detect_faces = detect_faces
         self._progress = progress or (lambda stage, processed, total: None)
         self._cancel = threading.Event()
@@ -548,6 +555,9 @@ class FolderStructureRead:
                 parent_index=by_path.get(parent_path) if rel else None,
                 child_count=len(dirnames),
             )
+            names = [
+                f for f in filenames if not (self._in_library and is_cached_render(f))
+            ]
             # `is_supported_media_file` drops our own `_thumb.webp` files, which
             # a library indexed before #1164 is full of, sitting beside every
             # original. Counting them made the total grow on every re-read
@@ -555,12 +565,12 @@ class FolderStructureRead:
             # sampling them spent the face pass on 96px thumbnails.
             folder.direct_media = sum(
                 1
-                for f in filenames
+                for f in names
                 if not is_hidden_entry(f) and is_supported_media_file(f)
             )
             folder.direct_pictures = sorted(
                 f
-                for f in filenames
+                for f in names
                 if os.path.splitext(f)[1].lower() in _IMAGE_EXTS
                 and not is_hidden_entry(f)
                 and not is_pixlstash_thumbnail(f)

@@ -33,7 +33,7 @@ from pixlstash.services.folder_structure_service import (
     FolderStructureRead,
     load_existing_entities,
 )
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.reference_folder_validator import (
     resolve_and_validate_folder_path,
 )
@@ -355,6 +355,7 @@ def create_router(server) -> APIRouter:
             read = FolderStructureRead(
                 root,
                 exclude=commit_service.library_own_folders(server.vault.image_root),
+                in_library=path_is_within(root, server.vault.image_root),
                 detect_faces=detect,
                 existing_entities=entities,
                 progress=lambda stage, processed, total: _on_progress(
