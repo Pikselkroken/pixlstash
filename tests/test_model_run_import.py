@@ -1050,19 +1050,9 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
         Vault.choose_training_cover(stand_in, {**run, "total_steps": 750}, 125)
 
 
-@pytest.mark.parametrize(
-    "final_position", [0, 1], ids=["final-is-its-cover", "final-behind-its-cover"]
-)
-def test_a_final_already_in_another_stack_is_still_the_sets_lora(
-    shelf, monkeypatch, final_position
-):
-    """The final's bytes were on the shelf before the run landed, and its row
-    keeps the stack it was in, as that stack's cover or behind another model,
-    so the run's own stack has no cover. The final is still the LoRA the run
-    made for its set until a step is chosen, and is again once the owner
-    chooses it back."""
-    run_id = _a_training_run(shelf["hub"])
-    _download_target(shelf)
+def _final_in_another_stack(shelf, final_position=0):
+    """Put the run's final on the shelf in a stack of its own before the run
+    lands, at *final_position*; return its hash."""
     final_sha = file_digest(str(shelf["run_dir"] / "Clementine.safetensors"))
     with shelf["hub"].transaction() as conn:
         elsewhere = conn.execute(
@@ -1078,6 +1068,23 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
                 "stack_position) VALUES ('adapter', 'lora', ?, 'downloaded', ?, ?)",
                 (sha, elsewhere, position),
             )
+    return final_sha
+
+
+@pytest.mark.parametrize(
+    "final_position", [0, 1], ids=["final-is-its-cover", "final-behind-its-cover"]
+)
+def test_a_final_already_in_another_stack_is_still_the_sets_lora(
+    shelf, monkeypatch, final_position
+):
+    """The final's bytes were on the shelf before the run landed, and its row
+    keeps the stack it was in, as that stack's cover or behind another model,
+    so the run's own stack has no cover. The final is still the LoRA the run
+    made for its set until a step is chosen, and is again once the owner
+    chooses it back."""
+    run_id = _a_training_run(shelf["hub"])
+    _download_target(shelf)
+    final_sha = _final_in_another_stack(shelf, final_position)
     held: dict[str, list] = {}
 
     def fetch(vault, *, sha256=None):
@@ -1109,6 +1116,26 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
     assert Vault.choose_training_cover(stand_in, {**run, "total_steps": 750}, 750)
 
     assert held == {final_sha: [("set", 7)], step_sha: []}
+
+
+def test_the_finals_step_chosen_while_training_is_not_reported_as_pruned(shelf, caplog):
+    """The final kept another stack, so the run's own stack does not hold it,
+    but it is on the shelf and becomes the cover."""
+    run_id = _a_training_run(shelf["hub"])
+    training_runs.update_run(
+        shelf["hub"], "run-clementine", total_steps=750, cover_step=750
+    )
+    _download_target(shelf)
+    final_sha = _final_in_another_stack(shelf)
+
+    result = Vault._import_training_run(
+        SimpleNamespace(_hub=shelf["hub"]),
+        str(shelf["run_dir"]),
+        {"id": run_id, "uuid": "run-clementine", "name": "Clementine"},
+    )
+
+    assert result["cover_sha256"] == final_sha
+    assert "pruned" not in caplog.text
 
 
 def _train_longer_stand_in(hub):

@@ -194,12 +194,15 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
             None,
         )
         if picked is None:
-            logger.warning(
-                "Step %s chosen as the cover of %s has no imported checkpoint "
-                "(pruned by the trainer?); the final stays the cover.",
-                chosen,
-                info.get("name"),
-            )
+            # The final's step: the final kept another stack, and is the
+            # cover `_uncovered_run_lora` finds below.
+            if chosen != final_step:
+                logger.warning(
+                    "Step %s chosen as the cover of %s has no imported checkpoint "
+                    "(pruned by the trainer?); the final stays the cover.",
+                    chosen,
+                    info.get("name"),
+                )
         elif cover is None or picked["id"] != cover["id"]:
             set_cover(hub, stack_id, picked["id"])
             cover = picked
