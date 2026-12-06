@@ -155,7 +155,9 @@ def test_uvicorns_errors_reach_the_log_file_and_its_access_log_does_not(
     uvicorn.Config(_no_app, log_config=uvicorn_log_config)
     uvicorn_error = logging.getLogger("uvicorn.error")
     uvicorn_error.error("Exception in ASGI application")
-    uvicorn_error.info('%s - "WebSocket %s" [accepted]', "client", "/ws?token=s3cret")
+    uvicorn_error.info(
+        '%s - "WebSocket %s" [accepted]', "client", "/ws?token=test-secret-token"
+    )
     logging.getLogger("uvicorn.access").info(
         '%s - "%s %s HTTP/%s" %d', "client", "GET", "/api/v1/pictures", "1.1", 200
     )
@@ -165,7 +167,7 @@ def test_uvicorns_errors_reach_the_log_file_and_its_access_log_does_not(
     written = log_file.read_text(encoding="utf-8")
     assert "Exception in ASGI application" in written
     assert "token=<redacted>" in written
-    assert "s3cret" not in written
+    assert "test-secret-token" not in written
     assert "/api/v1/pictures" not in written
     console = capsys.readouterr()
     shown = console.out + console.err
