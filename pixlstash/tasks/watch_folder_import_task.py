@@ -54,17 +54,19 @@ def _is_within(resolved: str, folder: str) -> bool:
 def _remove_within(file_path: str, folder: str) -> None:
     """Remove *file_path*, found under *folder*, without following a link.
 
-    Each folder from *folder* down is opened without following a link, and the
-    file is removed relative to the last one. A folder on the way replaced by a
-    link since the check fails the removal rather than leading it elsewhere.
+    Each folder from the root down is opened without following a link, and the
+    file is removed relative to the last one. *folder* is resolved, so a folder
+    on the way that is a link was swapped in since the check, and it fails the
+    removal rather than leading it elsewhere.
     """
     if os.name == "nt":
         _remove_by_handle(file_path, folder)
         return
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(folder, flags)
+    inside = Path(os.path.relpath(os.path.dirname(file_path), folder)).parts
+    fd = os.open("/", flags)
     try:
-        for name in Path(os.path.relpath(os.path.dirname(file_path), folder)).parts:
+        for name in Path(folder).parts[1:] + inside:
             child = os.open(name, flags, dir_fd=fd)
             os.close(fd)
             fd = child

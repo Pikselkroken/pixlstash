@@ -1213,18 +1213,20 @@ def test_a_file_in_a_watch_folder_swapped_for_a_link_is_outside_it(tmp_path):
 
 @pytest.mark.parametrize("moment", ["read", "check"])
 @pytest.mark.parametrize("link", _FOLDER_LINKS)
-@pytest.mark.parametrize("swapped", ["watch", "watch/sub"])
+@pytest.mark.parametrize("swapped", ["above", "above/watch", "above/watch/sub"])
 def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from(
     tmp_path, monkeypatch, swapped, link, moment
 ):
     """Delete after import removes a batch's files once the whole batch is in.
-    Wrong if the watch folder, or a folder in it, replaced by a link after its
-    file was read, or after the removal checked that folder, has the file where
-    the link leads deleted."""
-    watch = tmp_path / "watch"
+    Wrong if the watch folder, a folder in it or one above it, replaced by a
+    link after its file was read, or after the removal checked the file's
+    folder, has the file where the link leads deleted."""
+    watch = tmp_path / "above" / "watch"
     swapped = tmp_path / swapped
+    held = swapped if swapped.is_relative_to(watch) else watch
     elsewhere = tmp_path / "elsewhere"
-    for folder, colour in ((swapped, (0, 0, 200)), (elsewhere, (200, 0, 0))):
+    led_to = elsewhere / held.relative_to(swapped)
+    for folder, colour in ((held, (0, 0, 200)), (led_to, (200, 0, 0))):
         folder.mkdir(parents=True)
         Image.new("RGB", (8, 8), color=colour).save(folder / "picture.png")
     rows = [
@@ -1236,7 +1238,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
         pytest.skip(f"{link}s are not available here")
     create_picture = ImageUtils.create_picture_from_file
     resolves_within = watch_folder_import_task._resolves_within
-    checked = os.path.realpath(swapped)
+    checked = os.path.realpath(held)
 
     def swap():
         swapped.rename(tmp_path / "scanned")
@@ -1271,7 +1273,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
         task.run()
 
     assert (tmp_path / "scanned").exists()
-    assert (elsewhere / "picture.png").exists()
+    assert (led_to / "picture.png").exists()
 
 
 def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
