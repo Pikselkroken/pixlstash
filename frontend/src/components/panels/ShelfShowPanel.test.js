@@ -264,6 +264,18 @@ describe("ShelfShowPanel", () => {
     expect(store.activeCount).toBe(1);
   });
 
+  it("keeps an input method's Esc in the empty name field from the menu", async () => {
+    const { wrapper } = await mountPanel([adapter({ id: 1 })]);
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
+    // Safari ends the composition, emptying the field, before the Esc that
+    // cancelled it arrives with keyCode 229.
+    await wrapper
+      .find('input[aria-label="Filter models by name"]')
+      .trigger("keydown", { key: "Escape", keyCode: 229 });
+    expect(reached).toEqual([]);
+  });
+
   it("wires Only duplicates to the filter the store actually reads", async () => {
     const { wrapper, store } = await mountPanel([adapter()]);
     const sub = await openSub(wrapper, "copies");

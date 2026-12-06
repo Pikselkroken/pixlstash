@@ -604,6 +604,24 @@ describe("FilterMenu", () => {
     expect(wrapper.find(".fm-sub").exists()).toBe(true);
   });
 
+  it("keeps an input method's Esc in an empty-looking tag field from the menu", async () => {
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Tags");
+    const field = wrapper.find(".fm-sub input");
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
+
+    // v-model holds the composed text back until the composition ends, so
+    // the field still reads empty while an Esc cancels the composition.
+    await field.trigger("keydown", { key: "Escape", isComposing: true });
+    await field.trigger("keydown", { key: "Escape", keyCode: 229 });
+    expect(reached).toEqual([]);
+
+    // A plain Esc in the empty field still closes the menu.
+    await field.trigger("keydown", { key: "Escape" });
+    expect(reached).toEqual(["Escape"]);
+  });
+
   it("sets Date's From and To, each capping the other, and keeps ← in the field", async () => {
     const store = useFilterStore();
     const wrapper = await mountMenu();
