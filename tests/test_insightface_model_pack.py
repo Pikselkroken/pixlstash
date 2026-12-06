@@ -4,6 +4,7 @@ These tests never hit the network or load real models: ``FaceAnalysis`` and
 ``snapshot_download`` are mocked throughout.
 """
 
+import errno
 import os
 import time
 import types
@@ -1009,6 +1010,116 @@ def test_refresh_no_detection_preserves_manual_face(tmp_path):
     assert len(faces) == 1
     assert faces[0].features is None
     assert faces[0].bbox == [200, 200, 240, 240]
+
+
+def test_a_refresh_that_cannot_read_the_file_keeps_its_faces(tmp_path, monkeypatch):
+    """A file on an unplugged drive, or one in a folder that is there but that
+    cannot be opened, is not a picture with no faces: recording it as one would
+    delete its faces and the person on them. Both are held, so they cannot fill
+    the refresh's bounded window either."""
+    unplugged = str(tmp_path / "unplugged" / "p.jpg")
+    # A directory under a picture's name: its folder is there, but opening it
+    # fails on every platform.
+    unreadable = tmp_path / "reachable" / "q.jpg"
+    unreadable.mkdir(parents=True)
+    paths = [unplugged, str(unreadable)]
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            char = Character(name="Alice")
+            session.add(char)
+            pics = [Picture(file_path=path) for path in paths]
+            session.add_all(pics)
+            session.flush()
+            for pic in pics:
+                session.add(
+                    Face(
+                        picture_id=pic.id,
+                        frame_index=0,
+                        face_index=0,
+                        bbox=[10, 10, 30, 30],
+                        features=np.ones(512, dtype="float32").tobytes(),
+                        model_pack="buffalo_l",
+                        character_id=char.id,
+                    )
+                )
+            session.commit()
+            return [pic.id for pic in pics], char.id
+
+        pic_ids, char_id = vault.db.run_task(seed)
+        task = FaceModelRefreshTask(
+            vault.db,
+            _make_engine("auraface"),
+            [
+                types.SimpleNamespace(id=pid, file_path=path)
+                for pid, path in zip(pic_ids, paths)
+            ],
+        )
+        monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+        task._run_task()
+
+        for pic_id in pic_ids:
+            faces = vault.db.run_immediate_read_task(
+                lambda s: s.exec(select(Face).where(Face.picture_id == pic_id)).all()
+            )
+            assert [(f.character_id, f.model_pack) for f in faces] == [
+                (char_id, "buffalo_l")
+            ]
+            assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_refresh_that_runs_out_of_file_handles_does_not_hold_the_picture(
+    tmp_path, monkeypatch
+):
+    """EMFILE is the machine failing, not the file, so the picture is neither
+    held nor stripped of its faces."""
+    path = tmp_path / "a.jpg"
+    path.write_bytes(b"a")
+
+    def _no_handles(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            char = Character(name="Alice")
+            pic = Picture(file_path=str(path))
+            session.add(char)
+            session.add(pic)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=0,
+                    face_index=0,
+                    bbox=[10, 10, 30, 30],
+                    features=np.ones(512, dtype="float32").tobytes(),
+                    model_pack="buffalo_l",
+                    character_id=char.id,
+                )
+            )
+            session.commit()
+            return pic.id, char.id
+
+        pic_id, char_id = vault.db.run_task(seed)
+        task = FaceModelRefreshTask(
+            vault.db,
+            _make_engine("auraface"),
+            [types.SimpleNamespace(id=pic_id, file_path=str(path))],
+        )
+        monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+        monkeypatch.setattr(
+            "pixlstash.tasks.face_model_refresh_task.open", _no_handles, raising=False
+        )
+        task._run_task()
+
+        faces = vault.db.run_immediate_read_task(
+            lambda s: s.exec(select(Face).where(Face.picture_id == pic_id)).all()
+        )
+        assert [(f.character_id, f.model_pack) for f in faces] == [
+            (char_id, "buffalo_l")
+        ]
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 # --------------------------------------------------------------------------- #

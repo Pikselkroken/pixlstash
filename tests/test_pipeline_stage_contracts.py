@@ -794,6 +794,49 @@ def test_undecodable_pictures_do_not_crowd_the_tag_candidate_window(tmp_path):
         assert task.params["picture_ids"] == [good]
 
 
+def test_held_pictures_do_not_crowd_the_face_refresh_window(tmp_path, monkeypatch):
+    """The pack refresh reads a bounded window ordered by ``Picture.id`` and
+    ``_filter_and_claim`` refuses held pictures, so held pictures that fill the
+    window must be left out at the query, or the refresh finds no work."""
+    monkeypatch.setattr(
+        "pixlstash.tasks.missing_face_model_refresh_finder.FACE_EXTRACTION_BATCH_LIMIT",
+        4,
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        names = [f"r{index}.png" for index in range(6)]
+        ids = _seed_pending(vault, tmp_path, names)
+
+        def add_stale_faces(session: Session):
+            for pid in ids:
+                session.add(
+                    Face(
+                        picture_id=pid,
+                        face_index=0,
+                        features=np.ones(512, dtype="float32").tobytes(),
+                        model_pack="buffalo_l",
+                    )
+                )
+            session.commit()
+
+        vault.db.run_task(add_stale_faces)
+        for pid, name in zip(ids[:-1], names[:-1]):
+            assert vault.db.unprocessable_images.mark_unprocessable(
+                pid, str(tmp_path / name), reason="test-corrupt fixture"
+            )
+        good = ids[-1]
+
+        finder = MissingFaceModelRefreshFinder(
+            vault.db, lambda: SimpleNamespace(insightface_model_pack="auraface")
+        )
+        task = finder.find_task()
+
+        assert task is not None, (
+            "the refresh returned no work while a stale picture was waiting "
+            "behind the held rows"
+        )
+        assert task.params["picture_ids"] == [good]
+
+
 def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
     """The second door into the same starvation - closed WITHOUT deleting.
 
