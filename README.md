@@ -658,7 +658,6 @@ Import Folders UI/API, not in `server-config.json`.
 | -------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------- |
 | `default_device`                 | `"cpu"`        | Device used for AI processing (`"cpu"` or `"cuda"`).                                                        |
 | `insightface_model_pack`         | `"buffalo_l"`  | InsightFace model pack used by the face detection / recognition pipeline. One of `"buffalo_l"` or `"auraface"`. |
-| `generate_thumbnails_on_startup` | `true`         | Generate missing thumbnails when the server starts.                                                         |
 
 #### Face model pack and licensing
 
@@ -714,8 +713,7 @@ python -m pixlstash.app --cleanup-missing-pictures
   "require_ssl": false,
   "image_root": "/home/user/.config/pixlstash/images",
   "default_device": "cpu",
-  "insightface_model_pack": "buffalo_l",
-  "generate_thumbnails_on_startup": true
+  "insightface_model_pack": "buffalo_l"
 }
 ```
 
