@@ -192,9 +192,10 @@ export function useUpdatesSocket({
   let reconnectEnabled = false;
   let gridWsCoalesceTimer = null;
   let fullRestorePending = false;
-  // A reconnect does not replay the events sent while the socket was down, so
-  // every open after the first re-reads what the stream feeds.
-  let hasOpened = false;
+  // The server's epoch from this tab's first socket. Each socket opens with a
+  // `connected` frame carrying the current one, which a library switch or a
+  // full restore replaces.
+  let epoch = null;
   // "A sidebar strip a few seconds after the moves stop" (release plan §4
   // Phase 5): reorganising a folder queues one EXTERNAL_MOVES_PENDING event
   // per scan, and a scan runs once per batch rather than once per file, but
@@ -370,10 +371,6 @@ export function useUpdatesSocket({
 
     ws.onopen = () => {
       sendUpdatesFilters();
-      // Once open, not at the close, so the events sent while the socket was
-      // down are covered too.
-      if (hasOpened) resyncStores();
-      hasOpened = true;
     };
 
     ws.onmessage = (event) => {
@@ -381,6 +378,24 @@ export function useUpdatesSocket({
       try {
         payload = JSON.parse(event.data);
       } catch {
+        return;
+      }
+      if (payload?.type === "connected") {
+        if (epoch === null) {
+          epoch = payload.epoch;
+        } else if (payload.epoch !== epoch) {
+          // A library switch or a full restore happened while the socket was
+          // down, so every id this tab holds may be gone. The tab's own full
+          // restore is left to its request, which reloads the tab once it
+          // settles.
+          if (isFullRestoreRequestInFlight()) return;
+          disconnectUpdatesSocket();
+          window.location.reload();
+        } else {
+          // A reconnect does not replay the events sent while the socket was
+          // down.
+          resyncStores();
+        }
         return;
       }
       // The operation log has no WS event of its own: a metadata mutation

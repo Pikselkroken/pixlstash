@@ -1036,7 +1036,7 @@ def test_updates_handler_ends_cleanly_when_closed_between_receives(
 
     sent = _drive_updates_socket(server, owner_client, close_then_message)
     assert closed["ws"] is not None, "the socket never registered"
-    assert sent == ["websocket.accept", "websocket.close"]
+    assert sent == ["websocket.accept", "websocket.send", "websocket.close"]
 
 
 def test_updates_handler_ends_when_the_client_disconnects(server, owner_client):
@@ -1046,7 +1046,8 @@ def test_updates_handler_ends_when_the_client_disconnects(server, owner_client):
         return {"type": "websocket.disconnect", "code": 1001}
 
     assert _drive_updates_socket(server, owner_client, disconnect) == [
-        "websocket.accept"
+        "websocket.accept",
+        "websocket.send",
     ]
 
 
@@ -1054,7 +1055,8 @@ def test_library_switch_terminates_the_updates_socket(
     server, owner_client, tmp_path, monkeypatch
 ):
     """A real socket, a real switch: the old library's subscriber is closed
-    with 1012 before the switch answers."""
+    with 1012 before the switch answers, and a socket opened afterwards gets
+    a new epoch, which tells a tab that missed the close to reload."""
     original = server.library_registry.active_library()
     target = server.library_registry.create(str(tmp_path / "ws-switch"), "WS switch")
 
@@ -1062,6 +1064,8 @@ def test_library_switch_terminates_the_updates_socket(
         context = owner_client.websocket_connect(WS_UPDATES)
         websocket = context.__enter__()
         try:
+            before = websocket.receive_json()
+            assert before["type"] == "connected"
             updates_ws = _registered_ws(server, broadcast=True)
             assert updates_ws is not None, "the socket did not register for the drain"
             close_codes = _record_closes(monkeypatch, updates_ws)
@@ -1083,6 +1087,8 @@ def test_library_switch_terminates_the_updates_socket(
         finally:
             with contextlib.suppress(*_HARNESS_TEARDOWN):
                 context.__exit__(None, None, None)
+        with owner_client.websocket_connect(WS_UPDATES) as after:
+            assert after.receive_json()["epoch"] != before["epoch"]
     finally:
         if server.library_registry.active_library().uuid != original.uuid:
             server.library_switch.switch_to(original.uuid)
@@ -1103,6 +1109,7 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
     updates_context = owner_client.websocket_connect(WS_UPDATES)
     updates_ws = updates_context.__enter__()
     try:
+        assert updates_ws.receive_json()["type"] == "connected"
         server_socket = _registered_ws(server, broadcast=True)
         assert server_socket, "the socket must be tracked before the barrier"
         close_codes = _record_closes(monkeypatch, server_socket)
@@ -1130,6 +1137,27 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
         with contextlib.suppress(*_HARNESS_TEARDOWN):
             updates_context.__exit__(None, None, None)
         server.auth.reopen_auth_after_restore()
+
+
+def test_a_full_restore_gives_the_next_socket_a_new_epoch(server, owner_client):
+    """A tab that reconnects after a full restore can tell it missed it, and
+    a restore of one resource does not make every tab reload."""
+
+    def epoch():
+        with owner_client.websocket_connect(WS_UPDATES) as websocket:
+            frame = websocket.receive_json()
+        assert frame["type"] == "connected"
+        return frame["epoch"]
+
+    first = epoch()
+    server.handle_vault_event(
+        EventType.RESTORE_STARTED, {"snapshot_id": 1, "resource_type": "tags"}
+    )
+    assert epoch() == first
+    server.handle_vault_event(
+        EventType.RESTORE_STARTED, {"snapshot_id": 1, "resource_type": "full"}
+    )
+    assert epoch() != first
 
 
 def test_a_handshake_checked_across_a_restore_is_refused(

@@ -2374,9 +2374,10 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
-3. The server pushes JSON events as state changes occur.
-4. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).
+2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
+3. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
+4. The server pushes JSON events as state changes occur.
+5. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).
 
 ### Filter message format
 
@@ -2443,7 +2444,7 @@ Per-type payload specifics (all carry the envelope fields above):
 5. Mutating in-request emits must pass `source`/`origin_client_id` (and `change_kind`) into the event `data` dict — see §8.1.
 6. Handle it via `useGridRealtimeSync` (picture events) or the remaining `App.vue` branches (tags/descriptions/characters/plugin).
 
-**Backend filtering**: by event type only. The server keeps the client's last `set_filters`, but every owner socket receives every event type the broadcaster forwards, whatever view it is showing; the SPA decides what an event means for its view (§8.2). The stream is **owner-only** — scoped/READ tokens may connect but receive nothing.
+**Backend filtering**: by event type only. The server keeps the client's last `set_filters`, but every owner socket receives every event type the broadcaster forwards, whatever view it is showing; the SPA decides what an event means for its view (§8.2). The stream is **owner-only** — scoped/READ tokens may connect but receive nothing past the `connected` frame.
 
 ### 8.1 Client id & origin attribution
 

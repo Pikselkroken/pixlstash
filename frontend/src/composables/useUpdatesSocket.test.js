@@ -382,7 +382,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       const refetchInPlace = vi.fn();
       stubResyncReads();
       connect({ refreshSidebar, gridContainer: ref({ refetchInPlace }) });
-      socket.onopen();
+      receive({ type: "connected", epoch: "test-epoch-a" });
 
       socket.onclose({ code: 1012, reason: "Missed updates" });
       await vi.advanceTimersByTimeAsync(2000);
@@ -393,7 +393,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       wsStore.addPendingExternalImportIds([5]);
       wsStore.addSortChangedExternalIds([3]);
 
-      socket.onopen();
+      receive({ type: "connected", epoch: "test-epoch-a" });
       expect(refetchInPlace).toHaveBeenCalledOnce();
       expect(refreshSidebar).toHaveBeenCalledOnce();
       expect(wsStore.pendingExternalImportIds).toEqual([]);
@@ -412,8 +412,8 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     vi.useFakeTimers();
     const reads = stubResyncReads();
     connect();
-    socket.onopen();
-    // The first open has missed nothing.
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    // The first socket has missed nothing.
     expect(getPendingMoves).not.toHaveBeenCalled();
     expect(dedupResync).not.toHaveBeenCalled();
 
@@ -423,7 +423,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     getPendingMoves.mockResolvedValue({ unambiguous: [move] });
     socket.onclose({ code: 1006 });
     await vi.advanceTimersByTimeAsync(2000);
-    socket.onopen();
+    receive({ type: "connected", epoch: "test-epoch-a" });
     await vi.advanceTimersByTimeAsync(0);
 
     expect(useMovesStore().unambiguous).toEqual([move]);
@@ -436,6 +436,65 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
     expect(useWsStore().wsResync.key).toBe(1);
     vi.useRealTimers();
+  });
+
+  // A switch or a full restore while the socket was down leaves the tab holding
+  // ids from a library that is no longer there.
+  it("reloads a tab whose socket reopens after a library switch or restore", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      const refetchInPlace = vi.fn();
+      connect({ gridContainer: ref({ refetchInPlace }) });
+      receive({ type: "connected", epoch: "test-epoch-a" });
+      socket.onclose({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(2000);
+
+      receive({ type: "connected", epoch: "test-epoch-b" });
+      await vi.advanceTimersByTimeAsync(2500);
+
+      expect(reload).toHaveBeenCalledOnce();
+      expect(refetchInPlace).not.toHaveBeenCalled();
+      expect(socketCount).toBe(2);
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the initiating tab to its restore request when its socket reopens on the restored library", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      connect();
+      receive({ type: "connected", epoch: "test-epoch-a" });
+      socket.onclose({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(2000);
+      isFullRestoreRequestInFlight.mockReturnValue(true);
+
+      receive({ type: "connected", epoch: "test-epoch-b" });
+
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      vi.useRealTimers();
+    }
   });
 
   it("reconnects without reloading when the server stops", async () => {
