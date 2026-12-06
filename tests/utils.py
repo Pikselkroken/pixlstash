@@ -1,6 +1,7 @@
 import contextlib
 import os
 import stat
+import struct
 import sys
 import threading
 import time
@@ -537,3 +538,20 @@ def named_pipe(path):
             fd = os.open(path, os.O_RDWR)
             os.unlink(path)
             os.close(fd)
+
+
+def exif_that_does_not_write_back(orientation: int | float) -> bytes:
+    """An EXIF block Pillow parses but cannot write back: beside *orientation*
+    its ResolutionUnit, a SHORT tag, holds the text ``"x"``. A float
+    orientation is stored as a FLOAT, which Pillow reads back as one."""
+    if isinstance(orientation, float):
+        entry = struct.pack(">HHIf", 0x0112, 11, 1, orientation)
+    else:
+        entry = struct.pack(">HHIHH", 0x0112, 3, 1, orientation, 0)
+    return (
+        b"Exif\x00\x00MM\x00*\x00\x00\x00\x08"
+        + struct.pack(">H", 2)
+        + entry
+        + struct.pack(">HHI4s", 0x0128, 2, 2, b"x")
+        + struct.pack(">I", 0)
+    )

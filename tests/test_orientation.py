@@ -38,6 +38,7 @@ from pixlstash.utils.image_processing.orientation import (
     supports_in_place_rotation,
     write_orientation,
 )
+from tests.utils import exif_that_does_not_write_back
 
 # A 3x2 tile with six distinct pixels: asymmetric in both axes and in colour,
 # so all eight dihedral transforms of it are distinguishable from one another.
@@ -725,3 +726,32 @@ def test_a_picture_whose_exif_does_not_parse_imports_and_loads_as_stored(
     assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (30, 40)
     bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
     assert bgr.shape[:2] == (30, 40)
+
+
+@pytest.mark.parametrize(
+    "container, orientation",
+    [("JPEG", 6), ("JPEG", 6.0), ("PNG", 6)],
+    ids=["jpeg", "jpeg-float-orientation", "png-raw-profile"],
+)
+def test_a_picture_whose_exif_does_not_write_back_loads_turned(
+    tmp_path, container, orientation
+):
+    """Pillow parses such a block, but ``ImageOps.exif_transpose`` raises when
+    it writes the turned block back. Wrong if a loader gives nothing or the
+    picture as stored."""
+    raw = exif_that_does_not_write_back(orientation)
+    path = tmp_path / f"picture.{container.lower()}"
+    if container == "PNG":
+        pnginfo = PngImagePlugin.PngInfo()
+        pnginfo.add_text(
+            "Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n"
+        )
+        Image.new("RGB", (80, 60)).save(path, "PNG", pnginfo=pnginfo)
+    else:
+        Image.new("RGB", (80, 60)).save(path, "JPEG", exif=raw)
+
+    assert ImageUtils.load_image_or_video(str(path)).shape[:2] == (80, 60)
+    assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (40, 30)
+    bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
+    assert bgr is not None
+    assert bgr.shape[:2] == (40, 30)

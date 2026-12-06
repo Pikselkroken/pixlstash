@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
 
-from PIL import ExifTags, Image, ImageOps, PngImagePlugin
+from PIL import ExifTags, Image, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -23,7 +23,10 @@ from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.orientation import png_text_after_turn
+from pixlstash.utils.image_processing.orientation import (
+    exif_transposed,
+    png_text_after_turn,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.stacking import (
@@ -100,9 +103,9 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
                 # ``Raw profile type exif`` chunk, either of which would turn
                 # the output again.
                 try:
-                    ImageOps.exif_transpose(src, in_place=True)
+                    upright = exif_transposed(src)
                 except Exception as exc:
-                    # The loader's turn failed on this EXIF too, so the pixels
+                    # The loader's turn failed on this file too, so the pixels
                     # kept their orientation and the text keeps it as well.
                     logger.warning(
                         "Kept the PNG text chunks of %s unturned: %s", source_path, exc
@@ -112,7 +115,7 @@ def _source_png_text(source_path: str | None) -> PngImagePlugin.PngInfo | None:
                     # ``info`` once Pillow is back on the first frame, so the
                     # turn did not touch it either.
                     after = {
-                        key: src.info.get(key, value) for key, value in text.items()
+                        key: upright.info.get(key, value) for key, value in text.items()
                     }
                     text = png_text_after_turn(text, after)
                     # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,

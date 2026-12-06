@@ -35,6 +35,7 @@ from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_directory
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.orientation import (
+    EXIF_WRITE_ERRORS,
     exif_transposed,
     png_text_after_turn,
     readable_exif,
@@ -392,7 +393,15 @@ def _reencode(
         # a second time.
         exif.pop(0x0112, None)
         if len(exif):
-            save_kwargs["exif"] = exif.tobytes()
+            try:
+                save_kwargs["exif"] = exif.tobytes()
+            except EXIF_WRITE_ERRORS as exc:
+                logger.warning(
+                    "EXIF in %s does not write back (%s: %s); copied without it",
+                    getattr(img, "filename", "") or "an in-memory image",
+                    type(exc).__name__,
+                    exc,
+                )
         if fmt == "PNG":
             pnginfo = PngImagePlugin.PngInfo()
             for key, value in png_text.items():
