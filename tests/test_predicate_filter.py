@@ -765,3 +765,33 @@ def test_from_query_params_malformed_score_raises_422_not_500(param):
         PredicateFilter.from_query_params(req)
     assert excinfo.value.status_code == 422
     assert param in str(excinfo.value.detail)
+
+
+@pytest.mark.parametrize(
+    "param,entry",
+    [
+        ("tag_confidence_above", "sunset"),
+        ("tag_confidence_above", "sunset:high"),
+        ("tag_confidence_above", "sunset:nan"),
+        ("tag_confidence_below", "sunset:inf"),
+        ("tag_confidence_below", "sunset:1.5"),
+        ("tag_confidence_below", "sunset:-0.1"),
+    ],
+)
+def test_from_query_params_refuses_a_malformed_tag_confidence(param, entry):
+    """Refused here, not by an export task that has already started."""
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter.from_query_params(_FakeRequest([(param, entry)]))
+    assert caught.value.status_code == 422
+    assert param in str(caught.value.detail)
+
+
+def test_from_query_params_keeps_a_tag_confidence_at_either_bound():
+    """0 is the stats sidebar's lowest bucket; a tag may hold a colon."""
+    flt = PredicateFilter.from_query_params(
+        _FakeRequest(
+            [("tag_confidence_above", "a:b:0.00"), ("tag_confidence_below", "hat:1")]
+        )
+    )
+    assert flt.tags_confidence_above_filter == ["a:b:0.00"]
+    assert flt.tags_confidence_below_filter == ["hat:1"]

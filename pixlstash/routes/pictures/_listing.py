@@ -57,6 +57,7 @@ from pixlstash.utils.query.predicate_filter import (
     inbox_cutoff,
     is_truthy_flag,
     parse_colour_entry,
+    parse_confidence_entry,
     parse_instant,
 )
 
@@ -708,10 +709,14 @@ def select_pictures_for_listing(
                 query_params["tags_rejected_filter"] = rejected_tags
             query_params.pop("rejected_tag", None)
             confidence_above = request.query_params.getlist("tag_confidence_above")
+            for entry in confidence_above:
+                parse_confidence_entry("tag_confidence_above", entry)
             if confidence_above:
                 query_params["tags_confidence_above_filter"] = confidence_above
             query_params.pop("tag_confidence_above", None)
             confidence_below = request.query_params.getlist("tag_confidence_below")
+            for entry in confidence_below:
+                parse_confidence_entry("tag_confidence_below", entry)
             if confidence_below:
                 query_params["tags_confidence_below_filter"] = confidence_below
             query_params.pop("tag_confidence_below", None)

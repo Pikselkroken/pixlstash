@@ -263,6 +263,30 @@ def parse_colour_entry(entry: str) -> tuple[int, float]:
     return index, bound
 
 
+def parse_confidence_entry(name: str, entry: str) -> tuple[str, float]:
+    """Read one ``<name>=<tag>:<threshold>`` entry into (tag, threshold).
+
+    The tag may hold a colon; the threshold follows the last one. An entry with
+    no threshold, or one that is not a number from 0 to 1, is a client error:
+    422 with the reason, never a server fault.
+    """
+    tag, sep, raw_threshold = entry.rpartition(":")
+    try:
+        threshold = float(raw_threshold) if sep else None
+    except ValueError:
+        threshold = None
+    # ``not 0 <= x <= 1`` also refuses nan, which every comparison fails.
+    if threshold is None or not 0.0 <= threshold <= 1.0:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid {name} {entry!r}: expected <tag>:<threshold> with a "
+                "threshold from 0 to 1"
+            ),
+        )
+    return tag, threshold
+
+
 # The spellings a route's declared ``bool`` query parameter accepts, in any case.
 _FLAG_SPELLINGS = {
     **dict.fromkeys(("1", "true", "t", "yes", "y", "on"), True),
@@ -869,6 +893,12 @@ class PredicateFilter(BaseModel):
             # Validated here, at the request boundary, so a bad entry is a 422
             # and not a fault raised later inside a worker's query.
             parse_colour_entry(entry)
+        confidence_above = qp.getlist("tag_confidence_above") or None
+        for entry in confidence_above or []:
+            parse_confidence_entry("tag_confidence_above", entry)
+        confidence_below = qp.getlist("tag_confidence_below") or None
+        for entry in confidence_below or []:
+            parse_confidence_entry("tag_confidence_below", entry)
 
         return cls(
             format=qp.getlist("format") or None,
@@ -884,8 +914,8 @@ class PredicateFilter(BaseModel):
             tags_filter=qp.getlist("tag") or None,
             tags_rejected_filter=qp.getlist("rejected_tag") or None,
             hidden_tags_filter=qp.getlist("hidden_tag") or None,
-            tags_confidence_above_filter=qp.getlist("tag_confidence_above") or None,
-            tags_confidence_below_filter=qp.getlist("tag_confidence_below") or None,
+            tags_confidence_above_filter=confidence_above,
+            tags_confidence_below_filter=confidence_below,
             face_filter=qp.get("face_filter") or None,
             stack_state=qp.get("stack_state") or None,
             impossible_sources=qp.getlist("impossible_tag_source") or None,

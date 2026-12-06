@@ -120,6 +120,8 @@ def test_the_rule_keeps_only_what_says_which_pictures():
         "max_score=4.5",
         "inbox=soon",
         "set_mode=maybe",
+        "tag_confidence_above=hat%3Anan",
+        "tag_confidence_below=hat",
     ],
 )
 def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad):
@@ -132,6 +134,7 @@ def test_a_rule_keeps_the_values_the_grid_sends():
     rule = (
         "tag=portrait&favourite=1&unscored=1&min_score=2&max_score=4"
         "&inbox=7d&set_ids=3&set_ids=4&set_mode=intersection"
+        "&tag_confidence_above=hat%3A0.80"
     )
     assert normalise_filter(rule) == rule
 
