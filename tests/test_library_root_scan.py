@@ -298,7 +298,9 @@ def test_a_cached_render_indexed_as_a_picture_keeps_its_row(server):
     root = server.vault.image_root
     _make_image(os.path.join(root, "kept", "c.png"), (92, 10, 10))
     _make_image(os.path.join(root, "kept", "c_watermarked.png"), (92, 20, 10))
-    render_id = _insert_managed(server, "kept/c_watermarked.png")
+    render_id = _insert_managed(
+        server, "kept/c_watermarked.png", pixel_sha="kept-render", size_bytes=1
+    )
 
     _run_root_scan(server)
 
