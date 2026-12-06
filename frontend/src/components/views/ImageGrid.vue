@@ -17,6 +17,7 @@
     :textUpdate="wsStore.wsTextUpdate"
     :orientationUpdate="wsStore.wsOrientationUpdate"
     :facesUpdate="wsStore.wsFacesUpdate"
+    :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
@@ -6138,6 +6139,15 @@ function runDeferredGridRefreshAfterImport() {
   fetchAllPicturesCount();
 }
 
+// Re-read the view and keep the scroll position. Unlike a live update's
+// reload, this is not skipped for a scrolled grid: the caller has nothing else
+// that tells it what changed.
+function refetchInPlace() {
+  pendingGridRefreshAfterImport.value = true;
+  if (pauseGridAutoUpdates.value) return;
+  runDeferredGridRefreshAfterImport();
+}
+
 function handleImportCancelled() {
   pauseGridAutoUpdates.value = false;
   emit("import-ended");
@@ -8912,6 +8922,7 @@ defineExpose({
   // the two refreshes by hand.
   applyRotatedCards,
   refreshSmartScoreForImage,
+  refetchInPlace,
   isImagesLoading: () => imagesLoading.value,
   isSearchResultsActive: () => searchResultsActive.value,
   isLightboxOpen: () => lightboxOpen.value,

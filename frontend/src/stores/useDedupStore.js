@@ -2196,6 +2196,21 @@ export const useDedupStore = defineStore("dedup", () => {
   }
 
   /**
+   * Re-read the loaded window after the live stream was down, whose events a
+   * reconnect does not replay. Focus stays on its group if the group is still
+   * there; an empty queue is refilled as a restore refills it.
+   *
+   * @returns {{action: string, reason: string}}
+   */
+  function resync() {
+    if (!groups.value.length) return refillIfEmpty("resync");
+    void reloadWindowAround(focusIndex.value, {
+      focusSignature: focusedGroup.value?.signature ?? null,
+    });
+    return { action: "reload", reason: "resync" };
+  }
+
+  /**
    * Raise the standard action receipt for a verdict that recorded an
    * operation.
    *
@@ -3575,6 +3590,7 @@ export const useDedupStore = defineStore("dedup", () => {
     focusPrev,
     removeGroup,
     applyPictureEvent,
+    resync,
     // per-group choices
     coverChoices,
     exclusions,

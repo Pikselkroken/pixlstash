@@ -1669,6 +1669,12 @@ watch(
   },
 );
 
+// The live stream reopened without replaying the tag changes it missed.
+watch(
+  () => wsStore.wsResync,
+  () => void refreshSelectionTags(),
+);
+
 onMounted(() => {
   fetchAnomalies();
   // The map answers nothing to a read share session: the rail stays a list.

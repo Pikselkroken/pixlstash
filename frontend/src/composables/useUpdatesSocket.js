@@ -55,10 +55,8 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * Apply the server's WebSocket close contract.
  *
  * Code 1012 with the switch reason is not a transient disconnect: every id and
- * store value in this SPA belongs to the retired library. With the
- * missed-updates reason the tab has missed an event a reconnect would not
- * replay. Either way, reload the document instead of reconnecting the socket
- * underneath stale client state.
+ * store value in this SPA belongs to the retired library, so reload the
+ * document instead of reconnecting the socket underneath stale client state.
  *
  * Code 1008 with one of the credential reasons means the session or token
  * that opened the socket no longer admits it. The session check decides what
@@ -67,11 +65,7 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * reconnects, since the cookie may be a newer sign-in from another tab.
  */
 export function handleUpdatesSocketClose(event, { reload, reconnect }) {
-  if (
-    event?.code === 1012 &&
-    (event?.reason === LIBRARY_SWITCH_CLOSE_REASON ||
-      event?.reason === MISSED_UPDATES_CLOSE_REASON)
-  ) {
+  if (event?.code === 1012 && event?.reason === LIBRARY_SWITCH_CLOSE_REASON) {
     reload();
     return;
   }
@@ -198,6 +192,10 @@ export function useUpdatesSocket({
   let reconnectEnabled = false;
   let gridWsCoalesceTimer = null;
   let fullRestorePending = false;
+  // The server's epoch from this tab's first socket. Each socket opens with a
+  // `connected` frame carrying the current one, which a library switch or a
+  // full restore replaces.
+  let epoch = null;
   // "A sidebar strip a few seconds after the moves stop" (release plan §4
   // Phase 5): reorganising a folder queues one EXTERNAL_MOVES_PENDING event
   // per scan, and a scan runs once per batch rather than once per file, but
@@ -305,6 +303,7 @@ export function useUpdatesSocket({
       gridContainer.value?.hasPendingGridImages?.() === true,
     refreshSmartScoreForImage: (id) =>
       gridContainer.value?.refreshSmartScoreForImage?.(id),
+    refetchInPlace: () => gridContainer.value?.refetchInPlace?.(),
     removeImagesById: (ids) => gridContainer.value?.removeImagesById?.(ids),
     isImagesLoading: () => gridContainer.value?.isImagesLoading?.() ?? false,
     isSearchResultsActive: () =>
@@ -379,6 +378,24 @@ export function useUpdatesSocket({
       try {
         payload = JSON.parse(event.data);
       } catch {
+        return;
+      }
+      if (payload?.type === "connected") {
+        if (epoch === null) {
+          epoch = payload.epoch;
+        } else if (payload.epoch !== epoch) {
+          // A library switch or a full restore happened while the socket was
+          // down, so every id this tab holds may be gone. The tab's own full
+          // restore is left to its request, which reloads the tab once it
+          // settles.
+          if (isFullRestoreRequestInFlight()) return;
+          disconnectUpdatesSocket();
+          window.location.reload();
+        } else {
+          // A reconnect does not replay the events sent while the socket was
+          // down.
+          resyncStores();
+        }
         return;
       }
       // The operation log has no WS event of its own: a metadata mutation
@@ -742,8 +759,8 @@ export function useUpdatesSocket({
           isFullRestoreRequestInFlight()
         ) {
           // A socket that fell behind can be dropped while this tab's own
-          // restore runs. Its request reloads it when it settles; reloading
-          // now would abandon that request, as with the restore close above.
+          // restore runs. Leave the tab to that request, which reloads it
+          // when it settles, as with the restore close above.
           reconnectEnabled = false;
           markFullRestoreSocketClosed();
           return;
@@ -773,6 +790,34 @@ export function useUpdatesSocket({
         },
       });
     };
+  }
+
+  /**
+   * Re-read every store the stream feeds, for a socket that has reopened.
+   *
+   * The grid is re-read in place, not through fullGridReload, which a grid
+   * scrolled past half a row skips. A share session is sent no events, so it
+   * has missed none, and most of these reads are owner-only.
+   */
+  function resyncStores() {
+    if (isReadOnly.value) return;
+    gridApi.refetchInPlace();
+    clearPillIds();
+    refreshSidebar();
+    operationStore.refresh({ narrate: false });
+    dedupStore.resync();
+    inboxStore.refreshSoon();
+    importFoldersStore.refreshSoon();
+    tasksStore.nudge();
+    movesStore.fetchPending();
+    workflowsStore.onWorkflowsChanged({ reason: "recipes" });
+    if (modelShelfStore.loaded) modelShelfStore.fetchRows();
+    useWorkflowTemplatesStore().onModelsArrived();
+    const modelFolders = useModelFoldersStore();
+    if (modelFolders.loaded) modelFolders.refresh({ quiet: true });
+    snapshotsStore.fetchSnapshots();
+    snapshotsStore.fetchStatus();
+    wsStore.wsResync = { key: wsStore.wsResync.key + 1 };
   }
 
   function disconnectUpdatesSocket() {
@@ -873,16 +918,14 @@ export function useUpdatesSocket({
     },
   );
 
-  // A grid rebuild has reconciled whatever the pills were offering, so the
-  // queued ids are stale.
-  watch(
-    () => gridStore.gridVersion,
-    () => {
-      wsStore.clearPendingExternalImportIds();
-      wsStore.clearSortChangedExternalIds();
-      heldSortChangedIds.clear();
-    },
-  );
+  // A grid rebuild or re-read has reconciled whatever the pills were offering,
+  // so the queued ids are stale.
+  function clearPillIds() {
+    wsStore.clearPendingExternalImportIds();
+    wsStore.clearSortChangedExternalIds();
+    heldSortChangedIds.clear();
+  }
+  watch(() => gridStore.gridVersion, clearPillIds);
 
   onUnmounted(() => {
     // The held ids are the one piece of state here the store does not already

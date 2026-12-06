@@ -765,6 +765,16 @@ watch(
   },
 );
 
+// The live stream reopened without replaying the tag and description changes
+// it missed: re-read what the two watchers above would have.
+watch(
+  () => wsStore.wsResync,
+  () => {
+    if (sidebarStore.statsOpen) refreshStats();
+    if (oneId.value != null) refreshOne();
+  },
+);
+
 // ─── Donut chart ──────────────────────────────────────────────────────────────
 const DONUT_R = 40;
 const DONUT_CX = 56;
