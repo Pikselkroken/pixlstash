@@ -549,6 +549,7 @@ class TestOrphanedFiles:
         assert result.orphans_included
         archive = read_archive(result.path)
         assert "images/stray.png" in archive
+        assert "images/0_oriented-v2.png" in archive, "with the renders"
         manifest = json.loads(archive["manifest.json"])
         assert manifest["orphan_count"] == 1 and manifest["orphans_included"]
 
@@ -573,6 +574,7 @@ class TestOrphanedFiles:
         assert result.orphan_count == 1 and not result.orphans_included
         archive = read_archive(result.path)
         assert "images/stray.png" not in archive
+        assert "images/0_oriented-v2.png" not in archive, "nor the renders"
         assert "images/0.png" in archive, "catalogued pictures are untouched"
         assert not json.loads(archive["manifest.json"])["orphans_included"]
 
@@ -590,6 +592,31 @@ class TestOrphanedFiles:
             ask_orphans=never,
         )
         assert "images/stray.png" not in read_archive(result.path)
+
+    def test_a_no_leaves_out_the_renders_when_there_are_no_orphans(
+        self, registry, library, tmp_path
+    ):
+        """A render goes where the orphans go, though it is not counted as one;
+        a catalogued picture with a render's name is the owner's and stays."""
+        for name in ("0_oriented-v2.png", "1_oriented-v2.png"):
+            with open(os.path.join(library.path, name), "wb") as handle:
+                handle.write(b"render")
+        conn = sqlite3.connect(os.path.join(library.path, "vault.db"))
+        conn.execute("INSERT INTO picture (file_path) VALUES ('1_oriented-v2.png')")
+        conn.commit()
+        conn.close()
+
+        result = create_backup(
+            library,
+            str(tmp_path / "out.tar.zst"),
+            registry.hub_path,
+            include_orphans=False,
+        )
+
+        assert result.orphan_count == 0
+        archive = read_archive(result.path)
+        assert "images/0_oriented-v2.png" not in archive
+        assert "images/1_oriented-v2.png" in archive, "a catalogued picture stays"
 
     def test_a_clean_library_asks_nothing(self, registry, library, tmp_path):
         def never(message):
