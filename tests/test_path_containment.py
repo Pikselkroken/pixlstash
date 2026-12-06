@@ -1003,6 +1003,37 @@ def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
     assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
 
 
+def test_a_row_climbing_into_a_reference_folder_has_no_render_cached_there(
+    server, tmp_path
+):
+    """The route serves a relative row whose `..` lands in a reference folder,
+    but renders it per request: nothing removes a render written there."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    picture = folder / "turned.png"
+    _write_png(str(picture))
+    _add_reference_folder(server, str(folder))
+    pic_id = _add_picture(
+        server, os.path.relpath(str(picture), server.vault.image_root)
+    )
+
+    def _turn(session):
+        pic = session.get(Picture, pic_id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    owner = _log_in(server)
+    try:
+        served = owner.get(f"/pictures/{pic_id}.png")
+    finally:
+        owner.close()
+
+    assert served.status_code == 200, served.text
+    assert sorted(os.listdir(folder)) == ["turned.png"]
+
+
 # ---------------------------------------------------------------------------
 # A stored root row is checked before anything trusts it (restored archives)
 # ---------------------------------------------------------------------------
