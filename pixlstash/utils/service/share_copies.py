@@ -396,6 +396,7 @@ def _reencode(
             try:
                 save_kwargs["exif"] = exif.tobytes()
             except EXIF_WRITE_ERRORS as exc:
+                png_text.pop("Raw profile type exif", None)
                 logger.warning(
                     "EXIF in %s does not write back (%s: %s); copied without it",
                     getattr(img, "filename", "") or "an in-memory image",
