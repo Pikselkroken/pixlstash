@@ -350,7 +350,7 @@ def test_a_face_cluster_rule_is_refreshed(env):
     assert _members(client, set_id) == {a, b, c}
 
 
-def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch):
+def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch, caplog):
     """A pass reads a set's projects before it runs the rule. When the set is
     moved to another project before the pass writes, what the rule matched in
     the old project must not join the set, or the new project with it."""
@@ -380,7 +380,7 @@ def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch):
         return found
 
     monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_then_move)
-    refresh_smart_sets(server, [set_id])
+    _refresh(server, caplog, set_id)
 
     def projects_of_late(session):
         return {
