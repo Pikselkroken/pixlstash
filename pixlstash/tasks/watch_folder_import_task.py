@@ -1,6 +1,9 @@
+import ctypes
+import functools
 import os
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from sqlmodel import Session, select
@@ -37,10 +40,102 @@ def _resolves_within(path: str, folder: str) -> bool:
     *folder* is not resolved again: a folder replaced by a link since the scan
     would then contain everything the link leads to.
     """
+    return _is_within(real_path(path), folder)
+
+
+def _is_within(resolved: str, folder: str) -> bool:
+    """Whether the resolved path *resolved* lies inside *folder*, as spelled."""
     try:
-        return os.path.commonpath([folder, real_path(path)]) == folder
+        return os.path.commonpath([folder, resolved]) == folder
     except ValueError:  # on another drive
         return False
+
+
+def _remove_within(file_path: str, folder: str) -> None:
+    """Remove *file_path*, found under *folder*, without following a link.
+
+    Each folder from *folder* down is opened without following a link, and the
+    file is removed relative to the last one. A folder on the way replaced by a
+    link since the check fails the removal rather than leading it elsewhere.
+    """
+    if os.name == "nt":
+        _remove_by_handle(file_path, folder)
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(folder, flags)
+    try:
+        for name in Path(os.path.relpath(os.path.dirname(file_path), folder)).parts:
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        os.unlink(os.path.basename(file_path), dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+_DELETE = 0x00010000
+_FILE_READ_ATTRIBUTES = 0x80
+_FILE_SHARE_ALL = 0x7
+_OPEN_EXISTING = 3
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_FILE_DISPOSITION_INFO = 4
+_INVALID_HANDLE_VALUE = (1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1
+
+
+@functools.lru_cache(maxsize=1)
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, dword, wchar = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p
+    kernel32.CreateFileW.restype = handle
+    kernel32.CreateFileW.argtypes = [wchar, dword, dword, handle, dword, dword, handle]
+    kernel32.GetFinalPathNameByHandleW.restype = dword
+    kernel32.GetFinalPathNameByHandleW.argtypes = [handle, wchar, dword, dword]
+    kernel32.SetFileInformationByHandle.restype = ctypes.c_int
+    kernel32.SetFileInformationByHandle.argtypes = [handle, ctypes.c_int, handle, dword]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [handle]
+    return kernel32
+
+
+def _remove_by_handle(file_path: str, folder: str) -> None:
+    """Delete *file_path* through one handle, checked to be inside *folder*.
+
+    Windows has no ``dir_fd``. The handle is opened on the name itself, not
+    where a link there leads, and the path it resolves to is checked before
+    the delete goes through that same handle.
+    """
+    kernel32 = _kernel32()
+    handle = kernel32.CreateFileW(
+        file_path,
+        _DELETE | _FILE_READ_ATTRIBUTES,
+        _FILE_SHARE_ALL,
+        None,
+        _OPEN_EXISTING,
+        _FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if handle == _INVALID_HANDLE_VALUE:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        if not kernel32.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        resolved = buffer.value
+        # The same prefixes os.path.realpath strips, so it compares with
+        # *folder* as the scan resolved it.
+        if resolved.startswith("\\\\?\\UNC\\"):
+            resolved = "\\\\" + resolved[8:]
+        elif resolved.startswith("\\\\?\\"):
+            resolved = resolved[4:]
+        if not _is_within(resolved, folder):
+            raise ValueError(f"it now leads to {resolved}, outside {folder}")
+        delete = ctypes.c_ubyte(1)
+        if not kernel32.SetFileInformationByHandle(
+            handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 class WatchFolderImportTask(BaseTask):
@@ -308,10 +403,8 @@ class WatchFolderImportTask(BaseTask):
                             folder,
                         )
                         continue
-                    # A swap landing between this check and the removal still
-                    # deletes where the link leads (#3040).
                     try:
-                        os.remove(file_path)
+                        _remove_within(file_path, folder)
                     except Exception as exc:
                         logger.warning(
                             "Failed to delete watched file %s: %s",
