@@ -49,6 +49,7 @@ from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
+from pixlstash.tasks.pixel_sha_task import read_error_is_transient
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 
@@ -314,7 +315,10 @@ class FaceModelRefreshTask(BaseTask):
         transient failure (an exception while loading frames, or a
         batched-detection error for its chunk), so the caller leaves its rows
         stale for the finder to retry rather than wiping faces on a blip. A file
-        whose folder is gone is also held out of the finders until it is back.
+        that cannot be read is held out of the finders until its folder is back
+        or the file changes, unless the read can succeed later as it is (the
+        machine out of file handles); one missing from a folder that is there is
+        left to the missing-file purge.
         """
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.
@@ -343,8 +347,14 @@ class FaceModelRefreshTask(BaseTask):
                 try:
                     with open(file_path, "rb") as handle:
                         handle.read(1)
-                except OSError:
-                    self._db.unprocessable_images.mark_unreachable(pic.id, file_path)
+                except OSError as exc:
+                    registry = self._db.unprocessable_images
+                    if not registry.mark_unreachable(
+                        pic.id, file_path
+                    ) and not read_error_is_transient(exc):
+                        registry.mark_unprocessable(
+                            pic.id, file_path, reason="the file cannot be read"
+                        )
                     continue
             loaded_picture_ids.add(pic.id)
             for frame_index, img, inv_scale in pic_units:
