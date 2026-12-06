@@ -118,6 +118,13 @@ class DownloadsIntakeFinder(BaseTaskFinder):
             return None
         return DownloadsIntakeTask(self._hub, ready, notifier=self._notifier)
 
+    def on_task_complete(self, task, error) -> None:
+        """Forget what the task did not get to, so it is offered again."""
+        retry = (task.params or {}).get("paths", []) if error else task.retry_paths
+        with self._lock:
+            for path in retry:
+                self._dispatched.pop(path, None)
+
     def _allowed_by_path_rules(self, path: str) -> bool:
         """Whether the path rules allow the Downloads folder to be read.
 
@@ -131,13 +138,6 @@ class DownloadsIntakeFinder(BaseTaskFinder):
             )
         self._refused = refusal
         return refusal is None
-
-    def on_task_complete(self, task, error) -> None:
-        """Forget what the task did not get to, so it is offered again."""
-        retry = (task.params or {}).get("paths", []) if error else task.retry_paths
-        with self._lock:
-            for path in retry:
-                self._dispatched.pop(path, None)
 
     def _settled(self, path: str, signature: tuple[int, int], now: float) -> bool:
         with self._lock:
