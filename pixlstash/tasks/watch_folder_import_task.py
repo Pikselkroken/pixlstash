@@ -101,20 +101,25 @@ class WatchFolderImportTask(BaseTask):
         new_pictures = []
         stack_assignments = []
         delete_paths = []
-        # Candidate paths that failed to process this pass. They are reported to
-        # the finder at the end so it forgets them and retries on a later scan,
-        # which keeps a transient hash/import error (e.g. a momentary
-        # PermissionError on a just-copied file) from dropping the file forever.
+        # Candidate paths that failed to process this pass, or that a stop came
+        # before. They are reported to the finder at the end so it forgets them
+        # and retries on a later scan, which keeps a transient hash/import error
+        # (e.g. a momentary PermissionError on a just-copied file) from dropping
+        # the file forever.
         failed_paths: list[str] = []
         # Full hashes of this pass's new pictures. They are saved after the
         # loop, so the library lookup below cannot see them.
         pass_full_shas: set[str] = set()
 
-        for candidate in self._candidate_files:
+        for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
                 logger.debug(
                     "WatchFolderImportTask cancelled, stopping early at task %s",
                     self.id,
+                )
+                failed_paths.extend(
+                    unreached["file_path"]
+                    for unreached in self._candidate_files[index:]
                 )
                 break
             file_path = candidate.get("file_path")

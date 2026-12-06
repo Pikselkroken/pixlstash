@@ -738,6 +738,38 @@ def _import_watch_folder(tmp_path, monkeypatch, watch):
         return server.vault.db.run_task(lambda session: Picture.find(session))
 
 
+def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkeypatch):
+    """A restore stops a running import and restarts the same planner, so the
+    finder that handed the batch out lives on. Wrong if the files the import
+    stopped before are not offered by a later scan."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    for name, colour in (("first.png", (200, 0, 0)), ("second.png", (0, 200, 0))):
+        Image.new("RGB", (8, 8), color=colour).save(watch / name)
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        task.on_cancel()
+        task.run()
+
+        finder._find_task_from_db(rows)
+        retry = finder._find_task_from_db(rows)
+        assert retry is not None
+        retry.run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "first.png",
+        "second.png",
+    ]
+
+
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
     tmp_path, monkeypatch
 ):
