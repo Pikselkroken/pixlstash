@@ -41,6 +41,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -665,6 +666,47 @@ def test_attachments_are_returned_on_the_list_not_one_row_at_a_time(shelf_env):
         {"entity_type": "character", "entity_id": shelf_env.character_id}
     ]
     assert by_name["dana.safetensors"]["attachments"] == []
+
+
+def test_the_shelf_lists_answer_while_the_vault_writer_is_held(shelf_env):
+    """The Models tab's vault reads do not queue on the writer (#3230).
+
+    A library still being tagged keeps the writer busy, and the tab's list
+    requests waiting behind it ran past the client's 60 s timeout.
+    """
+    server = shelf_env.server
+    _attach(server, ADAPTER_WITH_BASE, "character", shelf_env.character_id)
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=20)
+
+    writer = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=3)
+    try:
+        assert writer_started.wait(timeout=20)
+        listed = executor.submit(shelf_env.owner.get, f"{API}/adapters")
+        filtered = executor.submit(
+            shelf_env.owner.get,
+            f"{API}/adapters",
+            params={"character_id": shelf_env.character_id},
+        )
+        checkpoints = executor.submit(shelf_env.owner.get, f"{API}/checkpoints")
+        rows = {r["filename"]: r for r in listed.result(timeout=5).json()["adapters"]}
+        assert rows["alice.safetensors"]["attachments"] == [
+            {"entity_type": "character", "entity_id": shelf_env.character_id}
+        ]
+        assert rows["alice.safetensors"]["trigger_words"] == ["Shelf Character"]
+        r = filtered.result(timeout=5)
+        assert _names(r.json()["adapters"]) == {"alice.safetensors"}
+        assert checkpoints.result(timeout=5).status_code == 200
+        assert writer.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer.result(timeout=5)
 
 
 def test_character_and_set_filters_are_mutually_exclusive(shelf_env):

@@ -25,7 +25,6 @@ from sqlalchemy import (
 )
 from sqlmodel import Session, select
 
-from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Character,
     Picture,
@@ -912,9 +911,7 @@ def register_routes(router, server):
                     )
                 ).all()
 
-            rows = server.vault.db.run_task(
-                fetch_penalised_tags, priority=DBPriority.IMMEDIATE
-            )
+            rows = server.vault.db.run_immediate_read_task(fetch_penalised_tags)
             for pic_id, tag in rows or []:
                 if tag:
                     penalised_tag_map[pic_id].append(tag)
@@ -969,7 +966,7 @@ def register_routes(router, server):
                 )
                 return bbox, False
 
-        pics = server.vault.db.run_task(
+        pics = server.vault.db.run_immediate_read_task(
             lambda session: Picture.find(
                 session,
                 id=ids,
@@ -998,7 +995,6 @@ def register_routes(router, server):
                 include_deleted=True,
                 include_unimported=True,
             ),
-            priority=DBPriority.IMMEDIATE,
         )
         logger.debug(
             "Thumbnail batch resolved: requested=%s found=%s",
@@ -1025,9 +1021,7 @@ def register_routes(router, server):
                     )
                 ).all()
 
-            rows = server.vault.db.run_task(
-                fetch_character_names, priority=DBPriority.IMMEDIATE
-            )
+            rows = server.vault.db.run_immediate_read_task(fetch_character_names)
             character_name_map = {char_id: name for char_id, name in rows or []}
         results = {}
         for pic in pics:

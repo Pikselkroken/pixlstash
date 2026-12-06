@@ -2678,21 +2678,40 @@ def _record_query_encoding(server, monkeypatch):
         ``(encodes, searches, writer)``: ``encodes`` collects
         ``(encoder, text, thread, embedding)`` per encode, ``searches`` the
         keyword arguments of each ``semantic_search`` call, and ``writer`` is
-        the database writer thread no encode may run on.
+        the database writer thread no encode may run on. An encode inside a
+        read-path task (``run_immediate_read_task``) records ``writer`` too:
+        it holds a pooled connection and the restore fence for a model call.
     """
     writer = server.vault.db._task_worker
     assert writer is not None and writer.is_alive(), "no live DB writer thread"
     encodes = []
     searches = []
+    in_read_task = threading.local()
+    real_read_task = server.vault.db.run_immediate_read_task
+
+    def flagged_read_task(func, *args, **kwargs):
+        def flagged(session, *a, **k):
+            in_read_task.on = True
+            try:
+                return func(session, *a, **k)
+            finally:
+                in_read_task.on = False
+
+        return real_read_task(flagged, *args, **kwargs)
+
+    def encoding_thread():
+        if getattr(in_read_task, "on", False):
+            return writer
+        return threading.current_thread()
 
     def fake_text_embedding(text):
         embedding = np.full(384, 0.5, dtype=np.float32)
-        encodes.append(("sbert", text, threading.current_thread(), embedding))
+        encodes.append(("sbert", text, encoding_thread(), embedding))
         return embedding
 
     def fake_clip_text_embedding(text):
         embedding = np.full(512, 0.25, dtype=np.float32)
-        encodes.append(("clip", text, threading.current_thread(), embedding))
+        encodes.append(("clip", text, encoding_thread(), embedding))
         return embedding
 
     real_semantic_search = Picture.semantic_search
@@ -2706,6 +2725,7 @@ def _record_query_encoding(server, monkeypatch):
         server.vault, "generate_clip_text_embedding", fake_clip_text_embedding
     )
     monkeypatch.setattr(Picture, "semantic_search", classmethod(spy_semantic_search))
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", flagged_read_task)
 
     # Positive control for the thread identity: an encode made inside a
     # database task records ``writer``, so the ``is not writer`` checks in the
@@ -2718,16 +2738,21 @@ def _record_query_encoding(server, monkeypatch):
         f"an encode inside a database task ran on {control_thread!r}, not on "
         f"the DB writer {writer!r}"
     )
+    server.vault.db.run_immediate_read_task(
+        lambda session: server.vault.generate_text_embedding("control")
+    )
+    _, _, control_thread, _ = encodes.pop()
+    assert control_thread is writer, "an encode inside a read task was not caught"
     return encodes, searches, writer
 
 
 def test_text_search_encodes_the_query_off_the_db_writer_thread(
     server, client, monkeypatch
 ):
-    """``GET /pictures/search`` encodes its query before queuing the search.
+    """``GET /pictures/search`` encodes its query before the search's database task.
 
-    The search runs on the single DB writer thread, so an encode there holds
-    every database write for the length of a model call.
+    An encode inside that task holds a pooled connection and the restore fence
+    (or, on the writer, every database write) for the length of a model call.
     """
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 

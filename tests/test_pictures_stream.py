@@ -369,6 +369,83 @@ def test_every_grid_listing_branch_answers_while_the_writer_is_held():
         gc.collect()
 
 
+def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
+    shared_server, monkeypatch
+):
+    """Text search, the tag reads and the result thumbnails skip the writer queue.
+
+    On a library still being tagged the writer is rarely idle, so a search that
+    waited behind it ran past the client's 60 s timeout (#3230).
+    """
+    client, server = shared_server
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda q: None)
+
+    def _insert(session):
+        pic = Picture(
+            file_path="held_writer_teapot.jpg",
+            score=1,
+            imported_at=datetime.now(timezone.utc),
+        )
+        session.add(pic)
+        session.flush()
+        session.add(Tag(picture_id=pic.id, tag="heldwriterteapot"))
+        session.commit()
+        return int(pic.id)
+
+    picture_id = server.vault.db.run_task(_insert)
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=20)
+
+    writer_future = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=6)
+    try:
+        # Generous: the shared server's own background work may be queued ahead.
+        assert writer_started.wait(timeout=20)
+        search = executor.submit(
+            client.get,
+            "/pictures/search",
+            params={"query": "heldwriterteapot", "threshold": 0.01},
+        )
+        tags = executor.submit(client.get, "/tags")
+        bulk = executor.submit(
+            client.post,
+            "/pictures/tags/bulk_fetch",
+            json={"picture_ids": [picture_id]},
+        )
+        own_tags = executor.submit(client.get, f"/pictures/{picture_id}/tags")
+        score = executor.submit(client.get, f"/pictures/{picture_id}/score")
+        thumbs = executor.submit(
+            client.post, "/pictures/thumbnails", json={"ids": [picture_id]}
+        )
+        found = search.result(timeout=5)
+        assert found.status_code == 200, found.text
+        assert picture_id in {row["id"] for row in found.json()}
+        listed = tags.result(timeout=5)
+        assert listed.status_code == 200, listed.text
+        assert "heldwriterteapot" in {row["tag"] for row in listed.json()}
+        fetched = bulk.result(timeout=5)
+        assert fetched.status_code == 200, fetched.text
+        assert [t["tag"] for t in fetched.json()[0]["tags"]] == ["heldwriterteapot"]
+        own = own_tags.result(timeout=5)
+        assert own.status_code == 200, own.text
+        assert [t["tag"] for t in own.json()["tags"]] == ["heldwriterteapot"]
+        scored = score.result(timeout=5)
+        assert scored.status_code == 200, scored.text
+        thumbnails = thumbs.result(timeout=5)
+        assert thumbnails.status_code == 200, thumbnails.text
+        assert str(picture_id) in thumbnails.json(), thumbnails.text
+        assert writer_future.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer_future.result(timeout=5)
+
+
 def test_stream_continues_when_hidden_tag_post_filter_shrinks_batches():
     """Regression test: hidden-tag filtering is applied in SQL so the stream
     returns exactly the visible pictures in the correct number of batches.
