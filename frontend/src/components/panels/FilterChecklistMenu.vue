@@ -15,6 +15,8 @@
     <div class="tbm-section">
       <div class="tbm-input-wrap fm-list-field">
         <v-icon size="16" class="tbm-input-icon">mdi-magnify</v-icon>
+        <!-- Enter stops at the field: the menu around it reads Enter as
+             "focus the next control, or close when there is none". -->
         <input
           ref="fieldRef"
           v-model="query"
@@ -28,7 +30,7 @@
           "
           @keydown.down.prevent="move(1)"
           @keydown.up.prevent="move(-1)"
-          @keydown.enter.prevent="!isImeKey($event) && toggleHighlighted()"
+          @keydown.enter.prevent.stop="!isImeKey($event) && toggleHighlighted()"
         />
       </div>
       <div

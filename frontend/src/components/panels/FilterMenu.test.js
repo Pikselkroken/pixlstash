@@ -334,6 +334,22 @@ describe("FilterMenu", () => {
     expect(reached).toEqual(["Tab"]);
   });
 
+  it("keeps Enter in a checklist's field from the menu around it", async () => {
+    const store = useFilterStore();
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Workflow");
+    const field = wrapper.find(".fm-sub input");
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
+
+    await field.trigger("keydown", { key: "Enter" });
+    expect(store.workflowFilter.map((w) => w.id)).toEqual(["auto:many"]);
+    // No row matches: Enter does nothing, and still stays in the field.
+    await field.setValue("no such workflow");
+    await field.trigger("keydown", { key: "Enter" });
+    expect(reached).toEqual([]);
+  });
+
   it("leads with Favourites only, counted as the view plus favourite=1", async () => {
     const store = useFilterStore();
     const wrapper = await mountMenu();
