@@ -18,7 +18,9 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from sqlmodel import select
 
+from pixlstash.db_models import Picture
 from pixlstash.server import Server
 from tests.utils import named_pipe
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
@@ -601,6 +603,52 @@ def test_local_import_reads_the_confirmed_caption_files(owner_env):
     assert pics["a.jpg"].tags_file == os.path.join(root, "a.txt")
     assert pics["a.jpg"].description is None, "an ignored pattern is never read"
     assert tags["b.jpg"] == [TAG_PENDING_SENTINEL]
+    assert pics["b.jpg"].description == "A woman by a window."
+
+
+def test_local_import_does_not_read_a_caption_linked_out_of_the_library(
+    owner_env, tmp_path
+):
+    """A caption file that is a link to a file outside the library is not
+    read into the picture; a caption file in the library still is."""
+    server = owner_env["server"]
+    owner = owner_env["owner"]
+    secret = str(tmp_path / "secret.txt")
+    with open(secret, "w") as fh:
+        fh.write("test-hunter2 is the password\n")
+    root = os.path.join(server.vault.image_root, "linked-caption-library")
+    _make_tree(root, {"": ["a.jpg", "b.jpg", "b_caption.txt"]})
+    os.symlink(secret, os.path.join(root, "a_caption.txt"))
+    with open(os.path.join(root, "b_caption.txt"), "w") as fh:
+        fh.write("A woman by a window.\n")
+
+    started = owner.post(_READ, json={"path": root})
+    read_task_id = started.json()["task_id"]
+    _drain_read(owner, read_task_id)
+    commit_started = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "mode": "local_import",
+            "assignments": [],
+            "captions": [{"suffix": "_caption.txt", "kind": "description"}],
+        },
+    )
+    assert commit_started.status_code == 200, commit_started.text
+    body = _drain_commit(owner, commit_started.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "completed", body
+
+    pics = server.vault.db.run_task(
+        lambda session: {
+            os.path.basename(p.file_path): p
+            for p in session.exec(
+                select(Picture).where(
+                    Picture.file_path.startswith("linked-caption-library/")
+                )
+            )
+        }
+    )
+    assert (pics["a.jpg"].description, pics["a.jpg"].description_file) == (None, None)
     assert pics["b.jpg"].description == "A woman by a window."
 
 

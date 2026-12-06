@@ -2473,6 +2473,10 @@ files directly, so refusing to serve them buys little, while a false refusal
 (an orphaned reference-folder row, a moved mount, a path-mapper form) presents
 to a desktop user as their pictures failing to load. Over-blocking a delete
 strands a file and is recoverable; over-blocking a read breaks the library.
+Caption files are the exception: `caption_file_utils` reads one only when it
+resolves inside the folder being read, because it is found by its name in that
+folder rather than taken from the database, and its text becomes the picture's
+tags or description.
 
 Both directions are asserted in `tests/test_path_containment.py`: escape is
 refused at each sink, and in-root plus reference-folder files are still deleted

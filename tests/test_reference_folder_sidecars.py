@@ -35,6 +35,7 @@ from pixlstash.server import Server
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
     classify_sidecar,
@@ -43,10 +44,12 @@ from pixlstash.utils.caption_file_utils import (
     read_caption_text,
     resolve_typed_sidecar,
     sidecar_path,
+    sniff_caption,
     write_sidecar,
     writeback_path,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 from tests.utils import named_pipe
 
@@ -68,9 +71,9 @@ def test_classify_sidecar_by_name(tmp_path):
     _write(str(tags), "anything at all")
     _write(str(desc), "1girl, solo")  # name wins over content
     _write(str(caption), "free text")
-    assert classify_sidecar(str(tags)) == "tags"
-    assert classify_sidecar(str(desc)) == "description"
-    assert classify_sidecar(str(caption)) == "description"
+    assert classify_sidecar(str(tags), str(tmp_path)) == "tags"
+    assert classify_sidecar(str(desc), str(tmp_path)) == "description"
+    assert classify_sidecar(str(caption), str(tmp_path)) == "description"
 
 
 def test_classify_bare_txt_by_content(tmp_path):
@@ -81,8 +84,8 @@ def test_classify_bare_txt_by_content(tmp_path):
         str(prose_like),
         "A young woman with long hair stands in a sunlit field, smiling at the camera.",
     )
-    assert classify_sidecar(str(tags_like)) == "tags"
-    assert classify_sidecar(str(prose_like)) == "description"
+    assert classify_sidecar(str(tags_like), str(tmp_path)) == "tags"
+    assert classify_sidecar(str(prose_like), str(tmp_path)) == "description"
 
 
 def test_resolve_typed_sidecar_routes_bare_txt(tmp_path):
@@ -90,10 +93,13 @@ def test_resolve_typed_sidecar_routes_bare_txt(tmp_path):
     img.write_bytes(b"x")
     _write(str(tmp_path / "photo.txt"), "cat, dog, tree")
     # The bare .txt classifies as tags, so it resolves for tags and not for descriptions.
-    assert resolve_typed_sidecar(str(img), "tags", None) == str(tmp_path / "photo.txt")
-    assert resolve_typed_sidecar(str(img), "description", None) is None
+    folder = str(tmp_path)
+    assert resolve_typed_sidecar(str(img), "tags", None, folder) == str(
+        tmp_path / "photo.txt"
+    )
+    assert resolve_typed_sidecar(str(img), "description", None, folder) is None
     # An explicit suffix is matched exactly (and not found here).
-    assert resolve_typed_sidecar(str(img), "tags", "_tags.txt") is None
+    assert resolve_typed_sidecar(str(img), "tags", "_tags.txt", folder) is None
 
 
 def test_detect_folder_suffixes(tmp_path):
@@ -286,9 +292,72 @@ def test_writeback_path_returns_none_for_unusable_configured_suffix():
 
 def test_resolve_typed_sidecar_returns_none_for_unusable_configured_suffix():
     assert (
-        resolve_typed_sidecar("/refs/f/photo.png", SIDECAR_TYPE_TAGS, "../escape.txt")
+        resolve_typed_sidecar(
+            "/refs/f/photo.png", SIDECAR_TYPE_TAGS, "../escape.txt", "/refs/f"
+        )
         is None
     )
+
+
+def test_a_caption_linked_out_of_its_folder_is_not_read(tmp_path):
+    """A caption file that is a link to a file outside the folder being read
+    is neither read nor sniffed; an ordinary caption and a link that stays
+    inside the folder still are."""
+    folder = tmp_path / "refs"
+    (folder / "captions").mkdir(parents=True)
+    _write(str(tmp_path / "secret.txt"), "test-hunter2, key")
+    _write(str(folder / "captions" / "cat.txt"), "cat, whiskers")
+    _write(str(folder / "dog_tags.txt"), "dog")
+    os.symlink(tmp_path / "secret.txt", folder / "out_tags.txt")
+    os.symlink(folder / "captions" / "cat.txt", folder / "in_tags.txt")
+
+    refs = str(folder)
+    assert read_caption_text(str(folder / "out_tags.txt"), refs) is None
+    assert sniff_caption(str(folder / "out_tags.txt"), refs) is None
+    assert read_caption_text(str(folder / "in_tags.txt"), refs) == "cat, whiskers"
+    assert sniff_caption(str(folder / "in_tags.txt"), refs) == (
+        "tags",
+        "cat, whiskers",
+    )
+    assert read_caption_text(str(folder / "dog_tags.txt"), refs) == "dog"
+
+
+def test_a_caption_linked_into_a_system_directory_is_not_read(tmp_path):
+    """A folder can hold a system directory (a folder read rooted at ``/``),
+    so a link into one stays inside it: it is still not read, and an ordinary
+    caption under the same folder still is."""
+    if not os.path.isfile("/etc/hosts"):
+        pytest.skip("no /etc/hosts on this platform")
+    os.symlink("/etc/hosts", tmp_path / "a_tags.txt")
+    _write(str(tmp_path / "b_tags.txt"), "dog")
+
+    assert read_caption_text(str(tmp_path / "a_tags.txt"), "/") is None
+    assert sniff_caption(str(tmp_path / "a_tags.txt"), "/") is None
+    assert read_caption_text(str(tmp_path / "b_tags.txt"), "/") == "dog"
+
+
+def test_a_caption_in_a_folder_under_a_blocked_prefix_is_read(tmp_path, monkeypatch):
+    """A folder inside a blocked prefix, such as a library configured under
+    ``/run/media``, is bounded by itself: its captions are read, and a link
+    out of it, still under the prefix, is not."""
+    blocked = tmp_path / "run"
+    folder = blocked / "media" / "library"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(blocked)}),
+    )
+    # macOS keeps tmp_path under /private/var, which the aliases let through.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    _write(str(blocked / "other.txt"), "cat")
+    _write(str(folder / "dog_tags.txt"), "dog")
+    os.symlink(blocked / "other.txt", folder / "out_tags.txt")
+
+    library = str(folder)
+    assert read_caption_text(str(folder / "dog_tags.txt"), library) == "dog"
+    assert sniff_caption(str(folder / "dog_tags.txt"), library) == ("tags", "dog")
+    assert read_caption_text(str(folder / "out_tags.txt"), library) is None
 
 
 # ---------------------------------------------------------------------------
@@ -537,6 +606,97 @@ def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
     assert pic.description == "A black cat sitting on a windowsill."
     assert pic.tags_file.endswith("_tags.txt")
     assert pic.description_file.endswith("_description.txt")
+
+
+def test_scan_does_not_read_a_sidecar_linked_out_of_its_folder(server, tmp_path):
+    """A new picture's sidecar that is a link to a file outside the folder is
+    not read into its tags or description; a link inside the folder still is."""
+    secret = str(tmp_path / "secret.txt")
+    _write(secret, "test-hunter2, key")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(
+        server,
+        folder_dir,
+        tags_suffix="_tags.txt",
+        description_suffix="_description.txt",
+    )
+    img = _make_image(folder_dir, "cat.png")
+    stem = os.path.splitext(img)[0]
+    os.symlink(secret, stem + "_description.txt")
+    os.makedirs(os.path.join(folder_dir, "captions"))
+    shared = os.path.join(folder_dir, "captions", "cat.txt")
+    _write(shared, "cat, whiskers")
+    os.symlink(shared, stem + "_tags.txt")
+
+    _run_scan(server, folder_id, folder_dir)
+
+    pic_id = server.vault.db.run_task(
+        lambda s: s.exec(select(Picture.id).where(Picture.file_path == img)).first()
+    )
+    pic = _picture(server, pic_id)
+    assert (pic.description, pic.description_file) == (None, None)
+    assert _picture_tags(server, pic_id) == ["cat", "whiskers"]
+    assert pic.tags_file == stem + "_tags.txt"
+
+
+def test_scan_does_not_reread_a_sidecar_linked_out_of_its_folder(server, tmp_path):
+    """A recorded sidecar replaced by a link to a file outside the folder is
+    not read in by the next scan; one rewritten in place still is."""
+    secret = str(tmp_path / "secret.txt")
+    _write(secret, "test-hunter2, key")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    linked = _make_image(folder_dir, "cat.png")
+    edited = _make_image(folder_dir, "dog.png")
+    linked_id = _index_picture(server, folder_id, linked, tags=["cat"])
+    edited_id = _index_picture(server, folder_id, edited, tags=["dog"])
+    linked_tags = os.path.splitext(linked)[0] + "_tags.txt"
+    edited_tags = os.path.splitext(edited)[0] + "_tags.txt"
+    then = time.time() - 100
+    for path, content in ((linked_tags, "cat"), (edited_tags, "dog")):
+        _write(path, content)
+        os.utime(path, (then, then))
+    _set_picture_sidecars(server, linked_id, tags_file=linked_tags)
+    _set_picture_sidecars(server, edited_id, tags_file=edited_tags)
+    os.remove(linked_tags)
+    os.symlink(secret, linked_tags)
+    _write(edited_tags, "dog, puppy")
+
+    _run_scan(server, folder_id, folder_dir)
+
+    assert _picture_tags(server, linked_id) == ["cat"]
+    assert _picture_tags(server, edited_id) == ["dog", "puppy"]
+
+
+def test_metadata_import_does_not_read_a_sidecar_linked_out_of_its_folder(
+    server, tmp_path
+):
+    """The metadata import does not read a sidecar that is a link to a file
+    outside the folder; a sidecar in the folder still is read."""
+    client = _login_client(server)
+    secret = str(tmp_path / "secret.txt")
+    _write(secret, "test-hunter2, key")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    linked = _make_image(folder_dir, "cat.png")
+    genuine = _make_image(folder_dir, "dog.png")
+    linked_id = _index_picture(server, folder_id, linked, tags=["old"])
+    genuine_id = _index_picture(server, folder_id, genuine, tags=["old"])
+    os.symlink(secret, os.path.splitext(linked)[0] + "_tags.txt")
+    os.symlink(secret, os.path.splitext(linked)[0] + "_description.txt")
+    _write(os.path.splitext(genuine)[0] + "_tags.txt", "dog")
+    _write(os.path.splitext(genuine)[0] + "_description.txt", "A dog.")
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/import",
+        json={"scope_path": folder_dir, "types": ["tags", "descriptions"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _picture_tags(server, linked_id) == ["old"]
+    assert _picture(server, linked_id).description is None
+    assert _picture_tags(server, genuine_id) == ["dog"]
+    assert _picture(server, genuine_id).description == "A dog."
 
 
 def test_scan_exports_missing_sidecars_when_sync_enabled(server, tmp_path):
@@ -868,6 +1028,56 @@ def test_a_description_edit_reads_in_a_description_file_changed_outside(
     assert _picture(server, pic_id).description == "A tabby."
 
 
+def test_an_edit_does_not_read_in_a_sidecar_swapped_for_a_link_out_of_its_folder(
+    server, tmp_path
+):
+    """A recorded tags or description file replaced by a link to a file
+    outside the folder is not read in by an edit: the edit is kept and the
+    file is not written through. An ordinary changed file still is read in
+    (`test_a_tag_edit_keeps_a_tags_file_changed_outside_pixlstash`,
+    `test_a_description_edit_reads_in_a_description_file_changed_outside`)."""
+    client = _login_client(server)
+    secret = str(tmp_path / "secret.txt")
+    _write(secret, "test-hunter2, key")
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True, sync_descriptions=True)
+    pic_id, paths = _changed_outside(
+        server, folder_id, folder_dir, ("cat", "cat"), ("A cat.", "A cat.")
+    )
+    for path in paths.values():
+        os.remove(path)
+        os.symlink(secret, path)
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 200, resp.text
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "tabby"})
+    assert resp.status_code == 200, resp.text
+
+    assert _picture(server, pic_id).description == "A tabby."
+    assert _picture_tags(server, pic_id) == ["cat", "tabby"]
+    assert _read(secret) == "test-hunter2, key"
+
+
+def test_a_description_edit_reads_in_a_changed_file_in_a_mapped_folder(
+    server, tmp_path, monkeypatch
+):
+    """Under a path map the read-in is bounded by the folder's container path,
+    where its pictures are, not by the host path it is saved under."""
+    client = _login_client(server)
+    host_dir = str(tmp_path / "host" / "refs")
+    folder_dir = str(tmp_path / "container" / "refs")
+    os.makedirs(folder_dir)
+    monkeypatch.setattr(server, "path_mapper", PathMapper({host_dir: folder_dir}))
+    folder_id = _make_folder(server, host_dir, sync_descriptions=True)
+    pic_id, _ = _changed_outside(
+        server, folder_id, folder_dir, None, ("A cat.", "A black cat.")
+    )
+
+    resp = client.patch(f"/pictures/{pic_id}", json={"description": "A tabby."})
+    assert resp.status_code == 409, resp.text
+    assert _picture(server, pic_id).description == "A black cat."
+
+
 def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
     server, tmp_path
 ):
@@ -1039,8 +1249,8 @@ def test_a_scan_that_read_a_picture_before_another_scan_keeps_a_later_tag_edit(
         server, folder_id, folder_dir, ("cat", "cat, black"), None
     )
 
-    def read_then_scan_and_tag(path):
-        raw = read_caption_text(path)
+    def read_then_scan_and_tag(path, folder):
+        raw = read_caption_text(path, folder)
         monkeypatch.setattr(
             "pixlstash.tasks.reference_folder_scan_task.read_caption_text",
             read_caption_text,
@@ -1074,8 +1284,8 @@ def test_a_tag_edit_committed_while_a_scan_reads_its_tags_file_is_kept(
         session.add(Tag(picture_id=pic_id, tag="tabby"))
         session.commit()
 
-    def read_then_tag(path):
-        raw = read_caption_text(path)
+    def read_then_tag(path, folder):
+        raw = read_caption_text(path, folder)
         server.vault.db.run_task(add_tag)
         return raw
 

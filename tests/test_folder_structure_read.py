@@ -423,6 +423,25 @@ def test_a_caption_file_is_paired_with_the_longest_picture_stem():
     assert sorted(row["suffix"] for row in result["captions"]) == [".txt", "_tags.txt"]
 
 
+def test_a_caption_linked_out_of_the_folder_is_not_sniffed():
+    """A caption file that is a link to a file outside the folder being read
+    shows nothing of that file, neither a convention nor a sample; a link
+    that stays inside the folder is still read."""
+    with _tree({"": ["a.jpg", "b.jpg"], "notes": ["b.txt"]}) as root:
+        secret = os.path.join(os.path.dirname(root), "secret.txt")
+        with open(secret, "w", encoding="utf-8") as fh:
+            fh.write("test-hunter2 is the password\n")
+        os.symlink(secret, os.path.join(root, "a_caption.txt"))
+        os.symlink(
+            os.path.join(root, "notes", "b.txt"), os.path.join(root, "b_tags.txt")
+        )
+        result = FolderStructureRead(root).run()
+
+    rows = {row["suffix"]: row for row in result["captions"]}
+    assert set(rows) == {"_tags.txt"}
+    assert rows["_tags.txt"]["sample"] == "a caption"
+
+
 # ===========================================================================
 # Signal: faces (folder-scoped, sampled)
 # ===========================================================================
