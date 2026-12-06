@@ -19,6 +19,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
 
+from pixlstash.database import DBPriority
 from pixlstash.db_models import (
     Character,
     CharacterProjectMember,
@@ -491,6 +492,66 @@ def test_full_restore_is_refused_while_a_task_does_not_stop(
         planner.stop()
 
     assert later in _live_picture_paths(server)
+
+
+class _QueueingTask(BaseTask):
+    """Queues its last write when asked to stop and returns without waiting
+    for it, the way face extraction stores its rows. Another write holds the
+    writer meanwhile, so the last one is still queued when the task ends."""
+
+    def __init__(self, db, picture_id, writer_free):
+        super().__init__(task_type="FaceExtractionTask")
+        self._db = db
+        self._picture_id = picture_id
+        self._writer_free = writer_free
+        self.started = threading.Event()
+
+    def _run_task(self):
+        self.started.set()
+        self._cancel_event.wait(5)
+        holding = threading.Event()
+
+        def hold(_session):
+            holding.set()
+            self._writer_free.wait(1)
+
+        def describe(session):
+            pic = session.get(Picture, self._picture_id)
+            pic.description = "queued for the replaced library"
+            session.add(pic)
+            session.commit()
+
+        self._db.submit_task(hold, priority=DBPriority.IMMEDIATE)
+        holding.wait(5)
+        self._db.submit_task(describe, priority=DBPriority.HIGH)
+
+
+def test_full_restore_lets_a_stopped_tasks_queued_write_run_first(
+    server, task_runner, monkeypatch
+):
+    """The swap is queued ahead of every write. Wrong if one a stopped task
+    left queued runs after it, on the restored picture that holds its id."""
+    _create_file(server, "kept.jpg")
+    kept = _add_picture(server, filename="kept.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    db = server.vault.db
+    writer_free = threading.Event()
+    run_control_task = db.run_control_task
+
+    def free_the_writer_behind_the_swap(func, *args, **kwargs):
+        threading.Timer(0.2, writer_free.set).start()
+        return run_control_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(db, "run_control_task", free_the_writer_behind_the_swap)
+    task = _QueueingTask(db, kept.id, writer_free)
+    task_runner.submit(task)
+    assert task.started.wait(5)
+
+    report = server.vault.restore_service.restore_full(cp.id)
+    assert not report.errors, f"Restore errors: {report.errors}"
+
+    db.run_task(lambda _session: None, priority=DBPriority.LOW)
+    assert _get_picture(server, kept.id).description is None
 
 
 @pytest.mark.parametrize("handle_goes_away", [True, False])

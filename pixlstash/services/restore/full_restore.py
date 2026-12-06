@@ -23,7 +23,7 @@ from sqlalchemy import (
     update as sa_update,
 )
 
-from pixlstash.database import create_configured_engine
+from pixlstash.database import DBPriority, create_configured_engine
 from pixlstash.db_models import (
     DeletedFileLog,
     Face,
@@ -460,6 +460,10 @@ class FullRestoreMixin:
                     f"{_RUNNING_TASKS_STOP_S:.0f} s after it was asked to stop - "
                     "refusing to overwrite the live DB."
                 )
+            # A stopped task can leave its last writes queued; the swap runs
+            # at IMMEDIATE and would go ahead of them, so they would land on
+            # the restored library. A LOW write runs after every one queued.
+            db.run_task(lambda _session: None, priority=DBPriority.LOW)
 
         # 3e. Capture the RESOLVED paths of every LIVE, non-deleted picture. These
         #     are the files currently in active use - including content that was
