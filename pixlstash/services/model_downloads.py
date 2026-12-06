@@ -57,7 +57,10 @@ import requests
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfyui_templates
-from pixlstash.services.managed_model_store import find_download_folder
+from pixlstash.services.managed_model_store import (
+    find_download_folder,
+    refused_by_path_rules,
+)
 from pixlstash.services.model_folder_scanner import (
     SHELF_MODEL_SUFFIXES,
     ModelFolderScanner,
@@ -333,6 +336,9 @@ def start_download(
         raise DownloadRefused(
             "There is no folder to download into. Add a model folder first.", 409
         )
+    refusal = refused_by_path_rules(folder)
+    if refusal is not None:
+        raise DownloadRefused(f"{folder['path']} is not allowed now ({refusal}).", 409)
     if not os.path.isdir(folder["path"]):
         raise DownloadRefused(
             f"{folder['path']} is not a readable directory right now.", 409

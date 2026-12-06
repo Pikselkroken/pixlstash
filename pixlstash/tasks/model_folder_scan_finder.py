@@ -31,6 +31,7 @@ from pixlstash.event_types import EventType
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import is_declared_root
+from pixlstash.services.managed_model_store import refused_by_path_rules
 from pixlstash.services.model_folder_scanner import (
     ARRIVING_SETTLE_S,
     TAKEN_FROM_KINDS,
@@ -133,6 +134,9 @@ class ModelFolderScanFinder(BaseTaskFinder):
         # Folders whose watch could not be set up (an inotify limit, say), so
         # the failure is logged once rather than every check.
         self._unwatchable: set[int] = set()
+        # folder id -> why the path rules refuse it, so a folder that stays
+        # refused is reported once.
+        self._refused: dict[int, str] = {}
 
     def finder_name(self) -> str:
         return "ModelFolderScanFinder"
@@ -148,7 +152,11 @@ class ModelFolderScanFinder(BaseTaskFinder):
     def find_task(self):
         if not self._due(_CHECK_INTERVAL_S):
             return None
-        folders = scanned_folders(self._hub, include_declared=True)
+        folders = [
+            row
+            for row in scanned_folders(self._hub, include_declared=True)
+            if self._allowed_by_path_rules(row)
+        ]
         ids = {row["id"] for row in folders}
         # A declared root is re-read on the timer only: its contents are an
         # index (the HuggingFace cache's blobs and symlinks), not model files a
@@ -207,6 +215,26 @@ class ModelFolderScanFinder(BaseTaskFinder):
         if isinstance(task.result, dict) and task.result.get("arriving"):
             with self._lock:
                 self._arriving_at[task.folder_id] = time.time()
+
+    def _allowed_by_path_rules(self, row: dict) -> bool:
+        """Whether the path rules allow *row*'s folder to be read.
+
+        A refused folder is neither scanned nor watched, and its rows are left
+        as they are.
+        """
+        refusal = refused_by_path_rules(row)
+        if refusal is None:
+            self._refused.pop(row["id"], None)
+            return True
+        if self._refused.get(row["id"]) != refusal:
+            logger.warning(
+                "Not scanning model folder %s (id=%s): %s",
+                row["path"],
+                row["id"],
+                refusal,
+            )
+        self._refused[row["id"]] = refusal
+        return False
 
     def _sync_watches(self, folders: list[dict], ids: set[int]) -> None:
         if self._watcher is None:

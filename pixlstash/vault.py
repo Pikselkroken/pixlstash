@@ -84,7 +84,10 @@ from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
 from pixlstash.utils.training_run_folder import read_run
 from pixlstash.training.registry import DEFAULT_TRAINER
-from pixlstash.services.managed_model_store import find_download_folder
+from pixlstash.services.managed_model_store import (
+    find_download_folder,
+    refused_by_path_rules,
+)
 from pixlstash.services.model_shelf_service import (
     fetch_attachments,
     replace_attachments,
@@ -1371,6 +1374,12 @@ class Vault:
         folder = find_download_folder(hub)
         if folder is None:
             raise RuntimeError("No model folder is set up to receive the trained LoRA.")
+        refusal = refused_by_path_rules(folder)
+        if refusal is not None:
+            raise RuntimeError(
+                f"{folder['path']} is not allowed now ({refusal}), so the trained "
+                "LoRA was not imported."
+            )
         subfolder = (
             "loras" if os.path.isdir(os.path.join(folder["path"], "loras")) else None
         )

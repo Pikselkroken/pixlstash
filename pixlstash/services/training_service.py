@@ -52,6 +52,7 @@ from pixlstash.training.backend import TrainerBackend, TrainingProgress, Trainin
 from pixlstash.training.config_render import deep_merge
 from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from pixlstash.utils.training_run_folder import read_run
 
 logger = get_logger(__name__)
@@ -2432,11 +2433,19 @@ class TrainingService:
             The stored path of the shelf's first ``source`` folder.
 
         Raises:
-            RuntimeError: No shelf folder could be found or registered. The
-                message names no host path; the detail is logged.
+            RuntimeError: No shelf folder could be found or registered, or the
+                path rules refuse the one found now. The message names no host
+                path; the detail is logged.
         """
         training_folder = self._shelf_source_folder()
         if training_folder is not None:
+            refusal = validate_reference_folder_path(training_folder)
+            if refusal is not None:
+                logger.warning("Not training into %s: %s", training_folder, refusal)
+                raise RuntimeError(
+                    "The model shelf's ai-toolkit folder is not allowed now; the "
+                    "server log says why."
+                )
             return training_folder
         if self._register_source_folder is None:
             raise RuntimeError("No model shelf folder is set up for ai-toolkit runs.")

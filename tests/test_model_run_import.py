@@ -49,6 +49,7 @@ from pixlstash.services.run_importer import (
     RunImporter,
 )
 from pixlstash.services.stack_detector import set_cover
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
 
@@ -869,6 +870,41 @@ def test_the_vault_hands_the_finished_runs_id_to_the_importer(shelf):
 
     assert result["imported"] == 3
     assert {row["training_run_id"] for row in models(shelf["hub"]).values()} == {run_id}
+
+
+def test_a_trained_run_is_not_imported_into_a_folder_the_path_rules_now_refuse(
+    shelf, monkeypatch
+):
+    """The download folder's path was checked when it was saved, so a rule added
+    since, or a link swapped in, would otherwise be written through; once the
+    rules allow it the run is imported."""
+    run_id = _a_training_run(shelf["hub"])
+    with shelf["hub"].transaction() as conn:
+        conn.execute(
+            "UPDATE model_folder SET is_download_target = 1 WHERE id = ?",
+            (shelf["destination_id"],),
+        )
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(shelf["destination_dir"])}),
+    )
+    info = {"id": run_id, "name": "Clementine", "set_id": None, "character_id": None}
+
+    with pytest.raises(RuntimeError, match="not allowed now"):
+        Vault._import_training_run(
+            SimpleNamespace(_hub=shelf["hub"]), str(shelf["run_dir"]), info
+        )
+    assert models(shelf["hub"]) == {}
+    assert list(shelf["destination_dir"].iterdir()) == []
+
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+    result = Vault._import_training_run(
+        SimpleNamespace(_hub=shelf["hub"]), str(shelf["run_dir"]), info
+    )
+    assert result["imported"] == 3
 
 
 @pytest.mark.parametrize("delete_after_import", [0, 1])

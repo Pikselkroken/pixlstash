@@ -42,6 +42,7 @@ from pixlstash.services.workflow_run_service import (
     judge,
     missing_digest_models,
 )
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.path_utils import real_path, resolve_path_within
 from tests.test_downloads_intake import _register, write_adapter
 
@@ -368,6 +369,33 @@ def test_refused_before_a_byte_is_fetched(hub, target, linked, file, status):
         start_download(hub, file)
     assert caught.value.status_code == status
     assert not any(d["file"] == os.path.basename(file) for d in live_downloads())
+
+
+def test_a_download_folder_the_path_rules_now_refuse_is_not_written_to(
+    hub, target, adapter_bytes, linked, monkeypatch
+):
+    """Its path was checked when it was saved, so a rule added since, or a link
+    swapped in, would otherwise be written through; once the rules allow it
+    the download goes ahead."""
+    chosen, _ = target
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(chosen)}),
+    )
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        with pytest.raises(DownloadRefused) as caught:
+            start_download(hub, "Style.safetensors")
+        assert caught.value.status_code == 409
+        assert live_downloads() == []
+
+        monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+        done = _wait(start_download(hub, "Style.safetensors")["id"])
+    assert done["status"] == STATUS_DONE, done
+    assert (chosen / "loras" / "Style.safetensors").read_bytes() == adapter_bytes
 
 
 def test_the_same_file_twice_at_once_is_refused(hub, target, adapter_bytes, linked):

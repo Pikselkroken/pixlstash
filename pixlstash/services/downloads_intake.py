@@ -38,7 +38,10 @@ from typing import Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.managed_model_store import find_default_folder
+from pixlstash.services.managed_model_store import (
+    find_default_folder,
+    refused_by_path_rules,
+)
 from pixlstash.services.model_folder_scanner import (
     DOWNLOADS_FOLDER_KIND,
     HEADER_SUFFIX,
@@ -200,6 +203,15 @@ def take_in(hub: HubDatabase, source_path: str) -> tuple[str, Optional[int]]:
         )
         return OUTCOME_RETRY, None
     folder_path = destination["path"]
+    refusal = refused_by_path_rules(destination)
+    if refusal is not None:
+        logger.warning(
+            "Not moving %s into the default model folder %s: %s",
+            source_path,
+            folder_path,
+            refusal,
+        )
+        return OUTCOME_RETRY, None
     if not os.path.isdir(folder_path):
         logger.warning(
             "The default model folder %s is not a readable directory right now; "

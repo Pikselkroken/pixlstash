@@ -41,6 +41,7 @@ from pixlstash.services.training_service import TrainingService
 from pixlstash.training import measurements, presets
 from pixlstash.training.backend import TrainingProgress
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
+from pixlstash.utils import reference_folder_validator
 from pixlstash.vault import Vault
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1679,6 +1680,64 @@ def test_a_later_job_uses_the_registered_source_folder_and_does_not_register_aga
 
     assert registrar.paths == [], "an existing source folder is never re-registered"
     assert _job_status(hub, job["uuid"]).training_folder == shelf
+    run_dir, _info = importer.calls[0]
+    assert os.path.dirname(run_dir) == shelf
+
+
+def test_a_job_does_not_train_into_a_source_folder_the_path_rules_now_refuse(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """While the path rules refuse the shelf's source folder, a job is an error
+    with a message that names no host path, and no run is written there. Once
+    they allow it, the next job trains into it."""
+    shelf = str(tmp_path / "my-shelf-ai-toolkit")
+    os.makedirs(shelf)
+    _add_source_folder(hub, shelf)
+    blocked = frozenset({os.path.realpath(shelf)})
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", lambda: blocked)
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    importer = _RecordingImport()
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=_StubLease(grant=True),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(image_count=2),
+        importer=importer,
+    )
+    template = _write_template(repo_dir, steps=4, save_every=4)
+
+    def enqueue(name):
+        return service.enqueue(
+            set_id=_SET_ID,
+            name=name,
+            base_model="Z-Image",
+            trigger_word="ohwx_style",
+            template_path=template,
+            resolution=_RESOLUTION,
+        )
+
+    service.start()
+    try:
+        refused = enqueue("refused")
+        _run_to_terminal(hub, service, refused, expect="error")
+        error = _job_status(hub, refused["uuid"]).error
+        assert error == (
+            "The model shelf's ai-toolkit folder is not allowed now; the server "
+            "log says why."
+        )
+        assert os.listdir(shelf) == []
+        assert importer.calls == []
+
+        monkeypatch.setattr(
+            reference_folder_validator, "_get_blocklist", lambda: frozenset()
+        )
+        allowed = enqueue("allowed")
+        _run_to_terminal(hub, service, allowed, expect="completed")
+    finally:
+        service.stop()
+
     run_dir, _info = importer.calls[0]
     assert os.path.dirname(run_dir) == shelf
 

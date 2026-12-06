@@ -9,6 +9,7 @@ from typing import Any, Callable, Optional
 
 from pixlstash.event_types import EventType
 from pixlstash.hub.db import HubDatabase
+from pixlstash.pixl_logging import get_logger
 from pixlstash.services.downloads_intake import (
     candidates,
     find_downloads_folder,
@@ -16,6 +17,9 @@ from pixlstash.services.downloads_intake import (
 )
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.downloads_intake_task import DownloadsIntakeTask
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
+
+logger = get_logger(__name__)
 
 # How often the folder is listed. One ``scandir`` of one directory, so the cost
 # is nothing; the interval only bounds how soon a finished download is noticed.
@@ -68,6 +72,8 @@ class DownloadsIntakeFinder(BaseTaskFinder):
         self._dispatched: dict[str, tuple[int, int]] = {}
         # ``on_task_complete`` may run on the task runner's thread.
         self._lock = threading.Lock()
+        # Why the path rules refuse the folder, so a refusal is logged once.
+        self._refused: Optional[str] = None
 
     def finder_name(self) -> str:
         return "DownloadsIntakeFinder"
@@ -76,6 +82,8 @@ class DownloadsIntakeFinder(BaseTaskFinder):
         if not self._due(_CHECK_INTERVAL_S):
             return None
         folder = find_downloads_folder(self._hub)
+        if folder is not None and not self._allowed_by_path_rules(folder["path"]):
+            folder = None
         if folder is None:
             with self._lock:
                 self._pending.clear()
@@ -116,6 +124,20 @@ class DownloadsIntakeFinder(BaseTaskFinder):
         with self._lock:
             for path in retry:
                 self._dispatched.pop(path, None)
+
+    def _allowed_by_path_rules(self, path: str) -> bool:
+        """Whether the path rules allow the Downloads folder to be read.
+
+        The add route checks them once; a folder saved before a rule existed,
+        or one on its path since replaced by a link, is treated as no folder.
+        """
+        refusal = validate_reference_folder_path(path)
+        if refusal is not None and refusal != self._refused:
+            logger.warning(
+                "Not taking files from Downloads folder %s: %s", path, refusal
+            )
+        self._refused = refusal
+        return refusal is None
 
     def _settled(self, path: str, signature: tuple[int, int], now: float) -> bool:
         with self._lock:
