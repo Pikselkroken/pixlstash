@@ -530,6 +530,11 @@ class FullRestoreMixin:
             # soon-to-be-disposed engine. _swap_database holds
             # exclusive_engine_access internally to fence out readers.
             self._swap_database(live_db_path, upgraded_snapshot)
+            # Holds are keyed by picture id, and in the restored library an id
+            # names another picture, or none until an import takes it back.
+            holds = self._vault.db.unprocessable_images
+            for picture_id in holds.snapshot():
+                holds.discard(picture_id)
 
         def _post_restore_cleanup(session):
             # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
