@@ -182,7 +182,7 @@ describe("Project Files across a scope switch", () => {
     ).toEqual([3, 3, 3]);
   });
 
-  it("an upload that ends for one project leaves the next project's spinner up", async () => {
+  it("an upload that ends for one project leaves the next project's spinner up until its own ends", async () => {
     api.listProjectAttachments.mockReset().mockResolvedValue([]);
     const pending = [];
     api.uploadProjectAttachment
@@ -202,6 +202,9 @@ describe("Project Files across a scope switch", () => {
     await flushPromises();
 
     expect(wrapper.find(".pf-uploading").exists()).toBe(true);
+    pending.shift()({});
+    await flushPromises();
+    expect(wrapper.find(".pf-uploading").exists()).toBe(false);
   });
 
   it("a list read for one project never shows under the next", async () => {
