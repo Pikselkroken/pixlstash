@@ -289,7 +289,7 @@ def smart_sets_to_refresh_in_session(
 
 
 def apply_members_in_session(
-    session: Session, set_id: int, rule_ids: Iterable[int]
+    session: Session, set_id: int, rule_ids: Iterable[int], project_ids: Iterable[int]
 ) -> list[int]:
     """Make a smart set's rule rows what its rule matches now.
 
@@ -298,9 +298,17 @@ def apply_members_in_session(
     rule no longer matches goes. The owner's own rows are never touched. A new
     member joins every project the set is in, as a hand add does. Returns the
     ids that joined or left, empty when nothing changed, and commits only then.
+
+    ``project_ids`` are the projects ``rule_ids`` were matched in. When the set
+    is no longer in exactly those, nothing is written.
     """
     picture_set = session.get(PictureSet, set_id)
     if picture_set is None or not picture_set.smart or picture_set.locked:
+        return []
+    set_project_ids = picture_set_project_ids(session, set_id)
+    # The rule matched within the old projects; joining its pictures would put
+    # them in the new ones.
+    if set_project_ids != sorted(int(pid) for pid in project_ids):
         return []
     wanted = set(expand_picture_ids_to_stacks(session, list(rule_ids)))
     wanted -= set(picture_set.smart.get("removed") or [])
@@ -323,7 +331,7 @@ def apply_members_in_session(
     reconcile_entity_projects_change(
         session,
         picture_ids=joining,
-        ensure_project_ids=picture_set_project_ids(session, set_id),
+        ensure_project_ids=set_project_ids,
         remove_project_ids=[],
     )
     session.commit()
