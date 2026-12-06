@@ -22,11 +22,13 @@ Covers, per tier and per rule:
 import gc
 import json
 import os
+import re
 import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
@@ -1184,7 +1186,20 @@ def test_scoped_counts_are_reported_per_scope(server):
         DedupScope(),
         DedupScope(scope_type=ScopeType.SET, scope_id=str(set_id)),
     ]
-    counts = _run(server, tiers.scope_counts_in_session, scopes, None)
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        counts = _run(server, tiers.scope_counts_in_session, scopes, None)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    # One query per scope: the total and the tier split share a pass, so the
+    # correlated live-groups subquery is not run twice per scope (#3141).
+    assert len([sql for sql in statements if re.search(r"\bdedupgroup\b", sql)]) == 2
     assert counts[0]["key"] == "global"
     assert counts[0]["unresolved_groups"] == 2
     assert counts[1]["key"] == f"set:{set_id}"

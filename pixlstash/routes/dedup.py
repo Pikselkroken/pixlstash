@@ -117,10 +117,10 @@ decoder as an unbounded string."""
 MAX_COUNT_SCOPES = 200
 """Cap on the scope list of one ``POST /dedup/counts``.
 
-Each scope costs two correlated ``COUNT`` queries, its total and its tier split,
-so an uncapped list turns one request into thousands of queries against the
-owner's own server. 200 is far more than any real context menu needs (the sidebar
-asks for a handful) and keeps the worst case bounded."""
+Each scope costs one grouped ``COUNT`` query, which yields its total and its
+tier split together, so an uncapped list turns one request into thousands of
+queries against the owner's own server. 200 is far more than any real context
+menu needs (the sidebar asks for a handful) and keeps the worst case bounded."""
 
 
 class SweepPolicyModel(BaseModel):
@@ -1127,9 +1127,9 @@ class DedupCountsRequestModel(BaseModel):
         description=(
             "Extra scopes to count. The global count is always returned, so a "
             "context menu can ask for its own scopes and get the badge for free. "
-            f"At most {MAX_COUNT_SCOPES} per request: each scope costs two "
-            "correlated COUNTs, its total and its tier split, so an uncapped "
-            "list turns one request into thousands of queries."
+            f"At most {MAX_COUNT_SCOPES} per request: each scope costs a "
+            "grouped COUNT query, its total and tier split together, so an "
+            "uncapped list turns one request into thousands of queries."
         ),
     )
 

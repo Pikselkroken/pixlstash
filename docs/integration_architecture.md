@@ -3213,8 +3213,8 @@ be labelled with what enabling it would add. Each scope row carries its own
 count what that scope holds, and always ask for their own scope. The top-level
 figures stay vault-wide; they feed the sidebar badge. A non-global scope without
 a `scope_id` is a **400**, and the `scopes` list is capped at **200** entries
-(each costs two correlated `COUNT`s, the total and the tier split) — over that
-is a **422**.
+(each costs one grouped `COUNT` query, which yields the total and the tier split
+together) — over that is a **422**.
 
 ### `POST /dedup/scan`
 
