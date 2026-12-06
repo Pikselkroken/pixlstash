@@ -558,8 +558,9 @@ def _apply_or_dismiss(
         make - not the harmless ``NONE``/``OFF_LAYOUT`` case, which has
         nothing to apply and is never "skipped" - but every one of those
         changes was refused, by :func:`_resolve_entity_id` declining a
-        non-unique ``Character``/``PictureSet`` name, or because the move
-        changes a locked set, which refuses all of it. The row is
+        non-unique ``Character``/``PictureSet`` name, by :func:`add_person`
+        finding no face left for the person, or because the move changes a
+        locked set, which refuses all of it. The row is
         cleared from the queue either way, because it was explicitly acted on
         by id; the caller reports the skip rather than letting an apply that
         silently did nothing look identical to one that worked.
@@ -628,7 +629,8 @@ def apply_reviews(vault: "Vault", review_ids: list[int], **request_context) -> d
         logger.warning(
             "External-move reconciliation: %d review(s) were cleared from the "
             "queue without applying - an entity name resolved to none or more "
-            "than one row, or the set is locked: %s",
+            "than one row, the set is locked, or the picture has no face left "
+            "for the person: %s",
             len(skipped_ids),
             skipped_ids,
         )

@@ -79,7 +79,7 @@ describe("MovesReview - unambiguous", () => {
     expect(applyMoves).toHaveBeenCalledWith([1, 2]);
   });
 
-  it("names a locked set among the reasons a move was skipped", async () => {
+  it("names a locked set and a missing face among the reasons a move was skipped", async () => {
     applyMoves.mockResolvedValue({
       applied_picture_ids: [],
       skipped_review_ids: [1],
@@ -97,6 +97,9 @@ describe("MovesReview - unambiguous", () => {
 
     expect(wrapper.find('[role="alert"]').text()).toContain(
       "a set it changes is locked",
+    );
+    expect(wrapper.find('[role="alert"]').text()).toContain(
+      "no face left for the person it adds",
     );
   });
 });
