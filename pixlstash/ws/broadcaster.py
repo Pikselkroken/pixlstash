@@ -630,17 +630,20 @@ class WsBroadcasterMixin:
                 # A restore or a switch can close the socket while the handler
                 # is between receives; a receive after that raises.
                 while websocket.application_state == WebSocketState.CONNECTED:
-                    try:
-                        message = await websocket.receive_text()
-                    except KeyError:
-                        # receive_text reads the frame's "text"; a binary
-                        # frame carries "bytes" instead.
+                    frame = await websocket.receive()
+                    if frame["type"] == "websocket.disconnect":
+                        raise WebSocketDisconnect(frame["code"], frame.get("reason"))
+                    message = frame.get("text")
+                    if message is None:
+                        # The app sends only JSON text. Closing logs one line per
+                        # connection, where ignoring each frame would let any
+                        # token holder add log lines without limit.
                         logger.warning(
-                            "Ignoring a binary message on the updates socket:"
-                            " it accepts only JSON text. The connection stays"
-                            " open."
+                            "Closing an updates socket that sent a binary"
+                            " message: it accepts only JSON text."
                         )
-                        continue
+                        await websocket.close(code=1003)
+                        break
                     if not message:
                         continue
                     try:
