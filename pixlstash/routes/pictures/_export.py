@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select
 from typing import Literal, Optional
 
-from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture import Picture, SortMechanism
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
@@ -190,12 +190,20 @@ def register_routes(router, server):
         """Refuse a filter the export task would fail on, before it starts.
 
         The task reads the filter too late to answer. Beside the
-        PredicateFilter, the listing reads set_mode and the task reads
-        only_deleted.
+        PredicateFilter, the listing reads set_mode, sort, descending,
+        shared_only and apply_tag_filter, and the task reads only_deleted.
         """
+        params = request.query_params
         PredicateFilter.from_query_params(request)
-        normalize_set_mode(request.query_params.get("set_mode"))
-        is_truthy_flag(request.query_params.get("only_deleted"))
+        normalize_set_mode(params.get("set_mode"))
+        for flag in ("only_deleted", "descending", "shared_only", "apply_tag_filter"):
+            is_truthy_flag(params.get(flag))
+        sort = params.get("sort")
+        if sort:
+            try:
+                SortMechanism.from_string(sort)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     def discard_unclaimed_exports() -> None:
         cutoff_ms = int((time.time() - _UNCLAIMED_EXPORT_TTL_S) * 1000)
