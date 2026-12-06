@@ -890,9 +890,11 @@ class AuthService:
         self._RESTORE_SOCKET_EXIT_SECONDS = 2.0
         # Closes still waiting on a peer that stopped reading, by ``id`` of
         # their socket, so a second close of that socket joins the first and
-        # nothing ends its handler while the frame waits. The event loop holds
-        # tasks only weakly, so this also keeps them alive until they finish.
-        self._closes_awaiting_peer: dict[int, asyncio.Task] = {}
+        # nothing ends its handler while the frame waits. The socket is kept
+        # with its close, since an id can name a newer socket once the close
+        # has ended. The event loop holds tasks only weakly, so this also keeps
+        # them alive until they finish.
+        self._closes_awaiting_peer: dict[int, tuple[object, asyncio.Task]] = {}
         # A socket's expiry timer runs on the loop's clock, which stops while
         # the machine sleeps, so it wakes at least this often to compare the
         # expiry with the wall clock.
@@ -1053,15 +1055,16 @@ class AuthService:
 
         Call on the socket's event loop.
         """
-        key = id(websocket)
-        closing = self._closes_awaiting_peer.get(key)
+        closing = self._close_awaiting_peer(websocket)
         if closing is not None:
             return closing
+        key = id(websocket)
         closing = asyncio.ensure_future(websocket.close(code=code, reason=reason))
-        self._closes_awaiting_peer[key] = closing
+        self._closes_awaiting_peer[key] = (websocket, closing)
 
         def _done(task: asyncio.Task) -> None:
-            self._closes_awaiting_peer.pop(key, None)
+            if self._closes_awaiting_peer.get(key, (None, None))[1] is task:
+                del self._closes_awaiting_peer[key]
             if not task.cancelled() and task.exception() is not None:
                 self._logger.warning(
                     "WebSocket close (%s, code %d) failed: %s",
@@ -1178,6 +1181,13 @@ class AuthService:
                 exc_info=exc,
             )
 
+    def _close_awaiting_peer(self, websocket) -> Optional[asyncio.Task]:
+        """The close of ``websocket`` still registered, if there is one."""
+        entry = self._closes_awaiting_peer.get(id(websocket))
+        if entry is None or entry[0] is not websocket:
+            return None
+        return entry[1]
+
     async def _terminate_authenticated_websocket(
         self, websocket, handler_task, *, code: int, reason: str, lease: Optional[int]
     ) -> None:
@@ -1198,7 +1208,7 @@ class AuthService:
         # A restore, an expiry, a broadcast and more than one credential end
         # can each reach one socket. Only the first closes it; the rest join
         # its close while it waits, and a second close would raise.
-        closing = self._closes_awaiting_peer.get(id(websocket))
+        closing = self._close_awaiting_peer(websocket)
         if (
             closing is None
             and websocket.application_state is not WebSocketState.DISCONNECTED

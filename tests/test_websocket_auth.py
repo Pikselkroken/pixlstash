@@ -1879,6 +1879,33 @@ def test_a_second_close_joins_one_still_waiting_on_its_peer():
     assert socket.frames == [(1012, "Missed updates")]
 
 
+def test_a_close_registered_under_a_reused_id_is_not_joined(monkeypatch):
+    """An id can name a newer socket once the older one's close has ended
+    and before its entry is dropped. The newer socket gets its own close, and
+    the older close's ending does not drop the newer one's entry."""
+    auth = _auth_service(exit_seconds=0.05)
+    monkeypatch.setattr("pixlstash.auth.id", lambda _obj: 1, raising=False)
+    older, newer = _ClosingSocket(), _PeerNotReadingSocket()
+
+    async def run():
+        first = auth.close_websocket(older, code=1012, reason="Missed updates")
+        # The older close ends here; its entry is dropped by a callback that
+        # runs only on the loop's next pass, after this resumes.
+        await asyncio.sleep(0)
+        assert first.done() and auth._closes_awaiting_peer
+        second = auth.close_websocket(newer, code=1008, reason="Credential ended")
+        await asyncio.sleep(0)
+        still_registered = auth._close_awaiting_peer(newer) is second
+        newer.reading.set()
+        await asyncio.wait_for(second, timeout=5)
+        return second is first, still_registered
+
+    joined, still_registered = asyncio.run(run())
+    assert not joined, "a newer socket joined an older socket's close"
+    assert still_registered, "the older close dropped the newer one's entry"
+    assert newer.frames == [(1008, "Credential ended")]
+
+
 def test_a_handler_still_running_after_a_late_close_is_cancelled():
     """The handler bound still applies once a late close has gone out: a
     handler that ignores it is cancelled, the bound after the frame."""
