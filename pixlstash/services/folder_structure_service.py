@@ -556,7 +556,9 @@ class FolderStructureRead:
                 child_count=len(dirnames),
             )
             names = [
-                f for f in filenames if not (self._in_library and is_cached_render(f))
+                f
+                for f in filenames
+                if not (self._in_library and is_cached_render(os.path.join(dirpath, f)))
             ]
             # `is_supported_media_file` drops our own `_thumb.webp` files, which
             # a library indexed before #1164 is full of, sitting beside every

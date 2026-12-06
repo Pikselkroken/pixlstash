@@ -281,6 +281,24 @@ def test_a_local_import_of_the_root_skips_the_cached_renders(server):
     assert [p.file_path for p in _managed(server, "imported/")] == ["imported/a.png"]
 
 
+def test_a_local_import_takes_a_render_name_with_no_picture_beside_it(server):
+    """An unversioned render suffix also ends ordinary names, so a file with
+    one is a render only beside the picture it renders."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "owners", "a.png"), (95, 10, 10))
+    _make_image(os.path.join(root, "owners", "a_oriented.png"), (95, 20, 10))
+    _make_image(os.path.join(root, "owners", "beach_oriented.png"), (95, 30, 10))
+
+    commit_service.local_import_pictures(
+        server, os.path.join(root, "owners"), expected_pictures=2
+    )
+
+    assert [p.file_path for p in _managed(server, "owners/")] == [
+        "owners/a.png",
+        "owners/beach_oriented.png",
+    ]
+
+
 def test_a_render_named_file_in_a_reference_folder_is_indexed(server):
     """Renders are cached in the library's own folder only, so in a reference
     folder a file with a render's name is the owner's."""

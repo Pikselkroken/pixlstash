@@ -872,14 +872,15 @@ def local_import_pictures(
             and os.path.realpath(os.path.join(dirpath, name)) not in own
         ]
         for name in filenames:
+            path = os.path.join(dirpath, name)
             # root_path is always in the library's own folder, where the
             # picture route caches its renders beside the pictures.
             if (
                 not is_hidden_entry(name)
                 and is_supported_media_file(name)
-                and not is_cached_render(name)
+                and not is_cached_render(path)
             ):
-                file_paths.append(os.path.join(dirpath, name))
+                file_paths.append(path)
     rel_by_abs = {
         path: os.path.relpath(path, image_root).replace(os.sep, "/")
         for path in file_paths
