@@ -227,8 +227,9 @@ def _literal_prompt_target(
     """Where a prompt node's text is a literal string, as ``(node, field)``.
 
     The encoder's own *field*, or the text field of the one unshared,
-    unoverridden :data:`TEXT_NODE_CLASSES` node wired into it. Behind a prompt
-    enhancer, the words it rewrites (:func:`rewritten_prompt_input`): writing
+    unoverridden :data:`TEXT_NODE_CLASSES` node wired into it, or the literal
+    ``string_a`` of a ``StringConcatenate`` whose ``string_b`` is wired. Behind
+    a prompt enhancer, the words it rewrites (:func:`rewritten_prompt_input`): writing
     the encoder's field would cut the enhancer out of the run.
 
     *shared* reads the words wherever they are: a text node several encoders
@@ -258,6 +259,17 @@ def _literal_prompt_target(
             and not overriding_text_inputs(source["class_type"], source_inputs)
         ):
             return str(text[0]), field
+        # Typed words joined to a generated tail: the face detailer's
+        # `StringConcatenate` puts the person before the expression its
+        # describer reads off the crop. The words are `string_a`; replacing
+        # the link instead would drop the tail.
+        if (
+            (source or {}).get("class_type") == "StringConcatenate"
+            and (readers == 1 or shared)
+            and isinstance(source_inputs.get("string_a"), str)
+            and is_link(source_inputs.get("string_b"))
+        ):
+            return str(text[0]), "string_a"
     return None
 
 

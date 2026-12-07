@@ -98,6 +98,7 @@ from pixlstash.services import (
     workflow_parameters,
 )
 from pixlstash.services.workflow_events import announce_changed_workflows
+from pixlstash.services.workflow_declared_parameters import seed_declared_parameters
 from pixlstash.services.workflow_inbox import workflow_user_dir
 from pixlstash.services.trash_undo import snapshot_rows
 from pixlstash.services.workflow_hash import (
@@ -827,6 +828,8 @@ def store_builtin_workflow(hub, name: str, path: str) -> str:
         ),
     )
     _keep_builtin_thumbnail(hub, path, workflow_id)
+    # The Run-form rows the file declares (`pixlstash_parameters`).
+    seed_declared_parameters(hub, workflow_id, stored)
     return workflow_id
 
 
