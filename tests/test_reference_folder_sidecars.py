@@ -1195,6 +1195,26 @@ def test_metadata_export_takes_a_container_path_scope_a_host_prefix_also_covers(
     assert resp.json()["tags_count"] == 1
 
 
+def test_metadata_export_refuses_a_host_path_scope_outside_a_mapped_folder(
+    server, tmp_path, monkeypatch
+):
+    """A host path that leaves the folder by "..", or that no map covers, is refused."""
+    client = _login_client(server)
+    folder_id, _folder_dir = _mapped_folder(server, tmp_path, monkeypatch)
+    os.makedirs(tmp_path / "host" / "other")
+    os.makedirs(tmp_path / "elsewhere")
+
+    for scope in (
+        str(tmp_path / "host" / "refs" / ".." / "other"),
+        str(tmp_path / "elsewhere"),
+    ):
+        resp = client.post(
+            f"/reference-folders/{folder_id}/metadata/export",
+            json={"scope_path": scope, "types": ["tags"]},
+        )
+        assert resp.status_code == 400, (scope, resp.text)
+
+
 def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
     server, tmp_path
 ):
