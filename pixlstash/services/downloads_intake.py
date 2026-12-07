@@ -86,9 +86,10 @@ OUTCOME_LEFT = "left"
 # folder holds files is logged too.
 _holding: set[str] = set()
 
-# The Downloads folders that could not be listed, each logged once: the finder
-# lists the folder every couple of seconds. A folder leaves once it lists again.
-_unlistable: set[str] = set()
+# The last folder that could not be listed and why, so a failure is logged
+# once: the finder lists the folder every couple of seconds. Cleared once a
+# folder lists, so the next failure is logged too.
+_unlistable: Optional[tuple[str, str]] = None
 
 
 def find_downloads_folder(hub: HubDatabase) -> Optional[dict]:
@@ -107,19 +108,21 @@ def candidates(folder_path: str) -> list[str]:
     owner downloaded) of a shelf suffix, with bytes in it and no in-flight
     sibling. Settling and completeness are the caller's next two checks.
     """
+    global _unlistable
     try:
         entries = list(os.scandir(folder_path))
     except OSError as exc:
-        if folder_path not in _unlistable:
-            _unlistable.add(folder_path)
+        failure = (folder_path, str(exc))
+        if failure != _unlistable:
             logger.warning(
                 "Could not list the Downloads folder %s: %s. Nothing is taken "
                 "from it until it can be read.",
                 folder_path,
                 exc,
             )
+        _unlistable = failure
         return []
-    _unlistable.discard(folder_path)
+    _unlistable = None
     names = {entry.name for entry in entries}
     found = []
     for entry in entries:

@@ -193,6 +193,37 @@ def test_a_downloads_folder_that_cannot_be_listed_is_logged_once(tmp_path, caplo
         assert logged() == 2
 
 
+def test_a_downloads_folder_is_logged_again_for_a_new_error(tmp_path, caplog):
+    folder = tmp_path / "Downloads"
+
+    def logged():
+        return sum(str(folder) in record.getMessage() for record in caplog.records)
+
+    with caplog.at_level(logging.WARNING, logger=downloads_intake.__name__):
+        assert candidates(str(folder)) == []
+        # A file where the folder was: the same folder, a new error.
+        folder.write_bytes(b"")
+        assert candidates(str(folder)) == []
+        assert candidates(str(folder)) == []
+        assert logged() == 2
+
+
+def test_a_downloads_folder_registered_again_is_logged_again(tmp_path, caplog):
+    """The owner registers another folder that lists, then this one again."""
+    folder = tmp_path / "Downloads"
+    other = tmp_path / "Other"
+    other.mkdir()
+
+    def logged():
+        return sum(str(folder) in record.getMessage() for record in caplog.records)
+
+    with caplog.at_level(logging.WARNING, logger=downloads_intake.__name__):
+        assert candidates(str(folder)) == []
+        assert candidates(str(other)) == []
+        assert candidates(str(folder)) == []
+        assert logged() == 2
+
+
 def test_the_finder_waits_for_a_file_to_settle_then_moves_it(hub, folders, monkeypatch):
     downloads, default, default_id = folders
     monkeypatch.setattr(downloads_intake_finder, "_CHECK_INTERVAL_S", 0.0)
