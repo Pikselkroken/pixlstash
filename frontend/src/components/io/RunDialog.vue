@@ -1466,10 +1466,10 @@
             type="button"
             role="menuitem"
             data-testid="rund-more-comfyui"
-            :title="openTip"
             :aria-disabled="canOpenNow ? undefined : 'true'"
             @click="canOpenNow && openInComfyui()"
           >
+            <Tooltip v-if="openTip" :text="openTip" activator="parent" />
             <span class="ctx-icon"><ComfyuiIcon :size="16" /></span>
             <span class="ctx-label-text">Open in ComfyUI</span>
           </button>
