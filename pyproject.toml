@@ -145,6 +145,7 @@ pixlstash = [
     "image_plugins/built-in/*.py",
     "training_plugins/ai_toolkit/trainer_hook/*.py",
     "data/anchors/*.npy",
+    "data/skin_detail/*",
     "data/comfyui-workflows/built-in/*.json",
     "data/comfyui-workflows/built-in/*.webp",
     "data/tag_groups/*.json",

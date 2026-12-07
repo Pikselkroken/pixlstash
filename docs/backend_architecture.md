@@ -18,7 +18,7 @@
 5. [Routes / HTTP API](#5-routes--http-api)
 6. [Database Models](#6-database-models)
 7. [Task System](#7-task-system) — incl. [VRAM arbitration](#vram-arbitration)
-8. [Image Plugins](#8-image-plugins) — incl. [8.1 Installing and checking plugins from the CLI](#81-installing-and-checking-plugins-from-the-cli-issue-958)
+8. [Image Plugins](#8-image-plugins) — incl. [8.1 Installing and checking plugins from the CLI](#81-installing-and-checking-plugins-from-the-cli-issue-958), [8.3 Skin detail: freckle, mole and blemish layers](#83-skin-detail-freckle-mole-and-blemish-layers)
 9. [Tagger Plugins](#9-tagger-plugins)
 10. [Services Layer](#10-services-layer)
 11. [Utility Modules](#11-utility-modules)
@@ -1856,6 +1856,44 @@ would then be false:
 Nothing is fabricated: a source with no metadata yields an output with none.
 Failing to read the source's metadata is logged at warning level and the run
 continues without it; it never fails the plugin.
+
+### 8.3 Skin detail: freckle, mole and blemish layers
+
+`pixlstash/skin_detail/` draws saved skin detail onto any picture of a person so that every mark sits in
+the same place at any head turn. It is the drawing core of the planned skin-detail plugin: pure
+numpy/OpenCV/SciPy, no database, no ComfyUI. It was ported from the research notebook *How can we add
+consistent detail to existing faces?* (ideas 120 and 135 and the modules they import) and checked
+byte-identical against the research renders: 6 research faces x 3 dial settings, each layer alone and
+combined, 0 pixels different.
+
+- **Where a mark lives.** On MediaPipe's standard face map (1024 px), through
+  `pixlstash/data/skin_detail/canonical_face_model.obj` (Apache-2.0, vendored as data; MediaPipe itself is
+  never imported, it pulls in `opencv-contrib-python`). `geometry.fit_face` poses the canonical face onto
+  InsightFace's 3D 68 points and bends it onto them and the 2D-106 nose outline, using the anchors in
+  `data/skin_detail/anchors.json`. The average face is the only shape shipped; `fit_face(face_shape=...)`
+  is the slot for a person's own shape.
+- **Three layer kinds** (`layers.py`), each a dict with `kind`, `schema` and a `draw` entry holding **every
+  drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
+  when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
+  freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
+  seeded program freckles for the `amount` (0-0.67) and `nose` (0-1) dials. `moles`: up to 3 moles, each
+  face-map (u, v) and size in mm. `blemishes`: up to 8 records (faded / red / healed, each with a seed).
+- **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
+  layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
+  them (`apply.check_strength`, `check_layer`). Do not widen one without a new judged round.
+- **Combining** (`apply.compose`): every layer is drawn alone on the untouched picture and the log ratios
+  in linear light are summed, freckles scaled by (1 - cover) of the moles and blemishes. The sum is
+  order-free, and a layer left out changes no pixel it never drew on (a mark's cover is kept only where it
+  changed the pixel).
+- **Faces that cannot be drawn are skipped, never guessed.** `apply.apply` takes `FaceLandmarks` per face;
+  a face whose landmarks are malformed or cannot be fitted, with no edges to measure its blur on, or no
+  visible skin to read its light from, is logged with its ref and box and returned in
+  `ApplyReport.skipped`. A malformed layer or strength is refused with `ValueError` before anything is drawn.
+- **Landmarks at apply time**: `utils/insightface_landmarks.face_landmarks(app, img, box)` cuts the picture
+  around a stored face box (padded 0.6, resized to 1024 px), detects at 640 px and returns the centre
+  face's 68 and 106 points. `BatchedFaceRunner` still skips the landmark models; `build_landmark_app` makes
+  a separate CPU-only detector + landmark `FaceAnalysis` (a GPU one would need the VRAM budget's cap, §7). Measured on CPU: about 0.2 s a face for the landmarks and
+  about 2 s a face for all three layers on a 1-2 MP picture.
 
 ---
 
