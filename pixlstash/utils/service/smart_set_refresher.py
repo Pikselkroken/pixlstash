@@ -53,10 +53,10 @@ REFRESH_WINDOW_S = 2.0
 # smart set whose rule names another smart set sees that set's new members.
 MAX_PASSES = 3
 
-# The rules the listing refused, as (set id, rule), each logged once: a stored
-# rule holding a value the listing has since refused fails every refresh the
-# same way.
-_refused: set[tuple[int, str]] = set()
+# The rule the listing last refused, by set id, logged once: a stored rule
+# holding a value the listing has since refused fails every refresh the same
+# way. A refresh that succeeds forgets it.
+_refused: dict[int, str] = {}
 
 
 def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]:
@@ -130,9 +130,10 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
                     project_ids,
                     priority=DBPriority.IMMEDIATE,
                 )
+                _refused.pop(set_id, None)
             except HTTPException as exc:
-                if (set_id, query) not in _refused:
-                    _refused.add((set_id, query))
+                if _refused.get(set_id) != query:
+                    _refused[set_id] = query
                     logger.warning(
                         "Smart set %s is not refreshed: the listing refuses its "
                         "filter %r: %s",
