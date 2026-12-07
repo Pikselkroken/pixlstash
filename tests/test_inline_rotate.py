@@ -536,6 +536,60 @@ def test_a_reference_folder_picture_is_reported_unsupported(client, server):
     assert _operations(server) == [], "a rotate that changed nothing records nothing"
 
 
+def test_a_picture_whose_file_is_not_there_keeps_no_orientation(
+    client, server, tmp_path
+):
+    """Its drive may only be unplugged, and the backfill reads the file once
+    it is back only while the column is still empty."""
+    picture_id = _upload(client)
+
+    def _unplug(session):
+        picture = session.get(Picture, picture_id)
+        picture.file_path = str(tmp_path / "drive" / "gone.jpg")
+        picture.orientation = None
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_unplug)
+
+    resp = _rotate(client, [picture_id], "cw")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["skipped_picture_ids"] == [picture_id]
+    assert _picture_row(server, picture_id)["orientation"] is None
+
+
+def test_a_file_that_comes_back_after_priming_is_not_turned(
+    client, server, monkeypatch
+):
+    """Priming read no orientation, so the recorded state would give an undo
+    nothing to write back."""
+    picture_id = _upload(client)
+    path = _file_path(server, picture_id)
+
+    def _clear(session):
+        picture = session.get(Picture, picture_id)
+        picture.orientation = None
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_clear)
+    os.rename(path, path + ".away")
+    run_recorded = operation_log_service.run_recorded_metadata_task
+
+    def _drive_back(*args, **kwargs):
+        os.rename(path + ".away", path)
+        return run_recorded(*args, **kwargs)
+
+    monkeypatch.setattr(
+        operation_log_service, "run_recorded_metadata_task", _drive_back
+    )
+
+    resp = _rotate(client, [picture_id], "cw")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["skipped_picture_ids"] == [picture_id]
+    assert read_orientation(path) == 1
+
+
 def test_a_png_rotates_in_place_too(client, server):
     """The eXIf chunk path, and the IDAT bytes copied through untouched."""
     picture_id = _upload(client, fmt="PNG")

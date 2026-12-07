@@ -1,4 +1,5 @@
 import base64
+import os
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
@@ -1891,7 +1892,9 @@ def register_routes(router, server):
                 if pic is None or pic.orientation is not None or not pic.file_path:
                     continue
                 path = ImageUtils.resolve_picture_path(image_root, pic.file_path)
-                if not path:
+                # A file that is not there reads as 1, and a picture on an
+                # unplugged drive would keep that once the drive is back.
+                if not path or not os.path.exists(path):
                     continue
                 pic.orientation = read_orientation(path)
                 session.add(pic)
@@ -1930,6 +1933,11 @@ def register_routes(router, server):
                     continue
                 if not supports_in_place_rotation(path):
                     unsupported.append(pid)
+                    continue
+                # Priming found no file, so the recorded state holds no
+                # orientation for an undo to write back.
+                if pic.orientation is None:
+                    skipped.append(pid)
                     continue
                 # Read INSIDE the DB task, never in the handler: two concurrent
                 # rotates reading in their handlers would both see 1, both write
