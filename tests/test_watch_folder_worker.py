@@ -1344,6 +1344,39 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
     assert (led_to / "picture.png").exists()
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "O_PATH") or os.geteuid() == 0,
+    reason="needs O_PATH and a user that a traverse-only folder refuses",
+)
+def test_a_watch_folder_under_a_folder_that_cannot_be_listed_is_deleted_from(
+    tmp_path, monkeypatch
+):
+    """Delete after import opens every folder from the root down. Wrong if a
+    folder above the watch folder that may be passed through but not listed,
+    such as another user's 0711 home, keeps the imported file."""
+    above = tmp_path / "above"
+    watch = above / "watch"
+    watch.mkdir(parents=True)
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "picture.png")
+    rows = [
+        ImportFolder(id=1, folder=str(watch), label="watch", delete_after_import=True)
+    ]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        above.chmod(0o111)
+        try:
+            finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows).run()
+        finally:
+            above.chmod(0o755)
+
+    assert not (watch / "picture.png").exists()
+
+
 def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
     """The link check needs the folder a file was found in, and only the
     finder fills it in. Wrong if a file handed over without one is imported,
