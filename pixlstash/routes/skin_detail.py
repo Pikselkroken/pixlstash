@@ -154,6 +154,78 @@ class FaceMapBody(BaseModel):
     to_map: Optional[list[PicturePoint]] = None
 
 
+# ---- what the routes answer --------------------------------------------------------------------------------------
+# For the API reference only (passed as ``responses=``): the handlers return plain dicts, so nothing here filters or
+# reshapes an answer. The shapes are those of integration_architecture.md §2.13.
+
+
+class _Answer(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class LayerOut(_Answer):
+    """A saved layer. ``amount``/``nose`` on freckles, ``moles`` on moles, ``blemishes`` and ``seed`` on
+    blemishes."""
+
+    id: int
+    character_id: int
+    name: str
+    kind: str
+    set_ids: list[int]
+    created_at: str
+    updated_at: str
+
+
+class SetMemberOut(_Answer):
+    layer_id: int
+    strength: float
+
+
+class SetOut(_Answer):
+    id: int
+    character_id: int
+    name: str
+    colour: int
+    layers: list[SetMemberOut]
+    created_at: str
+    updated_at: str
+
+
+class SkinDetailOut(_Answer):
+    """The limits of every dial ([min, max, default]) and the person's layers and sets."""
+
+    limits: dict[str, Any]
+    layers: list[LayerOut]
+    sets: list[SetOut]
+
+
+class BuildStartedOut(_Answer):
+    build_id: str
+
+
+class BuildOut(_Answer):
+    status: str
+    layer_id: Optional[int] = None
+    message: Optional[str] = None
+    progress: Optional[str] = None
+
+
+class DeleteSetOut(_Answer):
+    deleted_set: int
+    deleted_layers: list[int]
+
+
+class FaceMapOut(_Answer):
+    face_id: Optional[int] = None
+    bbox: Optional[list[float]] = None
+    to_picture: list[dict[str, Any]]
+    to_map: list[dict[str, Any]]
+
+
+def _answers(model, code=200) -> dict:
+    return {code: {"model": model}}
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -314,6 +386,7 @@ def create_router(server) -> APIRouter:
     @router.get(
         "/characters/{character_id}/skin-detail",
         summary="A person's skin-detail layers and sets",
+        responses=_answers(SkinDetailOut),
     )
     def get_skin_detail(character_id: int):
         def read(session: Session):
@@ -326,6 +399,7 @@ def create_router(server) -> APIRouter:
     @router.get(
         "/characters/{character_id}/skin-detail/builds/{build_id}",
         summary="The status of a freckle map build",
+        responses=_answers(BuildOut),
     )
     def get_build(character_id: int, build_id: str):
         with build_lock:
@@ -344,6 +418,7 @@ def create_router(server) -> APIRouter:
         "/characters/{character_id}/skin-detail/sets",
         status_code=201,
         summary="Make a set",
+        responses=_answers(SetOut, 201),
     )
     def create_set(character_id: int, body: SetCreate, request: Request):
         def write(session: Session):
@@ -390,6 +465,7 @@ def create_router(server) -> APIRouter:
     @router.patch(
         "/characters/{character_id}/skin-detail/sets/{set_id}",
         summary="Change a set",
+        responses=_answers(SetOut),
     )
     def patch_set(character_id: int, set_id: int, body: SetPatch, request: Request):
         def write(session: Session):
@@ -443,6 +519,7 @@ def create_router(server) -> APIRouter:
     @router.delete(
         "/characters/{character_id}/skin-detail/sets/{set_id}",
         summary="Delete a set",
+        responses=_answers(DeleteSetOut),
     )
     def delete_set(
         character_id: int,
@@ -484,7 +561,12 @@ def create_router(server) -> APIRouter:
 
     @router.post(
         "/characters/{character_id}/skin-detail/layers",
+        status_code=201,
         summary="Make a layer",
+        responses={
+            201: {"model": LayerOut},
+            202: {"model": BuildStartedOut, "description": "A freckle build started."},
+        },
     )
     def create_layer(character_id: int, body: LayerCreate, request: Request):
         if body.kind == "freckles":
@@ -592,6 +674,7 @@ def create_router(server) -> APIRouter:
     @router.patch(
         "/characters/{character_id}/skin-detail/layers/{layer_id}",
         summary="Change a layer",
+        responses=_answers(LayerOut),
     )
     def patch_layer(
         character_id: int, layer_id: int, body: LayerPatch, request: Request
@@ -672,6 +755,7 @@ def create_router(server) -> APIRouter:
         "/characters/{character_id}/skin-detail/layers/{layer_id}/copy",
         status_code=201,
         summary="Copy a layer",
+        responses=_answers(LayerOut, 201),
     )
     def copy_layer(character_id: int, layer_id: int, body: LayerCopy, request: Request):
         image_root = server.vault.image_root
@@ -782,6 +866,8 @@ def create_router(server) -> APIRouter:
     @router.post(
         "/pictures/{picture_id}/skin-detail/preview",
         summary="Draw a picture with sets applied, without saving it",
+        response_class=Response,
+        responses={200: {"content": {"image/jpeg": {}}}},
     )
     def preview(picture_id: int, body: PreviewBody):
         try:
@@ -816,6 +902,7 @@ def create_router(server) -> APIRouter:
     @router.post(
         "/pictures/{picture_id}/skin-detail/face-map",
         summary="Map points between a picture and a person's face map",
+        responses=_answers(FaceMapOut),
     )
     def face_map(picture_id: int, body: FaceMapBody):
         try:
