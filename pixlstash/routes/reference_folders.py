@@ -356,6 +356,9 @@ def create_router(server) -> APIRouter:
             # Before realpath, which raises on a NUL byte.
             if "\x00" in raw_scope:
                 raise HTTPException(status_code=400, detail=NUL_PATH_ERROR)
+            # Under a path map the folder is saved by its host path, so a scope
+            # under it may be named by its host path too.
+            raw_scope = server.path_mapper.resolve(raw_scope)
             # An absolute scope must already sit inside the root. Reduce it to
             # the relative remainder so the user-controlled value flows through
             # resolve_path_within - the traversal sanitizer the rest of this
