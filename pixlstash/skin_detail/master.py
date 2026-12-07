@@ -100,8 +100,15 @@ def master_graph(
         ValueError: when the box is not inside the picture or the seed is not a whole number, 0 or more.
     """
     w, h = int(size[0]), int(size[1])
-    x0, y0, x1, y1 = (int(round(v)) for v in bbox)
-    if len(bbox) != 4 or not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        raise ValueError(f"face box {bbox!r} must be [x0, y0, x1, y1]")
+    try:
+        x0, y0, x1, y1 = (int(round(v)) for v in bbox)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"face box {list(bbox)} has coordinates that are not numbers"
+        ) from exc
+    if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
         raise ValueError(f"face box {list(bbox)} is not inside the {w} x {h} picture")
     if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
         raise ValueError("seed must be a whole number, 0 or more")

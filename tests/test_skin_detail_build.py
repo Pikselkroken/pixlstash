@@ -365,3 +365,16 @@ def test_redraw_refuses_a_missing_model_without_uploading(monkeypatch):
     with pytest.raises(M.MasterError, match=M.UNET):
         M.redraw_face(None, 1, [1, 1, 20, 20], 1, 1)
     assert uploaded == []
+
+
+@pytest.mark.parametrize(
+    "bbox, says",
+    [
+        ([100, 80, 300], "must be"),
+        ([100, 80, 300, 320, 5], "must be"),
+        ([100, "x", 300, 320], "not numbers"),
+    ],
+)
+def test_master_graph_refuses_a_malformed_face_box_in_plain_words(bbox, says):
+    with pytest.raises(ValueError, match=f"face box .*{says}"):
+        M.master_graph("picture.png", (800, 600), bbox, seed=1)

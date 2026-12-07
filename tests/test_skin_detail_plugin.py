@@ -186,7 +186,6 @@ def test_a_face_that_could_not_be_measured_is_reported_and_left_as_it_was():
 
 def test_a_set_the_person_does_not_have_fails_the_run_in_plain_words():
     plugin = _plugin_class()()
-    _lm, fitted = _face()
     people = {
         "3": _person(
             "Alder", [{"set_id": 1, "name": "Everyday", "colour": 0, "layers": []}]

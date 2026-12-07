@@ -272,7 +272,7 @@ def _mole_records(
     the picture; map records (``u``, ``v``, ``d_mm``) pass through with their ids kept or made."""
     out: list[dict[str, Any]] = []
     try:
-        if all("u" in m for m in moles):
+        if all({"u", "v", "d_mm"} <= set(m) for m in moles):
             for m in moles:
                 out.append(
                     dict(

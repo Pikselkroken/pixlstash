@@ -5789,6 +5789,13 @@ function onTouchEnd(event) {
 const faceBboxes = ref([]);
 // The Edit tab's skin detail preview ({url, label}), drawn over the picture.
 const skinPreview = ref(null);
+// A preview belongs to the picture it was drawn for; another picture starts without one.
+watch(
+  () => image.value?.id,
+  () => {
+    skinPreview.value = null;
+  },
+);
 const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);

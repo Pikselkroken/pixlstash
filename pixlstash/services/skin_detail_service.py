@@ -622,8 +622,10 @@ def build_freckle_layer(
         def write(session: Session):
             if session.get(Character, character_id) is None:
                 raise BuildRefused("The person was deleted while the map was built.")
-            if set_id is not None and session.get(SkinDetailSet, set_id) is None:
-                raise BuildRefused("The set was deleted while the map was built.")
+            if set_id is not None:
+                set_row = session.get(SkinDetailSet, set_id)
+                if set_row is None or set_row.character_id != character_id:
+                    raise BuildRefused("The set was deleted while the map was built.")
             row = add_layer_row(
                 session,
                 character_id,

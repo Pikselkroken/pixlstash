@@ -253,6 +253,8 @@ watch(
     if (layer) {
       amount.value = layer.amount ?? amount.value;
       nose.value = layer.nose ?? nose.value;
+      // An existing blemish layer opens at its own count, so saving keeps it.
+      if (Array.isArray(layer.blemishes)) count.value = layer.blemishes.length;
     }
   },
   { immediate: true },

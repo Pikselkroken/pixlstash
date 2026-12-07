@@ -254,10 +254,24 @@ class SnapshotService:
 
             # The skin-detail freckle maps are files, not rows, so the snapshot
             # carries its own copy of them beside the database archive.
-            _copy_skin_detail_maps(
-                vault_root,
-                self._skin_detail_relative_path(rel_manifest),
-            )
+            try:
+                _copy_skin_detail_maps(
+                    vault_root,
+                    self._skin_detail_relative_path(rel_manifest),
+                )
+            except OSError:
+                # No Snapshot row is recorded, so nothing would ever clean up the
+                # files already written: remove them before failing.
+                for orphan in (abs_snapshot, abs_manifest, abs_hashes):
+                    try:
+                        os.remove(orphan)
+                    except OSError as exc:
+                        logger.warning(
+                            "SnapshotService: could not remove %s of a failed snapshot: %s",
+                            orphan,
+                            exc,
+                        )
+                raise
 
             cp = Snapshot(
                 kind=kind,

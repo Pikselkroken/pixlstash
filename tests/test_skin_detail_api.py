@@ -271,7 +271,8 @@ def test_another_persons_set_is_a_404_on_every_route(env):
         ).status_code
         == 404
     )
-    assert env.client.delete(_url(env.Alder, f"/sets/{sid}")).status_code == 404
+    r = env.client.delete(_url(env.Alder, f"/sets/{sid}"))
+    assert r.status_code == 404
     body = {"kind": "blemishes", "set_id": sid}
     assert env.client.post(_url(env.Alder, "/layers"), json=body).status_code == 404
 
@@ -289,7 +290,8 @@ def test_another_persons_layer_is_a_404_on_every_layer_route(env):
         env.client.post(_url(env.Alder, f"/layers/{lid}/copy"), json={}).status_code
         == 404
     )
-    assert env.client.delete(_url(env.Alder, f"/layers/{lid}")).status_code == 404
+    r = env.client.delete(_url(env.Alder, f"/layers/{lid}"))
+    assert r.status_code == 404
 
 
 def test_strength_is_checked_against_the_kind_range(env):
@@ -587,3 +589,26 @@ def test_a_map_path_outside_the_vault_is_never_deleted_or_copied(tmp_path):
     assert not (root / "skin_detail").exists() or not any(
         (root / "skin_detail").rglob("*.npz")
     )
+
+
+def test_a_mole_with_only_some_map_numbers_is_refused_not_a_server_error(env):
+    body = {"kind": "moles", "moles": [{"u": 500.0}]}
+    r = env.client.post(_url(env.Alder, "/layers"), json=body)
+    assert r.status_code == 422, r.text
+
+
+def test_a_snapshot_whose_maps_cannot_be_copied_leaves_no_files(env, monkeypatch):
+    from pixlstash.services import snapshot_service as SN
+
+    root = env.server.vault.image_root
+    before = {os.path.join(d, f) for d, _s, files in os.walk(root) for f in files}
+
+    def refuse(vault_root, dest_rel):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(SN, "_copy_skin_detail_maps", refuse)
+    with pytest.raises(OSError):
+        env.server.vault.snapshot_service.create_snapshot("MANUAL")
+    after = {os.path.join(d, f) for d, _s, files in os.walk(root) for f in files}
+    # The archive, manifest and hashes written before the failure are gone again.
+    assert not {p for p in after - before if "snapshot" in p.lower()}
