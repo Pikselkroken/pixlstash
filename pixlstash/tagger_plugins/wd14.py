@@ -3,7 +3,7 @@
 # Under the Apache 2.0 License                                  #
 # https://github.com/kohya-ss/sd-scripts/blob/main/LICENSE.md   #
 #################################################################
-"""WD14 ONNX tagger plugin (SmilingWolf/wd-convnext-tagger-v3)."""
+"""WD14 ONNX tagger plugin (SmilingWolf's WD v3 taggers)."""
 
 import csv
 import os
@@ -29,6 +29,39 @@ from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
 logger = get_logger(__name__)
 
 WD14_HF_REPO = "SmilingWolf/wd-convnext-tagger-v3"
+
+# Selectable WD v3 checkpoints. All of them read the same tag list and take the
+# 448 x 448 input `image_loading_dataset_prepper.IMAGE_SIZE` prepares, so only
+# the files differ; each downloads into its own folder. All but the default
+# pin a revision, so the files they fetch cannot change unnoticed.
+WD14_MODEL_VARIANTS: dict[str, dict] = {
+    "convnext": {
+        "repo": WD14_HF_REPO,
+        "revision": None,
+        "label": "ConvNeXt (default, ~400 MB)",
+    },
+    "vit": {
+        "repo": "SmilingWolf/wd-vit-tagger-v3",
+        "revision": "7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f",
+        "label": "ViT (~380 MB)",
+    },
+    "swinv2": {
+        "repo": "SmilingWolf/wd-swinv2-tagger-v3",
+        "revision": "627aef95638667ddcaa3ac8ae625e88ea5b02f51",
+        "label": "SwinV2 (~470 MB)",
+    },
+    "vit-large": {
+        "repo": "SmilingWolf/wd-vit-large-tagger-v3",
+        "revision": "ae469aa2e4706a3af08d3673cf73a11d1add314c",
+        "label": "ViT-Large (~1.3 GB, needs more VRAM)",
+    },
+    "eva02-large": {
+        "repo": "SmilingWolf/wd-eva02-large-tagger-v3",
+        "revision": "b25b82a03f7282e41aa2f257a52c7583b710bd1c",
+        "label": "EVA02-Large (~1.3 GB, needs more VRAM)",
+    },
+}
+DEFAULT_WD14_VARIANT = "convnext"
 WD14_CSV_FILE = "selected_tags.csv"
 WD14_GENERAL_THRESHOLD = 0.85
 WD14_UNDESIRED_TAGS = "solo, general, male_focus, meme, sensitive"
@@ -37,7 +70,7 @@ WD14_DATALOADER_TIMEOUT = 30
 
 
 class WD14Service:
-    """WD14 ONNX tagger (SmilingWolf/wd-convnext-tagger-v3).
+    """WD14 ONNX tagger (one of :data:`WD14_MODEL_VARIANTS`).
 
     Manages ONNX session lifecycle, tag CSV parsing, model downloading,
     and batched image inference.  Designed as a stateful service object
@@ -45,8 +78,8 @@ class WD14Service:
 
     Args:
         device: Inference device string (``"cuda"`` or ``"cpu"``).
-        model_dir: Base directory under which a ``WD14_HF_REPO``-named
-            subdirectory is created to hold ``model.onnx`` and
+        model_dir: Base directory under which each checkpoint gets a
+            subdirectory named after its repo, holding ``model.onnx`` and
             ``selected_tags.csv``.
         batch_size_fn: Zero-argument callable returning the effective batch
             size to use for inference (should include any VRAM caps).
@@ -66,7 +99,11 @@ class WD14Service:
         # reads the new ceiling; a service built without one gets the arena
         # strategies and no limit.
         self._vram_budget = vram_budget or VramBudget(device)
-        self._model_location = os.path.join(model_dir, WD14_HF_REPO.replace("/", "_"))
+        self._model_dir = model_dir
+        # The checkpoint the next init() loads, and the one the session holds.
+        self._model_variant = DEFAULT_WD14_VARIANT
+        self._loaded_variant: str | None = None
+        self._model_location = self._variant_location(DEFAULT_WD14_VARIANT)
         self._batch_size_fn = batch_size_fn
         self._silent = silent
         self._threshold = WD14_GENERAL_THRESHOLD
@@ -93,42 +130,67 @@ class WD14Service:
         return self._ort_sess is not None and self._general_tags is not None
 
     def needs_download(self) -> bool:
-        """Return ``True`` if the ONNX model or tag CSV are missing."""
-        onnx_path = os.path.join(self._model_location, "model.onnx")
-        csv_path = os.path.join(self._model_location, WD14_CSV_FILE)
-        return not (os.path.exists(onnx_path) and os.path.exists(csv_path))
+        """Return ``True`` if the selected checkpoint's ONNX model or tag CSV is missing."""
+        return self._variant_missing(self._model_variant)
 
     def download(self, force_download: bool = False) -> None:
-        """Download the ONNX model and tag CSV from HuggingFace."""
-        from huggingface_hub import hf_hub_download
+        """Download the selected checkpoint's ONNX model and tag CSV."""
+        self._download_variant(self._model_variant, force_download)
 
-        os.makedirs(self._model_location, exist_ok=True)
-        onnx_path = os.path.join(self._model_location, "model.onnx")
-        csv_path = os.path.join(self._model_location, WD14_CSV_FILE)
-        logger.debug("Downloading WD14 model from HuggingFace: %s", WD14_HF_REPO)
-        logger.debug("Downloading ONNX model to %s", onnx_path)
-        hf_hub_download(
-            repo_id=WD14_HF_REPO,
-            filename="model.onnx",
-            local_dir=self._model_location,
-            force_download=force_download,
-        )
-        logger.debug("Downloading %s to %s", WD14_CSV_FILE, csv_path)
-        hf_hub_download(
-            repo_id=WD14_HF_REPO,
-            filename=WD14_CSV_FILE,
-            local_dir=self._model_location,
-            force_download=force_download,
-        )
+    @property
+    def model_variant(self) -> str:
+        """Return the selected checkpoint key (see WD14_MODEL_VARIANTS)."""
+        return self._model_variant
+
+    def set_model_variant(self, variant: str | None) -> None:
+        """Select the checkpoint the next :meth:`init` loads.
+
+        A run already in flight finishes on the session it started with:
+        :meth:`init` drops that session and loads this checkpoint. An unknown
+        key is logged and ignored.
+
+        Args:
+            variant: A key of :data:`WD14_MODEL_VARIANTS`; empty selects the
+                default.
+        """
+        key = str(variant or "").strip() or DEFAULT_WD14_VARIANT
+        if key not in WD14_MODEL_VARIANTS:
+            logger.warning(
+                "Unknown WD14 model variant %r; keeping %r. Known variants: %s",
+                variant,
+                self._model_variant,
+                sorted(WD14_MODEL_VARIANTS),
+            )
+            return
+        if key != self._model_variant:
+            logger.info(
+                "WD14 model variant set to %r (was %r).", key, self._model_variant
+            )
+            self._model_variant = key
 
     def init(self) -> None:
-        """Load the ONNX session and tag list (idempotent)."""
+        """Load the selected checkpoint's ONNX session and tag list (idempotent).
+
+        Downloads the checkpoint first when its files are missing, and drops a
+        session built from another checkpoint.
+        """
+        # Read once: the settings route can select another checkpoint while
+        # this runs, and the files below must all be one model's.
+        variant = self._model_variant
+        # Outside the lock, which unload() takes from the idle sweep and at
+        # shutdown: neither should wait for a model download.
+        if self._variant_missing(variant):
+            self._download_variant(variant, force_download=False)
         with self._load_lock:
             if self.is_loaded():
-                return
+                if variant == self._loaded_variant:
+                    return
+                self.unload()
+            self._model_location = self._variant_location(variant)
             self._init_onnx_session()
             if self._rating_tags is None or self._general_tags is None:
                 self._load_tags()
+            self._loaded_variant = variant
 
     def unload(self) -> None:
         """Release the ONNX session and tag list.
@@ -256,6 +318,33 @@ class WD14Service:
     # ------------------------------------------------------------------ #
     # Private helpers                                                      #
     # ------------------------------------------------------------------ #
+
+    def _variant_location(self, variant: str) -> str:
+        repo = WD14_MODEL_VARIANTS[variant]["repo"]
+        return os.path.join(self._model_dir, repo.replace("/", "_"))
+
+    def _variant_missing(self, variant: str) -> bool:
+        location = self._variant_location(variant)
+        return not (
+            os.path.exists(os.path.join(location, "model.onnx"))
+            and os.path.exists(os.path.join(location, WD14_CSV_FILE))
+        )
+
+    def _download_variant(self, variant: str, force_download: bool) -> None:
+        from huggingface_hub import hf_hub_download
+
+        spec = WD14_MODEL_VARIANTS[variant]
+        location = self._variant_location(variant)
+        os.makedirs(location, exist_ok=True)
+        logger.info("Downloading WD14 model %s to %s", spec["repo"], location)
+        for filename in ("model.onnx", WD14_CSV_FILE):
+            hf_hub_download(
+                repo_id=spec["repo"],
+                filename=filename,
+                revision=spec["revision"],
+                local_dir=location,
+                force_download=force_download,
+            )
 
     def _init_onnx_session(self) -> None:
         onnx_path = os.path.join(self._model_location, "model.onnx")
@@ -574,15 +663,21 @@ class WD14Plugin(TaggerPlugin):
 
     name: str = "wd14"
     display_name: str = "WD14 Tagger"
-    description: str = "WD14 ONNX tagger (SmilingWolf/wd-convnext-tagger-v3) - broad anime/illustration tag coverage."
+    description: str = "WD14 ONNX tagger (SmilingWolf's WD v3 taggers) - broad anime/illustration tag coverage."
     author: str = "Gaute Lindkvist <lindkvis@gmail.com>"
     # Dual: this file adapts Kohya_ss (see the Apache-2.0 attribution at the
     # top of the module) into the GPL-3.0 backend, and Apache-2.0 §4
     # attribution survives that. A header claiming GPL alone would drop
     # Kohya_ss out of any attribution report built from it.
     license: str = "GPL-3.0-only AND Apache-2.0"
+    # The repos of WD14_MODEL_VARIANTS, written out: the header is read with
+    # `ast`, so a computed list would read as absent.
     models: list[dict[str, str]] = [
         {"name": "SmilingWolf/wd-convnext-tagger-v3", "license": "Apache-2.0"},
+        {"name": "SmilingWolf/wd-vit-tagger-v3", "license": "Apache-2.0"},
+        {"name": "SmilingWolf/wd-swinv2-tagger-v3", "license": "Apache-2.0"},
+        {"name": "SmilingWolf/wd-vit-large-tagger-v3", "license": "Apache-2.0"},
+        {"name": "SmilingWolf/wd-eva02-large-tagger-v3", "license": "Apache-2.0"},
     ]
     supports_tags: bool = True
     supports_descriptions: bool = False
@@ -657,6 +752,20 @@ class WD14Plugin(TaggerPlugin):
                 "step": 0.01,
                 "description": "Minimum model confidence required to include a tag.",
             },
+            {
+                "name": "model_variant",
+                "label": "WD tagger model",
+                "type": "select",
+                "default": DEFAULT_WD14_VARIANT,
+                "options": [
+                    {"value": key, "label": spec["label"]}
+                    for key, spec in WD14_MODEL_VARIANTS.items()
+                ],
+                "description": (
+                    "The larger models tag more accurately, at more VRAM. "
+                    "A model is downloaded the first time it is used."
+                ),
+            },
         ]
 
     def default_params(self) -> dict:
@@ -675,6 +784,7 @@ class WD14Plugin(TaggerPlugin):
         """Apply *parameters* and load the ONNX session (idempotent)."""
         threshold = float(parameters.get("threshold", WD14_GENERAL_THRESHOLD))
         self.service.set_threshold(threshold)
+        self.service.set_model_variant(parameters.get("model_variant"))
         self.service.init()
 
     def unload(self) -> None:

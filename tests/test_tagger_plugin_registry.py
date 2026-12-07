@@ -8,6 +8,7 @@ from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
+from pixlstash.tagger_plugins.wd14 import WD14_MODEL_VARIANTS
 
 
 EXPECTED_PLUGINS = {"wd14", "pixlstash_tagger", "florence2", "joycaption"}
@@ -162,6 +163,19 @@ def test_joycaption_supports_both_capabilities(manager):
     assert plugin is not None
     assert plugin.supports_tags is True
     assert plugin.supports_descriptions is True
+
+
+def test_wd14_schema_offers_each_wd_model(manager):
+    """#3272: the WD tagger model is picked in the plugin's settings."""
+    plugin = manager.get_plugin("wd14")
+    (field,) = [f for f in plugin.parameter_schema() if f["name"] == "model_variant"]
+    assert field["type"] == "select"
+    assert field["default"] == "convnext"
+    assert [o["value"] for o in field["options"]] == list(WD14_MODEL_VARIANTS)
+    # The licence header lists every model the setting can download.
+    assert [m["name"] for m in plugin.models] == [
+        spec["repo"] for spec in WD14_MODEL_VARIANTS.values()
+    ]
 
 
 def test_joycaption_schema_has_precision_parameter(manager):

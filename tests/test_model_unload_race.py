@@ -13,6 +13,7 @@ fast: a stubbed ``_init`` holds the lock the way a real load does.
 """
 
 import importlib
+import os
 import sys
 import threading
 import time
@@ -26,6 +27,7 @@ from pixlstash.tagger_plugins.florence2 import Florence2Service
 from pixlstash.tagger_plugins.joycaption import JoyCaptionService
 from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
 from pixlstash.tagger_plugins.sbert import SBertService
+from pixlstash.tagger_plugins import wd14 as wd14_module
 from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.utils.accelerator import CUDA, available_accelerator
 from pixlstash.utils.model_utils import loaded_module
@@ -112,6 +114,9 @@ def _install_slow_load(service, monkeypatch, slow):
     assert patched, f"no load step found on {type(service).__name__}"
     if hasattr(service, "_load_tags"):
         monkeypatch.setattr(service, "_load_tags", lambda: None)
+    if isinstance(service, WD14Service):
+        # WD14 fetches a missing model before its load; there is none here.
+        monkeypatch.setattr(service, "_variant_missing", lambda _variant: False)
 
 
 _SERVICES = [
@@ -172,6 +177,64 @@ def test_every_tagger_service_serialises_unload_against_load(
     loader.join(timeout=5)
 
 
+_WD14_TAGS_CSV = "tag_id,name,category\n0,general,9\n1,1girl,0\n"
+
+
+def test_a_wd14_model_switch_downloads_outside_the_lock_and_reloads(
+    tmp_path, monkeypatch
+):
+    """#3272: another WD tagger picked in the settings is used from the next
+    run. It is fetched at its pinned revision into its own folder without
+    holding the load lock, which the idle sweep and shutdown take, and the
+    session built from the previous model is replaced."""
+    service = WD14Service(
+        device="cpu", model_dir=str(tmp_path), batch_size_fn=lambda: 1
+    )
+    fetched = []
+    sessions = []
+
+    def _fetch(*, repo_id, filename, revision, local_dir, force_download):
+        held = _lock_held_by_another_thread(service._load_lock)
+        fetched.append((repo_id, filename, revision, held))
+        path = os.path.join(local_dir, filename)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(_WD14_TAGS_CSV if filename.endswith(".csv") else "")
+        return path
+
+    class _Session:
+        def __init__(self, path, providers):
+            sessions.append(os.path.relpath(path, tmp_path))
+
+        def get_inputs(self):
+            return [SimpleNamespace(name="input", shape=["batch", 448, 448, 3])]
+
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fetch)
+    monkeypatch.setattr(wd14_module.ort, "InferenceSession", _Session)
+    monkeypatch.setattr(wd14_module, "coreml_cache_dir", lambda: str(tmp_path))
+    default = tmp_path / "SmilingWolf_wd-convnext-tagger-v3"
+    default.mkdir()
+    (default / "model.onnx").write_text("")
+    (default / wd14_module.WD14_CSV_FILE).write_text(_WD14_TAGS_CSV)
+
+    service.init()
+    service.set_model_variant("eva02-large")
+    service.init()
+    service.init()
+
+    eva02 = wd14_module.WD14_MODEL_VARIANTS["eva02-large"]
+    assert fetched == [
+        (eva02["repo"], "model.onnx", eva02["revision"], False),
+        (eva02["repo"], wd14_module.WD14_CSV_FILE, eva02["revision"], False),
+    ]
+    assert sessions == [
+        os.path.join("SmilingWolf_wd-convnext-tagger-v3", "model.onnx"),
+        os.path.join("SmilingWolf_wd-eva02-large-tagger-v3", "model.onnx"),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Two model *loads* at once
 # ---------------------------------------------------------------------------
@@ -185,17 +248,20 @@ def test_every_tagger_service_serialises_unload_against_load(
 # lock, which another thread can see.
 
 
-def _lock_held_by_another_thread() -> bool:
-    """True if MODEL_CONSTRUCTION_LOCK cannot be taken from a fresh thread."""
+def _lock_held_by_another_thread(lock=None) -> bool:
+    """True if *lock* (default MODEL_CONSTRUCTION_LOCK) cannot be taken from a
+    fresh thread."""
     from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 
+    if lock is None:
+        lock = MODEL_CONSTRUCTION_LOCK
     got = []
 
     def _try():
-        acquired = MODEL_CONSTRUCTION_LOCK.acquire(blocking=False)
+        acquired = lock.acquire(blocking=False)
         got.append(acquired)
         if acquired:
-            MODEL_CONSTRUCTION_LOCK.release()
+            lock.release()
 
     probe = threading.Thread(target=_try)
     probe.start()

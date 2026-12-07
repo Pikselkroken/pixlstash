@@ -316,10 +316,13 @@ class InferenceEngine:
         self._pixlstash_tagger_threshold_offset = float(
             pixl_cfg.get("params", {}).get("threshold_offset", 0.0)
         )
-        # Keep the WD14 service threshold in sync.
+        # Keep the WD14 service threshold and checkpoint in sync.
         wd14_threshold = wd14_cfg.get("params", {}).get("threshold")
         if wd14_threshold is not None:
             self.wd14_service.set_threshold(float(wd14_threshold))
+        wd14_variant = wd14_cfg.get("params", {}).get("model_variant")
+        if wd14_variant is not None:
+            self.wd14_service.set_model_variant(wd14_variant)
 
     def set_wd14_tagger_enabled(self, enabled: bool) -> None:
         """Enable or disable the WD14 tagger."""
@@ -686,6 +689,11 @@ class InferenceEngine:
             silent=True,
             vram_budget=vram_budget,
         )
+        # Before the download check, so start-up fetches the selected model.
+        wd14_params = (
+            (tagger_settings or {}).get("plugins", {}).get("wd14", {}).get("params", {})
+        )
+        wd14_service.set_model_variant(wd14_params.get("model_variant"))
         if wd14_service.needs_download():
             # Best-effort, mirroring the PixlStash tagger above: a transient
             # model-download failure (e.g. a HuggingFace 429) must disable WD14

@@ -80,8 +80,12 @@ OUR_REPOS: dict[str, tuple[str, ...]] = {
     # this repo takes both with it, so the row has to say both.
     "florence-community/Florence-2-base": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
     "florence-community/Florence-2-large-ft": (FEATURE_CAPTIONER, FEATURE_DETECTOR),
-    # `wd14.WD14_HF_REPO`
+    # `wd14.WD14_MODEL_VARIANTS[*]["repo"]`
     "SmilingWolf/wd-convnext-tagger-v3": (FEATURE_TAGGER,),
+    "SmilingWolf/wd-vit-tagger-v3": (FEATURE_TAGGER,),
+    "SmilingWolf/wd-swinv2-tagger-v3": (FEATURE_TAGGER,),
+    "SmilingWolf/wd-vit-large-tagger-v3": (FEATURE_TAGGER,),
+    "SmilingWolf/wd-eva02-large-tagger-v3": (FEATURE_TAGGER,),
     # `pixlstash_tagger.PIXLSTASH_TAGGER_HF_REPO`
     "PersonalJeebus/pixlvault-anomaly-tagger": (FEATURE_TAGGER,),
     # `insightface_model_utils._AURAFACE_REPO`

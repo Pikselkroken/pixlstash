@@ -1865,7 +1865,7 @@ All taggers and captioners are implemented as `TaggerPlugin` subclasses ([pixlst
 
 | Plugin name | Class | File | Capability | Notes |
 |-------------|-------|------|------------|-------|
-| `wd14` | `WD14Plugin` | `tagger_plugins/wd14.py` | Tags | `SmilingWolf/wd-convnext-tagger-v3` ONNX |
+| `wd14` | `WD14Plugin` | `tagger_plugins/wd14.py` | Tags | SmilingWolf's WD v3 ONNX taggers: ConvNeXt by default, or another `WD14_MODEL_VARIANTS` entry via `model_variant` |
 | `pixlstash_tagger` | `PixlStashTaggerPlugin` | `tagger_plugins/pixlstash_tagger.py` | Tags | `PersonalJeebus/pixlvault-anomaly-tagger` (HF, pinned) |
 | `florence2` | `Florence2Plugin` | `tagger_plugins/florence2.py` | Descriptions | Florence-2 captions **and** the Segment action's detector — see the variant note below |
 | `joycaption` | `JoyCaptionPlugin` | `tagger_plugins/joycaption.py` | Tags + Descriptions | LLaVA-style LLM; `bitsandbytes` optional dep |

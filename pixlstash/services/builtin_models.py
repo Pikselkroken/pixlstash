@@ -315,6 +315,41 @@ BUILTIN_ENGINES: tuple[BuiltinEngine, ...] = (
             os.path.join("SmilingWolf_wd-convnext-tagger-v3", "selected_tags.csv"),
         ),
     ),
+    # The other `wd14.WD14_MODEL_VARIANTS`, downloaded when selected.
+    BuiltinEngine(
+        key="wd14-vit-tagger-v3",
+        display_name="WD14 ViT tagger v3",
+        role="tagger",
+        relpath=os.path.join("SmilingWolf_wd-vit-tagger-v3", "model.onnx"),
+        companions=(os.path.join("SmilingWolf_wd-vit-tagger-v3", "selected_tags.csv"),),
+    ),
+    BuiltinEngine(
+        key="wd14-swinv2-tagger-v3",
+        display_name="WD14 SwinV2 tagger v3",
+        role="tagger",
+        relpath=os.path.join("SmilingWolf_wd-swinv2-tagger-v3", "model.onnx"),
+        companions=(
+            os.path.join("SmilingWolf_wd-swinv2-tagger-v3", "selected_tags.csv"),
+        ),
+    ),
+    BuiltinEngine(
+        key="wd14-vit-large-tagger-v3",
+        display_name="WD14 ViT-Large tagger v3",
+        role="tagger",
+        relpath=os.path.join("SmilingWolf_wd-vit-large-tagger-v3", "model.onnx"),
+        companions=(
+            os.path.join("SmilingWolf_wd-vit-large-tagger-v3", "selected_tags.csv"),
+        ),
+    ),
+    BuiltinEngine(
+        key="wd14-eva02-large-tagger-v3",
+        display_name="WD14 EVA02-Large tagger v3",
+        role="tagger",
+        relpath=os.path.join("SmilingWolf_wd-eva02-large-tagger-v3", "model.onnx"),
+        companions=(
+            os.path.join("SmilingWolf_wd-eva02-large-tagger-v3", "selected_tags.csv"),
+        ),
+    ),
     BuiltinEngine(
         key="anime-face-detector-v1.4-n",
         display_name="Drawn-face detector (deepghs YOLOv8n)",

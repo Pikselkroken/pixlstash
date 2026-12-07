@@ -58,7 +58,7 @@ def test_the_declaration_matches_what_the_downloaders_actually_write():
         PIXLSTASH_TAGGER_META_FILENAME,
     )
     from pixlstash.inference.anime_face_detector import model_path
-    from pixlstash.tagger_plugins.wd14 import WD14_CSV_FILE
+    from pixlstash.tagger_plugins.wd14 import WD14_CSV_FILE, WD14_MODEL_VARIANTS
 
     declared = declared_paths()
     assert os.path.relpath(model_path(), builtin_model_dir()) in declared
@@ -66,7 +66,10 @@ def test_the_declaration_matches_what_the_downloaders_actually_write():
     assert PIXLSTASH_TAGGER_META_FILENAME in declared
     assert PIXLSTASH_TAGGER_CONFIG_FILENAME in declared
     assert PIXLSTASH_TAGGER_LICENSE_FILENAME in declared
-    assert any(path.endswith(WD14_CSV_FILE) for path in declared)
+    for spec in WD14_MODEL_VARIANTS.values():
+        folder = spec["repo"].replace("/", "_")
+        assert os.path.join(folder, "model.onnx") in declared
+        assert os.path.join(folder, WD14_CSV_FILE) in declared
 
 
 def test_every_engine_names_a_role_the_shelf_can_show():
@@ -807,10 +810,11 @@ def test_our_own_downloaders_repos_are_facts_not_guesses():
     the duplicate is pinned against the modules that own the real constants -
     imported in the test, where the torch/onnxruntime cost is free."""
     from pixlstash.services.model_features import OUR_REPOS, feature_for_repo
-    from pixlstash.tagger_plugins.wd14 import WD14_HF_REPO
+    from pixlstash.tagger_plugins.wd14 import WD14_HF_REPO, WD14_MODEL_VARIANTS
     from pixlstash.tagger_plugins.pixlstash_tagger import PIXLSTASH_TAGGER_HF_REPO
 
-    assert WD14_HF_REPO in OUR_REPOS
+    for spec in WD14_MODEL_VARIANTS.values():
+        assert spec["repo"] in OUR_REPOS
     assert PIXLSTASH_TAGGER_HF_REPO in OUR_REPOS
     assert feature_for_repo(_repo(WD14_HF_REPO)) == "tagger"
 

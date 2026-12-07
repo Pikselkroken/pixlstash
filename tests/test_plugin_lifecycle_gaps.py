@@ -257,6 +257,49 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     )
 
 
+def _wd14_choice(variant):
+    return {"plugins": {"wd14": {"params": {"model_variant": variant}}}}
+
+
+def test_the_wd_model_setting_reaches_the_wd14_service(tmp_path):
+    """#3272: the WD tagger model picked in the settings is the one the
+    service loads next."""
+    from pixlstash.inference.engine import InferenceEngine
+    from pixlstash.tagger_plugins.wd14 import WD14Service
+
+    service = WD14Service(
+        device="cpu", model_dir=str(tmp_path), batch_size_fn=lambda: 1
+    )
+    engine = InferenceEngine(
+        "cpu", None, None, service, None, None, vram_budget=None, lifecycle=None
+    )
+
+    engine.set_tagger_settings(_wd14_choice("vit-large"))
+
+    assert service.model_variant == "vit-large"
+
+
+def test_start_up_fetches_the_selected_wd_model(monkeypatch):
+    """The engine a restart builds checks for, and fetches, the model the
+    settings name, not the default one."""
+    from pixlstash.inference.engine import InferenceEngine
+    from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerService
+    from pixlstash.tagger_plugins.wd14 import WD14Service
+
+    checked = []
+    monkeypatch.setattr(PixlStashTaggerService, "needs_download", lambda self: False)
+    monkeypatch.setattr(
+        WD14Service,
+        "needs_download",
+        lambda self: checked.append(self.model_variant) or False,
+    )
+
+    engine = InferenceEngine.create(force_cpu=True, tagger_settings=_wd14_choice("vit"))
+    engine.close()
+
+    assert checked and set(checked) == {"vit"}
+
+
 # ----------------------------------------------------------------------
 # 2. estimated_vram_mb() is consulted
 # ----------------------------------------------------------------------
