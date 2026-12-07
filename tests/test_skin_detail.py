@@ -240,6 +240,15 @@ def test_strength_at_the_approved_limits_is_accepted():
         ),
         ("blemishes", ("draw", "kinds"), None),
         ("moles", ("schema",), 2),
+        ("moles", ("draw", "window"), "2.5"),
+        ("freckles", ("draw", "marks", "chroma"), None),
+        ("freckles", ("seeds", "face"), -1),
+        (
+            "blemishes",
+            ("blemishes",),
+            [dict(id="b", kind="red", u=500.0, v=600.0, d_mm=3.0, seed=-5)],
+        ),
+        ("moles", ("moles",), ["m1"]),
     ],
 )
 def test_a_layer_outside_what_was_approved_is_refused(scene, kind, path, value):
@@ -322,3 +331,61 @@ def test_a_mark_hides_freckles_only_where_it_drew(scene, kind):
     )
     full = cover >= 1.0
     assert np.array_equal(with_freckles[full], compose(img, drawn)[full])
+
+
+def _shifted(lm, dy):
+    return FaceLandmarks(
+        lm68=lm.lm68 + [0, dy, 0], lm106=lm.lm106 + [0, dy], ref=lm.ref
+    )
+
+
+@pytest.mark.parametrize(
+    "faces, face_shape",
+    [
+        (
+            [
+                FaceLandmarks(
+                    lm68=np.zeros((68, 3)), lm106=np.zeros((80, 2)), ref="synthetic"
+                )
+            ],
+            None,
+        ),
+        (
+            [
+                FaceLandmarks(
+                    lm68=np.full((68, 3), np.nan),
+                    lm106=np.zeros((106, 2)),
+                    ref="synthetic",
+                )
+            ],
+            None,
+        ),
+        (None, {"S": [1, 2]}),
+        (None, [1, 2]),
+    ],
+)
+def test_malformed_landmarks_or_face_shape_are_skipped_and_reported(
+    scene, faces, face_shape
+):
+    faces = faces or [scene["lm"]]
+    out, report = apply(scene["img"], faces, scene["stack"], face_shape=face_shape)
+    assert out is scene["img"]
+    assert [s["ref"] for s in report.skipped] == ["synthetic"]
+
+
+def _edge_shift(scene):
+    """How far to move the face down so its lowest visible skin vertex sits 0.25 px above the picture's
+    bottom edge, where rounding it to a pixel would read one row past the picture."""
+    face = scene["face"]
+    vis = np.zeros(468, bool)
+    vis[np.unique(G.TRIS[G.front_facing(face)])] = True
+    uv = np.round(G.UV_PX).astype(int)
+    vis &= SM.mole_skin()[uv[:, 1], uv[:, 0]] >= 0.5
+    return SIZE - 0.25 - face.pts[:468][vis, 1].max()
+
+
+@pytest.mark.parametrize("extra", [0.0, 40.0])
+def test_a_face_running_off_the_picture_is_drawn_or_reported_never_raised(scene, extra):
+    lm = _shifted(scene["lm"], _edge_shift(scene) + extra)
+    _, report = apply(scene["img"], [lm], scene["stack"][1:])
+    assert len(report.drawn) + len(report.skipped) == 1

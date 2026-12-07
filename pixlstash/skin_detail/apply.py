@@ -21,6 +21,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
 from . import geometry as G
@@ -89,6 +90,30 @@ def default_strength(kind):
     return STRENGTH_LIMITS[kind][2]
 
 
+def _seed(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _shaped_like(value, default):
+    """True when value has default's structure: the same keys and list lengths, and a number (or a
+    string) wherever default has one."""
+    if isinstance(default, dict):
+        return (
+            isinstance(value, dict)
+            and set(value) == set(default)
+            and all(_shaped_like(value[k], default[k]) for k in default)
+        )
+    if isinstance(default, (list, tuple)):
+        return (
+            isinstance(value, (list, tuple))
+            and len(value) == len(default)
+            and all(_shaped_like(v, d) for v, d in zip(value, default))
+        )
+    if isinstance(default, str):
+        return isinstance(value, str)
+    return _number(value)
+
+
 def _check_place(rec, what):
     for k in ("u", "v", "d_mm"):
         if not _number(rec.get(k)):
@@ -107,9 +132,9 @@ def check_layer(layer):
     if layer.get("schema") != LAYER_SCHEMA:
         raise ValueError(f"layer schema {layer.get('schema')!r} is not {LAYER_SCHEMA}")
     rule = layer.get("draw")
-    if not isinstance(rule, dict) or set(rule) != set(RULES[kind]):
+    if not _shaped_like(rule, RULES[kind]):
         raise ValueError(
-            f"{kind} layer's drawing rule does not have the keys this version draws with"
+            f"{kind} layer's drawing rule is not shaped like the one this version draws with"
         )
     if kind == "freckles":
         for k, (lo, hi, _) in FRECKLE_LIMITS.items():
@@ -118,8 +143,10 @@ def check_layer(layer):
                 raise ValueError(f"freckles.{k} = {v!r} outside {lo}..{hi}")
         seeds = layer.get("seeds") or {}
         for k in ("nose", "face", "face_thin", "map_thin"):
-            if not isinstance(seeds.get(k), int) or isinstance(seeds.get(k), bool):
-                raise ValueError(f"freckles.seeds.{k} must be a whole number")
+            if not _seed(seeds.get(k)):
+                raise ValueError(
+                    f"freckles.seeds.{k} must be a whole number, 0 or more"
+                )
         m = layer.get("map") or {}
         if not isinstance(m.get("sha256"), str) or not _number(
             m.get("master_blur_map_px")
@@ -129,6 +156,8 @@ def check_layer(layer):
         moles = layer.get("moles")
         if not isinstance(moles, list) or len(moles) > MAX_MOLES:
             raise ValueError(f"a mole layer holds a list of at most {MAX_MOLES} moles")
+        if not all(isinstance(m, dict) for m in moles):
+            raise ValueError("each mole is a record")
         ids = [m.get("id") for m in moles]
         if len(set(ids)) != len(ids) or not all(isinstance(i, str) and i for i in ids):
             raise ValueError("each mole needs its own non-empty id")
@@ -140,13 +169,15 @@ def check_layer(layer):
             raise ValueError(
                 f"a blemish layer holds a list of at most {MAX_BLEMISHES} blemishes"
             )
+        if not all(isinstance(b, dict) for b in recs):
+            raise ValueError("each blemish is a record")
         for b in recs:
             if b.get("kind") not in rule["kinds"]:
                 raise ValueError(
                     f"blemish kind {b.get('kind')!r} is not one this layer draws"
                 )
-            if not isinstance(b.get("seed"), int) or isinstance(b.get("seed"), bool):
-                raise ValueError("each blemish needs a whole-number seed")
+            if not _seed(b.get("seed")):
+                raise ValueError("each blemish needs a whole-number seed, 0 or more")
             _check_place(b, f"blemish {b.get('id')}")
 
 
@@ -266,7 +297,7 @@ def apply(img, faces, stack, face_shape=None):
         try:
             face = G.fit_face(f.lm68, f.lm106, face_shape)
             out, records = draw_face(out, face, stack)
-        except (NoEdgesError, ValueError, np.linalg.LinAlgError) as exc:
+        except (NoEdgesError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
             logger.warning(
                 "Skin detail: face %s (bbox %s) left as it was: %s", f.ref, f.bbox, exc
             )

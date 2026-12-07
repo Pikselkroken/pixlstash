@@ -142,12 +142,26 @@ def fit_face(lm68, lm106, face_shape=None):
     """
     lm68 = np.asarray(lm68, np.float64)
     lm106 = np.asarray(lm106, np.float64)
+    if lm68.shape != (68, 3) or lm106.shape != (106, 2):
+        raise ValueError(
+            f"landmarks have shapes {lm68.shape} / {lm106.shape}, not (68, 3) / (106, 2)"
+        )
+    if not (np.isfinite(lm68).all() and np.isfinite(lm106[NOSE106]).all()):
+        raise ValueError("landmarks are not finite")
     if face_shape is None:
         S, A2, NA = V, A68, N106
     else:
+        if not isinstance(face_shape, dict) or not {"S", "a68", "n106"} <= set(
+            face_shape
+        ):
+            raise ValueError("face_shape needs S, a68 and n106")
         S, A2, NA = (
             np.asarray(face_shape[k], np.float64) for k in ("S", "a68", "n106")
         )
+        if S.shape != V.shape or A2.shape != A68.shape or NA.shape != N106.shape:
+            raise ValueError(
+                "face_shape arrays do not match the canonical face's shapes"
+            )
     s, r, t = umeyama(A2, lm68)
     x = (s * (r @ S.T)).T + t
     anc = np.vstack([A2, NA])

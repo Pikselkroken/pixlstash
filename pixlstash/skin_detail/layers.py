@@ -266,12 +266,13 @@ def _inv_sqrt(g):
 
 
 def _stamp(D, x, y, S, dep, m):
-    """A flat-topped disc (picture ellipse S, peak dep) by pixel coverage, then the sharpest blur, into D by max."""
+    """A flat-topped disc (picture ellipse S, peak dep) by pixel coverage, then the sharpest blur, into D by max.
+    Returns False, drawing nothing, when its window runs off the picture."""
     Si = np.linalg.inv(S)
     h = int(np.ceil(np.sqrt(S.diagonal().max()) + 3 * m["psf_px"] + 2))
     x0, y0 = int(round(x)) - h, int(round(y)) - h
     if x0 < 0 or y0 < 0 or x0 + 2 * h + 1 > D.shape[1] or y0 + 2 * h + 1 > D.shape[0]:
-        return
+        return False  # the mark's window runs off the picture
     ss = m["subsamples"]
     o = (np.arange(ss) + 0.5) / ss - 0.5
     yy, xx = np.mgrid[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1].astype(np.float64)
@@ -281,6 +282,7 @@ def _stamp(D, x, y, S, dep, m):
     g = cv2.GaussianBlur((q <= 1).mean(axis=(2, 3)), (0, 0), m["psf_px"]) * dep
     win = D[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1]
     np.maximum(win, g.astype(np.float32), out=win)
+    return True
 
 
 def marks_darkness(marks, face, shape, s_face, r):
@@ -307,8 +309,7 @@ def marks_darkness(marks, face, shape, s_face, r):
         rad = d250 * px_per_mm / 2
         Rm = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
         C = rad * rad * Gi @ Rm @ np.diag([asp, 1 / asp]) @ Rm.T @ Gi
-        _stamp(D, x, y, J @ C @ J.T, dep, m)
-        n += 1
+        n += _stamp(D, x, y, J @ C @ J.T, dep, m)
     if extra > r["extra_blur_min"]:
         D = cv2.GaussianBlur(D, (0, 0), extra)
     return D, n
@@ -404,14 +405,15 @@ def light(img, face, r):
     skin = SM.mole_skin()[uv[:, 1], uv[:, 0]] >= 0.5
     pts = face.pts[:468]
     H, W = img.shape[:2]
-    inside = (pts[:, 0] >= 0) & (pts[:, 0] < W) & (pts[:, 1] >= 0) & (pts[:, 1] < H)
+    ri = np.round(pts)  # the pixel each vertex is read at
+    inside = (ri[:, 0] >= 0) & (ri[:, 0] < W) & (ri[:, 1] >= 0) & (ri[:, 1] < H)
     sel = vis & skin & inside
     if sel.sum() < 4:
         raise ValueError("too little visible skin in the picture to read its light")
     lum = cv2.GaussianBlur(
         luminance(img), (0, 0), max(face.width / r["light_blur_widths"], 1.0)
     )
-    xy = np.round(pts[sel]).astype(int)
+    xy = ri[sel].astype(int)
     v = lum[xy[:, 1], xy[:, 0]].astype(np.float64)
     A = np.column_stack([np.ones(len(v)), n[sel]])
     coef, *_ = np.linalg.lstsq(A, v, rcond=None)

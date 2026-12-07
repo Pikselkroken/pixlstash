@@ -1874,7 +1874,7 @@ combined, 0 pixels different.
   is the slot for a person's own shape.
 - **Three layer kinds** (`layers.py`), each a dict with `kind`, `schema` and a `draw` entry holding **every
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
-  when the defaults change, and a test proves each stored number is read. `freckles`: a float16 CIELAB
+  when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
   seeded program freckles for the `amount` (0-0.67) and `nose` (0-1) dials. `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 8 records (faded / red / healed, each with a seed).
@@ -1886,8 +1886,9 @@ combined, 0 pixels different.
   order-free, and a layer left out changes no pixel it never drew on (a mark's cover is kept only where it
   changed the pixel).
 - **Faces that cannot be drawn are skipped, never guessed.** `apply.apply` takes `FaceLandmarks` per face;
-  a face with no edges to measure its blur on, or no visible skin to read its light from, is logged with
-  its ref and box and returned in `ApplyReport.skipped`.
+  a face whose landmarks are malformed or cannot be fitted, with no edges to measure its blur on, or no
+  visible skin to read its light from, is logged with its ref and box and returned in
+  `ApplyReport.skipped`. A malformed layer or strength is refused with `ValueError` before anything is drawn.
 - **Landmarks at apply time**: `utils/insightface_landmarks.face_landmarks(app, img, box)` cuts the picture
   around a stored face box (padded 0.6, resized to 1024 px), detects at 640 px and returns the centre
   face's 68 and 106 points. `BatchedFaceRunner` still skips the landmark models; `build_landmark_app` makes

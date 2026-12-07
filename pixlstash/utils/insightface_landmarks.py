@@ -66,7 +66,7 @@ def enlarge(img, box, pad=CROP_PAD, side=CROP_SIDE):
 
 def face_landmarks(app, img, box, ref=None):
     """FaceLandmarks for the face inside box (picture px, x0 y0 x1 y1) of a BGR picture, or None when the
-    detector finds no face in the crop."""
+    detector finds no face in the crop. Raises ValueError when the box lies outside the picture."""
     big, s, x0, y0 = enlarge(img, box)
     faces = app.get(big)
     if not faces:
