@@ -37,6 +37,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
+from pixlstash.tasks import MissingOrientationFinder, OrientationTask
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
@@ -457,6 +458,11 @@ class _NoCaptionWorkflow:
     "make_task, stored",
     [
         pytest.param(
+            lambda db, pic: OrientationTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).orientation,
+            id="orientation",
+        ),
+        pytest.param(
             lambda db, pic: QualityTask(db, [pic]),
             lambda session, pid: session.exec(
                 select(Quality.sharpness).where(Quality.picture_id == pid)
@@ -698,6 +704,18 @@ _HELD_SET_QUERIES = [
             session, 10, held
         ),
         id="face-extraction",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: MissingOrientationFinder(vault.db)._fetch_candidates(
+            session, 10
+        ),
+        id="orientation",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_orientations(session),
+        id="orientation-count",
     ),
     pytest.param(
         _await_tagging,

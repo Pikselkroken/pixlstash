@@ -2957,16 +2957,20 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_orientations(session: Session) -> int:
-        """Mirrors ``OrientationTask.find_pictures_missing_orientation``."""
-        result = session.exec(
+    def _count_missing_orientations(self, session: Session) -> int:
+        """Mirrors ``OrientationTask.find_pictures_missing_orientation``, so the
+        row can reach 0."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.orientation.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-        ).one()
+        )
+        suppressed = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed:
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
