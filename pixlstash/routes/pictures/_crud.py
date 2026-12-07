@@ -1934,6 +1934,11 @@ def register_routes(router, server):
                 if not supports_in_place_rotation(path):
                     unsupported.append(pid)
                     continue
+                # Priming found no file, so the recorded state holds no
+                # orientation for an undo to write back.
+                if pic.orientation is None:
+                    skipped.append(pid)
+                    continue
                 # Read INSIDE the DB task, never in the handler: two concurrent
                 # rotates reading in their handlers would both see 1, both write
                 # 6, and one turn would be silently lost.
