@@ -129,6 +129,7 @@ def test_the_rule_keeps_only_what_says_which_pictures():
         "min_score=high",
         "max_score=4.5",
         "inbox=soon",
+        "inbox=7d&character_id=3&face_cluster=1",
         "set_mode=maybe",
         "tag_confidence_above=hat",
         "tag_confidence_below=hat%3A1.5",

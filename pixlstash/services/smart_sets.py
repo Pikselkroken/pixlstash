@@ -157,8 +157,9 @@ def normalise_filter(query: str) -> str:
             elif key == "set_mode":
                 normalize_set_mode(value)
             elif key == "face_cluster":
+                # The Inbox is the unassigned view, as the listing reads it.
                 parse_face_cluster(
-                    rule.get("character_id"),
+                    "UNASSIGNED" if "inbox" in rule else rule.get("character_id"),
                     rule["face_cluster"],
                     rule.get("face_cluster_threshold"),
                 )

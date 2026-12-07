@@ -3380,6 +3380,10 @@ def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
             (422, "face_cluster needs one person's character_id"),
         ),
         (
+            {"inbox": "7d", "character_id": "3", "face_cluster": "1"},
+            (422, "face_cluster needs one person's character_id"),
+        ),
+        (
             {"sort": "CHARACTER_LIKENESS"},
             (400, "reference_character_id is required for CHARACTER_LIKENESS sort"),
         ),
