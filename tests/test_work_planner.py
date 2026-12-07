@@ -441,6 +441,44 @@ def test_detach_finders_returns_once_a_turn_under_way_has_ended():
     assert not returned_during_the_turn
 
 
+def test_detach_finders_raises_naming_a_finder_whose_turn_does_not_end():
+    """A stuck find_task() fails the caller, as start() does, rather than
+    hanging it."""
+    entered, release = threading.Event(), threading.Event()
+    finder = _IdleFinder("TagFinder")
+
+    def find_until_released():
+        entered.set()
+        release.wait(10)
+        return None
+
+    finder.find_task = find_until_released
+    planner = WorkPlanner(
+        task_runner=_NullRunner(), task_finders={TaskType.TAGGER: finder}
+    )
+    planner.STOP_JOIN_TIMEOUT_S = 0.2
+    raised = []
+
+    def detach():
+        try:
+            planner.detach_finders([TaskType.TAGGER])
+        except RuntimeError as exc:
+            raised.append(str(exc))
+
+    cycle = threading.Thread(target=planner._run_finders_once, daemon=True)
+    cycle.start()
+    assert entered.wait(10)
+    detaching = threading.Thread(target=detach, daemon=True)
+    detaching.start()
+    detaching.join(5)
+    release.set()
+    detaching.join(10)
+    cycle.join(10)
+
+    assert raised, "detach_finders() waited for the stuck find_task()"
+    assert "TagFinder" in raised[0]
+
+
 class _TwoSlotOneTaskFinder(_OneShotFinder):
     """One task, two in-flight slots, so one cycle both submits and runs dry."""
 

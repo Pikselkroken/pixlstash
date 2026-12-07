@@ -41,8 +41,9 @@ class WorkPlanner:
     MIN_INTERVAL_S = 0.05
     MAX_INTERVAL_S = 10.0
     BACKOFF_FACTOR = 1.8
-    # How long stop() waits for the loop thread, and how long start() waits for
-    # a previous thread that is still winding down.
+    # How long stop() waits for the loop thread, how long start() waits for a
+    # previous thread that is still winding down, and how long detach_finders()
+    # waits for a find_task() of a finder it removes.
     STOP_JOIN_TIMEOUT_S = 5.0
 
     @staticmethod
@@ -362,6 +363,10 @@ class WorkPlanner:
         `depends_on()` resolves a TaskType to the name `_finder_exhausted` is
         keyed by. Popping it made the exhausted flag written below unreachable,
         so the dependent finder blocked for ever anyway.
+
+        Raises:
+            RuntimeError: A `find_task()` of theirs is still running
+                `STOP_JOIN_TIMEOUT_S` later. The finders stay detached.
         """
         removed = set()
         with self._lock:
@@ -379,8 +384,16 @@ class WorkPlanner:
             self._finder_order_idx = 0
             # A cycle under way may be in one of their find_task() calls, which
             # could read what the caller changes once this returns.
-            while any(name in removed for name in self._finding):
-                self._finding_done.wait()
+            if not self._finding_done.wait_for(
+                lambda: not removed.intersection(self._finding),
+                timeout=self.STOP_JOIN_TIMEOUT_S,
+            ):
+                searching = ", ".join(sorted(removed.intersection(self._finding)))
+                raise RuntimeError(
+                    f"WorkPlanner detached {searching}, but its find_task() is "
+                    f"still running {self.STOP_JOIN_TIMEOUT_S}s later. A finder "
+                    "is blocked."
+                )
         return removed
 
     def registered_finder_names(self) -> set:
