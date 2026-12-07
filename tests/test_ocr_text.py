@@ -516,20 +516,20 @@ def test_task_stores_text_and_marks_unreadable_pictures_read(server, client, pic
     assert stored[pictures["unread"]] == ("", None)
 
 
-def test_a_picture_the_reader_skipped_in_a_good_batch_is_stored_empty(server, pictures):
+def test_a_picture_the_reader_skipped_in_a_good_batch_is_stored_empty(
+    server, pictures, tmp_path
+):
     lines = _lines("OPEN 8-18")
+    shop = str(tmp_path / "shop.png")
+    # In a folder that is there: one on an unplugged drive is held instead.
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"not a picture")
 
     class PartialEngine:
         def read_text(self, paths):
-            return {"/home/me/shop.png": lines}
+            return {shop: lines}
 
-    pics = _set_files(
-        server,
-        {
-            pictures["photo"]: "/home/me/shop.png",
-            pictures["unread"]: "/home/me/bad.png",
-        },
-    )
+    pics = _set_files(server, {pictures["photo"]: shop, pictures["unread"]: str(bad)})
     OcrTask(server.vault.db, PartialEngine(), list(pics))._run_task()
 
     def fetch(session: Session):

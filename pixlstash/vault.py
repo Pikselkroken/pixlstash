@@ -2801,7 +2801,7 @@ class Vault:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
                 total, missing = self.db.run_immediate_read_task(
-                    OcrTask.count_progress
+                    self._count_ocr_progress
                 ) or (0, 0)
                 label = "text_read"
             elif worker_type == TaskType.DETECTION:
@@ -3170,6 +3170,12 @@ class Vault:
         from pixlstash.tasks.text_score_task import TextScoreTask
 
         return TextScoreTask.count_missing_text_score(
+            session, self.db.unprocessable_images.active_suppressed_ids()
+        )
+
+    def _count_ocr_progress(self, session: Session) -> tuple[int, int]:
+        """Mirrors ``MissingOcrFinder._fetch_candidates``, so the row can reach 0."""
+        return OcrTask.count_progress(
             session, self.db.unprocessable_images.active_suppressed_ids()
         )
 
