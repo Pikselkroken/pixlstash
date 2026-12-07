@@ -746,8 +746,8 @@ def _import_watch_folder(tmp_path, monkeypatch, watch):
 
 def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkeypatch):
     """A restore stops a running import and restarts the same planner, so the
-    finder that handed the batch out lives on. Wrong if the files the import
-    stopped before are not offered by a later scan."""
+    finder that handed the batch out lives on. Wrong if the file the import
+    stopped before is not offered by a later scan, or the one it imported is."""
     watch = tmp_path / "watch"
     watch.mkdir()
     for name, colour in (("first.png", (200, 0, 0)), ("second.png", (0, 200, 0))):
@@ -761,12 +761,23 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
-        task.on_cancel()
+        real_calculate_hash = ImageUtils.calculate_hash_from_file_path
+
+        def hash_then_stop(file_path):
+            task.on_cancel()
+            return real_calculate_hash(file_path)
+
+        # The stop lands while the first file is read, so it is imported.
+        monkeypatch.setattr(
+            ImageUtils, "calculate_hash_from_file_path", staticmethod(hash_then_stop)
+        )
         task.run()
+        unreached = task.candidate_paths[1:]
 
         finder._find_task_from_db(rows)
         retry = finder._find_task_from_db(rows)
         assert retry is not None
+        assert retry.candidate_paths == unreached
         retry.run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
