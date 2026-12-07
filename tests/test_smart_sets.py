@@ -351,8 +351,15 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
         for rule in (refused, accepted, refused):
             store(rule)
             refresh_smart_sets(server, [set_id])
-    warnings = [r for r in caplog.records if r.name == smart_set_refresher.__name__]
+    warnings = [
+        r.getMessage() for r in caplog.records if r.name == smart_set_refresher.__name__
+    ]
+    refusal = (
+        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
+        f"{refused!r}:"
+    )
     assert len(warnings) == 2
+    assert all(warning.startswith(refusal) for warning in warnings)
 
 
 def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
