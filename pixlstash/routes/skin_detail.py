@@ -505,9 +505,14 @@ def create_router(server) -> APIRouter:
                 count = (
                     body.count if body.count is not None else S.BLEMISH_COUNT_DEFAULT
                 )
+                # Blemishes keep away from the person's moles, as a reshuffle does.
+                avoid = studio_db.run_read(
+                    server.vault,
+                    lambda session: S.person_moles(session, character_id),
+                )
                 layer = A.new_layer(
                     "blemishes",
-                    blemishes=_place_blemishes(seed, count, None),
+                    blemishes=_place_blemishes(seed, count, avoid),
                     seed=seed,
                 )
         except ValueError as exc:
@@ -595,20 +600,13 @@ def create_router(server) -> APIRouter:
             _require_character(session, character_id)
             row = _own_layer(session, character_id, layer_id)
             kind = row.kind
-            mole_layers = []
+            avoid = []
             if kind == "blemishes" and (body.count is not None or body.reshuffle):
-                # Blemishes keep away from the person's moles, so read every mole of theirs.
-                for other in session.exec(
-                    select(SkinDetailLayer).where(
-                        SkinDetailLayer.character_id == character_id,
-                        SkinDetailLayer.kind == "moles",
-                    )
-                ).all():
-                    mole_layers.append(S.load_layer_json(other))
-            return kind, mole_layers
+                # Blemishes keep away from the person's moles.
+                avoid = S.person_moles(session, character_id)
+            return kind, avoid
 
-        kind, mole_layers = studio_db.run_read(server.vault, read)
-        avoid = [m for lay in mole_layers for m in lay["moles"]]
+        kind, avoid = studio_db.run_read(server.vault, read)
 
         try:
             if body.moles is not None and kind != "moles":
@@ -700,7 +698,7 @@ def create_router(server) -> APIRouter:
             if src.map_file:
                 try:
                     new_file = S.copy_map_file(image_root, src.map_file, character_id)
-                except FileNotFoundError as exc:
+                except (FileNotFoundError, ValueError) as exc:
                     logger.warning(
                         "Skin detail: layer %s's map %s is missing; not copied: %s",
                         layer_id,

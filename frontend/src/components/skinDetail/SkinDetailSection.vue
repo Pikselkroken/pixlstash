@@ -594,14 +594,22 @@ function closeEditor() {
 async function saveEditor({ body, strength }) {
   const current = editor.value;
   if (!current) return;
+  const set = selectedSet.value;
   const ok = await runSave(async () => {
     let layer;
     if (current.layer) {
       layer = await skin.saveLayer(current.layer.id, body);
     } else {
-      layer = await skin.addLayer({ kind: current.kind, ...body });
+      // Made in the set in one request, so a failure below never leaves it outside.
+      layer = await skin.addLayer({ kind: current.kind, ...body, set_id: set.id });
     }
-    await skin.saveSet(selectedSet.value.id, { layers: membershipWith(layer.id, strength) });
+    try {
+      await skin.saveSet(set.id, { layers: membershipWith(layer.id, strength) });
+    } catch (e) {
+      // The layer exists now: a retry must save it again, not make a second one.
+      if (editor.value === current) editor.value = { ...current, layer };
+      throw e;
+    }
   });
   if (ok) {
     drafts.value = {};
@@ -656,17 +664,16 @@ async function addExisting(layer) {
 
 async function startBlemishes() {
   const ok = await runSave(async () => {
-    const layer = await skin.addLayer({ kind: "blemishes" });
-    await skin.saveSet(selectedSet.value.id, {
-      layers: membershipWith(layer.id, rangeOf("blemishes").default),
-    });
+    // The server puts it in the set at the kind's default strength.
+    await skin.addLayer({ kind: "blemishes", set_id: selectedSet.value.id });
   });
   return ok;
 }
 
 /**
  * Freckles are built from this face: a 202 with a build id, polled until the
- * map is done or fails. The new layer joins the set when the build is done.
+ * map is done or fails. The server adds the new layer to the set the build was
+ * started from, so switching person or set while it runs changes nothing.
  */
 async function startFreckles() {
   if (buildBusy.value || !props.picture?.id || !person.value) return;
@@ -677,6 +684,7 @@ async function startFreckles() {
     const answer = await createSkinLayer(personId.value, {
       kind: "freckles",
       picture_id: props.picture.id,
+      set_id: set.id,
     });
     const buildId = answer?.build_id;
     if (buildId == null) throw new Error("The server did not start a freckle build.");
@@ -687,9 +695,6 @@ async function startFreckles() {
     });
     if (final.status === "done" && final.layer_id != null) {
       buildState.value = null;
-      await skin.saveSet(set.id, {
-        layers: membershipWith(final.layer_id, rangeOf("freckles").default),
-      });
     } else {
       buildState.value = {
         status: "failed",

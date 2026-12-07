@@ -1256,7 +1256,7 @@ Saved skin layers (freckles, moles, blemishes) per person, grouped into sets. Fi
 - `SkinDetailFinishStep.vue` is the Skin detail step of `StudioFinishDialog.vue`. Strengths changed for one run are marked "Changed for this run.", and can be saved to the set or as a new set.
 - Set colours come from `SET_COLORS`, the palette projects use. Set tints use `--set-band-wash`, `--set-row-wash` and `--set-tile-strength` from `styles/design-tokens.css`.
 - The data re-reads on `SKIN_DETAIL_CHANGED_EVENT`. `useUpdatesSocket.js` dispatches it on `characters_changed`.
-- A freckle build (202) is polled with `pollSkinBuild` until it is `done` or `failed`. The failure message comes from the server.
+- A new layer is created with the set's `set_id`, so the server files it in the set in the same request. A freckle build (202) names its set when it starts, so switching person or set while it runs cannot misfile the layer. It is polled with `pollSkinBuild` until it is `done` or `failed`. The failure message comes from the server.
 
 ### Import Components
 

@@ -32,6 +32,7 @@ from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
     MAX_BLEMISHES,
@@ -85,7 +86,13 @@ def remove_map_file(image_root: str, relpath: Optional[str]) -> None:
     """Delete one freckle map file. A file already gone is not an error; any other failure is logged."""
     if not relpath:
         return
-    path = os.path.join(image_root, relpath)
+    try:
+        path = resolve_path_within(image_root, relpath)
+    except ValueError as exc:
+        logger.error(
+            "Skin detail: refused to delete map %r outside the vault: %s", relpath, exc
+        )
+        return
     try:
         os.remove(path)
     except FileNotFoundError:
@@ -99,7 +106,15 @@ def remove_map_file(image_root: str, relpath: Optional[str]) -> None:
 def remove_character_maps(image_root: str, character_id: int) -> None:
     """Delete a person's whole map folder. Called after the person's rows are gone; a failure is logged, not raised,
     because the person is already deleted and the remaining files are unreachable."""
-    folder = os.path.join(image_root, MAP_DIR, str(character_id))
+    try:
+        folder = resolve_path_within(image_root, MAP_DIR, str(character_id))
+    except ValueError as exc:
+        logger.error(
+            "Skin detail: refused to delete the map folder of character %r: %s",
+            character_id,
+            exc,
+        )
+        return
     if not os.path.isdir(folder):
         return
     try:
@@ -117,9 +132,10 @@ def remove_character_maps(image_root: str, character_id: int) -> None:
 def copy_map_file(image_root: str, source_rel: str, character_id: int) -> str:
     """Copy a freckle map to a new file of its own; returns the new vault-relative path."""
     dest_rel = new_map_relpath(character_id)
-    dest = os.path.join(image_root, dest_rel)
+    dest = resolve_path_within(image_root, dest_rel)
+    source = resolve_path_within(image_root, source_rel)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.copyfile(os.path.join(image_root, source_rel), dest)
+    shutil.copyfile(source, dest)
     return dest_rel
 
 
@@ -229,6 +245,20 @@ def _members_by_set(session: Session, set_ids: list[int]) -> dict[int, list]:
 
 def members_of(session: Session, set_id: int) -> list[SkinDetailSetLayer]:
     return _members_by_set(session, [set_id]).get(set_id, [])
+
+
+def person_moles(session: Session, character_id: int) -> list[dict]:
+    """Every mole of the person's mole layers: what a blemish placement keeps away from."""
+    return [
+        m
+        for row in session.exec(
+            select(SkinDetailLayer).where(
+                SkinDetailLayer.character_id == character_id,
+                SkinDetailLayer.kind == "moles",
+            )
+        ).all()
+        for m in load_layer_json(row)["moles"]
+    ]
 
 
 def set_ids_of_layer(session: Session, layer_id: int) -> list[int]:
@@ -423,7 +453,16 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             for lay in s["layers"]:
                 map_path = None
                 if lay["map_file"]:
-                    map_path = os.path.join(image_root, lay["map_file"])
+                    try:
+                        map_path = resolve_path_within(image_root, lay["map_file"])
+                    except ValueError as exc:
+                        # Left without a path, the layer is refused in plain words when it is drawn.
+                        logger.error(
+                            "Skin detail: layer %s's map %r is outside the vault: %s",
+                            lay["layer_id"],
+                            lay["map_file"],
+                            exc,
+                        )
                 layers.append(dict(lay, map_path=map_path))
             sets.append(dict(s, layers=layers))
         people[key] = {
@@ -571,7 +610,7 @@ def build_freckle_layer(
     )
     lab, ext, fields = B.freckle_maps(bgr, master, lm, seed)
     rel = new_map_relpath(character_id)
-    path = os.path.join(server.vault.image_root, rel)
+    path = resolve_path_within(server.vault.image_root, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         sha = A.save_maps(path, lab, ext)

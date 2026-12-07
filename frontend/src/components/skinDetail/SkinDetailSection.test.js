@@ -38,6 +38,7 @@ import * as charactersApi from "../../api/characters.js";
 import SkinDetailSection from "./SkinDetailSection.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
+import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
 
 // Limits chosen so that no value in the component could be a coincidence:
 // the mole range here is 0.3 to 0.7, not the 0.4 to 0.65 default.
@@ -214,5 +215,45 @@ describe("SkinDetailSection", () => {
     await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
     await settle();
     expect(wrapper.emitted("run-plugin")).toBeUndefined();
+  });
+  // The server files the new freckle layer in the set the build started from,
+  // so switching person or set during the build cannot misfile it.
+  it("a freckle build names its set when it starts and saves no set itself", async () => {
+    skinApi.createSkinLayer.mockResolvedValue({ build_id: "b1" });
+    skinApi.getSkinBuild.mockResolvedValue({ status: "done", layer_id: 11 });
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-add-layer"]').trigger("click");
+    const freckles = wrapper.findAll("button.ctx-item").find((b) => b.text().startsWith("Freckles"));
+    await freckles.trigger("click");
+    await settle();
+    expect(skinApi.createSkinLayer).toHaveBeenCalledWith(3, {
+      kind: "freckles",
+      picture_id: 42,
+      set_id: 1,
+    });
+    expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
+  });
+
+  // A new layer whose strength save fails is kept: the retry saves that layer
+  // again rather than making a second one.
+  it("retrying a new layer after its set save failed does not make it twice", async () => {
+    skinApi.createSkinLayer.mockResolvedValue({ ...LAYERS[0], id: 12 });
+    skinApi.patchSkinSet.mockRejectedValueOnce(new Error("offline"));
+    skinApi.patchSkinLayer.mockResolvedValue({ ...LAYERS[0], id: 12 });
+    skinApi.patchSkinSet.mockResolvedValue(SETS[0]);
+    const wrapper = mountSection();
+    await settle();
+    wrapper.vm.$.setupState.startNewLayer("moles");
+    await settle();
+    const save = { body: { moles: [] }, strength: 0.5 };
+    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("save", save);
+    await settle();
+    expect(skinApi.createSkinLayer).toHaveBeenCalledTimes(1);
+    expect(skinApi.createSkinLayer.mock.calls[0][1].set_id).toBe(1);
+    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("save", save);
+    await settle();
+    expect(skinApi.createSkinLayer).toHaveBeenCalledTimes(1);
+    expect(skinApi.patchSkinLayer).toHaveBeenCalledWith(3, 12, { moles: [] });
   });
 });

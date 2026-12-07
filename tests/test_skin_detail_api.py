@@ -555,3 +555,35 @@ def test_a_full_restore_brings_back_maps_deleted_after_the_snapshot(tmp_path):
     assert (live / "newer.npz").read_bytes() == b"made after"
     # A snapshot taken before any map existed restores nothing.
     assert restore_skin_detail_maps(str(root), "snapshots/none.manifest.json") == 0
+
+
+def test_a_new_blemish_layer_keeps_away_from_the_persons_moles(env, monkeypatch):
+    moles = _make_moles(env, env.Alder, env.picture)["moles"]
+    seen = []
+
+    def place(seed, count, avoid):
+        seen.append(avoid)
+        return []
+
+    monkeypatch.setattr(B, "place_blemishes", place)
+    r = env.client.post(
+        _url(env.Alder, "/layers"), json={"kind": "blemishes", "count": 0}
+    )
+    assert r.status_code == 201, r.text
+    # Asserted on these moles, not a count: other tests add moles to the shared person.
+    placed_away_from = {(m["u"], m["v"]) for m in seen[-1]}
+    assert {(m["u"], m["v"]) for m in moles} <= placed_away_from
+
+
+def test_a_map_path_outside_the_vault_is_never_deleted_or_copied(tmp_path):
+    root = tmp_path / "vault"
+    root.mkdir()
+    outside = tmp_path / "outside.npz"
+    outside.write_bytes(b"not ours")
+    S.remove_map_file(str(root), "../outside.npz")
+    assert outside.read_bytes() == b"not ours"
+    with pytest.raises(ValueError):
+        S.copy_map_file(str(root), "../outside.npz", 3)
+    assert not (root / "skin_detail").exists() or not any(
+        (root / "skin_detail").rglob("*.npz")
+    )
