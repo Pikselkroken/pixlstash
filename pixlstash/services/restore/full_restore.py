@@ -1006,6 +1006,7 @@ class FullRestoreMixin:
             )
 
         roots = (vault_root, *self._vault.reference_folder_roots())
+        mounts = self._vault.reference_folder_mount_points()
         missing: list[int] = []
         total: int = 0
         try:
@@ -1021,7 +1022,7 @@ class FullRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if picture_file_is_gone(resolved, roots):
+                            if picture_file_is_gone(resolved, roots, mounts):
                                 missing.append(pic.id)
                         except Exception as exc:
                             logger.debug(

@@ -1,11 +1,16 @@
+import json
 from typing import Optional, List, TYPE_CHECKING
 
 from sqlalchemy import Boolean, Column
 from sqlmodel import Field, Relationship
+
+from pixlstash.pixl_logging import get_logger
 from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
+
+logger = get_logger(__name__)
 
 
 class ReferenceFolderStatus:
@@ -49,6 +54,11 @@ class ReferenceFolder(LibraryScoped, table=True):
             relocate, mount-recovery, watcher, periodic re-scan) ever sets it, so
             a routine scan can never trigger the ledger override. Defaults to
             False, so every pre-existing folder is inert.
+        mount_points: JSON list of the mount points the scan has seen at or
+            below the folder, relative to it (``"."`` is the folder itself).
+            An unplugged drive leaves its mount point looking like an ordinary
+            folder, so this record is what tells "the drive is away" from "its
+            files were deleted". Only ever added to. NULL until a scan finds one.
     """
 
     __tablename__ = "reference_folder"
@@ -79,5 +89,25 @@ class ReferenceFolder(LibraryScoped, table=True):
 
     layout: Optional[str] = Field(default=None)
     layout_unfiled: Optional[str] = Field(default=None)
+    mount_points: Optional[str] = Field(default=None)
 
     pictures: List["Picture"] = Relationship(back_populates="reference_folder")
+
+
+def parse_mount_points(value: Optional[str]) -> set[str]:
+    """The relative paths a ``ReferenceFolder.mount_points`` value records.
+
+    A value that does not parse records nothing, and is logged: the column is
+    only ever written by the scan, so a bad one came from somewhere else.
+    """
+    if not value:
+        return set()
+    try:
+        parsed = json.loads(value)
+    except ValueError as exc:
+        logger.warning("Ignoring unreadable mount_points %r: %s", value, exc)
+        return set()
+    if not isinstance(parsed, list):
+        logger.warning("Ignoring mount_points %r: not a list", value)
+        return set()
+    return {path for path in parsed if isinstance(path, str) and path}

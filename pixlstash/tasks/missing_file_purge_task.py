@@ -34,7 +34,12 @@ class MissingFilePurgeTask(BaseTask):
     BATCH_SIZE = 250
 
     def __init__(
-        self, database, pictures: list, revoke_removed=None, reference_folder_roots=None
+        self,
+        database,
+        pictures: list,
+        revoke_removed=None,
+        reference_folder_roots=None,
+        reference_folder_mount_points=None,
     ):
         """Initialise the task.
 
@@ -48,6 +53,10 @@ class MissingFilePurgeTask(BaseTask):
                 a file is missing to judge its location (see
                 ``file_location_is_unreachable``). Without it only the image
                 root counts as a library folder.
+            reference_folder_mount_points: ``Vault.reference_folder_mount_points``,
+                read with the roots, so a drive mounted below a reference
+                folder and unplugged keeps its pictures. Without it no mount
+                point is known.
         """
         picture_ids = [p.id for p in (pictures or []) if getattr(p, "id", None)]
         super().__init__(
@@ -58,6 +67,7 @@ class MissingFilePurgeTask(BaseTask):
         self._pictures = pictures or []
         self._revoke_removed = revoke_removed
         self._reference_folder_roots = reference_folder_roots
+        self._reference_folder_mount_points = reference_folder_mount_points
 
     @property
     def priority(self) -> TaskPriority:
@@ -94,11 +104,14 @@ class MissingFilePurgeTask(BaseTask):
         roots = (image_root,)
         if self._reference_folder_roots is not None:
             roots += self._reference_folder_roots()
+        mounts = ()
+        if self._reference_folder_mount_points is not None:
+            mounts = self._reference_folder_mount_points()
         unreachable = 0
         reachable = []
         for pic in missing:
             resolved = resolved_paths[pic.id]
-            if file_location_is_unreachable(resolved, roots):
+            if file_location_is_unreachable(resolved, roots, mounts):
                 # The file is absent because its LOCATION is absent - an
                 # unmounted reference folder or a dropped network share -
                 # not because it was deleted. Purging here would delete a

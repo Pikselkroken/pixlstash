@@ -3695,7 +3695,7 @@ def purge(store, picture_ids, *, retention, library_uuid=LIBRARY):
     A ``SimpleNamespace`` rather than a real ``Vault`` for the same reason the
     rest of this section uses a bare ``VaultDatabase``: standing a Vault up
     loads an inference engine and a work planner, and the purge only ever
-    reaches these six members. ``revoke_share_links`` is a no-op here: these
+    reaches these eight members. ``revoke_share_links`` is a no-op here: these
     tests mint no share links, and the revoke has its own tests in
     ``test_read_token_security``.
     """
@@ -3706,6 +3706,7 @@ def purge(store, picture_ids, *, retention, library_uuid=LIBRARY):
         library_uuid=library_uuid,
         ghost_retention=retention,
         reference_folder_roots=lambda: (),
+        reference_folder_mount_points=lambda: (),
         revoke_share_links=lambda resource_type, ids: None,
     )
     return purge_scrapheap_pictures(vault, picture_ids, include_protected=False)
@@ -4010,6 +4011,7 @@ def test_a_vault_with_no_hub_purges_without_reaching_for_one(store):
         library_uuid=None,
         ghost_retention=GHOST_RETENTION_ON,
         reference_folder_roots=lambda: (),
+        reference_folder_mount_points=lambda: (),
         revoke_share_links=lambda resource_type, ids: None,
     )
     outcome = purge_scrapheap_pictures(hubless, [picture_id], include_protected=False)

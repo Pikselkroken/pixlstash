@@ -1473,7 +1473,9 @@ class ScrapheapDeleteConfirmations:
             )
 
 
-def file_location_is_unreachable(file_path: str, roots: tuple[str, ...]) -> bool:
+def file_location_is_unreachable(
+    file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
+) -> bool:
     """Whether a path's absence is unexplained rather than genuine.
 
     ``os.path.isfile`` is False both when a file was really deleted and when the
@@ -1488,12 +1490,37 @@ def file_location_is_unreachable(file_path: str, roots: tuple[str, ...]) -> bool
     judged by where it points, so a link into a drive that is not mounted is
     unreachable and a link to a deleted file is not.
 
+    A drive mounted at or below a reference folder looks like an ordinary
+    folder once it is unplugged, and a guard file left in a mount point makes
+    it look non-empty, so neither is told apart by listing. A file under a
+    mount point the reference-folder scan recorded, and that is not mounted
+    now, is therefore unreachable too. Mounts below the image root are not
+    recorded.
+
     Args:
         file_path: Absolute path the file should be at.
         roots: The library folders: the image root and
             :meth:`Vault.reference_folder_roots`.
+        mount_points: :meth:`Vault.reference_folder_mount_points`.
     """
     target = os.path.realpath(file_path)
+    away = next(
+        (
+            mount
+            for mount in mount_points
+            if path_is_within(target, mount)
+            and not os.path.ismount(os.path.realpath(mount))
+        ),
+        None,
+    )
+    if away is not None:
+        logger.debug(
+            "%s is under %s, which was a mount point and is not mounted now; "
+            "treating the file as unreachable, not deleted",
+            file_path,
+            away,
+        )
+        return True
     location = next(
         (root for root in roots if path_is_within(target, root)),
         os.path.dirname(target),
@@ -1509,12 +1536,14 @@ def file_location_is_unreachable(file_path: str, roots: tuple[str, ...]) -> bool
         return True
 
 
-def picture_file_is_gone(file_path: str, roots: tuple[str, ...]) -> bool:
+def picture_file_is_gone(
+    file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
+) -> bool:
     """Whether a picture's file was really deleted: it is not there, and its
     location is reachable (see :func:`file_location_is_unreachable`).
     """
     return not os.path.isfile(file_path) and not file_location_is_unreachable(
-        file_path, roots
+        file_path, roots, mount_points
     )
 
 
@@ -1546,6 +1575,7 @@ def remove_picture_files(
     image_root: str,
     targets: list[tuple[Optional[int], str, bool, Optional[str]]],
     reference_roots: tuple[str, ...] = (),
+    mount_points: tuple[str, ...] = (),
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -1566,6 +1596,8 @@ def remove_picture_files(
             legitimately live under even though they are outside *image_root*.
             Pass :meth:`Vault.reference_folder_roots`. Defaulting to empty
             means only *image_root* is honoured.
+        mount_points: :meth:`Vault.reference_folder_mount_points`, so a file
+            under an unplugged drive is not reported as removed.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -1650,7 +1682,9 @@ def remove_picture_files(
                     exc_info=True,
                 )
                 _unconfirmed(rel_path)
-        elif file_path and file_location_is_unreachable(file_path, allowed_roots):
+        elif file_path and file_location_is_unreachable(
+            file_path, allowed_roots, mount_points
+        ):
             # Absent because the location is gone, not because the file is.
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
@@ -1764,6 +1798,7 @@ def remove_picture_files_and_reconcile_ledger(
     """
     try:
         reference_roots = vault.reference_folder_roots()
+        mount_points = vault.reference_folder_mount_points()
     except LibraryRootsUnavailable as exc:
         # Empty is the safe answer *here*, and only here: the roots are an
         # allowlist of places this unattended os.remove may follow a stored
@@ -1780,8 +1815,10 @@ def remove_picture_files_and_reconcile_ledger(
             vault.image_root,
             exc,
         )
-        reference_roots = ()
-    unconfirmed = remove_picture_files(vault.image_root, targets, reference_roots)
+        reference_roots = mount_points = ()
+    unconfirmed = remove_picture_files(
+        vault.image_root, targets, reference_roots, mount_points
+    )
     if unconfirmed:
         vault.db.run_task(
             mark_files_kept_in_session,

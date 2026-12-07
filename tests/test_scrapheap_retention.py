@@ -2283,6 +2283,175 @@ def test_startup_cleanup_keeps_a_picture_on_an_empty_mount_point(server, tmp_pat
     assert _get_picture(server, pic_id) is not None
 
 
+def _picture_on_a_mounted_drive(server, tmp_path, monkeypatch):
+    """A reference folder with a drive mounted at its ``archive`` subfolder.
+
+    The folder itself keeps another picture, so it never reads as an empty
+    mount point. ``os.path.ismount`` is patched to say ``archive`` is mounted;
+    the returned callable unplugs it (the real answer for a tmp dir is False).
+
+    Returns:
+        ``(folder_dir, picture id on the drive, its path, unplug)``.
+    """
+    folder_dir = str(tmp_path / "refs")
+    _, _ = _make_reference_picture(server, folder_dir, "kept.png", allow_delete=True)
+    archive = os.path.join(folder_dir, "archive")
+    os.makedirs(archive)
+    away_path = os.path.join(archive, "away.png")
+    Image.new("RGB", (8, 8), color=(40, 50, 60)).save(away_path, format="PNG")
+
+    def _insert(session: Session):
+        folder = session.exec(
+            select(ReferenceFolder).where(ReferenceFolder.folder == folder_dir)
+        ).one()
+        folder.mount_points = json.dumps(["archive"])
+        session.add(folder)
+        pic = Picture(
+            file_path=away_path,
+            reference_folder_id=folder.id,
+            pixel_sha=ImageUtils.calculate_hash_from_file_path(away_path),
+            format="PNG",
+            width=8,
+            height=8,
+            original_file_name="away.png",
+        )
+        session.add(pic)
+        session.commit()
+        session.refresh(pic)
+        return pic.id
+
+    away_id = server.vault.db.run_task(_insert)
+    real_ismount = os.path.ismount
+    mounted = {"archive": True}
+
+    def ismount(path):
+        if os.path.realpath(path) == os.path.realpath(archive):
+            return mounted["archive"]
+        return real_ismount(path)
+
+    monkeypatch.setattr(os.path, "ismount", ismount)
+
+    def unplug():
+        # What an unplugged drive leaves: its mount point, holding a guard file.
+        os.remove(away_path)
+        with open(os.path.join(archive, "NOT_MOUNTED"), "w") as fh:
+            fh.write("")
+        mounted["archive"] = False
+
+    return folder_dir, away_id, away_path, unplug
+
+
+def _purge(server, picture_id):
+    from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
+
+    pictures = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, picture_id)]
+    )
+    return MissingFilePurgeTask(
+        database=server.vault.db,
+        pictures=pictures,
+        reference_folder_roots=server.vault.reference_folder_roots,
+        reference_folder_mount_points=server.vault.reference_folder_mount_points,
+    )._run_task()
+
+
+def test_an_unplugged_drive_below_a_reference_folder_keeps_its_rows(
+    server, tmp_path, monkeypatch
+):
+    """#3046: a drive mounted below a reference folder, unplugged, leaves an
+    ordinary-looking subfolder (here holding a guard file) while the reference
+    folder still lists other files. Neither the start-up cleanup nor the purge
+    may read its pictures as deleted."""
+    _, away_id, _, unplug = _picture_on_a_mounted_drive(server, tmp_path, monkeypatch)
+    unplug()
+
+    server._cleanup_missing_pictures()
+    assert _get_picture(server, away_id) is not None
+    assert _purge(server, away_id)["purged"] == 0
+    assert _get_picture(server, away_id) is not None
+
+
+def test_a_file_deleted_on_a_present_mount_below_a_reference_folder_is_reaped(
+    server, tmp_path, monkeypatch
+):
+    """The other direction: with the drive mounted, a file deleted by hand is
+    gone, and both the start-up cleanup and the purge reap its row."""
+    _, away_id, away_path, _ = _picture_on_a_mounted_drive(
+        server, tmp_path, monkeypatch
+    )
+    os.remove(away_path)
+
+    server._cleanup_missing_pictures()
+    assert _get_picture(server, away_id) is None
+
+
+def test_the_purge_reaps_a_file_deleted_on_a_present_mount(
+    server, tmp_path, monkeypatch
+):
+    """As above, through the purge task rather than the start-up cleanup."""
+    _, away_id, away_path, _ = _picture_on_a_mounted_drive(
+        server, tmp_path, monkeypatch
+    )
+    os.remove(away_path)
+
+    assert _purge(server, away_id)["purged"] == 1
+    assert _get_picture(server, away_id) is None
+
+
+def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
+    server, tmp_path, monkeypatch
+):
+    """The reference-folder scan records a mount point below the folder, keeps
+    the pictures under it while the drive is away, and reaps a file deleted on
+    it once it is back."""
+    from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+
+    folder_dir, away_id, away_path, unplug = _picture_on_a_mounted_drive(
+        server, tmp_path, monkeypatch
+    )
+
+    def _forget_mounts(session: Session):
+        folder = session.exec(select(ReferenceFolder)).one()
+        folder.mount_points = None
+        session.add(folder)
+        session.commit()
+        return folder.id
+
+    folder_id = server.vault.db.run_task(_forget_mounts)
+
+    def scan():
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=folder_id,
+            folder_path=folder_dir,
+            resolved_path=folder_dir,
+        )._run_task()
+
+    scan()
+    recorded = server.vault.db.run_task(
+        lambda s: s.get(ReferenceFolder, folder_id).mount_points
+    )
+    assert json.loads(recorded) == ["archive"]
+
+    unplug()
+    scan()
+    assert _get_picture(server, away_id) is not None
+
+    # Back, with the file deleted by hand while it was away.
+    os.remove(os.path.join(folder_dir, "archive", "NOT_MOUNTED"))
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        os.path,
+        "ismount",
+        lambda path, real=os.path.ismount: (
+            os.path.realpath(path) == os.path.realpath(os.path.dirname(away_path))
+            or real(path)
+        ),
+    )
+    scan()
+    assert _get_picture(server, away_id) is None
+
+
 def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, caplog):
     """A library folder that cannot be listed for another reason than being
     gone still counts as unreachable, and the log names the error, so a
