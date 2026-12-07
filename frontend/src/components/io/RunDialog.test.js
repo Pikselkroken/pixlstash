@@ -7133,6 +7133,21 @@ describe("Detail face", () => {
     wrapper.vm.typeValue(steps, "12");
     await flushPromises();
     expect(wrapper.find('[data-testid="rund-fold-changed"]').text()).toBe("1 changed");
+    // A LoRA added by hand in the fold is a change too.
+    wrapper.vm.addLora();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="rund-fold-changed"]').text()).toBe("2 changed");
+  });
+
+  it("opens the fold when the reason Run waits is inside it", async () => {
+    const wrapper = await mountFace();
+    expect(wrapper.vm.foldOpen).toBe(false);
+    wrapper.vm.seedMode = "fixed";
+    wrapper.vm.seed = "not a number";
+    await flushPromises();
+    expect(wrapper.vm.runBlocker).not.toBe("");
+    expect(wrapper.vm.foldOpen).toBe(true);
+    expect(wrapper.find('[data-testid="rund-fold"]').element.open).toBe(true);
   });
 
   it("runs with the slider's and the checkbox's values", async () => {
@@ -7152,8 +7167,12 @@ describe("Detail face", () => {
   it("keeps Cancel and Run, with the other two in More", async () => {
     const wrapper = await mountFace();
     const footer = wrapper.find("footer");
-    expect(footer.text()).not.toContain("Save as recipe\n");
+    // The buttons are Cancel and Run; the menu's rows are not buttons of the
+    // footer row (the v-menu stub draws its content in place).
+    const row = footer.findAll("button").filter((b) => !b.classes("ctx-item"));
+    expect(row.map((b) => b.text())).toEqual(["Cancel", "Run 1"]);
     expect(footer.find('[data-testid="rund-more-menu"]').exists()).toBe(true);
+    expect(footer.find('[data-testid="rund-open-comfyui"]').exists()).toBe(false);
     const save = footer.find('[data-testid="rund-more-save"]');
     expect(save.text()).toBe("Save as recipe");
     await save.trigger("click");

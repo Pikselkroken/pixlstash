@@ -119,7 +119,7 @@ export const useRunDialogStore = defineStore("runDialog", () => {
   const startedRun = ref(null);
 
   /**
-   * Bumped by the Detail face popup's *Pick again*: the lightbox goes back
+   * Bumped by the Detail face popup's *Pick another face*: the lightbox goes back
    * to picking a face on the picture.
    */
   const facePickAgain = ref(0);

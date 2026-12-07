@@ -180,7 +180,11 @@
                   v-if="faceDetail.pictureUrl || coverUrl"
                   class="rund-task-img"
                   :src="faceDetail.pictureUrl || coverUrl"
-                  alt="The picture, with the face to redraw in a box"
+                  :alt="
+                    faceBox && faceDetail.pictureUrl
+                      ? 'The picture, with the face to redraw in a box'
+                      : 'The picture'
+                  "
                 />
                 <span
                   v-if="faceBox && faceDetail.pictureUrl"
@@ -2888,8 +2892,8 @@ const foldRunFields = computed(() =>
 /**
  * How many things in the fold differ from the workflow, so a closed fold
  * never hides a change: what the band would count, less the task block's
- * values, and the prompt, the seed and an added upscale, which the band
- * leaves with the run.
+ * values, and what the band leaves with the run: the prompt, the seed, an
+ * added upscale, the pictures picked and the LoRAs added by hand.
  */
 const foldChanged = computed(() => {
   if (!faceDetail.value) return 0;
@@ -2900,7 +2904,9 @@ const foldChanged = computed(() => {
     describeChanges({ ...formChanges.value, values }).count +
     (!promptUnset.value && prompt.value !== basePrompt.value ? 1 : 0) +
     (seedMode.value !== "new" ? 1 : 0) +
-    (addedUpscale.value ? 1 : 0)
+    (addedUpscale.value ? 1 : 0) +
+    Object.keys(picks).length +
+    addedLoras.value.filter((row) => row.person == null).length
   );
 });
 /** The face as a box over the picture, from the run's selection, or null. */
@@ -5679,6 +5685,25 @@ function close() {
 }
 
 /** Back to the picture's pick mode, which the lightbox reopens. */
+// Detail face: a problem whose fix is inside the closed fold opens it, so the
+// footer's reason never points at a control nobody can see.
+watch(
+  () =>
+    faceDetail.value &&
+    Boolean(
+      !activeKey.value ||
+        seedError.value ||
+        unfilledInputs.value.length ||
+        inputsError.value ||
+        checkpointFix.value ||
+        freeError.value ||
+        fellBack.value.length,
+    ),
+  (needed) => {
+    if (needed) foldOpen.value = true;
+  },
+);
+
 function pickFaceAgain() {
   if (close()) runDialog.facePickAgain += 1;
 }
