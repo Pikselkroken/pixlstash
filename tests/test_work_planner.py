@@ -391,6 +391,56 @@ def test_a_dependent_finder_unblocks_when_its_blocker_is_detached():
     )
 
 
+def test_a_finder_detached_during_a_cycle_gets_no_turn_in_it():
+    """A cycle walks the finders it started with. A finder detached before its
+    turn came would otherwise still look for work, in state the caller changed
+    after detaching it."""
+    swept = []
+    first = _IdleFinder("FirstFinder")
+    detached = _IdleFinder("TagFinder")
+    detached.find_task = lambda: swept.append("TagFinder") and None
+    planner = WorkPlanner(
+        task_runner=_NullRunner(),
+        task_finders={TaskType.FACE_EXTRACTION: first, TaskType.TAGGER: detached},
+    )
+    first.find_task = lambda: planner.detach_finders([TaskType.TAGGER]) and None
+
+    assert planner._run_finders_once() is False
+    assert swept == []
+
+
+def test_detach_finders_returns_once_a_turn_under_way_has_ended():
+    """A finder's find_task() already running when it is detached can read
+    state the caller changes once detach_finders() returns."""
+    entered, release = threading.Event(), threading.Event()
+    finder = _IdleFinder("TagFinder")
+
+    def find_until_released():
+        entered.set()
+        release.wait(10)
+        return None
+
+    finder.find_task = find_until_released
+    planner = WorkPlanner(
+        task_runner=_NullRunner(), task_finders={TaskType.TAGGER: finder}
+    )
+    cycle = threading.Thread(target=planner._run_finders_once, daemon=True)
+    cycle.start()
+    assert entered.wait(10)
+    detach = threading.Thread(
+        target=planner.detach_finders, args=([TaskType.TAGGER],), daemon=True
+    )
+    detach.start()
+    detach.join(0.2)
+    returned_during_the_turn = not detach.is_alive()
+    release.set()
+    detach.join(10)
+    cycle.join(10)
+
+    assert not detach.is_alive() and not cycle.is_alive()
+    assert not returned_during_the_turn
+
+
 class _TwoSlotOneTaskFinder(_OneShotFinder):
     """One task, two in-flight slots, so one cycle both submits and runs dry."""
 
