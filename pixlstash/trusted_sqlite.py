@@ -302,14 +302,17 @@ def _require_owned_directory(path: str, *, immediate: bool) -> os.stat_result:
     # directory has never been an observed attack, and refusing it took the
     # app down on stock umasks and in Docker for nobody's benefit. Ownership,
     # symlink and type checks above still refuse.
-    if exposed and (immediate or not (info.st_mode & stat.S_ISVTX)):
-        _log_notice_once(
-            path,
-            info.st_dev,
-            f"SQLite directory {path} is group/world-writable; another account "
-            "could replace the database or its WAL/SHM files. Tighten it with "
-            f"chmod g-w,o-w {shlex.quote(path)}",
-        )
+    notice = (
+        f"SQLite directory {path} is group/world-writable; another account "
+        "could replace the database or its WAL/SHM files. Tighten it with "
+        f"chmod g-w,o-w {shlex.quote(path)}"
+    )
+    # Only a tight directory clears the finding. A sticky ancestor is let off,
+    # not tight: it can also hold a database, where the finding stands.
+    if not exposed:
+        _forget_notice(path, info.st_dev, notice)
+    elif immediate or not (info.st_mode & stat.S_ISVTX):
+        _log_notice_once(path, info.st_dev, notice)
     return info
 
 
@@ -644,13 +647,20 @@ def _log_notice_once(path: str, volume_key: int | None, text: str) -> None:
     finding would otherwise repeat in the log on every one of them. Keyed on
     the volume (the Windows volume serial, POSIX ``st_dev``) as well as the
     path, so a different drive mounted at the same place is reported again,
-    and on the text, so a changed finding is reported again too.
+    and on the text, so a changed finding is reported again too. A check that
+    finds the condition gone calls ``_forget_notice``, so a finding that
+    returns is reported again.
     """
     key = (volume_key, path, text)
     if key in _notices_logged:
         return
     _notices_logged.add(key)
     logger.warning(text)
+
+
+def _forget_notice(path: str, volume_key: int | None, text: str) -> None:
+    """Forget a finding a check no longer makes, so it is logged if it returns."""
+    _notices_logged.discard((volume_key, path, text))
 
 
 def _accept_unverifiable_windows_acl(
@@ -1776,20 +1786,23 @@ def _validate_file(
             f"SQLite file {path} is owned by uid {info.st_uid}, not this user."
         )
     # Mode bits warn rather than refuse (see _require_owned_directory).
-    if private and stat.S_IMODE(info.st_mode) & 0o077:
-        _log_notice_once(
-            path,
-            info.st_dev,
-            f"SQLite credential file {path} should be mode 600; other accounts "
-            f"can read it. Tighten it with chmod 600 {shlex.quote(path)}",
-        )
-    elif stat.S_IMODE(info.st_mode) & 0o022:
-        _log_notice_once(
-            path,
-            info.st_dev,
-            f"SQLite file {path} is group/world-writable; another account could "
-            f"modify it. Tighten it with chmod g-w,o-w {shlex.quote(path)}",
-        )
+    mode = stat.S_IMODE(info.st_mode)
+    credential = (
+        f"SQLite credential file {path} should be mode 600; other accounts "
+        f"can read it. Tighten it with chmod 600 {shlex.quote(path)}"
+    )
+    writable = (
+        f"SQLite file {path} is group/world-writable; another account could "
+        f"modify it. Tighten it with chmod g-w,o-w {shlex.quote(path)}"
+    )
+    if private and mode & 0o077:
+        _log_notice_once(path, info.st_dev, credential)
+    elif mode & 0o022:
+        _log_notice_once(path, info.st_dev, writable)
+    if not mode & 0o077:
+        _forget_notice(path, info.st_dev, credential)
+    if not mode & 0o022:
+        _forget_notice(path, info.st_dev, writable)
     return info
 
 

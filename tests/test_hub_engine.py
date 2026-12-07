@@ -1230,6 +1230,45 @@ class TestLoosePermissionsAreReportedOnce:
         ]
         assert len(warnings) == 1
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+    def test_a_mode_loosened_again_after_it_was_tightened_is_warned_about_again(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+        directory = tmp_path / "lib"
+        directory.mkdir(mode=0o700)
+        # The vault sits below the hub's folder, as the scratch library does,
+        # so its open passes that folder as a sticky ancestor.
+        (directory / "images").mkdir(mode=0o700)
+        vault = directory / "images" / "vault.db"
+        hub = directory / "hub.db"
+        TrustedSQLiteLocation.open(str(vault), create=True).close()
+        TrustedSQLiteLocation.open(
+            str(hub), private=True, create=True, trusted_root=str(directory)
+        ).close()
+        try:
+            for loose in (True, True, False, True):
+                os.chmod(directory, 0o1777 if loose else 0o700)
+                os.chmod(vault, 0o666 if loose else 0o600)
+                os.chmod(hub, 0o644 if loose else 0o600)
+                TrustedSQLiteLocation.open(str(vault)).close()
+                with TrustedSQLiteLocation.open(
+                    str(hub), private=True, trusted_root=str(directory)
+                ) as guard:
+                    guard.verify_after_open()
+        finally:
+            os.chmod(directory, 0o700)
+
+        def warnings(text):
+            return sum(
+                r.levelname == "WARNING" and text in r.getMessage()
+                for r in caplog.records
+            )
+
+        assert warnings(f"SQLite directory {directory} ") == 2
+        assert warnings(f"SQLite file {vault} ") == 2
+        assert warnings(f"SQLite credential file {hub} ") == 2
+
 
 class TestAuthServiceOnTheHub:
     def test_ensure_user_creates_the_owner_in_the_hub(self, auth, engine):
