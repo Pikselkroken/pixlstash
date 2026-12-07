@@ -198,6 +198,7 @@ def _write_clip(path, side: int) -> str:
             is not None
         ),
         lambda path: ImageLoadingDatasetPrepper([path])[0] is not None,
+        lambda path: FaceUtils.crop_face_bbox_exact(path, [0, 0, 8, 8]) is not None,
     ],
     ids=[
         "first_frame",
@@ -206,6 +207,7 @@ def _write_clip(path, side: int) -> str:
         "load_metadata",
         "face_crop",
         "tagger_dataset",
+        "face_crop_exact",
     ],
 )
 def test_no_frame_is_read_from_a_video_larger_than_pillow_allows_a_picture(
