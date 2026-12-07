@@ -1983,8 +1983,13 @@ declared":
   `plugin_template.py`, `docs/writing-tagger-plugins.md`) state the ambiguity rather than
   leaving it to be discovered. Distinguishing "unknown" from "genuinely zero" would need
   a new sentinel in the published MIT contract, which is a decision for a separate
-  change. **Second**, `TaggingWorkflow.estimated_vram_mb` still bills its own constants
-  without asking a tag plugin, which is the same gap on the other surface.
+  change. **Second**, the tag surface asks too: when the active tag plugin is a
+  third-party one, `TaggingWorkflow._active_extra_plugin_vram_mb` adds its figure,
+  capped at its own batch, to both `estimated_vram_mb` and the
+  `estimated_incremental_vram_mb` that `TagTask` leases against. A 0 there leaves the
+  workflow's own floors (1200 and 256 MiB) to stand, so a plugin that declares nothing
+  is billed as before. The plugin's figure includes its weights, so while it is resident
+  the incremental charge is an over-charge, the safe direction.
 - **`generate_descriptions` gets a `stop_event`** on both paths, so a plugin that honours
   it stops between images instead of running the batch out.
 

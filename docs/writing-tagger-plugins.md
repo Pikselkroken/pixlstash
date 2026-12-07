@@ -188,7 +188,7 @@ truth between calls — the settings table polls it.
 | `init(parameters)` | yes | **Yes**, before every batch. Return early when already loaded. |
 | `is_loaded()` | yes | **Yes** — the settings table, and `plugin_schema()`. |
 | `unload()` | yes (abstract) | **Yes** — when the workers go idle with "Keep models in memory" off. See below. |
-| `estimated_vram_mb(image_count, parameters)` | no | **Yes** for a description plugin, before its batch is scheduled. Not yet for a tag plugin. See below. |
+| `estimated_vram_mb(image_count, parameters)` | no | **Yes**, before your batch is scheduled, as the active description or tag plugin. See below. |
 | `effective_batch_size(parameters)` | no | **Yes** — it caps the `image_count` your VRAM estimate is asked about, and sizes a tag batch. |
 
 **Two of these arrive from outside your batch**, so they are worth reading before you
@@ -202,10 +202,11 @@ implement them (issue #967 wired both; older guides say they are never called):
   load** — the built-in services hold one lock across both — rather than freeing memory
   another thread is still writing into, which is a segfault and not an exception. A raise
   here is logged and contained; it will not stop the other plugins being released.
-- **`estimated_vram_mb()` is asked before a description batch runs**, when your plugin is
-  the active description plugin. (A *tag* plugin is not asked yet — `TaggingWorkflow`
-  still bills its own constants.) `image_count` is already capped at your
-  `effective_batch_size(parameters)`.
+- **`estimated_vram_mb()` is asked before a batch runs**, when your plugin is the active
+  description plugin or the active tag plugin. `image_count` is already capped at your
+  `effective_batch_size(parameters)`. On the tag side a 0 is billed the host's default
+  of 256 MiB rather than the Florence-2 figure below, so the same advice holds: a GPU
+  model should return what it will occupy.
 
   **0 has two meanings and the host has to guess.** `TaggerPlugin.estimated_vram_mb`
   documents 0 as "CPU-only", and 0 is also what the default returns for a plugin that

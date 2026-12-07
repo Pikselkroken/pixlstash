@@ -470,6 +470,45 @@ class TaggingWorkflow:
     # _tag_images_single_plugin().
     _BUILTIN_TAG_PLUGIN_NAMES = frozenset({"wd14", "pixlstash_tagger"})
 
+    def _active_extra_plugin_vram_mb(self, image_count: int) -> int:
+        """VRAM in MiB the active third-party tag plugin says a batch costs.
+
+        ``0`` when the active tagger is built in, when the plugin declares
+        nothing (the base class returns ``0``), or when it raises: the
+        caller's own floor then stands, as it did before plugins were asked.
+
+        Args:
+            image_count: Pictures in the task, capped here at the plugin's
+                own batch size since only one batch is resident at once.
+
+        Returns:
+            The plugin's estimate in MiB, or ``0``.
+        """
+        from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
+
+        active = self.active_plugin_name()
+        if not active or active in self._BUILTIN_TAG_PLUGIN_NAMES:
+            return 0
+        try:
+            plugin = get_tagger_plugin_manager().get_plugin(active)
+            if plugin is None:
+                return 0
+            cfg = self._tagger_settings.get("plugins", {}).get(active, {})
+            params = {**plugin.default_params(), **cfg.get("params", {})}
+            batch = min(
+                max(1, int(image_count or 1)),
+                max(1, int(plugin.effective_batch_size(params))),
+            )
+            return max(0, int(plugin.estimated_vram_mb(batch, params)))
+        except Exception:
+            logger.exception(
+                "Tag plugin %r could not estimate its VRAM for %s picture(s); "
+                "charging the default estimate instead.",
+                active,
+                image_count,
+            )
+            return 0
+
     def _tag_images_single_plugin(
         self,
         plugin_name: str,
@@ -775,6 +814,7 @@ class TaggingWorkflow:
                 self.effective_pixlstash_tagger_batch_size(), image_count
             )
             candidates.append(700 + 90 * custom_batch)
+        candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))
 
     def estimated_incremental_vram_mb(self, image_count: int) -> int:
@@ -792,4 +832,7 @@ class TaggingWorkflow:
                 max(1, int(image_count or 1)),
             )
             candidates.append(90 * custom_batch)
+        # A plugin's figure is its whole cost, weights included, so while its
+        # model is resident this over-charges - the safe direction.
+        candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))
