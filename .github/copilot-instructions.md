@@ -362,7 +362,7 @@ your branch. Use these values:
 | A private IPv4 in a test | `LAN_IPV4`, `PRIVATE_10_IPV4` or `PRIVATE_172_IPV4` from `tests/network_vectors.py` |
 | RFC 1918 itself | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` |
 | A private IP in prose | `<lan-ip>`, `<your-server-ip>`, or name the block |
-| A public example address | `192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `2001:db8::` |
+| A documentation example address (never a finding) | `192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `2001:db8::` |
 | Loopback, wildcard, CGNAT, a public sentinel | `127.0.0.1`, `0.0.0.0`, `100.64.0.x`, `8.8.8.8` |
 | A test password, token or key | a value starting `test-`, `example-`, `dummy-`, `fake-` or `placeholder-`, or `$…` / `os.environ[…]` |
 | An email | `me@example.com`, or any name under `.test`, `.invalid` or `.localhost` |
@@ -385,7 +385,9 @@ there on purpose.** It appears in plugin `author` fields
 (`pixlstash/image_plugins/built-in/*.py`, `pixlstash/tagger_plugins/*.py`),
 package authorship (`pyproject.toml`, `electron/package.json`), the contact
 address in `SECURITY.md`, `PRIVACY.md` and `CODE_OF_CONDUCT.md`, and the test
-`tests/test_security_supported_versions.py`. Do not remove it.
+`tests/test_security_supported_versions.py`. Do not remove or rewrite it.
+Removing it from `SECURITY.md` fails that CI test and deletes the address people
+use to report a vulnerability.
 
 If a push scan flags these lines after a merge of `develop`, show that each one
 is already on `develop` in a file your branch does not touch
@@ -418,10 +420,12 @@ When a file needs its own fixture:
   module's lifetime. Keep the planner running, because import refuses without
   it.
 - **Stop the schedulers before you wipe tables.** Finders remember claimed
-  picture ids until a task completes.
+  picture ids until a task completes. A rebuilt vault can hand out the same ids
+  again, and the finders then skip the next test's pictures.
 - **Order the wipe: parents first, then children.** Do not use
   `PRAGMA defer_foreign_keys` (it does not take effect here) or turn
-  `PRAGMA foreign_keys` off and on (a failure leaves it off).
+  `PRAGMA foreign_keys` off and on (a failure leaves it off). Show that
+  whatever you pick took effect.
 - **Undo what the module changes,** in a `finally`: `connect` listeners,
   patched SQLite limits, monkeypatched globals.
 - **When you mutate code to test a test, check you changed the right line.**
@@ -513,8 +517,9 @@ runtime. It also fails the startup check and
   on the resolved project id, before any membership query, so a 404 cannot
   reveal whether a project exists. Keep both checks until there is a shared
   name-to-id resolver. See `docs/backend_architecture.md` §16.1 and §16.6.
-- **The rules above still apply.** `docs/authz-coverage-matrix.md` must stay
-  complete (CI checks it). Any authz change needs tests in both directions. Any
+- **The rules above still apply.** `docs/authz-coverage-matrix.md` must list
+  every endpoint (`test_coverage_matrix_document_matches_the_registry` checks
+  it). Any authz change needs tests in both directions. Any
   change to the gate, the registry's scopes or the membership helpers needs an
   independent sign-off. See `docs/backend_architecture.md` §16.2 and §16.3.
 - **Rollback:** set `AUTHZ_GATE_ENFORCING = False` in `pixlstash/authz/gate.py`.
