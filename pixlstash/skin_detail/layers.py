@@ -1,0 +1,667 @@
+"""Drawing one skin-detail layer on one face of a picture.
+
+Three kinds of layer, each drawn alone on the untouched picture (the compositor in ``apply`` combines them):
+
+  freckles   a stored freckle map (the CIELAB difference a freckle-prompt redraw made, on the standard face
+             map, grown to the hairline) wrapped onto the face and matched to its blur, plus program freckles
+             on the nose region (nose dial) and, above the map's own amount, over the rest of the face.
+  moles      user-placed moles (face-map centre and size in mm), drawn round on the posed 3D skin with an
+             uneven outline and inside, a soft edge, a light-matched dome, the face's blur and a target
+             colour more colourful than the skin.
+  blemishes  small marks stored like moles (faded spot, tiny red mark, healed mark), each with its own seed.
+
+Every drawing number a layer uses is read from the layer's ``draw`` entry, which is stored with it, so a
+saved layer keeps drawing the same pixels after the defaults here change.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+
+import cv2
+import numpy as np
+from scipy.ndimage import map_coordinates
+
+from . import geometry as G
+from . import skin_map as SM
+from .colour import FACE_BLUR, add_lab, apply_drop, bgr_to_lab, luminance
+
+KINDS = ("freckles", "moles", "blemishes")
+
+# ---- the drawing rules (stored in each layer's ``draw`` entry) -------------------------------------------------
+
+FRECKLE_RULE = dict(
+    reference_strength=0.93,  # mean |dL*| on map skin the strength dial scales to
+    map_amount=0.24,  # the saved map alone, as a share of a real freckled face's visible freckles
+    half_amount=0.67,  # the judged "half" face: the amount dial's upper limit
+    nose_default=0.3,
+    map_thin=dict(mark_l=-2.5, blur=1.5, dilate=7, feather=2.0),
+    wrap_blur=0.45,  # x map px per picture px, before wrapping, when the face is smaller than the map
+    extra_blur_min=0.05,
+    picture_skin=dict(sample_min=0.8, ridge=1.0, max_d2=11.3, open=3, feather=0.025),
+    marks=dict(
+        face_mm=135.0, chroma=0.19, hue_deg=45.0, psf_px=0.5, subsamples=8, exponent=2.2
+    ),
+    scatter=dict(
+        d250=[1.1, 1.5], depth=[0.10, 0.15], min_gap_mm=2.5, elong_sd=0.2, elong_max=1.6
+    ),
+    nose_scatter=dict(
+        cheek_per_cm2=0.63,
+        recall=0.82,
+        tries=20,
+        part_share={
+            "bridge": 0.5,
+            "upper side": 1.0,
+            "lower side": 1.0,
+            "tip": 0.5,
+            "wing": 1.0,
+            "under eye": 1.0,
+            "inner cheek": 1.0,
+        },  # fmt: skip
+    ),
+    face_scatter=dict(
+        tries=40,
+        counts={
+            "bridge": 7,
+            "upper side": 8,
+            "lower side": 11,
+            "tip": 3,
+            "wing": 14,
+            "under eye": 9,
+            "inner cheek": 19,
+            "outer cheek": 100,
+            "forehead": 34,
+            "temple": 23,
+            "side cheek": 10,
+            "jaw": 6,
+            "chin": 20,
+        },  # fmt: skip
+    ),
+    face_blur=FACE_BLUR,
+)
+
+MOLE_RULE = dict(
+    reference_drop=0.58,  # real moles' median peak drop; the darkness dial scales it
+    centre=1.15,  # centre darkness / rim darkness
+    edge=1.2 / 4.39,  # logistic edge scale, x radius
+    height=0.2,  # relief dome height / radius
+    dome_sd=0.5,  # dome profile sd / radius
+    psf_px=0.5,
+    supersample=4,
+    window=2.5,
+    window_pad=4,
+    max_drop=0.95,
+    skin_min=0.5,
+    light_blur_widths=40.0,
+    colour=dict(gain=1.0, red=0.06),  # chroma and a* gained per unit of darkening
+    exponent=2.2,
+    shape=dict(
+        k=[2, 3, 4, 5],
+        real_harm=[0.0376, 0.0296, 0.0171],
+        k2=0.0871,
+        ragged=0.0709,
+        patchy=0.1124,
+        patch_sd=0.28,
+        weights=[1.0, 0.6],
+    ),  # fmt: skip
+    texture=dict(grid=129, ext=1.6),
+    face_blur=FACE_BLUR,
+)
+
+BLEMISH_KINDS = {
+    "faded": dict(
+        drop=0.22,
+        colour=["target", 0.5],
+        height=0.0,
+        edge=1.3,
+        level=dict(k2=0.20, ragged=0.09, patchy=0.15),
+    ),  # fmt: skip
+    "red": dict(
+        drop=0.13,
+        colour=["tint", [-2.2, -0.2]],
+        height=0.3,
+        edge=1.0,
+        level=dict(k2=0.06, ragged=0.05, patchy=0.05),
+    ),  # fmt: skip
+    "healed": dict(
+        drop=0.15,
+        colour=["tint", [-1.4, -0.5]],
+        height=0.0,
+        edge=1.6,
+        level=dict(k2=0.15, ragged=0.08, patchy=0.20),
+    ),  # fmt: skip
+}
+BLEMISH_RULE = dict(MOLE_RULE, kinds=BLEMISH_KINDS)
+RULES = {"freckles": FRECKLE_RULE, "moles": MOLE_RULE, "blemishes": BLEMISH_RULE}
+
+# Strength per kind when a set uses the layer: (lower, upper, default). A mole layer's strength is its
+# darkness; nothing here may be widened without a new judged round.
+STRENGTH_LIMITS = {
+    "freckles": (0.0, 1.0, 1.0),
+    "moles": (0.40, 0.65, 0.50),
+    "blemishes": (0.0, 1.0, 1.0),
+}
+FRECKLE_LIMITS = {"amount": (0.0, 0.67, 0.24), "nose": (0.0, 1.0, 0.3)}
+MAX_MOLES = 3
+MAX_BLEMISHES = 8
+
+
+def default_rule(kind):
+    return copy.deepcopy(RULES[kind])
+
+
+# ---- freckles --------------------------------------------------------------------------------------------------
+
+
+def map_scale(lab, strength, r):
+    skin = SM.skin_mask() > 0.5
+    return strength * r["reference_strength"] / float(np.abs(lab[..., 0][skin]).mean())
+
+
+def thin_map(ext, amount, seed, r):
+    """Drop the map's own marks at random to amount / map_amount of them (no change at or above it)."""
+    if amount >= r["map_amount"]:
+        return ext
+    t = r["map_thin"]
+    lb = cv2.GaussianBlur(ext[..., 0], (0, 0), t["blur"])
+    n, lbl = cv2.connectedComponents(
+        (lb < t["mark_l"]).astype(np.uint8), connectivity=8
+    )
+    rng = np.random.default_rng(seed)
+    drop = np.flatnonzero(rng.random(n) >= amount / r["map_amount"])
+    drop = drop[drop > 0]
+    m = cv2.dilate(
+        np.isin(lbl, drop).astype(np.uint8),
+        np.ones((t["dilate"], t["dilate"]), np.uint8),
+    )
+    m = cv2.GaussianBlur(m.astype(np.float32), (0, 0), t["feather"])
+    return (ext * (1 - np.clip(m, 0, 1))[..., None]).astype(np.float32)
+
+
+def _scatter(rng, counts, masks, tries, r):
+    """Rows (u, v, d250_mm, aspect, angle, depth), counts[part] of them per part, spread by true skin area with
+    a soft minimum gap."""
+    s = r["scatter"]
+    area, mm = SM.area(), SM.mm_per_map_px()
+    taken = np.zeros((G.MAP, G.MAP), np.uint8)
+    rows = []
+    for name, n in counts:
+        if n <= 0:
+            continue
+        w = np.where(masks[name], area, 0.0)
+        p = (w / w.sum()).ravel()
+        cand = rng.choice(p.size, tries * n, p=p)
+        k = 0
+        for _ in range(n):
+            for _try in range(tries):
+                y, x = divmod(int(cand[k]), G.MAP)
+                k += 1
+                if not taken[y, x]:
+                    break
+            gap = int(round(s["min_gap_mm"] / mm[y, x]))
+            cv2.circle(taken, (x, y), max(gap, 1), 1, -1)
+            rows.append(
+                (
+                    x + rng.uniform(-0.5, 0.5),
+                    y + rng.uniform(-0.5, 0.5),
+                    rng.uniform(*s["d250"]),
+                    float(
+                        np.clip(
+                            np.exp(s["elong_sd"] * abs(rng.standard_normal())),
+                            1.0,
+                            s["elong_max"],
+                        )
+                    ),
+                    rng.uniform(0, np.pi),
+                    rng.uniform(*s["depth"]),
+                )
+            )
+    return np.array(rows, np.float64).reshape(-1, 6)
+
+
+def nose_marks(seed, nose, r):
+    """Program freckles on the nose region at nose x the cheek's density / the default (empty at nose 0)."""
+    if nose <= 0:
+        return np.zeros((0, 6))
+    ns = r["nose_scatter"]
+    per_cm2 = ns["cheek_per_cm2"] * nose / r["nose_default"]
+    masks, area = SM.nose_part_masks(), SM.area()
+    rng = np.random.default_rng(seed)
+    counts = [(name, int(round(float(np.where(masks[name], area, 0.0).sum()) * per_cm2 * sh / ns["recall"])))
+              for name, sh in ns["part_share"].items()]  # fmt: skip
+    return _scatter(rng, counts, masks, ns["tries"], r)
+
+
+def _labels(marks):
+    return np.array([SM.part_of(u, v) for u, v, *_ in marks])
+
+
+def face_marks(amount, seed, thin_seed, r):
+    """Program freckles outside the nose region for amounts above the map's own (empty at or below it)."""
+    if amount <= r["map_amount"] + 1e-9:
+        return np.zeros((0, 6))
+    f = 0.5 * (amount - r["map_amount"]) / (r["half_amount"] - r["map_amount"])
+    fs = r["face_scatter"]
+    full = _scatter(
+        np.random.default_rng(seed),
+        list(fs["counts"].items()),
+        SM.part_masks(),
+        fs["tries"],
+        r,
+    )
+    lab = _labels(full)
+    rng = np.random.default_rng(thin_seed)
+    keep = np.zeros(len(full), bool)
+    for p, n in fs["counts"].items():
+        idx = np.flatnonzero(lab == p)
+        keep[rng.choice(idx, min(int(round(f * n)), len(idx)), replace=False)] = True
+    kept = full[keep]
+    return kept[~np.isin(_labels(kept), list(r["nose_scatter"]["part_share"]))]
+
+
+def _inv_sqrt(g):
+    w, v = np.linalg.eigh(g)
+    return v @ np.diag(1 / np.sqrt(w)) @ v.T
+
+
+def _stamp(D, x, y, S, dep, m):
+    """A flat-topped disc (picture ellipse S, peak dep) by pixel coverage, then the sharpest blur, into D by max."""
+    Si = np.linalg.inv(S)
+    h = int(np.ceil(np.sqrt(S.diagonal().max()) + 3 * m["psf_px"] + 2))
+    x0, y0 = int(round(x)) - h, int(round(y)) - h
+    if x0 < 0 or y0 < 0 or x0 + 2 * h + 1 > D.shape[1] or y0 + 2 * h + 1 > D.shape[0]:
+        return
+    ss = m["subsamples"]
+    o = (np.arange(ss) + 0.5) / ss - 0.5
+    yy, xx = np.mgrid[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1].astype(np.float64)
+    dx = (xx[..., None, None] + o[None, None, None, :]) - x
+    dy = (yy[..., None, None] + o[None, None, :, None]) - y
+    q = Si[0, 0] * dx * dx + 2 * Si[0, 1] * dx * dy + Si[1, 1] * dy * dy
+    g = cv2.GaussianBlur((q <= 1).mean(axis=(2, 3)), (0, 0), m["psf_px"]) * dep
+    win = D[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1]
+    np.maximum(win, g.astype(np.float32), out=win)
+
+
+def marks_darkness(marks, face, shape, s_face, r):
+    """Picture-sized drop of program freckles: each a disc of its size in mm, round on the posed 3D skin, blurred
+    to the face. Returns (D, number drawn)."""
+    m = r["marks"]
+    extra = float(np.sqrt(max(s_face**2 - m["psf_px"] ** 2, 0.0)))
+    px_per_mm = face.width / m["face_mm"]
+    proj = G.project(marks[:, :2], face, shape)
+    ids = G.tri_id()
+    D = np.zeros(shape[:2], np.float32)
+    n = 0
+    for (u, v, d250, asp, ang, dep), (x, y, J, vis) in zip(marks, proj):
+        if not vis:
+            continue
+        ia, ib, ic = G.TRIS[ids[int(round(v)), int(round(u))]]
+        M = np.array([G.UV_PX[ib] - G.UV_PX[ia], G.UV_PX[ic] - G.UV_PX[ia]]).T
+        A3 = np.array(
+            [face.x3[ib] - face.x3[ia], face.x3[ic] - face.x3[ia]]
+        ).T @ np.linalg.inv(M)
+        Gi = _inv_sqrt(
+            A3.T @ A3
+        )  # map metric made isotropic in the skin's tangent plane
+        rad = d250 * px_per_mm / 2
+        Rm = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
+        C = rad * rad * Gi @ Rm @ np.diag([asp, 1 / asp]) @ Rm.T @ Gi
+        _stamp(D, x, y, J @ C @ J.T, dep, m)
+        n += 1
+    if extra > r["extra_blur_min"]:
+        D = cv2.GaussianBlur(D, (0, 0), extra)
+    return D, n
+
+
+def picture_skin(img, face, ext_landed, mesh_landed, r):
+    """Soft picture skin weight for the part of the grown layer outside the mesh (1 inside the mesh): the
+    picture's own skin colour, connected to the face, feathered so nothing lands on hair or background."""
+    p = r["picture_skin"]
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    sk, _ = G.wrap(SM.skin_mask(), face, img.shape)
+    sample = lab[sk > p["sample_min"]]
+    mu = sample.mean(0)
+    cov = np.cov(sample.T) + np.eye(3) * p["ridge"]
+    d = lab - mu
+    d2 = np.einsum("...i,ij,...j->...", d, np.linalg.inv(cov), d)
+    cand = ((d2 < p["max_d2"]) & (ext_landed > 0.5)) | (mesh_landed > 0.5)
+    cand = cv2.morphologyEx(
+        cand.astype(np.uint8), cv2.MORPH_OPEN, np.ones((p["open"], p["open"]), np.uint8)
+    )
+    _, lbl = cv2.connectedComponents(cand)
+    keep = np.isin(lbl, np.unique(lbl[mesh_landed > 0.5])) & (lbl > 0)
+    s = max(p["feather"] * face.width, 1.0)
+    soft = cv2.GaussianBlur(keep.astype(np.float32), (0, 0), s)
+    soft = np.clip(2 * soft - 1, 0, 1)
+    return np.where(mesh_landed > 0.5, 1.0, soft).astype(np.float32)
+
+
+def draw_freckles(img, face, layer, maps, strength, s_face):
+    """The freckle layer alone on the picture. maps: {'lab': (1024, 1024, 3), 'ext': (1664, 1664, 3)}."""
+    r = layer["draw"]
+    seeds = layer["seeds"]
+    amount, nose = layer["amount"], layer["nose"]
+    k = map_scale(maps["lab"], strength, r)
+    e = thin_map(maps["ext"], amount, seeds["map_thin"], r) * k
+    kk = G.MAP_H / max(float(np.linalg.norm(face.pts[10, :2] - face.pts[152, :2])), 1.0)
+    s_size = r["wrap_blur"] * kk if kk > 1.0 else 0.0
+    tex = cv2.GaussianBlur(e, (0, 0), s_size) if s_size > 0 else e
+    d, landed = G.wrap_ext(tex, G.ExtFace(face), img.shape)
+    _, mesh_landed = G.wrap(np.ones((G.MAP, G.MAP), np.float32), face, img.shape)
+    d = d * picture_skin(img, face, landed, mesh_landed, r)[..., None]
+    s_layer = float(np.hypot(float(layer["map"]["master_blur_map_px"]), s_size) / kk)
+    extra = float(np.sqrt(max(s_face**2 - s_layer**2, 0.0)))
+    if extra > r["extra_blur_min"]:
+        d = cv2.GaussianBlur(d, (0, 0), extra)
+    out = add_lab(img, d)
+    marks = np.vstack(
+        [
+            nose_marks(seeds["nose"], nose, r),
+            face_marks(amount, seeds["face"], seeds["face_thin"], r),
+        ]
+    )
+    rec = dict(
+        map_scale=k,
+        map_extra_blur_px=extra,
+        program_marks=int(len(marks)),
+        program_marks_drawn=0,
+    )
+    if len(marks):
+        marks = marks.copy()
+        marks[:, 5] *= strength
+        D, n = marks_darkness(marks, face, img.shape, s_face, r)
+        m = r["marks"]
+        hue = np.radians(m["hue_deg"])
+        tint = (-m["chroma"] * np.cos(hue), -m["chroma"] * np.sin(hue))
+        out = apply_drop(out, D, tint, m["exponent"])
+        rec["program_marks_drawn"] = n
+    return out, rec
+
+
+# ---- moles and blemishes ---------------------------------------------------------------------------------------
+
+
+def vertex_normals(X):
+    """Outward unit normals of the 468 posed vertices (picture px coordinates)."""
+    a, b, c = X[G.TRIS[:, 0]], X[G.TRIS[:, 1]], X[G.TRIS[:, 2]]
+    tn = np.cross(b - a, c - a)
+    n = np.zeros_like(X)
+    for k in range(3):
+        np.add.at(n, G.TRIS[:, k], tn)
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+    if np.mean(np.sum(n * (X - X.mean(0)), 1)) < 0:  # winding gave inward normals
+        n = -n
+    return n
+
+
+def light(img, face, r):
+    """The picture's light on the skin: luminance per unit of surface normal (b) and mean skin luminance."""
+    n = vertex_normals(face.X)
+    vis = np.zeros(468, bool)
+    vis[np.unique(G.TRIS[G.front_facing(face)])] = True
+    uv = np.round(G.UV_PX).astype(int)
+    skin = SM.mole_skin()[uv[:, 1], uv[:, 0]] >= 0.5
+    pts = face.pts[:468]
+    H, W = img.shape[:2]
+    inside = (pts[:, 0] >= 0) & (pts[:, 0] < W) & (pts[:, 1] >= 0) & (pts[:, 1] < H)
+    sel = vis & skin & inside
+    if sel.sum() < 4:
+        raise ValueError("too little visible skin in the picture to read its light")
+    lum = cv2.GaussianBlur(
+        luminance(img), (0, 0), max(face.width / r["light_blur_widths"], 1.0)
+    )
+    xy = np.round(pts[sel]).astype(int)
+    v = lum[xy[:, 1], xy[:, 0]].astype(np.float64)
+    A = np.column_stack([np.ones(len(v)), n[sel]])
+    coef, *_ = np.linalg.lstsq(A, v, rcond=None)
+    return coef[1:], float(v.mean())
+
+
+def mole_shape_record(mole_id, r):
+    """A mole's uneven outline and inside, seeded by its id."""
+    p = r["shape"]
+    seed = int(hashlib.sha256(f"124:{mole_id}".encode()).hexdigest()[:8], 16)
+    rng = np.random.default_rng(seed)
+    hk = np.array(p["real_harm"])
+    hk = (
+        hk * p["ragged"] / np.sqrt(np.sum(hk**2) / 2)
+    )  # a sum of cosines has std sqrt(sum A^2 / 2)
+    phases = [float(x) for x in rng.uniform(0, 2 * np.pi, len(p["k"]))]
+    rad = 0.5 * np.sqrt(rng.uniform(0, 1, 2))
+    ang = rng.uniform(0, 2 * np.pi, 2)
+    return dict(k=list(p["k"]), amps=[p["k2"]] + [float(a) for a in hk], phases=phases,
+                centres=[[float(q * np.cos(a)), float(q * np.sin(a))] for q, a in zip(rad, ang)],
+                weights=list(p["weights"]), patch_sd=p["patch_sd"], patchy=p["patchy"])  # fmt: skip
+
+
+def blemish_shape_record(b, r):
+    """A blemish's uneven outline and inside, from its own seed and its kind's unevenness."""
+    p = r["kinds"][b["kind"]]["level"]
+    s = r["shape"]
+    rng = np.random.default_rng(int(b["seed"]))
+    hk = np.array(s["real_harm"])
+    hk = hk * p["ragged"] / np.sqrt(np.sum(hk**2) / 2)
+    rad = 0.5 * np.sqrt(rng.uniform(0, 1, 2))
+    ang = rng.uniform(0, 2 * np.pi, 2)
+    phases = [float(x) for x in rng.uniform(0, 2 * np.pi, len(s["k"]))]
+    return dict(k=list(s["k"]), amps=[p["k2"]] + [float(a) for a in hk], phases=phases,
+                centres=[[float(q * np.cos(a)), float(q * np.sin(a))] for q, a in zip(rad, ang)],
+                weights=list(s["weights"]), patch_sd=s["patch_sd"], patchy=p["patchy"])  # fmt: skip
+
+
+def _texture(rec, r):
+    """The pigment multiplier on the mark's tangent plane, grid [-ext, ext]^2 in radii (mean ~1 inside)."""
+    t = r["texture"]
+    g = np.linspace(-t["ext"], t["ext"], t["grid"])
+    s, tt = np.meshgrid(g, g)
+    U = sum(
+        w * np.exp(-((s - c[0]) ** 2 + (tt - c[1]) ** 2) / (2 * rec["patch_sd"] ** 2))
+        for c, w in zip(rec["centres"], rec["weights"])
+    )
+    rr = np.hypot(s, tt)
+    b = np.minimum((rr / 1.0 * 10).astype(int), 10)
+    prof = np.array([U[b == i].mean() for i in range(11)])
+    res = U - prof[b]
+    inner = rr <= 0.8
+    return 1.0 + rec["patchy"] * res / max(res[inner].std(), 1e-9)
+
+
+def _radius(rec, th):
+    return 1.0 + sum(
+        a * np.cos(k * th + p) for k, a, p in zip(rec["k"], rec["amps"], rec["phases"])
+    )
+
+
+def _tangent(face, u, v):
+    """Tangent plane (e1, e2) of the mesh triangle under (u, v), seen in the picture: 2x2."""
+    p = face.X[G.TRIS[G.tri_of(u, v)]]
+    e1 = (p[1] - p[0]) / np.linalg.norm(p[1] - p[0])
+    n = np.cross(p[1] - p[0], p[2] - p[0])
+    n /= np.linalg.norm(n)
+    e2 = np.cross(n, e1)
+    return np.array([e1[:2], e2[:2]]).T
+
+
+def mark_layers(marks, face, shape, b, mean, extra, r, proj, skin_px):
+    """Pigment drop D (0..1) and relief gain T of round marks on the skin, both picture-sized and blurred by extra.
+
+    marks: dicts with u, v, d_mm, rec (shape record), drop (peak), height (dome / radius), edge (x radius).
+    Returns (D, T, per-mark visible flags).
+    """
+    D = np.zeros(shape[:2], np.float32)
+    Tm = np.zeros(shape[:2], np.float32)
+    seen = []
+    t = r["texture"]
+    for m, (x, y, _, vis) in zip(marks, proj):
+        if not vis:
+            seen.append(False)
+            continue
+        rec = m["rec"]
+        P = _tangent(face, m["u"], m["v"])
+        rho = 0.5 * m["d_mm"] * face.px_per_mm  # true radius on the skin, px
+        S = rho * rho * P @ P.T
+        w, V = np.linalg.eigh(S)
+        a = np.sqrt(np.maximum(w, 0))
+        grow = 1.0 + sum(rec["amps"])
+        h = int(np.ceil(r["window"] * a.max() * grow + r["window_pad"] + 3 * extra))
+        x0, y0 = int(round(x)) - h, int(round(y)) - h
+        if x0 < 0 or y0 < 0 or x0 + 2 * h + 1 > shape[1] or y0 + 2 * h + 1 > shape[0]:
+            seen.append(False)
+            continue
+        Pi = np.linalg.pinv(P) / max(rho, 1e-6)
+        tex = _texture(rec, r)
+        k = r["supersample"]
+        off = (np.arange(k) + 0.5) / k - 0.5
+        g = np.zeros((2 * h + 1, 2 * h + 1))
+        dome = np.zeros_like(g)
+        yy, xx = np.mgrid[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1].astype(np.float64)
+        for oy in off:
+            for ox in off:
+                q = np.stack([xx + ox - x, yy + oy - y], -1)
+                qa = q @ V
+                rr0 = np.sqrt(
+                    (qa[..., 0] / max(a[0], 1e-6)) ** 2
+                    + (qa[..., 1] / max(a[1], 1e-6)) ** 2
+                )
+                dome += np.exp(
+                    -0.5 * (rr0 / r["dome_sd"]) ** 2
+                )  # the relief stays a round dome
+                st = q @ Pi.T  # tangent-plane coordinates, radii
+                rr = np.hypot(st[..., 0], st[..., 1]) / _radius(
+                    rec, np.arctan2(st[..., 1], st[..., 0])
+                )
+                ij = (
+                    (np.clip(st, -t["ext"], t["ext"]) + t["ext"])
+                    / (2 * t["ext"])
+                    * (t["grid"] - 1)
+                )
+                mult = map_coordinates(
+                    tex, [ij[..., 1].ravel(), ij[..., 0].ravel()], order=1
+                ).reshape(rr.shape)
+                g += (
+                    mult
+                    * (1 + (r["centre"] - 1) * np.clip(1 - rr * rr, 0, 1))
+                    / (1 + np.exp((rr - 1) / m["edge"]))
+                )
+        g /= k * k
+        dome *= m["height"] * rho / (k * k)
+        gy, gx = np.gradient(dome)
+        tt = -(b[0] * gx + b[1] * gy) / mean
+        if r["psf_px"] > 0:
+            g = cv2.GaussianBlur(g, (0, 0), r["psf_px"])
+            tt = cv2.GaussianBlur(tt, (0, 0), r["psf_px"])
+        sk = skin_px[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1] >= r["skin_min"]
+        g = (
+            np.clip(m["drop"] * g / (1 + (r["centre"] - 1) * 0.75), 0, r["max_drop"])
+            * sk
+        )
+        win = D[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1]
+        np.maximum(win, g.astype(np.float32), out=win)
+        Tm[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1] += (tt * sk).astype(np.float32)
+        seen.append(True)
+    if extra > 0.05:
+        D = cv2.GaussianBlur(D, (0, 0), extra)
+        Tm = cv2.GaussianBlur(Tm, (0, 0), extra)
+    return D, Tm, seen
+
+
+def target_tint(img, D, gain, red):
+    """The tint (da*/dL*, db*/dL*) that puts a mark's core at a colour more colourful than the skin around it."""
+    near = D > 0.01 * D.max()
+    k = np.ones((3, 3), np.uint8)
+    ring = cv2.dilate(near.astype(np.uint8), k, iterations=4).astype(
+        bool
+    ) & ~cv2.dilate(near.astype(np.uint8), k, iterations=2).astype(bool)
+    skin = bgr_to_lab(img).astype(np.float64)[ring].mean(0)
+    dL = (skin[0] + 16.0) * (
+        (1.0 - float(D.max())) ** (2.2 / 3.0) - 1.0
+    )  # core darkening, < 0
+    C = float(np.hypot(skin[1], skin[2])) + gain * -dL
+    a = skin[1] + red * -dL
+    b = float(np.sqrt(max(C * C - a * a, 0.0)))
+    return float((a - skin[1]) / dL), float((b - skin[2]) / dL)
+
+
+def _cover(D, out, img):
+    """Where the layer hides the freckles under it: its own drop, kept only where it changed the pixel (a faint
+    mark that rounds away must not hide anything, or switching it off would change a pixel it never touched)."""
+    c = (
+        np.clip(D / max(0.5 * float(D.max()), 1e-6), 0, 1)
+        if D.max() > 0
+        else np.zeros(D.shape, np.float32)
+    )
+    return c * (out != img).any(-1)
+
+
+def _skin_and_proj(marks, face, shape):
+    proj = G.project([(m["u"], m["v"]) for m in marks], face, shape)
+    skin_px, _ = G.wrap(np.ascontiguousarray(SM.mole_skin()), face, shape)
+    return proj, skin_px
+
+
+def draw_moles(img, face, layer, darkness, s_face):
+    """The mole layer alone on the picture, and its cover."""
+    r = layer["draw"]
+    moles = layer["moles"]
+    if not moles:
+        return img, np.zeros(img.shape[:2], np.float32), dict(moles_drawn=0)
+    b, mean = light(img, face, r)
+    extra = float(np.sqrt(max(s_face**2 - r["psf_px"] ** 2, 0.0)))
+    marks = [dict(m, rec=mole_shape_record(m["id"], r), drop=darkness * r["reference_drop"], height=r["height"],
+                  edge=r["edge"]) for m in moles]  # fmt: skip
+    proj, skin_px = _skin_and_proj(marks, face, img.shape)
+    D, T, seen = mark_layers(marks, face, img.shape, b, mean, extra, r, proj, skin_px)
+    shaded = np.clip(
+        np.round(img.astype(np.float32) * (1.0 + T[..., None])), 0, 255
+    ).astype(np.uint8)
+    out = shaded
+    c = r["colour"]
+    n, lab = cv2.connectedComponents((D > 0.01 * D.max()).astype(np.uint8))
+    for i in range(1, n):  # one target colour per mole, measured on the shaded picture
+        Di = np.where(lab == i, D, 0.0).astype(D.dtype)
+        out = apply_drop(
+            out, Di, target_tint(shaded, Di, c["gain"], c["red"]), r["exponent"]
+        )
+    return out, _cover(D, out, img), dict(moles_drawn=int(sum(seen)))
+
+
+def draw_blemishes(img, face, layer, strength, s_face):
+    """The blemish layer alone on the picture, and its cover."""
+    r = layer["draw"]
+    recs = layer["blemishes"]
+    zero = np.zeros(img.shape[:2], np.float32)
+    if strength <= 0 or not recs:
+        return img, zero, dict(blemishes_drawn=0)
+    b, mean = light(img, face, r)
+    extra = float(np.sqrt(max(s_face**2 - r["psf_px"] ** 2, 0.0)))
+    proj, skin_px = _skin_and_proj(recs, face, img.shape)
+    drawn = []
+    for rec, pr in zip(recs, proj):
+        k = r["kinds"][rec["kind"]]
+        m = dict(u=rec["u"], v=rec["v"], d_mm=rec["d_mm"], rec=blemish_shape_record(rec, r),
+                 drop=k["drop"] * strength, height=k["height"], edge=r["edge"] * k["edge"])  # fmt: skip
+        Di, Ti, seen = mark_layers(
+            [m], face, img.shape, b, mean, extra, r, [pr], skin_px
+        )
+        if seen[0] and Di.max() > 0:
+            drawn.append((rec, Di, Ti))
+    Tt = np.zeros(img.shape[:2], np.float32)
+    cover = np.zeros(img.shape[:2], np.float32)
+    for _, Di, Ti in drawn:
+        Tt += Ti
+        np.maximum(
+            cover, np.clip(Di / max(0.5 * float(Di.max()), 1e-6), 0, 1), out=cover
+        )
+    out = np.clip(
+        np.round(img.astype(np.float32) * (1.0 + Tt[..., None])), 0, 255
+    ).astype(np.uint8)
+    for rec, Di, _ in drawn:
+        mode, val = r["kinds"][rec["kind"]]["colour"]
+        tint = (
+            target_tint(img, Di, val, r["colour"]["red"])
+            if mode == "target"
+            else tuple(val)
+        )
+        out = apply_drop(out, Di, tint, r["exponent"])
+    return out, cover * (out != img).any(-1), dict(blemishes_drawn=len(drawn))

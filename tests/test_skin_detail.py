@@ -1,0 +1,324 @@
+"""The skin-detail drawing core: freckle, mole and blemish layers applied to a face.
+
+The fixture is synthetic: the canonical face posed at a known turn (so the landmarks are exact), painted as
+flat skin with dark features to measure its blur on, and a seeded freckle map. No real face is involved.
+Byte-identity with the research renders was checked when the core was ported (6 research faces x 3 dial
+settings, each layer alone and combined, 0 pixels different); these tests hold the properties that make a
+saved layer trustworthy: it redraws the same bytes, switching a layer off touches nothing it never drew,
+the approved limits are enforced, and every stored drawing number is read.
+"""
+
+import copy
+import json
+
+import cv2
+import numpy as np
+import pytest
+
+from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import skin_map as SM
+from pixlstash.skin_detail.apply import (
+    FaceLandmarks,
+    StackEntry,
+    apply,
+    check_layer,
+    check_strength,
+    compose,
+    draw_face,
+    load_maps,
+    new_layer,
+    save_maps,
+)
+from pixlstash.skin_detail.colour import edge_sigma
+from pixlstash.skin_detail.layers import draw_blemishes, draw_moles
+
+SIZE = 420
+YAW_DEG = 20.0
+SCALE = 22.0  # px per cm of the canonical face
+
+
+def _posed(points, yaw_deg=YAW_DEG):
+    a = np.radians(yaw_deg)
+    ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    flip = np.diag([1.0, -1.0, -1.0])  # canonical y up, z out -> picture y down, z away
+    return (SCALE * (flip @ ry @ points.T)).T + [SIZE / 2, SIZE / 2 - 10, 0]
+
+
+def _landmarks(yaw_deg=YAW_DEG):
+    lm68 = _posed(G.A68, yaw_deg)
+    lm106 = np.zeros((106, 2))
+    lm106[G.NOSE106] = _posed(G.N106, yaw_deg)[:, :2]
+    return FaceLandmarks(lm68=lm68, lm106=lm106, ref="synthetic")
+
+
+def _picture(face):
+    """Flat skin lit from the left, with dark eyes, brows and lips so the face has edges to measure."""
+    rng = np.random.default_rng(7)
+    img = np.empty((SIZE, SIZE, 3), np.float32)
+    img[:] = (150, 172, 214)  # BGR skin
+    img *= np.linspace(1.08, 0.92, SIZE)[None, :, None]
+    for loop in SM.LOOPS.values():
+        cv2.fillPoly(img, [np.round(face.pts[loop]).astype(np.int32)], (60, 60, 90))
+    img += rng.normal(0, 1.5, img.shape)
+    return np.clip(cv2.GaussianBlur(img, (0, 0), 0.8), 0, 255).astype(np.uint8)
+
+
+def _freckle_maps():
+    """A seeded freckle map: brown spots on the map's skin, grown to the padded canvas unchanged."""
+    rng = np.random.default_rng(11)
+    lab = np.zeros((G.MAP, G.MAP, 3), np.float32)
+    ys, xs = np.where(SM.skin_mask() > 0.9)
+    for i in rng.choice(len(xs), 400, replace=False):
+        spot = np.zeros((G.MAP, G.MAP), np.float32)
+        cv2.circle(spot, (int(xs[i]), int(ys[i])), int(rng.integers(3, 7)), 1.0, -1)
+        spot = cv2.GaussianBlur(spot, (0, 0), 1.5)
+        lab += spot[..., None] * np.array([-rng.uniform(3, 7), 1.0, 2.0], np.float32)
+    ext = np.zeros((G.EXT_N, G.EXT_N, 3), np.float32)
+    ext[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP] = lab
+    return lab, ext
+
+
+def _layers(sha):
+    uv = G.UV_PX
+    freckles = new_layer(
+        "freckles",
+        amount=0.5,
+        nose=0.3,
+        seeds=dict(nose=82, face=96, face_thin=98, map_thin=120),
+        map=dict(sha256=sha, master_blur_map_px=1.4),
+    )
+    moles = new_layer(
+        "moles",
+        moles=[
+            dict(id="m1", u=float(uv[205, 0]), v=float(uv[205, 1]), d_mm=4.0),
+            dict(id="m2", u=float(uv[425, 0]), v=float(uv[425, 1]), d_mm=3.2),
+        ],
+    )
+    blemishes = new_layer(
+        "blemishes",
+        blemishes=[
+            dict(id="b1", kind="faded", u=262.0, v=702.0, d_mm=3.4, seed=1),
+            dict(id="b2", kind="red", u=592.0, v=232.0, d_mm=2.4, seed=2),
+            dict(id="b3", kind="healed", u=792.0, v=762.0, d_mm=3.3, seed=3),
+        ],
+    )
+    return freckles, moles, blemishes
+
+
+@pytest.fixture(scope="module")
+def scene(tmp_path_factory):
+    lm = _landmarks()
+    face = G.fit_face(lm.lm68, lm.lm106)
+    img = _picture(face)
+    path = tmp_path_factory.mktemp("skin_detail") / "freckles.npz"
+    sha = save_maps(path, *_freckle_maps())
+    maps = load_maps(path, sha)
+    freckles, moles, blemishes = _layers(sha)
+    stack = [
+        StackEntry(freckles, 1.0, maps),
+        StackEntry(moles, 0.5),
+        StackEntry(blemishes, 1.0),
+    ]
+    out, report = apply(img, [lm], stack)
+    alone = {e.layer["kind"]: draw_face(img, face, [e])[0] for e in stack}
+    return dict(lm=lm, face=face, img=img, path=path, sha=sha, maps=maps, stack=stack, out=out, report=report,
+                alone=alone)  # fmt: skip
+
+
+def test_the_fit_lands_on_the_posed_face(scene):
+    face = scene["face"]
+    assert np.allclose(face.pts[:468], _posed(G.V)[:, :2], atol=1e-6)
+    assert abs(abs(face.yaw) - YAW_DEG) < 1e-6
+
+
+def test_every_layer_draws_and_only_on_the_face(scene):
+    img = scene["img"]
+    assert scene["report"].skipped == []
+    hull = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillConvexPoly(
+        hull, cv2.convexHull(np.round(G.ExtFace(scene["face"]).pts).astype(np.int32)), 1
+    )
+    hull = cv2.dilate(hull, np.ones((9, 9), np.uint8)) > 0
+    for kind, out in scene["alone"].items():
+        changed = (out != img).any(-1)
+        assert changed.sum() > 30, kind
+        assert not (changed & ~hull).any(), kind
+    rec = {r["kind"]: r for r in scene["report"].drawn[0]["records"]}
+    assert rec["moles"]["moles_drawn"] == 2
+    assert rec["blemishes"]["blemishes_drawn"] == 3
+    assert rec["freckles"]["program_marks_drawn"] > 0
+
+
+def test_a_saved_layer_redraws_the_same_bytes(scene):
+    """Layers read back from JSON and the map read back from disk draw the picture bit for bit."""
+    stack = [
+        StackEntry(
+            json.loads(json.dumps(e.layer)),
+            e.strength,
+            load_maps(scene["path"], scene["sha"]) if e.maps else None,
+        )
+        for e in scene["stack"]
+    ]
+    out, _ = apply(scene["img"], [scene["lm"]], stack)
+    assert np.array_equal(out, scene["out"])
+
+
+def test_switching_a_layer_off_changes_no_pixel_it_never_drew(scene):
+    img, alone = scene["img"], scene["alone"]
+    drawn = [
+        (k, alone[k], None if k == "freckles" else _cover_of(scene, k))
+        for k in ("freckles", "moles", "blemishes")
+    ]
+    full = compose(img, drawn)
+    assert np.array_equal(full, scene["out"])
+    for i, (kind, out, _) in enumerate(drawn):
+        untouched = (out == img).all(-1)
+        rest = drawn[:i] + drawn[i + 1 :]
+        assert np.array_equal(full[untouched], compose(img, rest)[untouched]), kind
+        assert np.array_equal(compose(img, [drawn[i]]), out), kind
+
+
+def test_layer_order_does_not_change_the_picture(scene):
+    out, _ = apply(scene["img"], [scene["lm"]], list(reversed(scene["stack"])))
+    assert np.array_equal(out, scene["out"])
+
+
+def _cover_of(scene, kind):
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == kind)
+    s = edge_sigma(
+        scene["img"], G.face_region_rounded(scene["face"], scene["img"].shape)
+    )[0]
+    draw = draw_moles if kind == "moles" else draw_blemishes
+    out, cover, _ = draw(scene["img"], scene["face"], entry.layer, entry.strength, s)
+    assert np.array_equal(out, scene["alone"][kind])
+    return cover
+
+
+@pytest.mark.parametrize(
+    "kind, strength",
+    [
+        ("freckles", 1.01),
+        ("freckles", -0.1),
+        ("moles", 0.39),
+        ("moles", 0.66),
+        ("blemishes", 1.5),
+        ("moles", True),
+    ],
+)
+def test_strength_outside_the_approved_range_is_refused(kind, strength):
+    with pytest.raises(ValueError):
+        check_strength(kind, strength)
+
+
+def test_strength_at_the_approved_limits_is_accepted():
+    for kind, lo, hi in (
+        ("freckles", 0.0, 1.0),
+        ("moles", 0.40, 0.65),
+        ("blemishes", 0.0, 1.0),
+    ):
+        check_strength(kind, lo)
+        check_strength(kind, hi)
+
+
+@pytest.mark.parametrize(
+    "kind, path, value",
+    [
+        ("freckles", ("amount",), 0.68),
+        ("freckles", ("nose",), 1.2),
+        ("freckles", ("seeds", "nose"), 1.5),
+        (
+            "moles",
+            ("moles",),
+            [dict(id=f"m{i}", u=500.0, v=600.0, d_mm=3.0) for i in range(4)],
+        ),
+        ("moles", ("moles",), [dict(id="m1", u=500.0, v=600.0, d_mm=3.0)] * 2),
+        ("moles", ("moles",), [dict(id="m1", u=1200.0, v=600.0, d_mm=3.0)]),
+        (
+            "blemishes",
+            ("blemishes",),
+            [dict(id="b", kind="scar", u=500.0, v=600.0, d_mm=3.0, seed=1)],
+        ),
+        ("blemishes", ("draw", "kinds"), None),
+        ("moles", ("schema",), 2),
+    ],
+)
+def test_a_layer_outside_what_was_approved_is_refused(scene, kind, path, value):
+    layer = copy.deepcopy(
+        next(e.layer for e in scene["stack"] if e.layer["kind"] == kind)
+    )
+    check_layer(layer)
+    target = layer
+    for k in path[:-1]:
+        target = target[k]
+    if value is None:
+        del target[path[-1]]
+    else:
+        target[path[-1]] = value
+    with pytest.raises(ValueError):
+        check_layer(layer)
+    entry = StackEntry(layer, 1.0 if kind != "moles" else 0.5, scene["maps"])
+    with pytest.raises(ValueError):
+        apply(scene["img"], [scene["lm"]], [entry])
+
+
+@pytest.mark.parametrize(
+    "kind, path, value",
+    [
+        ("freckles", ("marks", "chroma"), 0.12),
+        ("freckles", ("reference_strength",), 0.5),
+        ("moles", ("reference_drop",), 0.4),
+        ("moles", ("colour", "gain"), 0.2),
+        ("blemishes", ("kinds", "faded", "drop"), 0.1),
+    ],
+)
+def test_the_stored_drawing_numbers_are_the_ones_drawn_with(scene, kind, path, value):
+    """Changing a number in a layer's stored rule changes the picture: the applier reads the rule it was
+    saved with, not this version's defaults."""
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == kind)
+    layer = copy.deepcopy(entry.layer)
+    target = layer["draw"]
+    for k in path[:-1]:
+        target = target[k]
+    target[path[-1]] = value
+    out, _ = draw_face(
+        scene["img"], scene["face"], [StackEntry(layer, entry.strength, entry.maps)]
+    )
+    assert not np.array_equal(out, scene["alone"][kind])
+
+
+def test_a_face_with_no_edges_is_left_as_it_was_and_reported(scene):
+    flat = np.full_like(scene["img"], 160)
+    out, report = apply(flat, [scene["lm"]], scene["stack"])
+    assert out is flat
+    assert report.drawn == []
+    assert [s["ref"] for s in report.skipped] == ["synthetic"]
+    assert "edge" in report.skipped[0]["reason"]
+
+
+def test_a_freckle_map_changed_on_disk_is_refused(scene, tmp_path):
+    path = tmp_path / "freckles.npz"
+    path.write_bytes(scene["path"].read_bytes() + b"\0")
+    with pytest.raises(ValueError, match="changed on disk"):
+        load_maps(path, scene["sha"])
+
+
+def test_an_empty_stack_changes_nothing(scene):
+    out, report = apply(scene["img"], [scene["lm"]], [])
+    assert out is scene["img"] and report.drawn == [] and report.skipped == []
+
+
+@pytest.mark.parametrize("kind", ["moles", "blemishes"])
+def test_a_mark_hides_freckles_only_where_it_drew(scene, kind):
+    """A mark's cover is zero wherever its own drawing left the pixel as it was (a faint skirt that rounds
+    away must not hide the freckles under it), and where it fully covers, the freckles do not show."""
+    img = scene["img"]
+    cover = _cover_of(scene, kind)
+    untouched = (scene["alone"][kind] == img).all(-1)
+    assert cover.max() == 1.0
+    assert not cover[untouched].any()
+    drawn = [(kind, scene["alone"][kind], cover)]
+    with_freckles = compose(
+        img, drawn + [("freckles", scene["alone"]["freckles"], None)]
+    )
+    full = cover >= 1.0
+    assert np.array_equal(with_freckles[full], compose(img, drawn)[full])

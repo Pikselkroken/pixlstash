@@ -234,6 +234,8 @@ DEFERRED_FROM_GATE = frozenset(
         "test_quality_task_shutdown.py",
         "test_reference_folder_listing_count_parity.py",
         "test_server_simple.py",
+        # Loads the buffalo_l landmark models, as the other InsightFace suites here do.
+        "test_skin_detail_landmarks.py",
         "test_smart_score_invalidation.py",
         "test_stack_position_invariant.py",
         "test_startup_banner_encoding.py",
