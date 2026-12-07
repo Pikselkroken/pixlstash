@@ -136,6 +136,10 @@ def test_the_rule_keeps_only_what_says_which_pictures():
         "character_id=3&face_cluster=0",
         "character_id=3&face_cluster=1&face_cluster_threshold=2",
         "face_cluster=1",
+        "character_id=%C2%B3&face_cluster=1",
+        pytest.param(
+            f"character_id={'1' * 5000}&face_cluster=1", id="character_id-5000-digits"
+        ),
     ],
 )
 def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad):

@@ -28,6 +28,7 @@ scope*: they resolve to candidate-id sets and stay in ``filter_helpers.py``.  Co
 with a pre-resolved set via the caller's own ``Picture.id.in_(...)`` clause.
 """
 
+import contextlib
 import json
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Sequence
@@ -297,7 +298,10 @@ def parse_face_cluster(
     below 1 and a threshold outside 0.05-0.95.
     """
     if isinstance(character_id, str) and character_id.isdigit():
-        character_id = int(character_id)
+        # isdigit() passes "³", which int() refuses, as it does a string past
+        # its digit limit. Either is then no person's id.
+        with contextlib.suppress(ValueError):
+            character_id = int(character_id)
     if not isinstance(character_id, int):
         raise HTTPException(
             status_code=422, detail="face_cluster needs one person's character_id"
