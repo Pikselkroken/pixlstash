@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia } from "pinia";
+
+vi.mock("vuetify/components", () => ({
+  VIcon: { name: "v-icon", template: "<i><slot /></i>" },
+  // Menus render their content inline, so each menu item is in the DOM.
+  VMenu: { name: "v-menu", template: '<div><slot name="activator" :props="{}" /><slot /></div>' },
+  VDialog: { name: "v-dialog", template: "<div><slot /></div>" },
+  VCheckbox: { name: "v-checkbox", template: "<input type='checkbox' />" },
+  VTooltip: { template: '<slot name="activator" :props="{}" :is-active="false" />' },
+}));
+
+vi.mock("../../api/skinDetail.js", () => ({
+  getSkinDetail: vi.fn(),
+  createSkinSet: vi.fn(),
+  patchSkinSet: vi.fn(),
+  deleteSkinSet: vi.fn(),
+  createSkinLayer: vi.fn(),
+  copySkinLayer: vi.fn(),
+  deleteSkinLayer: vi.fn(),
+  patchSkinLayer: vi.fn(),
+  getSkinBuild: vi.fn(),
+  previewSkinDetail: vi.fn(),
+  faceMapForPicture: vi.fn(),
+}));
+vi.mock("../../api/pictures.js", () => ({
+  listPictureFaces: vi.fn(),
+  pictureMediaUrl: vi.fn(() => "/api/v1/pictures/42.jpg"),
+}));
+vi.mock("../../api/characters.js", () => ({
+  getCharacterName: vi.fn(),
+}));
+
+import * as skinApi from "../../api/skinDetail.js";
+import * as picturesApi from "../../api/pictures.js";
+import * as charactersApi from "../../api/characters.js";
+import SkinDetailSection from "./SkinDetailSection.vue";
+import SkinDetailSetBand from "./SkinDetailSetBand.vue";
+import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
+
+// Limits chosen so that no value in the component could be a coincidence:
+// the mole range here is 0.3 to 0.7, not the 0.4 to 0.65 default.
+const LIMITS = {
+  strength: { freckles: [0, 1, 1], moles: [0.3, 0.7, 0.45], blemishes: [0, 1, 1] },
+  freckles: { amount: [0, 0.67, 0.24], nose: [0, 1, 0.3] },
+  max_moles: 3,
+  max_blemishes: 8,
+  blemish_count: [0, 8, 6],
+};
+const LAYERS = [
+  { id: 7, character_id: 3, name: "Moles · face", kind: "moles", set_ids: [1, 4], moles: [{ u: 1, v: 2, d_mm: 2, part: "chin" }] },
+  { id: 8, character_id: 3, name: "Blemishes · six", kind: "blemishes", set_ids: [1], blemishes: [] },
+  { id: 9, character_id: 3, name: "Freckles · light", kind: "freckles", set_ids: [4], amount: 0.24, nose: 0.3 },
+];
+const SETS = [
+  { id: 1, character_id: 3, name: "Everyday", colour: 0, layers: [{ layer_id: 7, strength: 0.5 }, { layer_id: 8, strength: 0.8 }] },
+  { id: 4, character_id: 3, name: "Close-up", colour: 1, layers: [{ layer_id: 7, strength: 0.6 }, { layer_id: 9, strength: 1 }] },
+];
+const PICTURE = { id: 42, format: "jpg" };
+
+function mountSection() {
+  return mount(SkinDetailSection, {
+    props: { picture: PICTURE },
+    global: { plugins: [createPinia()] },
+    attachTo: document.body,
+  });
+}
+
+async function settle() {
+  await flushPromises();
+  await flushPromises();
+}
+
+function rowNames(wrapper) {
+  return wrapper.findAll('[data-testid="skin-detail-layer"] .skin-detail__name').map((n) => n.text());
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }]);
+  charactersApi.getCharacterName.mockResolvedValue({ name: "The Botanist" });
+  skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS, sets: SETS });
+  skinApi.previewSkinDetail.mockResolvedValue({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
+  skinApi.copySkinLayer.mockResolvedValue(undefined);
+  skinApi.deleteSkinSet.mockResolvedValue({ deleted_set: 1, deleted_layers: [] });
+  globalThis.URL.createObjectURL = vi.fn(() => "blob:preview");
+  globalThis.URL.revokeObjectURL = vi.fn();
+});
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+describe("SkinDetailSection", () => {
+  // The band shows the chosen set; picking another set swaps the layer list.
+  it("the band lists the person's sets and switching changes the layer list", async () => {
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
+    expect(rowNames(wrapper)).toEqual(["Moles · face", "Blemishes · six"]);
+
+    const closeUp = wrapper
+      .findAll('[role="menuitemradio"]')
+      .find((b) => b.text().includes("Close-up"));
+    expect(closeUp).toBeTruthy();
+    await closeUp.trigger("click");
+    await settle();
+
+    expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Close-up");
+    expect(rowNames(wrapper)).toEqual(["Moles · face", "Freckles · light"]);
+  });
+
+  // A slider takes the kind's range from the server's limits.
+  it("a strength slider uses the kind's range from limits", async () => {
+    const wrapper = mountSection();
+    await settle();
+    const slider = wrapper.get('[data-testid="skin-detail-strength-7"]');
+    expect(slider.attributes("min")).toBe("0.3");
+    expect(slider.attributes("max")).toBe("0.7");
+    const blemish = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    expect(blemish.attributes("min")).toBe("0");
+    expect(blemish.attributes("max")).toBe("1");
+  });
+
+  // Make a copy for this set only: route 8 with replace_in_set = the set.
+  it("Make a copy for the set calls the copy route with replace_in_set", async () => {
+    const wrapper = mountSection();
+    await settle();
+    const copy = wrapper
+      .findAll("button")
+      .find((b) => b.text() === "Make a copy for Everyday only");
+    expect(copy).toBeTruthy();
+    await copy.trigger("click");
+    await settle();
+    expect(skinApi.copySkinLayer).toHaveBeenCalledWith(3, 7, { replaceInSet: 1 });
+  });
+
+  // The delete confirm passes its own choice through: the section sends
+  // delete_layers as the dialog reported it.
+  it("deleting a set sends the confirm's delete_layers choice", async () => {
+    const wrapper = mountSection();
+    await settle();
+    const band = wrapper.findComponent(SkinDetailSetBand);
+    band.vm.$emit("act", "delete", SETS[1]);
+    await settle();
+    const dialog = wrapper.findComponent(SkinDetailDeleteSetDialog);
+    expect(dialog.props("open")).toBe(true);
+    dialog.vm.$emit("confirm", { deleteLayers: false });
+    await settle();
+    expect(skinApi.deleteSkinSet).toHaveBeenLastCalledWith(3, 4, { deleteLayers: false });
+
+    band.vm.$emit("act", "delete", SETS[1]);
+    await settle();
+    wrapper.findComponent(SkinDetailDeleteSetDialog).vm.$emit("confirm", { deleteLayers: true });
+    await settle();
+    expect(skinApi.deleteSkinSet).toHaveBeenLastCalledWith(3, 4, { deleteLayers: true });
+  });
+
+  // Preview asks the server for the set, unsaved, and the picture is shown with
+  // it; Apply sends the people map (with the changed strength) to the plugin.
+  it("preview and apply send the set and its strengths for this picture", async () => {
+    const wrapper = mountSection();
+    await settle();
+
+    const input = wrapper.get('[data-testid="skin-detail-strength-7"]');
+    input.element.value = "0.65";
+    await input.trigger("input");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+
+    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.65, 8: 0.8 } },
+    });
+    expect(wrapper.emitted("preview").at(-1)[0]).toEqual({ url: "blob:preview", label: "Everyday" });
+    expect(wrapper.get('[data-testid="skin-detail-preview-label"]').text()).toBe(
+      "Previewing Everyday · not applied",
+    );
+
+    await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
+    await settle();
+    const [request] = wrapper.emitted("run-plugin").at(-1);
+    expect(request.pluginName).toBe("skin_detail");
+    expect(request.pictureIds).toEqual([42]);
+    expect(request.compare).toBe(true);
+    expect(JSON.parse(request.parameters.people)).toEqual({
+      3: { set_id: 1, strengths: { 7: 0.65, 8: 0.8 } },
+    });
+  });
+});

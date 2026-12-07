@@ -44,6 +44,7 @@ from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.snapshot_service import restore_skin_detail_maps
 from pixlstash.services.workflow_ghost_service import requeue_library_ghosts
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
@@ -819,7 +820,13 @@ class FullRestoreMixin:
             if auth_service is not None:
                 auth_service.close_auth_for_restore(restore_request_lease)
 
+            snapshot_manifest = self._get_snapshot_or_raise(
+                snapshot_id
+            ).manifest_relative_path
             db.run_control_task(_do_swap)
+            # The skin-detail freckle maps are files beside the database; bring
+            # back the ones the restored rows may name again.
+            restore_skin_detail_maps(vault_root, snapshot_manifest)
             # Clear API tokens before anything else touches the swapped-in DB,
             # so no later failure in the cleanup below can leave a restored
             # token row in place.  ``run_control_task`` has returned, so the

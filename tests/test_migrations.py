@@ -2551,6 +2551,13 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
             }
             assert added == _COLUMNS_ADDED_AFTER_0156
             after = _schema_and_rows(conn, known=before)
+            # The triggers and indexes that migrations after 0156 add (the
+            # skin-detail library triggers, for one) are not the rebuild's: compare
+            # only the ones that existed when this snapshot was taken.
+            known_dependents = {row[1] for row in before["dependents"]}
+            after["dependents"] = [
+                row for row in after["dependents"] if row[1] in known_dependents
+            ]
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
             sequence = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))

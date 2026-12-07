@@ -477,6 +477,12 @@
   --kind-cast: var(--v-theme-secondary);          /* raspberry: people, outfits */
   --kind-location: var(--v-theme-tertiary);       /* teal: locations */
   --kind-prop: var(--v-theme-quaternary);         /* violet: props */
+  /* A skin-detail set's colour (Edit tab, Studio Finish). Quieter than a
+     project's 16% band, 6% rows and full tile: a wash of its palette colour.
+     Lead-designer ruling; the light theme needs a visual check. */
+  --set-band-wash: 9%;
+  --set-row-wash: 3%;
+  --set-tile-strength: 60%;
   /* Memory in use that is not any tenant's (other apps). A texture, so it
      reads without colour. */
   --hatch-not-ours: repeating-linear-gradient(

@@ -592,6 +592,14 @@
                 class="lightbox-draw-rect"
                 :style="drawRectStyle"
               ></div>
+              <!-- A skin detail set drawn over the picture, not saved (Edit tab). -->
+              <img
+                v-if="skinPreview"
+                class="skin-detail-preview"
+                :src="skinPreview.url"
+                alt=""
+                :style="wordLayerStyle(lightboxDims)"
+              />
               <!-- The Edit tab's selection and crop frame (Paint tools). -->
               <PaintLayer
                 v-if="paintActive && lightboxReady"
@@ -1287,6 +1295,12 @@
                 </AppButton>
               </div>
             </div>
+            <SkinDetailSection
+              v-if="image?.id"
+              :picture="image"
+              @run-plugin="(request) => emit('run-plugin', request)"
+              @preview="skinPreview = $event"
+            />
           </template>
         </LightboxEditPanel>
       </AppInspector>
@@ -1404,6 +1418,7 @@ import LightboxWorkbenchShelf from "./LightboxWorkbenchShelf.vue";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
+import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 import PaintOptionsBar from "./PaintOptionsBar.vue";
 import { useFacePick } from "../../composables/useFacePick";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
@@ -5772,6 +5787,8 @@ function onTouchEnd(event) {
 }
 
 const faceBboxes = ref([]);
+// The Edit tab's skin detail preview ({url, label}), drawn over the picture.
+const skinPreview = ref(null);
 const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);

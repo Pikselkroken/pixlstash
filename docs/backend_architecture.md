@@ -670,6 +670,15 @@ Public guest scoring and shared-link endpoints.
 | DELETE | /api/v1/characters/{character_id}/faces                                       | characters      | Unassign faces from character                                 |
 | POST   | /api/v1/characters/{character_id}/sheets/rank                                 | characters      | Rank drawn character sheets                                   |
 | POST   | /api/v1/characters/{character_id}/sheets/use                                  | characters      | Use character sheets                                          |
+| GET    | /api/v1/characters/{character_id}/skin-detail                                 | characters      | A person's skin-detail layers and sets                        |
+| GET    | /api/v1/characters/{character_id}/skin-detail/builds/{build_id}               | characters      | The status of a freckle map build                             |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers                          | characters      | Make a layer                                                  |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Change a layer                                                |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Delete a layer                                                |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy          | characters      | Copy a layer                                                  |
+| POST   | /api/v1/characters/{character_id}/skin-detail/sets                            | characters      | Make a set                                                    |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Change a set                                                  |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Delete a set                                                  |
 | PATCH  | /api/v1/characters/{id}                                                       | characters      | Update character                                              |
 | DELETE | /api/v1/characters/{id}                                                       | characters      | Delete character                                              |
 | GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                           |
@@ -860,6 +869,8 @@ Public guest scoring and shared-link endpoints.
 | DELETE | /api/v1/pictures/{id}/tags/{tag_id}                                           | tags            | Remove picture tag                                            |
 | GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                            |
 | POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
@@ -1895,6 +1906,53 @@ combined, 0 pixels different.
   face's 68 and 106 points. `BatchedFaceRunner` still skips the landmark models; `build_landmark_app` makes
   a separate CPU-only detector + landmark `FaceAnalysis` (a GPU one would need the VRAM budget's cap, §7). Measured on CPU: about 0.2 s a face for the landmarks and
   about 2 s a face for all three layers on a 1-2 MP picture.
+
+
+- **Storage** (`db_models/skin_detail.py`, migration 0160): `skin_detail_layer` (the core dict as
+  `layer_json`, and `map_file` for a freckle layer), `skin_detail_set` (name, colour) and
+  `skin_detail_set_layer` (a layer's position and strength in a set, PK `(set_id, layer_id)`). Every table
+  is library-scoped (`library_scope.py`). A layer can sit in several sets; a set's order is display order
+  only. Every foreign key between scoped tables gets the 0155 triggers, so a row cannot name another
+  library's parent.
+- **Map files** live under the vault: `skin_detail/<character_id>/<uuid>.npz`, one per freckle layer. Deleting
+  a layer deletes its file; copying a freckle layer copies the file, so no two layers share one. Deleting a
+  person removes `skin_detail/<character_id>/` (`routes/characters.py`, after the row delete). A snapshot
+  copies `skin_detail/` beside its database archive (`<uuid>.skin_detail`), and delete and GFS prune remove
+  that copy. Restoring a snapshot does not yet bring the copied maps back: a layer whose map is missing
+  reports that in plain words (`draw_people`, `_stack`).
+- **Routes** (`routes/skin_detail.py`, registry in `authz/registry.py`, table in `authz-coverage-matrix.md`):
+  reads of a person's skin detail are `character_scoped`; every write is `owner_only`, as the character writes
+  are; the preview and the face map are `picture_scoped` POSTs. The layer and set ids in a path are looked up
+  under the person in the path, so another person's id is a 404, and an id named in a body is a 422. The
+  router is included before the characters router, so `GET /characters/{id}/skin-detail` is not taken by
+  `/characters/{id}/{field}`. Mutations broadcast `characters_changed`.
+- **Limits** come from the core (`GET .../skin-detail` returns them as `limits`): strengths from
+  `STRENGTH_LIMITS`, the freckle dials from `FRECKLE_LIMITS`, moles and blemishes from `MAX_MOLES` and
+  `MAX_BLEMISHES`. A mole's size is checked in `apply.check_layer` against (0, 20] mm. The blemish count
+  default (6) is the only number the skin-detail service declares itself.
+- **Freckle builds run on their own thread, not on the TaskRunner.** `POST .../layers` with
+  `kind: "freckles"` returns 202 with `build_id`. A worker thread redraws the picture through ComfyUI
+  (`skin_detail.master.redraw_face`), builds the map (`skin_detail.build.freckle_maps`), saves the file and
+  inserts the layer. The reason is that a ComfyUI wait can take minutes, and the TaskRunner's GPU queue is
+  shared with the taggers and scorers, so a build there would hold their work. One build runs at a time
+  per server (a second is a 409). The status dict is `{status: running|done|failed, layer_id?, message?,
+  progress?}`; a failure carries the plain sentence the master gave, and `failed` is also set when the
+  thread ends without a result. The build checks that the person and the set still exist before it writes,
+  and removes its file if it does not save.
+- **The plugin** (`image_plugins/built-in/skin_detail.py`, "Skin detail") sets `needs_picture_context = True`.
+  `ImagePlugin.needs_picture_context` defaults to False, and only a plugin that sets it True is called with
+  the extra `picture_context=[...]` keyword (one dict per image, in order). Every other plugin's `run` is
+  called exactly as before. `image_plugins/service._picture_contexts` builds each context from the database:
+  `{picture_id, people: {"<character_id>": {name, faces: [FaceLandmarks], unfitted: [reason], sets: [{set_id,
+  name, colour, layers: [{layer_id, kind, strength, layer, map_path}]}]}}}`. The plugin reads no database.
+  Its one parameter `people` is the preview's JSON (`{"<character_id>": {"set_id", "strengths"}}`); empty
+  draws each person's first set at its saved strengths. Map files are loaded only for the sets drawn. A face
+  that cannot be measured or drawn is reported through `report_error` as "A face of <name> was left as it
+  was: <reason>", and the picture is returned unchanged when no person on it has a set.
+- **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin,
+  saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
+  the CORS middleware, `expose_headers`).
+- **Landmarks** are measured once per server by `landmark_app()` (CPU, reused), not per request.
 
 ---
 

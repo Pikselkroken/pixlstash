@@ -26,6 +26,7 @@ import { patchWorkflowCard } from "../api/workflows";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
+import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
   markFullRestoreSocketClosed,
@@ -521,6 +522,8 @@ export function useUpdatesSocket({
       } else if (payload?.type === "characters_changed") {
         // A face auto-assignment arrives as two of these back to back.
         refreshSidebarDebounced();
+        // The open Skin detail section re-reads its person (useSkinDetail).
+        window.dispatchEvent(new Event(SKIN_DETAIL_CHANGED_EVENT));
       } else if (payload?.type === "tags_changed") {
         const pictureIds = Array.isArray(payload.picture_ids)
           ? payload.picture_ids

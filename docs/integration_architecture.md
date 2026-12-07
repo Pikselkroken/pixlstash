@@ -9,7 +9,7 @@
 ## Table of Contents
 
 1. [Single-Origin Model](#1-single-origin-model)
-2. [API Surface & URL Prefix](#2-api-surface--url-prefix)
+2. [API Surface & URL Prefix](#2-api-surface--url-prefix) — incl. [2.13 The skin-detail contract](#213-the-skin-detail-contract)
 3. [API Client (`apiClient.js`)](#3-api-client-apiclientjs)
 4. [Authentication & Session](#4-authentication--session)
 5. [Share Tokens (Public Read-Only Access)](#5-share-tokens-public-read-only-access)
@@ -2271,6 +2271,74 @@ over `audio duration / video duration` of the lane, clamped to 1. Backend:
 
 ---
 
+
+### 2.13 The skin-detail contract
+
+A person's skin detail is saved as **layers** (what is drawn) and **sets** (a
+name, a colour and an ordered list of layers, each with a strength). A layer
+can be in several sets; a layer in none is "Not in a set". Drawing is order-free,
+so a set's order is display order only. The storage and the drawing are in
+backend §8.3.
+
+**Objects**
+
+```
+Layer = { id, character_id, name, kind: "moles"|"freckles"|"blemishes",
+          set_ids: [set id...],                 // [] = Not in a set
+          amount, nose,                         // freckles only
+          moles: [{id, u, v, d_mm, part}],      // moles only
+          blemishes: [{id, kind, u, v, d_mm, seed, part}], seed,   // blemishes only
+          created_at, updated_at }
+Set   = { id, character_id, name, colour: int,  // index into the set palette
+          layers: [{layer_id, strength}],       // display order
+          created_at, updated_at }
+Limits = { strength: {freckles: [min,max,default], moles: [...], blemishes: [...]},
+           freckles: {amount: [...], nose: [...]},
+           moles_d_mm: [min, max, default], max_moles, max_blemishes,
+           blemish_count: [min, max, default] }
+```
+
+`part` is a plain name for where a mark sits. Strength and dial ranges are the
+core's (`STRENGTH_LIMITS`, `FRECKLE_LIMITS`), and they are returned, not
+repeated by the client. A mole's `d_mm` is a diameter in mm of skin.
+
+**Routes** (all under `/api/v1`; reads are character-scoped, writes owner only,
+the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
+
+| Method | Path | Answer |
+|---|---|---|
+| GET | `/characters/{character_id}/skin-detail` | `{limits, layers, sets}` |
+| POST | `/characters/{character_id}/skin-detail/sets` | 201 Set. Body `{name, colour?, copy_of?: set id}` |
+| PATCH | `/characters/{character_id}/skin-detail/sets/{set_id}` | Set. Body `{name?, colour?, layers?: [{layer_id, strength}]}`; `layers` replaces the list |
+| DELETE | `/characters/{character_id}/skin-detail/sets/{set_id}?delete_layers=true\|false` | `{deleted_set, deleted_layers: [ids]}`; `true` also deletes layers used by no other set |
+| POST | `/characters/{character_id}/skin-detail/layers` | Moles or blemishes: 201 Layer. Freckles: 202 `{build_id}`. Optional `set_id` adds the layer to that set at the kind's default strength |
+| GET | `/characters/{character_id}/skin-detail/builds/{build_id}` | `{status: running\|done\|failed, layer_id?, message?, progress?}` |
+| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, moles?, count?, reshuffle?}` |
+| POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
+| DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
+| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?}}}`. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| POST | `/pictures/{picture_id}/skin-detail/face-map` | `{face_id, bbox, to_picture: [{x, y, d_px}], to_map: [{u, v, d_mm, part}]}`. Body `{character_id, face_id?, to_picture?: [{u, v, d_mm}], to_map?: [{x, y, d_px}]}` (picture pixels) |
+
+A layer or set id is always looked up under the person in the path. Another
+person's layer or set is a 404 in a path and a 422 in a body.
+
+**Mutations** of any of these broadcast `characters_changed`, so other tabs
+re-read the person's skin detail.
+
+**Errors** are `{detail: "a plain sentence"}`. A failed freckle build reports
+through its status object, with the reason the redraw gave, for example that
+ComfyUI cannot be reached.
+
+**Freckle build.** The redraw can take minutes, so it runs on a thread of its
+own with one build at a time per server. A second build while one runs is a
+409. The client polls the status object about once a second. A build of
+another person is a 404.
+
+**The preview's people map** uses the same keys as the plugin's `people`
+parameter, so a preview and a saved "Apply" draw the same pixels. A person with
+no face on the picture is ignored.
+
+---
 
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
 

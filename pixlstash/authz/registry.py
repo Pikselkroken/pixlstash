@@ -2573,7 +2573,67 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOOPBACK,
         justification="§16.3 RED LINE (#2295): stores the Python that is argv[0] of every later trainer process and the checkout it runs in, both checked on this host; loopback-only, allow_remote_host_ops can NOT loosen it",
     ),
+    # ── routes/skin_detail.py (skin detail: a person's layers and sets) ─────
+    ("GET", "/api/v1/characters/{character_id}/skin-detail"): RoutePolicy(
+        _CHAR, id_param="character_id"
+    ),
+    (
+        "GET",
+        "/api/v1/characters/{character_id}/skin-detail/builds/{build_id}",
+    ): RoutePolicy(_CHAR, id_param="character_id"),
+    ("POST", "/api/v1/characters/{character_id}/skin-detail/sets"): RoutePolicy(
+        _OWNER,
+        justification="Make a skin-detail set; POST blocked for READ tokens; owner only",
+    ),
+    (
+        "PATCH",
+        "/api/v1/characters/{character_id}/skin-detail/sets/{set_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Change a skin-detail set; PATCH blocked for READ tokens; owner only",
+    ),
+    (
+        "DELETE",
+        "/api/v1/characters/{character_id}/skin-detail/sets/{set_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Delete a skin-detail set and, optionally, its layers; DELETE blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/characters/{character_id}/skin-detail/layers"): RoutePolicy(
+        _OWNER,
+        justification="Make a skin-detail layer or start a freckle build; POST blocked for READ tokens; owner only",
+    ),
+    (
+        "PATCH",
+        "/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Change a skin-detail layer; PATCH blocked for READ tokens; owner only",
+    ),
+    (
+        "POST",
+        "/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Copy a skin-detail layer, with its map file; POST blocked for READ tokens; owner only",
+    ),
+    (
+        "DELETE",
+        "/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Delete a skin-detail layer and its map file; DELETE blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/pictures/{picture_id}/skin-detail/preview"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
+    ("POST", "/api/v1/pictures/{picture_id}/skin-detail/face-map"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
 }
+
 
 # Routes that exist only when a server-config flag is set. They are declared in
 # ROUTE_POLICIES above so the gate admits them WHEN mounted (an undeclared route

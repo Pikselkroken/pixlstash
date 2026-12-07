@@ -765,6 +765,24 @@ and the declarations themselves are pinned by
 | GET | `/api/v1/recipes/{recipe_id}/export` | owner_only |  | The recipe as a file, whole (v1.12 B8): prompt, negative, LoRA names with strengths, settings and seed. It withholds nothing — a recipe with those taken out makes nothing — so the response also carries `shares`, the plain list the export dialog shows before the owner agrees, including a line naming any model the shelf cannot vouch for, which is the same forgotten-name check the workflow export enforces by blanking. The row's id, its position in the tab and the picture it was saved from are dropped: they are this library's bookkeeping and mean nothing elsewhere. **It is also the first templated owner-class GET in `recipes.py`**, so this change adds `/api/v1/recipes/` to `auth.READ_BLOCKED_GET_PREFIXES` — the belt that keeps it closed if `AUTHZ_GATE_ENFORCING` is ever rolled back. Every other route in the module is a write, which the READ-token middleware refuses on the verb whatever the gate is doing; a GET returning the owner's prompt verbatim is not |
 | POST | `/api/v1/recipes/{recipe_id}/extract-workflow` | owner_only |  | Makes a saved recipe a manual workflow of its own: the graph the run planner builds for it (`_plan`, the one way a recipe becomes a graph, with ComfyUI not asked), stored as a `workflow_document` row with the recipe's name and the workflow it came from. The graph is resolved out of the whole library as `POST /workflows/run` resolves it, and a recipe id is a vault row id with no scope of its own, so the gate's owner check is the whole of its authorization; POST is also refused to READ tokens by method |
 
+### skin_detail.py (added 2026-12-07 — skin detail: a person's layers and sets)
+
+The reads of a person's skin detail are character-scoped, so a share token for that person can read them. Every write is owner only, like the character writes beside them. The preview and the face map read a picture and are picture-scoped; they are POST only because they carry a body, so the READ-token middleware refuses them to share tokens by method. A layer or set id is always looked up under the person in the path: another person's id is a 404, or a 422 when it is named in a body. The freckle build is a POST that returns 202 and runs on its own thread, not on the TaskRunner queue, so a ComfyUI wait does not hold other work.
+
+| Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
+|---|---|---|---|---|
+| GET | `/api/v1/characters/{character_id}/skin-detail` | character_scoped | id=character_id | The person's layers, sets and the dial limits. Reads rows only; no map file is read |
+| GET | `/api/v1/characters/{character_id}/skin-detail/builds/{build_id}` | character_scoped | id=character_id | The status of one freckle build for this person. A build of another person is a 404 |
+| POST | `/api/v1/characters/{character_id}/skin-detail/sets` | owner_only |  | Makes a set, optionally copying another of the person's sets; POST blocked for READ tokens |
+| PATCH | `/api/v1/characters/{character_id}/skin-detail/sets/{set_id}` | owner_only |  | Changes a set's name, colour or layer list; every layer must be this person's (422 otherwise); PATCH blocked for READ tokens |
+| DELETE | `/api/v1/characters/{character_id}/skin-detail/sets/{set_id}` | owner_only |  | Deletes a set; with `delete_layers=true` also the layers used by no other set, and their map files; DELETE blocked for READ tokens |
+| POST | `/api/v1/characters/{character_id}/skin-detail/layers` | owner_only |  | Makes a mole or blemish layer, or starts a freckle build (202). A picture point is fitted to this person's face on the picture; POST blocked for READ tokens |
+| PATCH | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Changes a layer's name, dials, moles or blemishes; a layer of another person is a 404; PATCH blocked for READ tokens |
+| POST | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | owner_only |  | Copies a layer, with its own map file for a freckle layer, and optionally moves a set's reference to the copy; POST blocked for READ tokens |
+| DELETE | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Deletes a layer, its set memberships and its map file; DELETE blocked for READ tokens |
+| POST | `/api/v1/pictures/{picture_id}/skin-detail/preview` | picture_scoped | id=picture_id | Draws the picture with the chosen sets, saves nothing. Reads the picture and the person's maps. POST is refused to READ tokens by method |
+| POST | `/api/v1/pictures/{picture_id}/skin-detail/face-map` | picture_scoped | id=picture_id | Maps points between the picture and the person's face map, saves nothing. POST is refused to READ tokens by method |
+
 ### other
 
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |

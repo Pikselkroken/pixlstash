@@ -1245,6 +1245,19 @@ Server-side directory browser dialog. Props: `open`, `initialPath`. Emits: `sele
 
 ---
 
+### Skin detail (Edit tab and Studio Finish)
+
+Saved skin layers (freckles, moles, blemishes) per person, grouped into sets. Files live in `components/skinDetail/`, with the API in `api/skinDetail.js`, the data in `composables/useSkinDetail.js` and pure helpers in `utils/skinDetail.js`.
+
+- `SkinDetailSection.vue` is mounted under Quick changes in `Lightbox.vue`'s Edit tab. It owns the person switcher, the set band, the layer rows, the Add layer menu and Apply. Apply emits `run-plugin` for `skin_detail` with `compare: true`, the same path as the plugin menu. Preview draws the set over the picture through `emit("preview")`, which the Lightbox shows as an overlay. The preview is an object URL from `previewSkinDetail`, never a bare path.
+- `SkinDetailSetBand.vue` is the set dropdown, shaped like `SidebarScopeSlot`. `choiceOnly` removes the New, Duplicate, Edit and Delete items, which the Studio uses.
+- `SkinDetailLayerEditor.vue` is the drill-in: moles (rings on the picture, from the face-map route), freckles (amount, nose), blemishes (count, Reshuffle). Its shared-layer warning offers "Make a copy for <set> only".
+- `SkinDetailSetDialog.vue` and `SkinDetailDeleteSetDialog.vue` are the set dialogs. Delete leaves layers used elsewhere, and keeps the layers only this set used unless the box is ticked.
+- `SkinDetailFinishStep.vue` is the Skin detail step of `StudioFinishDialog.vue`. Strengths changed for one run are marked "Changed for this run.", and can be saved to the set or as a new set.
+- Set colours come from `SET_COLORS`, the palette projects use. Set tints use `--set-band-wash`, `--set-row-wash` and `--set-tile-strength` from `styles/design-tokens.css`.
+- The data re-reads on `SKIN_DETAIL_CHANGED_EVENT`. `useUpdatesSocket.js` dispatches it on `characters_changed`.
+- A freckle build (202) is polled with `pollSkinBuild` until it is `done` or `failed`. The failure message comes from the server.
+
 ### Import Components
 
 #### `PhotosImportDialog.vue` (443 lines)

@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
 
+import cv2
+import numpy as np
 from PIL import ExifTags, Image, PngImagePlugin
 from sqlmodel import Session, select
 
@@ -761,6 +763,21 @@ def import_derived_outputs(
     return new_ids, duplicate_ids, ordered_output_ids
 
 
+def _picture_contexts(server, picture_ids: list[int], images: list[Image.Image]):
+    """One picture context per image, for a plugin that asks for them (ImagePlugin.needs_picture_context).
+
+    The context is read from the database here. The plugin receives the plain dict and never opens the database.
+    """
+    # Lazy: the skin-detail core loads its mesh data, which only a plugin that asks for a context needs.
+    from pixlstash.services.skin_detail_service import picture_context
+
+    contexts = []
+    for picture_id, image in zip(picture_ids, images):
+        bgr = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+        contexts.append(picture_context(server, picture_id, bgr))
+    return contexts
+
+
 def apply_plugin_to_pictures(
     server,
     plugin: ImagePlugin,
@@ -823,12 +840,19 @@ def apply_plugin_to_pictures(
 
     if image_inputs:
         input_captions = [resolved_captions[i] for i in image_indices]
+        # Only a plugin that opts in gets the keyword, so every other plugin's run() is called as before.
+        extra = {}
+        if plugin.needs_picture_context:
+            extra["picture_context"] = _picture_contexts(
+                server, [loaded[i][0].id for i in image_indices], image_inputs
+            )
         image_outputs = plugin.run(
             image_inputs,
             parameters=params,
             progress_callback=progress_cb,
             error_callback=error_cb,
             captions=input_captions,
+            **extra,
         )
         if len(image_outputs) != len(image_inputs):
             raise ValueError(

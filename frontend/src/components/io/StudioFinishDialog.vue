@@ -1,12 +1,23 @@
 <template>
   <AppDialog
     :open="open"
-    :title="step ? `Finish: ${step.display_name}` : 'Finish'"
+    :title="stepTitle ? `Finish: ${stepTitle}` : 'Finish'"
     :subtitle="pictureIds.length === 1 ? 'One take' : `${pictureIds.length} takes`"
     size="sm"
     @close="emit('close')"
   >
-    <p v-if="loadError" class="studio-finish__note" role="alert">{{ loadError }}</p>
+    <AppSelect
+      v-model="stepName"
+      label="Step"
+      :options="stepOptions"
+      data-testid="studio-finish-step"
+    />
+    <p v-if="loadError && !isSkinStep" class="studio-finish__note" role="alert">{{ loadError }}</p>
+    <SkinDetailFinishStep
+      v-else-if="isSkinStep"
+      :picture-ids="pictureIds"
+      @change="skinPeople = $event"
+    />
     <PluginParametersUI
       v-else-if="step"
       v-model="parameters"
@@ -23,7 +34,7 @@
         variant="primary"
         icon-left="auto-fix"
         :loading="running"
-        :disabled="!step || !pictureIds.length"
+        :disabled="!canRun || !pictureIds.length"
         data-testid="studio-finish-run"
         @click="finish"
         >Finish</AppButton
@@ -42,14 +53,20 @@
 import { computed, ref, watch } from "vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
+import AppSelect from "../widgets/AppSelect.vue";
 import PluginParametersUI from "../widgets/PluginParametersUI.vue";
+import SkinDetailFinishStep from "../skinDetail/SkinDetailFinishStep.vue";
 import { listPicturePlugins, runPicturePlugin } from "../../api/pictures";
 import { fileFinishedTakes } from "../../api/studio";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { errorMessage } from "../../utils/apiError";
 
-/** The picture plugins a take is finished with, first step first. */
-const FINISHING_STEPS = ["saturation_match"];
+/**
+ * The picture plugins a take is finished with, first step first. `skin_detail`
+ * is the Skin detail step (its people come from the step, not a plugin list).
+ */
+const FINISHING_STEPS = ["saturation_match", "skin_detail"];
+const SKIN_STEP = "skin_detail";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -64,9 +81,23 @@ const plugins = ref(null);
 const loadError = ref("");
 const parameters = ref({});
 const running = ref(false);
+const stepName = ref(FINISHING_STEPS[0]);
+// The Skin detail step's `people` parameter, as the step reports it.
+const skinPeople = ref(null);
 
 const step = computed(
-  () => plugins.value?.find((p) => p.name === FINISHING_STEPS[0]) ?? null,
+  () => plugins.value?.find((p) => p.name === stepName.value) ?? null,
+);
+const isSkinStep = computed(() => stepName.value === SKIN_STEP);
+const stepTitle = computed(() =>
+  isSkinStep.value ? "Skin detail" : (step.value?.display_name ?? ""),
+);
+const stepOptions = computed(() => [
+  { label: step.value?.display_name || "Saturation match", value: FINISHING_STEPS[0] },
+  { label: "Skin detail", value: SKIN_STEP },
+]);
+const canRun = computed(() =>
+  isSkinStep.value ? !!skinPeople.value : !!step.value,
 );
 
 watch(
@@ -78,6 +109,8 @@ watch(
       loadError.value = step.value
         ? ""
         : "The saturation match filter isn't installed here.";
+      // Only the saturation step needs the plugin list; Skin detail runs anyway.
+      if (!step.value) stepName.value = SKIN_STEP;
     } catch (e) {
       loadError.value = `Couldn't read the filters. ${errorMessage(e, "Please try again.")}`;
     }
@@ -89,9 +122,9 @@ async function finish() {
   const ids = [...props.pictureIds];
   running.value = true;
   try {
-    const answer = await runPicturePlugin(step.value.name, {
+    const answer = await runPicturePlugin(isSkinStep.value ? SKIN_STEP : step.value.name, {
       picture_ids: ids,
-      parameters: parameters.value,
+      parameters: isSkinStep.value ? { people: JSON.stringify(skinPeople.value ?? {}) } : parameters.value,
       stack: true,
     });
     // A take the filter failed on comes back as itself too, which says nothing
