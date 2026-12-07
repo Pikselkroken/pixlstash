@@ -4,6 +4,7 @@ import cv2
 import json
 import os
 import struct
+import sys
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
@@ -339,6 +340,7 @@ class VideoUtils:
         """What OpenCV says about a video, or ``None`` if it cannot open it.
 
         ``pixel_frames`` (frames x width x height, the size of a transcode),
+        ``frame_pixels`` (width x height of one frame),
         ``duration`` in seconds (``None`` when the frame count or rate is not
         reported) and ``format``, a human name or ``None``.
         """
@@ -357,9 +359,18 @@ class VideoUtils:
         ext = os.path.splitext(file_path)[1].lower()
         return {
             "pixel_frames": frames * width * height,
+            "frame_pixels": width * height,
             "duration": frames / fps if frames and fps > 0 else None,
             "format": _CODEC_NAMES.get(fourcc) or _CONTAINER_NAMES.get(ext),
         }
+
+    @staticmethod
+    def frame_pixel_limit() -> int:
+        """The most pixels a video frame may have to be decoded: twice what
+        Pillow decodes as a still, and no limit when Pillow has none."""
+        if Image.MAX_IMAGE_PIXELS is None:
+            return sys.maxsize
+        return 2 * Image.MAX_IMAGE_PIXELS
 
     @staticmethod
     def open_capture(file_path: str, *args) -> cv2.VideoCapture:
@@ -374,7 +385,7 @@ class VideoUtils:
         cap = cv2.VideoCapture(file_path, *args)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        limit = 2 * Image.MAX_IMAGE_PIXELS
+        limit = VideoUtils.frame_pixel_limit()
         if width * height > limit:
             logger.warning(
                 "Not reading %s: its %dx%d frames are over the %d-pixel limit "
