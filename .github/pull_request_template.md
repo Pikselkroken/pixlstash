@@ -1,10 +1,8 @@
-## What this changes
+## Summary
 
-<!-- One or two sentences. What behaviour is different after this merges? -->
-
-## Why
-
-<!-- The problem being solved. Link an issue if there is one. -->
+<!-- Two to four short, plain sentences or bullets: what was wrong or missing, what is
+different now, and who will notice. No code names here. If there is an issue,
+add "Closes #N" on its own line. Full guide: .github/pull-requests.md -->
 
 ## How it was verified
 
