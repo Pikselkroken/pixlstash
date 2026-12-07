@@ -14,6 +14,7 @@ authz gate checks scope before the handler runs.
 import os
 
 from fastapi import HTTPException, Request
+from pydantic import BaseModel
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import picture_service
@@ -30,6 +31,24 @@ logger = get_logger(__name__)
 DETECTION_TIMEOUT_S = 60.0
 
 
+class FaceDetailBox(BaseModel):
+    """One stored face and the box a face detailer redraws for it."""
+
+    face_id: int
+    face_index: int
+    character_id: int | None = None
+    bbox: list[int]
+    detected: bool
+
+
+class FaceDetailBoxes(BaseModel):
+    """The picture's size as shown, and one box per stored face."""
+
+    width: int
+    height: int
+    faces: list[FaceDetailBox]
+
+
 def register_routes(router, server):
     @router.post(
         "/pictures/{id}/faces/detail-boxes",
@@ -43,6 +62,7 @@ def register_routes(router, server):
             "`width` and `height` are the picture's size as shown. Runs face "
             "detection, so it takes a moment; nothing is written."
         ),
+        response_model=FaceDetailBoxes,
     )
     def face_detail_boxes(request: Request, id: int):
         # Sync: FastAPI runs it on its thread pool, so waiting on the GPU queue
