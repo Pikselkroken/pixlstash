@@ -23,6 +23,7 @@ costs milliseconds rather than the ~1.35 s a ``Server`` does.
 import threading
 import types
 
+import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
 from pixlstash.db_models import Picture
@@ -165,7 +166,8 @@ def test_cancelled_batch_does_not_destroy_a_pending_recaption_request():
     assert pending in _selectable(db)
 
 
-def test_a_genuine_failure_still_clears_the_description(tmp_path):
+@pytest.mark.parametrize("per_picture", [False, True], ids=["empty", "per-picture"])
+def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
     """Guard against over-correcting. Blanking on a real failure is deliberate -
     it is what stops a picture the model cannot caption being retried for ever -
     so the fix must key on cancellation, not on 'no caption came back'."""
@@ -174,7 +176,8 @@ def test_a_genuine_failure_still_clears_the_description(tmp_path):
 
     class _FailingWorkflow:
         def generate_batch(self, pictures, engine_override=None, stop_event=None):
-            return {}
+            # Florence answers None for each file it cannot open.
+            return {pic.id: None for pic in pictures} if per_picture else {}
 
         def estimate_vram_mb(self, image_count, plugin_name=None):
             return 0
