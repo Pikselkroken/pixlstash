@@ -286,6 +286,39 @@ def parse_tag_confidence_entry(entry: str) -> tuple[str, float]:
     return tag, confidence
 
 
+def parse_face_cluster(
+    character_id, cluster_raw, threshold_raw
+) -> tuple[int, int, Optional[float]]:
+    """Read ``face_cluster`` and ``face_cluster_threshold`` with their person.
+
+    Returns (character id, cluster number, threshold), the threshold ``None``
+    when the request gives none. A cluster is one person's, so a
+    *character_id* that is not one person's id is a 422, as are a number
+    below 1 and a threshold outside 0.05-0.95.
+    """
+    if isinstance(character_id, str) and character_id.isdigit():
+        character_id = int(character_id)
+    if not isinstance(character_id, int):
+        raise HTTPException(
+            status_code=422, detail="face_cluster needs one person's character_id"
+        )
+    try:
+        number = int(cluster_raw)
+        threshold = None if threshold_raw is None else float(threshold_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid face_cluster {cluster_raw!r} or "
+            f"face_cluster_threshold {threshold_raw!r}",
+        ) from exc
+    if number < 1 or (threshold is not None and not 0.05 <= threshold <= 0.95):
+        raise HTTPException(
+            status_code=422,
+            detail="face_cluster counts from 1; face_cluster_threshold is 0.05-0.95",
+        )
+    return character_id, number, threshold
+
+
 # The spellings a route's declared ``bool`` query parameter accepts, in any case.
 _FLAG_SPELLINGS = {
     **dict.fromkeys(("1", "true", "t", "yes", "y", "on"), True),

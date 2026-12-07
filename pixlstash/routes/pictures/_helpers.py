@@ -26,7 +26,10 @@ from pixlstash.services import face_clusters, import_dedup_service, scrapheap_se
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
+from pixlstash.utils.query.predicate_filter import (
+    is_truthy_flag,
+    parse_face_cluster,
+)
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
@@ -80,28 +83,11 @@ def _face_cluster_ids(
     if cluster_raw is None:
         return None
     server.auth.require_unscoped_owner(request)
-    if isinstance(character_id, str) and character_id.isdigit():
-        character_id = int(character_id)
-    if not isinstance(character_id, int):
-        raise HTTPException(
-            status_code=422, detail="face_cluster needs one person's character_id"
-        )
-    try:
-        number = int(cluster_raw)
-        threshold = (
-            face_clusters.SAME_PERSON if threshold_raw is None else float(threshold_raw)
-        )
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid face_cluster {cluster_raw!r} or "
-            f"face_cluster_threshold {threshold_raw!r}",
-        ) from exc
-    if number < 1 or not 0.05 <= threshold <= 0.95:
-        raise HTTPException(
-            status_code=422,
-            detail="face_cluster counts from 1; face_cluster_threshold is 0.05-0.95",
-        )
+    character_id, number, threshold = parse_face_cluster(
+        character_id, cluster_raw, threshold_raw
+    )
+    if threshold is None:
+        threshold = face_clusters.SAME_PERSON
     clusters = face_clusters.person_cluster_ids(server.vault, character_id, threshold)
     if clusters is None or number > len(clusters):
         return set()

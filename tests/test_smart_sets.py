@@ -132,6 +132,10 @@ def test_the_rule_keeps_only_what_says_which_pictures():
         "set_mode=maybe",
         "tag_confidence_above=hat",
         "tag_confidence_below=hat%3A1.5",
+        "character_id=3&face_cluster=x",
+        "character_id=3&face_cluster=0",
+        "character_id=3&face_cluster=1&face_cluster_threshold=2",
+        "face_cluster=1",
     ],
 )
 def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad):
@@ -147,6 +151,8 @@ def test_a_rule_keeps_the_values_the_grid_sends():
         "&tag_confidence_above=hat%3A0.80"
     )
     assert normalise_filter(rule) == rule
+    cluster = "character_id=3&face_cluster=2&face_cluster_threshold=0.55"
+    assert normalise_filter(cluster) == cluster
 
 
 def test_a_smart_set_holds_what_its_filter_matches_and_follows_it(env):

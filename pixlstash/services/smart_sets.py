@@ -42,6 +42,7 @@ from pixlstash.utils.query.predicate_filter import (
     inbox_cutoff,
     is_truthy_flag,
     parse_colour_entry,
+    parse_face_cluster,
     parse_instant,
     parse_tag_confidence_entry,
 )
@@ -117,8 +118,9 @@ def normalise_filter(query: str) -> str:
         SmartFilterError: Nothing that narrows the library is left, the
             rule is larger than :data:`MAX_FILTER_CHARS`, or it holds a value
             the listing refuses: a ``colour`` or tag confidence entry, a date
-            bound, a flag, a score, an ``inbox`` period or a ``set_mode`` (it
-            would fail every refresh, quietly).
+            bound, a flag, a score, an ``inbox`` period, a ``set_mode`` or a
+            ``face_cluster`` with its person and threshold (it would fail
+            every refresh, quietly).
     """
     if not isinstance(query, str):
         raise SmartFilterError("smart_filter must be a query string")
@@ -131,6 +133,8 @@ def normalise_filter(query: str) -> str:
         raise SmartFilterError(
             "smart_filter has nothing a smart set can keep: pick a filter first"
         )
+    # The listing reads the last value of a repeated key.
+    rule = dict(pairs)
     for key, value in pairs:
         try:
             if key == "colour":
@@ -152,6 +156,12 @@ def normalise_filter(query: str) -> str:
                 inbox_cutoff(value)
             elif key == "set_mode":
                 normalize_set_mode(value)
+            elif key == "face_cluster":
+                parse_face_cluster(
+                    rule.get("character_id"),
+                    rule["face_cluster"],
+                    rule.get("face_cluster_threshold"),
+                )
         except HTTPException as exc:
             raise SmartFilterError(str(exc.detail)) from exc
     encoded = urlencode(pairs)
