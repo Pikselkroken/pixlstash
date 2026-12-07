@@ -117,6 +117,9 @@ class BackupResult:
     orphan_count: int = 0
     #: Whether those files went into the archive (see ``create_backup``).
     orphans_included: bool = True
+    #: Files named like the picture route's cached renders that went where the
+    #: orphans went: out of the archive.
+    renders_left_out: int = 0
 
     @property
     def has_external_folders(self) -> bool:
@@ -349,28 +352,30 @@ def _required_internal_picture_files(
 
 def _orphaned_media(
     library_root: str, payload: list[tuple[str, str]], required: set[str]
-) -> set[str]:
-    """Picture files in *payload* that no catalogue row references.
+) -> tuple[set[str], set[str]]:
+    """Files in *payload* that no catalogue row references: ``(orphans, renders)``.
 
     The reverse of :func:`_verify_required_files`: that proves every catalogued
-    picture is in the archive, this counts the pictures in the archive that the
+    picture is in the archive, this finds the pictures in the archive that the
     catalogue never heard of - copies left by a library split, files whose row
-    was deleted while the file stayed. Thumbnails, the picture route's cached
-    renders, PixlStash's own folders and non-media files are not pictures and
-    are not counted.
+    was deleted while the file stayed. The picture route's cached renders are
+    returned apart: they are not the owner's pictures, so they are not counted,
+    but they go where the orphans go. Thumbnails, PixlStash's own folders and
+    non-media files are neither.
     """
     orphans: set[str] = set()
+    renders: set[str] = set()
     for absolute, _arcname in payload:
         relative = os.path.relpath(absolute, library_root)
         top = relative.split(os.sep, 1)[0]
         if top.startswith(".") or top in ("snapshots", "tmp"):
             continue
-        if not is_supported_media_file(absolute) or is_cached_render(absolute):
+        if not is_supported_media_file(absolute):
             continue
         if os.path.normcase(os.path.abspath(absolute)) in required:
             continue
-        orphans.add(absolute)
-    return orphans
+        (renders if is_cached_render(absolute) else orphans).add(absolute)
+    return orphans, renders
 
 
 def _verify_required_files(required: set[str], payload: list[tuple[str, str]]) -> None:
@@ -521,6 +526,7 @@ def create_backup(
     required_files: set[str] = set()
     orphan_count = 0
     orphans_included = True
+    renders_left_out = 0
     try:
         # Databases first: the archived catalogue then names only images that
         # already exist, and the file pass below collects them.
@@ -568,27 +574,32 @@ def create_backup(
         if not metadata_only:
             library_payload = _library_files(library.path)
             _verify_required_files(required_files, library_payload)
-            orphans = _orphaned_media(library.path, library_payload, required_files)
+            orphans, renders = _orphaned_media(
+                library.path, library_payload, required_files
+            )
             orphan_count = len(orphans)
-            if orphans:
-                if include_orphans is None:
-                    include_orphans = (
-                        ask_orphans(
-                            f"{orphan_count} picture file(s) in the library folder "
-                            "are not in the catalogue (no PixlStash record). "
-                            "Include them in the backup?"
-                        )
-                        if ask_orphans is not None
-                        else True
+            if orphans and include_orphans is None:
+                include_orphans = (
+                    ask_orphans(
+                        f"{orphan_count} picture file(s) in the library folder "
+                        "are not in the catalogue (no PixlStash record). "
+                        "Include them in the backup?"
                     )
-                orphans_included = bool(include_orphans)
-                if not orphans_included:
-                    library_payload = [
-                        entry for entry in library_payload if entry[0] not in orphans
-                    ]
+                    if ask_orphans is not None
+                    else True
+                )
+            # One answer for the manifest and the archive, so the two agree.
+            orphans_included = include_orphans is not False
+            if not orphans_included:
+                renders_left_out = len(renders)
+                left_out = orphans | renders
+                library_payload = [
+                    entry for entry in library_payload if entry[0] not in left_out
+                ]
+                if orphans:
                     logger.info(
-                        "Backup of %s leaves out %d orphaned picture file(s) at the "
-                        "owner's request.",
+                        "Backup of %s leaves out %d orphaned picture file(s) at "
+                        "the owner's request.",
                         library.name,
                         orphan_count,
                     )
@@ -646,6 +657,7 @@ def create_backup(
         reference_folders=references,
         orphan_count=orphan_count,
         orphans_included=orphans_included,
+        renders_left_out=renders_left_out,
     )
 
 

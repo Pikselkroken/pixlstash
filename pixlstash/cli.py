@@ -1027,6 +1027,12 @@ def _cmd_backup(registry: LibraryRegistry, args: argparse.Namespace) -> int:
             f"have no PixlStash record; they are {verb} in the archive.",
             file=sys.stderr,
         )
+    if result.renders_left_out:
+        print(
+            f"note: {result.renders_left_out} file(s) named like a picture's cached "
+            "render are NOT in the archive.",
+            file=sys.stderr,
+        )
     if result.has_external_folders:
         # Said at the top of the output, with the count, because users assume
         # otherwise: reference folders live outside the library by definition.
