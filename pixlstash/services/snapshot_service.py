@@ -52,6 +52,20 @@ OPPORTUNISTIC_MIN_HOURS: float = 1.0
 SKIN_DETAIL_DIR = "skin_detail"
 
 
+def _link_or_copy(src: str, dest: str) -> None:
+    """Hard-link a map into a snapshot's copy. A map file is never rewritten, so every snapshot can share it at no
+    cost in space. A filesystem that cannot link (some removable drives) gets a real copy, which is logged."""
+    try:
+        os.link(src, dest)
+    except OSError as exc:
+        logger.info(
+            "SnapshotService: could not hard-link %s into the snapshot (%s); copying it",
+            src,
+            exc,
+        )
+        shutil.copy2(src, dest)
+
+
 def _copy_skin_detail_maps(vault_root: str, dest_rel: str) -> None:
     """Copy the vault's skin-detail map folder to *dest_rel* beside a snapshot.
 
@@ -63,7 +77,7 @@ def _copy_skin_detail_maps(vault_root: str, dest_rel: str) -> None:
         return
     dest = os.path.join(vault_root, dest_rel)
     try:
-        shutil.copytree(src, dest)
+        shutil.copytree(src, dest, copy_function=_link_or_copy)
     except OSError as exc:
         shutil.rmtree(dest, ignore_errors=True)
         logger.error(

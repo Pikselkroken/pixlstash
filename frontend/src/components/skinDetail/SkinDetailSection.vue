@@ -501,7 +501,16 @@ watch(
 
 async function apply() {
   if (!props.picture?.id || !members.value.length) return;
-  const people = await buildPeople();
+  let people;
+  try {
+    people = await buildPeople();
+  } catch (e) {
+    console.error("Couldn't read the skin detail sets to apply", e);
+    noticeStore.error(`Couldn't apply ${selectedSet.value?.name ?? "the set"}. ${errorMessage(e, "Please try again.")}`, {
+      key: "skin-detail-apply",
+    });
+    return;
+  }
   emit("run-plugin", {
     pluginName: "skin_detail",
     pictureIds: [props.picture.id],
@@ -513,6 +522,8 @@ async function apply() {
 
 onUnmounted(() => {
   clearTimeout(previewTimer);
+  // A preview still in flight must not land (and leak its object URL) after this.
+  previewSeq += 1;
   clearPreview();
 });
 

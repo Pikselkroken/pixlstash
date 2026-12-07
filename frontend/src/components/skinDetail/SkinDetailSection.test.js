@@ -187,4 +187,32 @@ describe("SkinDetailSection", () => {
       3: { set_id: 1, strengths: { 7: 0.65, 8: 0.8 } },
     });
   });
+  // A preview that answers after the section is gone must not make an object URL
+  // nobody will revoke, nor hand the lightbox a picture to show.
+  it("a preview still in flight when the section unmounts is dropped", async () => {
+    let answer;
+    skinApi.previewSkinDetail.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const wrapper = mountSection();
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(answer).toBeTypeOf("function");
+    wrapper.unmount();
+    answer({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
+    await settle();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  // Apply reads the other people's sets first; when that fails no run starts.
+  it("apply says so when the sets cannot be read", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 5 }]);
+    const wrapper = mountSection();
+    await settle();
+    skinApi.getSkinDetail.mockRejectedValue(new Error("offline"));
+    await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
+    await settle();
+    expect(wrapper.emitted("run-plugin")).toBeUndefined();
+  });
 });

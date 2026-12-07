@@ -251,7 +251,7 @@ def redraw_face(server, picture_id, bbox, character_id, seed, progress=None):
         picture_id: the picture to redraw.
         bbox: [x0, y0, x1, y1] of the face, px.
         character_id: the person, whose saved description (if any) goes into the prompt.
-        seed: the sampler seed (1 is the seed the research used).
+        seed: the sampler seed.
         progress: optional callable taking one plain sentence about what is happening.
 
     Returns:

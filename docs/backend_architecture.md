@@ -1918,8 +1918,11 @@ combined, 0 pixels different.
   a layer deletes its file; copying a freckle layer copies the file, so no two layers share one. Deleting a
   person removes `skin_detail/<character_id>/` (`routes/characters.py`, after the row delete). A snapshot
   copies `skin_detail/` beside its database archive (`<uuid>.skin_detail`), and delete and GFS prune remove
-  that copy. Restoring a snapshot does not yet bring the copied maps back: a layer whose map is missing
-  reports that in plain words (`draw_people`, `_stack`).
+  that copy. The copy hard-links each map (a map file is never rewritten, so a link costs no space) and
+  copies only where the filesystem cannot link. A full restore copies back the maps the live folder no longer
+  has and never overwrites or removes a live one (`restore_skin_detail_maps`). Restoring one person does not
+  bring back their layers, sets or maps: a person's delete removes them, and only a full restore returns them.
+  A layer whose map is missing says so in plain words (`draw_people`, `_stack`).
 - **Routes** (`routes/skin_detail.py`, registry in `authz/registry.py`, table in `authz-coverage-matrix.md`):
   reads of a person's skin detail are `character_scoped`; every write is `owner_only`, as the character writes
   are; the preview and the face map are `picture_scoped` POSTs. The layer and set ids in a path are looked up

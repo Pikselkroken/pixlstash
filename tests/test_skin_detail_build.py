@@ -2,7 +2,7 @@
 
 The full freckle build runs its patch fill over the whole map, which takes minutes on CPU, so these tests replace
 the two fills with a pass-through. The unwrap, the difference, the colour cap, the scale and the hairline growth
-still run, and the fill's own arithmetic is checked against the research code by the port check in the report.
+still run. The fill's arithmetic was checked byte for byte against the code it was ported from when it was ported.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from pixlstash.skin_detail.apply import (
 from pixlstash.skin_detail.layers import BLEMISH_KINDS, MAX_BLEMISHES
 from tests.test_skin_detail import _landmarks, _picture
 
-# Landmarks the blemishes must keep clear of (the same points the research checked).
+# Landmarks the blemishes must keep clear of.
 FEATURE_VERTICES = (33, 133, 263, 362, 159, 386, 61, 291, 13, 14, 98, 327)
 
 
@@ -261,7 +261,7 @@ def test_freckle_maps_refuses_a_bad_seed(scene):
 
 
 def test_the_line_detector_finds_a_line_and_not_dots():
-    # The research self-check: a dark line is found, a row of dots and freckle discs are not (lines.py).
+    # A dark line is found; a row of dots and freckle discs are not.
     n = 400
     lum = np.zeros((n, n), np.float32)
     cv2.line(lum, (50, 100), (250, 110), -6.0, 3)

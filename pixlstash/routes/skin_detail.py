@@ -98,7 +98,7 @@ class LayerPatch(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=200)
     amount: Optional[float] = None
     nose: Optional[float] = None
-    moles: Optional[list[dict[str, Any]]] = None
+    moles: Optional[list[dict[str, Any]]] = Field(default=None, max_length=MAX_MOLES)
     picture_id: Optional[int] = None
     face_id: Optional[int] = None
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
@@ -698,7 +698,20 @@ def create_router(server) -> APIRouter:
                     )
             new_file = None
             if src.map_file:
-                new_file = S.copy_map_file(image_root, src.map_file, character_id)
+                try:
+                    new_file = S.copy_map_file(image_root, src.map_file, character_id)
+                except FileNotFoundError as exc:
+                    logger.warning(
+                        "Skin detail: layer %s's map %s is missing; not copied: %s",
+                        layer_id,
+                        src.map_file,
+                        exc,
+                    )
+                    raise _unprocessable(
+                        ValueError(
+                            "This freckle layer's map is missing from the vault, so it cannot be copied."
+                        )
+                    ) from exc
             try:
                 now = _now()
                 row = SkinDetailLayer(

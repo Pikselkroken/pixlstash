@@ -183,7 +183,7 @@ def test_a_set_the_person_does_not_have_fails_the_run_in_plain_words():
         ),
     }
     params = {"people": json.dumps({"3": {"set_id": 99, "strengths": {}}})}
-    with pytest.raises(ValueError, match="is not one of Alder's sets"):
+    with pytest.raises(ValueError, match="is not one of this person's sets"):
         plugin.run(
             [_picture_image()],
             parameters=params,

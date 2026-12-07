@@ -47,10 +47,8 @@ logger = get_logger(__name__)
 MAP_DIR = "skin_detail"
 # Not a core dial: how many blemishes a new blemish layer places when the request names no count.
 BLEMISH_COUNT_DEFAULT = 6
-# A mole's size in mm: [min, max, default]. The bounds are the ones apply.check_layer enforces (0 < d_mm <= 20);
-# the default is a placeholder for the size slider, not a value from the research, and needs a sign-off.
-# The size slider of one mole, mm: [min, max, default]. The research's owner-judged moles were 1.7-4.0 mm
-# (ideas 104-133); do not widen it without a new judged round.
+# The size slider of one mole, mm: [min, max, default]. Moles judged natural were 1.7-4.0 mm across; do not
+# widen the range without judging new sizes first.
 MOLE_D_MM = (1.7, 4.0, 2.5)
 LAYER_NAMES = {"freckles": "Freckles", "moles": "Moles", "blemishes": "Blemishes"}
 
@@ -449,13 +447,13 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
         wanted = choice.get("set_id")
         chosen = next((s for s in sets if s["set_id"] == wanted), None)
         if chosen is None:
-            raise ValueError(f"Set {wanted!r} is not one of {person['name']}'s sets.")
+            raise ValueError(f"Set {wanted!r} is not one of this person's sets.")
         strengths = choice.get("strengths") or {}
     by_id = {str(lay["layer_id"]): lay for lay in chosen["layers"]}
     unknown = sorted(set(strengths) - set(by_id))
     if unknown:
         raise ValueError(
-            f"Layers {', '.join(unknown)} are not in the set {chosen['name']}."
+            f"Layers {', '.join(unknown)} are not in set {chosen['set_id']}."
         )
     stack = []
     for key, lay in by_id.items():

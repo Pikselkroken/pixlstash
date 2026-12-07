@@ -4,6 +4,7 @@ and on an upgrade from the pre-snapshots (v1.4.1) schema with real data."""
 import contextlib
 import hashlib
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -2465,16 +2466,25 @@ def _schema_and_rows(conn, known=None):
     """The schema and rows of every table.
 
     ``known`` is an earlier result: given one, only its tables and columns are
-    reported, so what a later migration adds is not read as a change.
+    reported, so what a later migration adds is not read as a change. An index
+    or trigger on a table it did not have, or naming one (a new table's
+    triggers on its parent), is left out for the same reason.
     """
-    tables = [
+    every_table = [
         row[0]
         for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' "
             "AND name NOT IN ('sqlite_sequence', 'alembic_version')"
         )
-        if known is None or row[0] in known["columns"]
     ]
+    tables = [t for t in every_table if known is None or t in known["columns"]]
+    new_tables = [t for t in every_table if t not in tables]
+
+    def names_a_new_table(row):
+        return row[2] in new_tables or any(
+            re.search(rf"\b{re.escape(t)}\b", row[3] or "") for t in new_tables
+        )
+
     columns = {
         t: [
             col
@@ -2485,10 +2495,12 @@ def _schema_and_rows(conn, known=None):
     }
     return {
         "dependents": sorted(
-            conn.execute(
+            row
+            for row in conn.execute(
                 "SELECT type, name, tbl_name, sql FROM sqlite_master "
                 "WHERE type IN ('index', 'trigger', 'view')"
             ).fetchall()
+            if not names_a_new_table(row)
         ),
         "columns": columns,
         "foreign_keys": {
@@ -2551,13 +2563,6 @@ def test_0156_stops_a_populated_library_reusing_deleted_ids():
             }
             assert added == _COLUMNS_ADDED_AFTER_0156
             after = _schema_and_rows(conn, known=before)
-            # The triggers and indexes that migrations after 0156 add (the
-            # skin-detail library triggers, for one) are not the rebuild's: compare
-            # only the ones that existed when this snapshot was taken.
-            known_dependents = {row[1] for row in before["dependents"]}
-            after["dependents"] = [
-                row for row in after["dependents"] if row[1] in known_dependents
-            ]
             for key in before:
                 assert after[key] == before[key], f"the rebuild changed {key}"
             sequence = dict(conn.execute("SELECT name, seq FROM sqlite_sequence"))

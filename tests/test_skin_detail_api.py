@@ -512,6 +512,10 @@ def test_the_snapshot_copies_and_removes_the_map_folder(env, tmp_path):
     dest_rel = os.path.join("snapshots", "x", "one.skin_detail")
     SN._copy_skin_detail_maps(str(src_root), dest_rel)
     assert (src_root / dest_rel / "3" / "a.npz").read_bytes() == b"map"
+    # A map is never rewritten, so the snapshot links it rather than paying for a second copy.
+    assert os.path.samefile(
+        src_root / "skin_detail" / "3" / "a.npz", src_root / dest_rel / "3" / "a.npz"
+    )
     SN._remove_snapshot_maps(str(src_root), dest_rel)
     assert not (src_root / dest_rel).exists()
     # A vault with no maps copies nothing and does not fail.
