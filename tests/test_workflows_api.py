@@ -6326,6 +6326,12 @@ def test_the_face_detailer_takes_the_runs_prompt_before_the_expression():
     assert graph["join"]["inputs"]["string_a"] == "thebaker, a woman in her thirties"
     assert graph["pos"]["inputs"]["text"] == ["join", 0]
     assert graph["join"]["inputs"]["string_b"] == ["period", 0]
+    # Only because the file says so: the same graph without the marker keeps
+    # the rule every other built prompt gets, the link replaced.
+    graph = _face_detailer_graph()
+    del graph["pixlstash_prompt_input"]
+    apply_prompts(graph, "thebaker", None)
+    assert graph["pos"]["inputs"]["text"] == "thebaker"
 
 
 def test_declared_default_pins_match_the_clients():

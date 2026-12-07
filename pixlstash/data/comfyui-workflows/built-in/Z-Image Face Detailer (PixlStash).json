@@ -487,5 +487,9 @@
    "name": "Redraw strength",
    "ask": true
   }
- ]
+ ],
+ "pixlstash_prompt_input": {
+  "node": "join",
+  "input": "string_a"
+ }
 }

@@ -17,7 +17,7 @@ const loras = {
 };
 
 vi.mock("../utils/apiClient", () => ({
-  apiClient: { get: vi.fn(async () => ({ data: boxes })) },
+  apiClient: { post: vi.fn(async () => ({ data: boxes })) },
 }));
 vi.mock("../utils/unwrap", () => ({ unwrap: async (p) => (await p).data }));
 vi.mock("../api/modelShelf", () => ({

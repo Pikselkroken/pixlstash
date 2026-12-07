@@ -1,7 +1,7 @@
 """The Detail face tool's box: a stored face's box without the 64 px round-up.
 
 Pure: :func:`detail_boxes` is handed the stored rows and the detector's boxes,
-so no detector runs here. The route that feeds it (``GET
+so no detector runs here. The route that feeds it (``POST
 /pictures/{id}/faces/detail-boxes``) only adds the detection.
 """
 

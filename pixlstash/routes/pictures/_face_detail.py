@@ -1,9 +1,11 @@
 """The boxes the Detail face tool redraws, one per stored face of a picture.
 
-``GET /pictures/{id}/faces/detail-boxes`` re-runs face detection on the same
+``POST /pictures/{id}/faces/detail-boxes`` re-runs face detection on the same
 reduced copy the extractor used and answers each stored face's box without the
 64 px round-up (:mod:`pixlstash.services.face_detail_boxes`), with the picture's
 size as shown, so the Edit tab can send a face as a run's ``selection``.
+A POST although it writes nothing: it queues GPU work, and a read-only token
+is held to GETs.
 
 ``PICTURE_SCOPED`` (id_param ``id``) in ``pixlstash/authz/registry.py``; the
 authz gate checks scope before the handler runs.
@@ -29,7 +31,7 @@ DETECTION_TIMEOUT_S = 60.0
 
 
 def register_routes(router, server):
-    @router.get(
+    @router.post(
         "/pictures/{id}/faces/detail-boxes",
         summary="Face boxes to redraw",
         description=(
@@ -39,7 +41,7 @@ def register_routes(router, server):
             "the stored box's round-up to 64 px. A face no fresh detection "
             "matches (drawn by hand) keeps its stored box, `detected: false`. "
             "`width` and `height` are the picture's size as shown. Runs face "
-            "detection, so it takes a moment."
+            "detection, so it takes a moment; nothing is written."
         ),
     )
     def face_detail_boxes(request: Request, id: int):

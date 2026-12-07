@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./apiClient", () => ({ apiClient: { get: vi.fn() } }));
+vi.mock("./apiClient", () => ({ apiClient: { post: vi.fn() } }));
 vi.mock("../api/modelShelf", () => ({ listAdapters: vi.fn() }));
 
 import {

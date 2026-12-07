@@ -849,7 +849,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/pictures/{id}/anomaly_region                                          | pictures        | Locate an anomaly region                                      |
 | GET    | /api/v1/pictures/{id}/detections                                              | pictures        | Get picture detections                                        |
 | GET    | /api/v1/pictures/{id}/faces                                                   | pictures        | List picture faces                                            |
-| GET    | /api/v1/pictures/{id}/faces/detail-boxes                                      | pictures        | Face boxes to redraw                                          |
+| POST   | /api/v1/pictures/{id}/faces/detail-boxes                                      | pictures        | Face boxes to redraw                                          |
 | GET    | /api/v1/pictures/{id}/layout                                                  | pictures        | Where this picture is, and where the layout would put it      |
 | POST   | /api/v1/pictures/{id}/mask                                                    | pictures        | Render a selection's mask                                     |
 | GET    | /api/v1/pictures/{id}/metadata                                                | pictures        | Get picture metadata                                          |
@@ -3434,10 +3434,11 @@ puts the run's prompt (`string_a`) before the expression its describer reads
 off the crop, and `prompt_text_target` writes a typed prompt into `string_a`
 rather than cutting the joined text. Its mask is the run's `selection`: the
 Edit tab's Detail face tool sends a face's box from
-`GET /pictures/{id}/faces/detail-boxes`, which re-runs detection on the
+`POST /pictures/{id}/faces/detail-boxes` (a POST because it queues GPU
+work), which re-runs detection on the
 extractor's 512 px copy and answers each stored face's box widened without
 the 64 px round-up (`services.face_detail_boxes`); the stored box is 2.7 to
-7.6 times the area on a small face and turns the head when redrawn. A stored
+several times the area on a small face and turns the head when redrawn. A stored
 document is capped at `MAX_WORKFLOW_FILE_BYTES` serialised (413). Its saved recipes stay, unfiled. An automatic id
 is a 409: hide it instead.
 

@@ -2,7 +2,7 @@
 // redraw it with that person's LoRA through the face-detailer built-in.
 //
 // The face is sent as the run's selection, one rectangle, from the box
-// `GET /pictures/{id}/faces/detail-boxes` answers: the detector's box widened
+// `POST /pictures/{id}/faces/detail-boxes` answers: the detector's box widened
 // as stored, without the stored box's 64 px round-up, which on a small face
 // is several times too large and turns the head when redrawn.
 
@@ -17,7 +17,7 @@ export const FACE_DETAILER_FAMILY = "zimage";
 
 /** `{width, height, faces: [{face_id, face_index, character_id, bbox, detected}]}`. */
 export async function fetchFaceDetailBoxes(pictureId) {
-  return unwrap(apiClient.get(`/pictures/${pictureId}/faces/detail-boxes`));
+  return unwrap(apiClient.post(`/pictures/${pictureId}/faces/detail-boxes`));
 }
 
 /** The face-detailer built-in's card, or null when it is not listed. */
