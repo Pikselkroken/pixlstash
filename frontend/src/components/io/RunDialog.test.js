@@ -7164,6 +7164,35 @@ describe("Detail face", () => {
     expect(body.add_loras).toEqual([{ sha256: PERSON_LORA.sha256, strength_model: 1 }]);
   });
 
+  it("opens the fold when the form opens with its reason inside it", async () => {
+    // An empty picture slot from the first pre-flight: the reason never
+    // changes after the form is read, and the fold must open all the same.
+    const slot = { slot_label: "ref", input_name: "image", title: "Reference" };
+    preflightWorkflowRun.mockResolvedValue({
+      ok: false,
+      runs: 1,
+      groups: [
+        {
+          workflow_id: KEY,
+          reasons: [{ code: "picture_input_unfilled", inputs: [slot] }],
+          picture_inputs: [
+            {
+              ...slot,
+              mode: "picker",
+              pixel_sha: null,
+              picture_id: null,
+              picture_missing: false,
+              fill: null,
+            },
+          ],
+        },
+      ],
+    });
+    const wrapper = await mountFace();
+    expect(wrapper.vm.runBlocker).toBe("Choose a picture for Reference first.");
+    expect(wrapper.vm.foldOpen).toBe(true);
+  });
+
   it("keeps Cancel and Run, with the other two in More", async () => {
     const wrapper = await mountFace();
     const footer = wrapper.find("footer");

@@ -5686,13 +5686,16 @@ function close() {
 
 /** Back to the picture's pick mode, which the lightbox reopens. */
 // Detail face: a problem whose fix is inside the closed fold opens it, so the
-// footer's reason never points at a control nobody can see.
+// footer's reason never points at a control nobody can see. Only once the
+// workflow is read: false until then, so a problem the form opens with is
+// still a change, and fires.
 watch(
   () =>
     faceDetail.value &&
+    Boolean(activeKey.value) &&
+    formRead.value &&
     Boolean(
-      !activeKey.value ||
-        seedError.value ||
+      seedError.value ||
         unfilledInputs.value.length ||
         inputsError.value ||
         checkpointFix.value ||
