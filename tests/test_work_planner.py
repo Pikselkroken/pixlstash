@@ -633,6 +633,39 @@ def test_stop_between_find_and_submit_releases_the_claims():
     assert finder._claimed_picture_ids == set()
 
 
+def test_a_task_found_while_its_finder_was_detached_is_not_submitted():
+    """``detach_finders()`` waits for a running ``find_task()``, and its caller
+    then cancels the queue. Submitting what that call found would queue it
+    after the cancel and mark the finder busy again, which blocks every finder
+    that ``depends_on()`` it."""
+    runner = _FastCompleteRunner()
+    submitted_tasks = []
+    runner.on_submit = submitted_tasks.append
+    finder = _ClaimingFinder([6, 7])
+    planner = WorkPlanner(task_runner=runner, task_finders={TaskType.TAGGER: finder})
+    detach = threading.Thread(
+        target=planner.detach_finders, args=([TaskType.TAGGER],), daemon=True
+    )
+    real_find_task = finder.find_task
+
+    def find_while_detached():
+        task = real_find_task()
+        detach.start()
+        deadline = time.monotonic() + 10
+        while planner.has_finder(TaskType.TAGGER) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return task
+
+    finder.find_task = find_while_detached
+
+    planner._run_finders_once()
+    detach.join(10)
+
+    assert submitted_tasks == []
+    assert finder._claimed_picture_ids == set()
+    assert planner._finder_exhausted["ClaimingFinder"] is True
+
+
 def test_a_failed_submit_releases_the_claims():
     """The submit-raised handler unwound its own bookkeeping but not the claims."""
     finder = _ClaimingFinder([6, 7])
