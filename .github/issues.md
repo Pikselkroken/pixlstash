@@ -52,14 +52,16 @@ a private address into one. Use the stand-in values from `CLAUDE.md`.
 
 ## Lists of follow-ups
 
-A follow-up issue that collects many small items (for example
-"Follow-ups from the reviews of #N to #M") keeps the same shape:
+A follow-up issue that collects many small items keeps the same shape.
+Its title is the one place where PR numbers are fine:
+"Follow-ups from the reviews of #N to #M" says what the list is.
 
 - The summary says, in plain words, what the list is and whether anything
   in it is urgent.
 - Group the items under a heading per area of the app.
-- Each item starts with one plain sentence about what goes wrong. The code
-  names and line numbers come after that sentence, not before it.
+- Each item starts with one plain sentence about what goes wrong. For a
+  missing test or a tidy-up, that sentence says what is missing instead.
+  The code names and line numbers come after that sentence, not before it.
 
 Before:
 
@@ -69,16 +71,16 @@ Before:
 
 After:
 
-> - [ ] Saving a smart set with an odd digit in a person id causes a
->   server error. In `predicate_filter.py` (~299), `int()` runs outside
->   the `try`; use `isdecimal()`.
+> - [ ] A smart set with an odd digit in a person id causes a server
+>   error when it is saved or listed. In `predicate_filter.py` (~299),
+>   `int()` runs outside the `try`. Use `isdecimal()` or move it inside.
 
 ## Examples
 
 | Before | After |
 |---|---|
 | Watermark tokens can still be served an old unmarked cached render (#2982 follow-up) | Watermark links: an old cached picture can still be shown without its watermark |
-| Watermark tokens get video unmarked; export status and download don't check who started them | Two issues. Watermark links: videos are shown without the watermark. Export: any access token can download an export it did not start |
+| Watermark tokens get video unmarked; export status and download don't check who started them | Two issues. Watermark links: a video can be opened without the watermark. Export: any access token can download an export it did not start |
 | Search: free-text search takes 8-17 s on a 36k-picture library (per-image INFO logging + duplicated Levenshtein loop) | Search: a text search takes many seconds on a large library |
 
 A summary, before:
