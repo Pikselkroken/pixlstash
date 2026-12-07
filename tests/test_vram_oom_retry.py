@@ -431,17 +431,18 @@ def test_a_wd14_batch_too_large_for_gpu_memory_is_run_in_halves():
     service._ort_sess = SimpleNamespace(run=run)
     service._input_name = "input"
     service._general_tags = ["cat"]
-    images = {f"{i}.png": Image.new("RGB", (8, 8)) for i in range(5)}
+    images = {f"{i}.png": Image.new("RGB", (8, 8)) for i in range(9)}
 
     tags = service.tag_images(list(images), preloaded_map=images)
 
     assert tags == {path: ["cat"] for path in images}
-    assert sizes == [4, 2, 2, 1]
+    # The second batch of 4 was gathered before the first one split.
+    assert sizes == [4, 2, 2, 2, 2, 1]
 
     # The next call starts from the size that fit.
     sizes.clear()
     service.tag_images(list(images), preloaded_map=images)
-    assert sizes == [2, 2, 1]
+    assert sizes == [2, 2, 2, 2, 1]
 
 
 class _FakeNvml:

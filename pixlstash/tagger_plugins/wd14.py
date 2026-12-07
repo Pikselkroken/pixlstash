@@ -401,6 +401,17 @@ class WD14Service:
         self._general_tags = [row[1] for row in rows if row[2] == "0"]
 
     def _run_batch(self, path_imgs: list, undesired_tags: set) -> dict | None:
+        limit = self._batch_limit
+        if limit is not None and len(path_imgs) > limit:
+            # Gathered at the size the call started with, which a split since
+            # then has found too large.
+            results: dict = {}
+            for start in range(0, len(path_imgs), limit):
+                part = self._run_batch(path_imgs[start : start + limit], undesired_tags)
+                if part is None:
+                    return None
+                results.update(part)
+            return results
         imgs = np.array([im for _, im in path_imgs])
         try:
             probs = self._ort_sess.run(None, {self._input_name: imgs})[0]
@@ -420,19 +431,12 @@ class WD14Service:
             half = len(path_imgs) // 2
             self._batch_limit = min(self._batch_limit or half, half)
             logger.warning(
-                "WD14 ran out of GPU memory on a batch of %d; running it as %d and %d: %s",
+                "WD14 ran out of GPU memory on a batch of %d; running it in batches of %d: %s",
                 len(path_imgs),
                 half,
-                len(path_imgs) - half,
                 exc,
             )
-            first = self._run_batch(path_imgs[:half], undesired_tags)
-            if first is None:
-                return None
-            second = self._run_batch(path_imgs[half:], undesired_tags)
-            if second is None:
-                return None
-            return {**first, **second}
+            return self._run_batch(path_imgs, undesired_tags)
         probs = probs[: len(path_imgs)]
         result = {}
         for (image_path, _), prob in zip(path_imgs, probs):
