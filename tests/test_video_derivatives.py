@@ -652,6 +652,39 @@ def test_a_failed_copy_raises_and_leaves_no_temp_file(tmp_path):
     assert os.listdir(tmp_path / "c") == []
 
 
+def test_a_copy_of_frames_over_the_limit_fails_and_leaves_no_temp_file(
+    tmp_path, monkeypatch
+):
+    source = _ffmpeg_clip(str(tmp_path / "in.mp4"))
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    with pytest.raises(RuntimeError):
+        ffmpeg_utils.make_playable_copy(source, str(tmp_path / "c" / "1.mp4"))
+    assert os.listdir(tmp_path / "c") == []
+
+
+@pytest.mark.parametrize(
+    ("picture_limit", "max_pixels"), [(100, "200"), (None, "2147483647")]
+)
+def test_ffmpeg_is_given_the_frame_limit_before_the_input(
+    picture_limit, max_pixels, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ffmpeg_utils, "ffmpeg_executable", lambda: "ffmpeg")
+    monkeypatch.setattr(ffmpeg_utils, "h264_encoder", lambda: "libx264")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", picture_limit)
+    commands = []
+
+    def popen(cmd, **kwargs):
+        commands.append(cmd)
+        raise OSError("not started")
+
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        ffmpeg_utils.make_playable_copy("in.mp4", str(tmp_path / "c" / "1.mp4"))
+    (cmd,) = commands
+    assert cmd[cmd.index("-max_pixels") + 1] == max_pixels
+    assert cmd.index("-max_pixels") < cmd.index("-i")
+
+
 def test_audio_peaks_reads_the_tone_and_answers_none_for_silence(tmp_path):
     duration, peaks = ffmpeg_utils.audio_peaks(_ffmpeg_clip(str(tmp_path / "s.mp4")))
     assert abs(duration - 1.0) < 0.1
