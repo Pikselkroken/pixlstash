@@ -1,0 +1,491 @@
+{
+ "load": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example.png"
+  }
+ },
+ "ckpt": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "z_image_turbo_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "clip": {
+  "class_type": "PixlStashCLIPLoader",
+  "inputs": {
+   "clip_sha256": "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a",
+   "type": "lumina2"
+  }
+ },
+ "vae": {
+  "class_type": "PixlStashVAELoader",
+  "inputs": {
+   "vae_sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
+  }
+ },
+ "kclip": {
+  "class_type": "PixlStashCLIPLoader",
+  "inputs": {
+   "clip_sha256": "54bd5144df0bbc25dd6ccadfcb826b521445a1b06ae5a42570bdd2974ca87094",
+   "type": "krea2"
+  }
+ },
+ "shift": {
+  "class_type": "ModelSamplingAuraFlow",
+  "inputs": {
+   "model": [
+    "ckpt",
+    0
+   ],
+   "shift": 3.0,
+   "sampling": "flow"
+  }
+ },
+ "cnpatch": {
+  "class_type": "ModelPatchLoader",
+  "inputs": {
+   "name": "Z-Image-Turbo-Fun-Controlnet-Union-2.1-lite-2602-8steps.safetensors"
+  }
+ },
+ "crop": {
+  "class_type": "InpaintCropImproved",
+  "inputs": {
+   "downscale_algorithm": "lanczos",
+   "upscale_algorithm": "bicubic",
+   "preresize": false,
+   "preresize_mode": "ensure minimum resolution",
+   "preresize_min_width": 1024,
+   "preresize_min_height": 1024,
+   "preresize_max_width": 16384,
+   "preresize_max_height": 16384,
+   "mask_fill_holes": true,
+   "mask_expand_pixels": 8,
+   "mask_invert": false,
+   "mask_blend_pixels": 32,
+   "mask_hipass_filter": 0.1,
+   "extend_for_outpainting": false,
+   "extend_up_factor": 1.0,
+   "extend_down_factor": 1.0,
+   "extend_left_factor": 1.0,
+   "extend_right_factor": 1.0,
+   "context_from_mask_extend_factor": 1.6,
+   "output_resize_to_target_size": true,
+   "output_target_width": 1024,
+   "output_target_height": 1024,
+   "output_padding": "16",
+   "device_mode": "gpu (much faster)",
+   "image": [
+    "load",
+    0
+   ],
+   "mask": [
+    "load",
+    1
+   ]
+  }
+ },
+ "edges": {
+  "class_type": "Canny",
+  "inputs": {
+   "image": [
+    "crop",
+    1
+   ],
+   "low_threshold": 0.3,
+   "high_threshold": 0.6
+  }
+ },
+ "guide": {
+  "class_type": "ZImageFunControlnet",
+  "inputs": {
+   "model": [
+    "shift",
+    0
+   ],
+   "model_patch": [
+    "cnpatch",
+    0
+   ],
+   "vae": [
+    "vae",
+    0
+   ],
+   "strength": 0.6,
+   "image": [
+    "edges",
+    0
+   ],
+   "end_percent": 0.3
+  }
+ },
+ "describe": {
+  "class_type": "TextGenerateV2",
+  "inputs": {
+   "clip": [
+    "kclip",
+    0
+   ],
+   "prompt": "Look at the woman's face in this picture. Write one short phrase describing her facial expression, then her head angle, in exactly this form:\n<expression>, seen in <angle>\nFor the expression, say whether she smiles or laughs and how strongly, whether her mouth is open or closed, whether her teeth show, and where her eyes look if they are not looking ahead. For the angle, say frontal, three-quarter profile or profile, which way she faces in the picture (left or right), and whether her head tilts up or down.\nExample: with a slight closed-mouth smile and her eyes looking down, seen in three-quarter profile facing left\nAnswer with the phrase only.",
+   "images.image1": [
+    "crop",
+    1
+   ],
+   "max_length": 80,
+   "sampling_mode": "off",
+   "thinking": false,
+   "use_default_template": true
+  }
+ },
+ "trim": {
+  "class_type": "StringTrim",
+  "inputs": {
+   "string": [
+    "describe",
+    0
+   ],
+   "mode": "Both"
+  }
+ },
+ "firm": {
+  "class_type": "RegexReplace",
+  "inputs": {
+   "string": [
+    "trim",
+    0
+   ],
+   "regex_pattern": "\\b(?:her |his )?eyes (?:looking |gazing |cast )?(?:slightly )?(?:down|downward|downwards|downcast|lowered)\\b",
+   "replace": "her eyelids lowered and her eyes almost closed, gazing down",
+   "case_insensitive": true,
+   "count": 0
+  }
+ },
+ "firmness": {
+  "class_type": "ComfySwitchNode",
+  "inputs": {
+   "switch": false,
+   "on_false": [
+    "trim",
+    0
+   ],
+   "on_true": [
+    "firm",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "Keep lowered eyes (firm wording)"
+  }
+ },
+ "period": {
+  "class_type": "RegexReplace",
+  "inputs": {
+   "string": [
+    "firmness",
+    0
+   ],
+   "regex_pattern": "\\s*\\.*\\s*$",
+   "replace": ".",
+   "count": 1
+  }
+ },
+ "join": {
+  "class_type": "StringConcatenate",
+  "inputs": {
+   "string_a": "Close-up photograph of the face of a person",
+   "string_b": [
+    "period",
+    0
+   ],
+   "delimiter": ", "
+  }
+ },
+ "pos": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "text": [
+    "join",
+    0
+   ],
+   "clip": [
+    "clip",
+    0
+   ]
+  }
+ },
+ "neg": {
+  "class_type": "ConditioningZeroOut",
+  "inputs": {
+   "conditioning": [
+    "pos",
+    0
+   ]
+  }
+ },
+ "enc": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "crop",
+    1
+   ],
+   "vae": [
+    "vae",
+    0
+   ]
+  }
+ },
+ "noisemask": {
+  "class_type": "SetLatentNoiseMask",
+  "inputs": {
+   "samples": [
+    "enc",
+    0
+   ],
+   "mask": [
+    "crop",
+    2
+   ]
+  }
+ },
+ "sample": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "guide",
+    0
+   ],
+   "seed": 1,
+   "steps": 9,
+   "cfg": 1.0,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "positive": [
+    "pos",
+    0
+   ],
+   "negative": [
+    "neg",
+    0
+   ],
+   "latent_image": [
+    "noisemask",
+    0
+   ],
+   "denoise": 0.7
+  }
+ },
+ "dec": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "sample",
+    0
+   ],
+   "vae": [
+    "vae",
+    0
+   ]
+  }
+ },
+ "t_red": {
+  "class_type": "InpaintCropImproved",
+  "inputs": {
+   "downscale_algorithm": "bilinear",
+   "upscale_algorithm": "bicubic",
+   "preresize": false,
+   "preresize_mode": "ensure minimum resolution",
+   "preresize_min_width": 1024,
+   "preresize_min_height": 1024,
+   "preresize_max_width": 16384,
+   "preresize_max_height": 16384,
+   "mask_fill_holes": false,
+   "mask_expand_pixels": 0,
+   "mask_invert": false,
+   "mask_blend_pixels": 0,
+   "mask_hipass_filter": 0.1,
+   "extend_for_outpainting": false,
+   "extend_up_factor": 1.0,
+   "extend_down_factor": 1.0,
+   "extend_left_factor": 1.0,
+   "extend_right_factor": 1.0,
+   "context_from_mask_extend_factor": 1.0,
+   "output_resize_to_target_size": false,
+   "output_target_width": 1024,
+   "output_target_height": 1024,
+   "output_padding": "0",
+   "device_mode": "gpu (much faster)",
+   "image": [
+    "dec",
+    0
+   ],
+   "mask": [
+    "crop",
+    2
+   ]
+  }
+ },
+ "t_org": {
+  "class_type": "InpaintCropImproved",
+  "inputs": {
+   "downscale_algorithm": "bilinear",
+   "upscale_algorithm": "bicubic",
+   "preresize": false,
+   "preresize_mode": "ensure minimum resolution",
+   "preresize_min_width": 1024,
+   "preresize_min_height": 1024,
+   "preresize_max_width": 16384,
+   "preresize_max_height": 16384,
+   "mask_fill_holes": false,
+   "mask_expand_pixels": 0,
+   "mask_invert": false,
+   "mask_blend_pixels": 0,
+   "mask_hipass_filter": 0.1,
+   "extend_for_outpainting": false,
+   "extend_up_factor": 1.0,
+   "extend_down_factor": 1.0,
+   "extend_left_factor": 1.0,
+   "extend_right_factor": 1.0,
+   "context_from_mask_extend_factor": 1.0,
+   "output_resize_to_target_size": false,
+   "output_target_width": 1024,
+   "output_target_height": 1024,
+   "output_padding": "0",
+   "device_mode": "gpu (much faster)",
+   "image": [
+    "crop",
+    1
+   ],
+   "mask": [
+    "crop",
+    2
+   ]
+  }
+ },
+ "redraw_size": {
+  "class_type": "GetImageSize",
+  "inputs": {
+   "image": [
+    "dec",
+    0
+   ]
+  }
+ },
+ "t_scale": {
+  "class_type": "ImageScale",
+  "inputs": {
+   "image": [
+    "t_red",
+    1
+   ],
+   "upscale_method": "bilinear",
+   "width": [
+    "redraw_size",
+    0
+   ],
+   "height": [
+    "redraw_size",
+    1
+   ],
+   "crop": "disabled"
+  }
+ },
+ "batch": {
+  "class_type": "ImageBatch",
+  "inputs": {
+   "image1": [
+    "dec",
+    0
+   ],
+   "image2": [
+    "t_scale",
+    0
+   ]
+  }
+ },
+ "m_face": {
+  "class_type": "ColorTransfer",
+  "inputs": {
+   "image_target": [
+    "batch",
+    0
+   ],
+   "image_ref": [
+    "t_org",
+    1
+   ],
+   "method": "reinhard_lab",
+   "source_stats": "target_frame",
+   "source_stats.target_index": 1,
+   "strength": 1.0
+  }
+ },
+ "pick": {
+  "class_type": "ImageFromBatch",
+  "inputs": {
+   "image": [
+    "m_face",
+    0
+   ],
+   "batch_index": 0,
+   "length": 1
+  }
+ },
+ "lightness": {
+  "class_type": "PixlStashLocalLightnessMatch",
+  "inputs": {
+   "image": [
+    "pick",
+    0
+   ],
+   "reference": [
+    "crop",
+    1
+   ],
+   "mask": [
+    "crop",
+    2
+   ],
+   "blur_fraction": 0.1,
+   "strength": 1.0
+  }
+ },
+ "stitch_face": {
+  "class_type": "InpaintStitchImproved",
+  "inputs": {
+   "stitcher": [
+    "crop",
+    0
+   ],
+   "inpainted_image": [
+    "lightness",
+    0
+   ]
+  }
+ },
+ "save": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "stitch_face",
+    0
+   ],
+   "filename_prefix": "FaceDetail-Z-Image"
+  }
+ },
+ "pixlstash_parameters": [
+  {
+   "node": "firmness",
+   "input": "switch",
+   "name": "Keep lowered eyes",
+   "ask": true
+  },
+  {
+   "node": "sample",
+   "input": "denoise",
+   "name": "Redraw strength",
+   "ask": true
+  }
+ ]
+}
