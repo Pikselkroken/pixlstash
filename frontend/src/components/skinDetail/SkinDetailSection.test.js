@@ -256,4 +256,19 @@ describe("SkinDetailSection", () => {
     expect(skinApi.createSkinLayer).toHaveBeenCalledTimes(1);
     expect(skinApi.patchSkinLayer).toHaveBeenCalledWith(3, 12, { moles: [] });
   });
+  // A reading of the people that fails after the picture has moved on must not
+  // wipe the newer picture's people.
+  it("a stale failed reading of the people leaves the newer picture's people", async () => {
+    let failFirst;
+    picturesApi.listPictureFaces
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failFirst = reject)))
+      .mockResolvedValue([{ character_id: 3 }]);
+    const wrapper = mountSection();
+    await wrapper.setProps({ picture: { id: 43, format: "jpg" } });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
+    failFirst(new Error("offline"));
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
+  });
 });

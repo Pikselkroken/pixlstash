@@ -612,3 +612,15 @@ def test_a_snapshot_whose_maps_cannot_be_copied_leaves_no_files(env, monkeypatch
     after = {os.path.join(d, f) for d, _s, files in os.walk(root) for f in files}
     # The archive, manifest and hashes written before the failure are gone again.
     assert not {p for p in after - before if "snapshot" in p.lower()}
+
+
+def test_the_face_map_reaches_only_people_on_the_picture(env):
+    # A person with no face on this picture gets a refusal and no landmarks,
+    # whatever id the body names.
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/face-map",
+        json={"character_id": 987654, "to_map": [{"x": 250, "y": 200, "d_px": 8}]},
+    )
+    assert r.status_code == 422, r.text
+    assert "no face on this picture" in r.json()["detail"]
+    assert "to_map" not in r.json()

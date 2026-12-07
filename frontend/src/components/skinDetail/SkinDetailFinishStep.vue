@@ -104,7 +104,9 @@ const noticeStore = useNoticeStore();
 const loading = ref(false);
 const loadError = ref("");
 const people = ref([]);
-const newSet = reactive({ open: false, person: null, set: null });
+// createdId: a set this dialog already made, kept so a retry after a failed copy
+// finishes that set rather than making a second one.
+const newSet = reactive({ open: false, person: null, set: null, createdId: null });
 
 function rangeOf(kind) {
   return strengthRange(
@@ -134,9 +136,16 @@ function setDraft(p, layerId, value) {
   p.drafts[layerId] = value;
 }
 
+// Only the newest reading of the takes' people may set them or end the loading state.
+let peopleSeq = 0;
+
 async function loadPeople(ids) {
+  const seq = (peopleSeq += 1);
   people.value = [];
-  if (!ids.length) return;
+  if (!ids.length) {
+    loading.value = false;
+    return;
+  }
   loading.value = true;
   loadError.value = "";
   try {
@@ -160,12 +169,14 @@ async function loadPeople(ids) {
         };
       }),
     );
+    if (seq !== peopleSeq) return;
     people.value = rows;
   } catch (e) {
+    if (seq !== peopleSeq) return;
     console.error("Couldn't read the skin detail of these takes", e);
     loadError.value = errorMessage(e, "Couldn't read the skin detail of these takes.");
   } finally {
-    loading.value = false;
+    if (seq === peopleSeq) loading.value = false;
   }
 }
 
@@ -221,6 +232,7 @@ async function saveToSet(p) {
 function openNewSet(p) {
   newSet.person = p;
   newSet.set = setOf(p);
+  newSet.createdId = null;
   newSet.open = true;
 }
 
@@ -228,17 +240,24 @@ async function saveAsNewSet(body) {
   const p = newSet.person;
   if (!p) return;
   try {
-    const created = await createSkinSet(p.id, { ...body });
-    // The copy holds the set's saved strengths; move them to the run's.
-    await patchSkinSet(p.id, created.id, {
-      layers: membersOf(p).map((l) => ({
-        layer_id: l.id,
-        strength: p.drafts[l.id] ?? l.strength,
-      })),
-    });
+    if (newSet.createdId == null) {
+      newSet.createdId = (await createSkinSet(p.id, { ...body })).id;
+    }
+    const createdId = newSet.createdId;
+    // A copy holds the set's saved strengths; move them to the run's. A set
+    // started empty stays empty.
+    if (body.copy_of != null) {
+      await patchSkinSet(p.id, createdId, {
+        layers: membersOf(p).map((l) => ({
+          layer_id: l.id,
+          strength: p.drafts[l.id] ?? l.strength,
+        })),
+      });
+    }
     newSet.open = false;
+    newSet.createdId = null;
     await reread(p);
-    p.setId = created.id;
+    p.setId = createdId;
   } catch (e) {
     console.error("Couldn't save the strengths as a new set", e);
     noticeStore.error(errorMessage(e, "Couldn't save the new set. Please try again."), {

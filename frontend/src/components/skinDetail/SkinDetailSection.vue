@@ -364,11 +364,18 @@ function setDraft(layerId, value) {
 
 // ---- people on the picture ------------------------------------------------
 
+// Only the newest reading of the picture's people may set them or end the loading state.
+let peopleSeq = 0;
+
 async function loadPeople() {
+  const seq = (peopleSeq += 1);
   const id = props.picture?.id;
   people.value = [];
   personId.value = null;
-  if (!id) return;
+  if (!id) {
+    peopleLoading.value = false;
+    return;
+  }
   peopleLoading.value = true;
   try {
     const faces = await listPictureFaces(id);
@@ -385,14 +392,15 @@ async function loadPeople() {
         }
       }),
     );
-    if (props.picture?.id !== id) return;
+    if (seq !== peopleSeq) return;
     people.value = named;
     personId.value = named[0]?.id ?? null;
   } catch (e) {
+    if (seq !== peopleSeq) return;
     console.error("Couldn't list the faces of this picture", e);
     people.value = [];
   } finally {
-    peopleLoading.value = false;
+    if (seq === peopleSeq) peopleLoading.value = false;
   }
 }
 
