@@ -275,6 +275,12 @@ eight shards' work. Run the files your change actually touches and let the
 sharded gate cover the rest. When "the files it touches" is most of the suite,
 shard it locally the same way CI does.
 
+## Pull request title and description
+
+Every PR title and description follows the rules in `.github/pull-requests.md`:
+
+@pull-requests.md
+
 ## Never open a PR onto another PR
 
 **A PR's base must be a long-lived branch: `develop`, `main`, a release branch.
