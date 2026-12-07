@@ -21,6 +21,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.utils.accelerator import CUDA, onnx_execution_providers
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.face_utils import FaceUtils
@@ -818,6 +819,7 @@ class FaceExtractionTask(BaseTask):
             logger.debug("Looking for faces in picture %s %s", pic.id, pic.description)
 
             face_objects = []
+            nothing_read = False
 
             # A GIF's extension is an image one, so the multi-frame test has
             # to come first or an animated GIF never reaches the video path.
@@ -831,6 +833,7 @@ class FaceExtractionTask(BaseTask):
                         file_path, self.INFERENCE_MAX_SIDE
                     )
                 image_load_s += time.time() - read_start
+                nothing_read = img is None
 
                 if img is not None and need_faces:
                     faces = batched_detections.get(file_path)
@@ -893,6 +896,7 @@ class FaceExtractionTask(BaseTask):
                         read_start = time.time()
                         frames, inv_scale = self._read_video_frames(file_path)
                         image_load_s += time.time() - read_start
+                    nothing_read = not frames
                     first_frame = None
                     first_bboxes = []
                     if frames:
@@ -981,6 +985,20 @@ class FaceExtractionTask(BaseTask):
                 face_obj.face_index = idx
 
             if need_faces:
+                # Held, not stored as having no face, while its drive is
+                # unplugged: the finder looks only for a picture with no Face
+                # row. Another stage may have held it first.
+                if (
+                    nothing_read
+                    and not os.path.exists(file_path)
+                    and (
+                        self._db.unprocessable_images.mark_unreachable(
+                            pic.id, file_path
+                        )
+                        or file_location_is_unreachable(file_path, ())
+                    )
+                ):
+                    continue
                 if not face_objects:
                     # Not a warning: most pictures have no face in them, and
                     # a warning per picture buried the real ones.

@@ -41,6 +41,7 @@ from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
 from pixlstash.tasks.missing_comfyui_extraction_finder import (
@@ -502,6 +503,42 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     assert vault.db.run_task(lambda session: stored(session, pic_id)) is None
 
 
+@pytest.mark.parametrize(
+    "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
+)
+def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
+    unmounted_vault, held_by_another_stage, request
+):
+    """The finder looks only for a picture with no Face row, so a "no face" row
+    written while the drive was out would stay after it is back."""
+    vault, drive = unmounted_vault
+    path = str(drive / f"faces-{request.node.callspec.id}.jpg")
+    pic_id = _seed_picture(vault, path)
+    if held_by_another_stage:
+        assert vault.db.unprocessable_images.mark_unreachable(pic_id, path)
+    task = FaceExtractionTask(
+        vault.db,
+        SimpleNamespace(keep_models_in_memory=True),
+        [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+    )
+    # No model is loaded: a file that is not there never reaches detection.
+    task._init_insightface_app = lambda: None
+
+    task._run_task()
+    for write in task.pending_writes:
+        write.result()
+
+    assert vault.db.unprocessable_images.is_suppressed(pic_id)
+    assert (
+        vault.db.run_task(
+            lambda session: session.exec(
+                select(Face.id).where(Face.picture_id == pic_id)
+            ).first()
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize("size_recorded", [True, False], ids=["size", "no-size"])
 def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
     tmp_path, size_recorded
@@ -691,6 +728,11 @@ _HELD_SET_QUERIES = [
         _give_a_face,
         lambda vault, session, _: vault._count_missing_drawn_faces(session),
         id="drawn-faces-count",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_feature_extractions(session),
+        id="face-extraction-count",
     ),
     pytest.param(
         None,
