@@ -38,7 +38,7 @@ describe('the server log stays bounded', () => {
 
     assert.ok(statSync(path).size <= 1000, `server log is ${statSync(path).size} bytes`);
     assert.deepEqual(readdirSync(dir).sort(), ['pixlstash-server.log', 'pixlstash-server.log.1']);
-    assert.ok(statSync(`${path}.1`).size <= 1000, `older log is ${statSync(`${path}.1`).size} bytes`);
+    assert.equal(statSync(`${path}.1`).size, 1000, 'the older log holds a full maxBytes of output');
     const kept = readFileSync(`${path}.1`, 'utf8') + readFileSync(path, 'utf8');
     assert.ok(written.endsWith(kept), 'the two files hold the newest output, in order');
   });
