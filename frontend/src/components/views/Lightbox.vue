@@ -474,6 +474,29 @@
                    one is being drawn, and a face's box for as long as its crop
                    is clicked on. Out of the way while a selection is being
                    painted. -->
+              <!-- Detail face's pick mode: every face, the picked one ringed. -->
+              <template v-if="lightboxReady && facePick.state.active">
+                <button
+                  v-for="face in facePick.state.faces"
+                  :key="`pick-${face.face_id}`"
+                  type="button"
+                  class="face-pick-box"
+                  :class="{
+                    'face-pick-box--picked':
+                      face.face_id === facePick.state.pickedId,
+                    'face-pick-box--blocked': !!facePick.blockedReason(face),
+                  }"
+                  :style="facePickBoxStyle(face)"
+                  :aria-pressed="
+                    face.face_id === facePick.state.pickedId ? 'true' : 'false'
+                  "
+                  :aria-label="`Pick ${facePick.label(face)}`"
+                  @pointerdown.stop
+                  @click.stop="facePick.pick(face)"
+                >
+                  <span class="face-pick-label">{{ facePick.label(face) }}</span>
+                </button>
+              </template>
               <template v-if="lightboxReady && !paintActive">
                 <div
                   v-if="
@@ -829,6 +852,37 @@
         <!-- The tools themselves are in the Edit tab; the options of the one
              in hand that act on the picture (combine mode, tolerance, crop
              framings) float above it. Brush size is in the tab too. -->
+        <div
+          v-if="facePick.state.active && !chromeHidden"
+          class="face-pick-bar"
+          role="toolbar"
+          aria-label="Detail face"
+        >
+          <span class="face-pick-bar-text" role="status">
+            {{ facePickBarText }}
+          </span>
+          <AppButton
+            size="sm"
+            variant="ghost"
+            on-dark
+            key-hint="esc"
+            @click.stop="facePick.stop()"
+          >
+            Cancel
+          </AppButton>
+          <AppButton
+            size="sm"
+            variant="primary"
+            on-dark
+            key-hint="enter"
+            data-testid="face-pick-confirm"
+            :tooltip="facePick.confirmReason.value"
+            :aria-disabled="facePick.confirmReason.value ? 'true' : undefined"
+            @click.stop="facePick.confirm()"
+          >
+            Detail face…
+          </AppButton>
+        </div>
         <PaintOptionsBar
           v-if="paintActive && !chromeHidden && paintOptionsShown"
           :paint="paint"
@@ -1038,6 +1092,7 @@
           :comfyui-progress="comfyuiProgress"
           :comfyui-progress-percent="comfyuiProgressPercent"
           :paint="paint"
+          :face-picking="facePick.state.active"
           :apply-to-ids="applyToIds"
           :comfyui-configured="comfyuiConfigured"
           @show-picture="showEditResult"
@@ -1210,6 +1265,26 @@
                     </div>
                   </div>
                 </v-menu>
+                <!-- Detail face: a pick mode on the picture, as Crop is, that
+                     opens the Run popup on the face-detailer built-in. -->
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  on-dark
+                  icon-left="face-recognition"
+                  data-testid="lightbox-detail-face"
+                  :tooltip="detailFaceTitle"
+                  :aria-pressed="facePick.state.active ? 'true' : 'false'"
+                  :aria-disabled="detailFaceBlocked ? 'true' : undefined"
+                  :aria-label="
+                    detailFaceBlocked
+                      ? `Detail face: ${detailFaceTitle}`
+                      : undefined
+                  "
+                  @click.stop="detailFaceBlocked || toggleFacePick()"
+                >
+                  Detail face
+                </AppButton>
               </div>
             </div>
           </template>
@@ -1330,6 +1405,7 @@ import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
 import PaintOptionsBar from "./PaintOptionsBar.vue";
+import { useFacePick } from "../../composables/useFacePick";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import {
   MODE_TOOLS,
@@ -3306,6 +3382,18 @@ function handleKeydown(e) {
     if (e.key === "Escape") closeFilmstripMenu();
     return;
   }
+  if (facePick.state.active && !isEditableElement(e.target)) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      facePick.stop();
+      return;
+    }
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.repeat) {
+      e.preventDefault();
+      facePick.confirm();
+      return;
+    }
+  }
 
   // Ctrl+Enter is the Edit tab's Run wherever focus is while the tab is on
   // screen, not only in its instruction box: after marking with the tools the
@@ -4931,6 +5019,76 @@ const paint = usePaintSelection({
 const paintActive = computed(
   () =>
     editTabShown.value && inspectorShown.value && sidebarTab.value === "edit",
+);
+// ── Detail face: pick a face, then the Run popup on the face detailer ─────
+const facePick = useFacePick({
+  pictureId: computed(() => image.value?.id ?? null),
+  runDialogStore,
+});
+const detailFaceBlocked = computed(
+  () =>
+    !image.value ||
+    isSupportedVideoFile(getLightboxFormat(image.value)) ||
+    paint.hasSelection.value,
+);
+const detailFaceTitle = computed(() => {
+  if (image.value && isSupportedVideoFile(getLightboxFormat(image.value))) {
+    return "Detail face works on still pictures";
+  }
+  if (paint.hasSelection.value) return SELECTION_BLOCKS_REASON;
+  return facePick.state.active
+    ? "Stop picking a face"
+    : "Redraw a face with its person's LoRA, keeping its expression";
+});
+const facePickBarText = computed(() => {
+  const face = facePick.picked.value;
+  if (facePick.state.loading) return "Finding the faces…";
+  if (!face) return facePick.confirmReason.value;
+  const who = facePick.nameOf(face);
+  const whose = who ? `${who}'s face` : "This face";
+  return facePick.state.faces.length > 1
+    ? `${whose} · click another face to switch`
+    : whose;
+});
+function toggleFacePick() {
+  // One mode at a time: the paint tools are put down, as Crop puts them down.
+  if (!facePick.state.active) paint.setTool(null);
+  facePick.toggle();
+}
+/** A face's box on the media, in the space the face overlays use. */
+function facePickBoxStyle(face) {
+  const { width, height } = facePick.state;
+  const dims = lightboxDims.value;
+  if (!width || !height || !dims?.naturalWidth) return { display: "none" };
+  // The detail boxes are in the picture as shown; the overlay maps pixels of
+  // the natural size, which is the same picture at another scale.
+  const sx = dims.naturalWidth / width;
+  const sy = dims.naturalHeight / height;
+  const [x1, y1, x2, y2] = face.bbox;
+  const { left, top, width: w, height: h, display } = getOverlayBoxStyle(
+    [x1 * sx, y1 * sy, x2 * sx, y2 * sy],
+    "",
+  );
+  return { left, top, width: w, height: h, display };
+}
+// Another picture, or the Edit tab off screen, puts the mode down.
+watch(
+  () => [image.value?.id, paintActive.value],
+  () => {
+    if (facePick.state.active) facePick.stop();
+  },
+);
+watch(
+  () => paint.tool.value,
+  (tool) => {
+    if (tool && facePick.state.active) facePick.stop();
+  },
+);
+watch(
+  () => runDialogStore.facePickAgain,
+  () => {
+    if (paintActive.value) toggleFacePick();
+  },
 );
 // ── Extend: the view holds the extended canvas ─────────────────────────────
 // The layout already fits the picture to the stage, so the canvas is fitted

@@ -131,11 +131,17 @@ from pixlstash.services import (
     model_shelf_service,
     vram_history,
     workflow_card_service,
+    workflow_declared_parameters,
+)
+from pixlstash.services.workflow_declared_parameters import (
+    DECLARATION_KEY,
+    DEFAULT_PINS,
 )
 from pixlstash.services.workflow_run_service import (
     MISSING_MODELS,
     MISSING_NODES,
     Reason,
+    apply_prompts,
     bypass_missing_loras,
     place_recipe_loras,
     repair,
@@ -6240,6 +6246,146 @@ def test_built_ins_are_listed_once_and_a_removed_one_stays_off(
     assert _by_key(_cards(owner))[back]["name"] == "MiniMax H3 Image T2I (PixlStash)"
     relisted = comfyui_module.list_builtin_workflows(hub)
     assert relisted == []
+
+
+FACE_DETAILER_FILE = "Z-Image Face Detailer (PixlStash).json"
+
+
+def _face_detailer_graph() -> dict:
+    with open(
+        os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, FACE_DETAILER_FILE),
+        encoding="utf-8",
+    ) as handle:
+        return json.load(handle)
+
+
+def test_a_built_in_declares_its_run_form_rows_when_first_listed(
+    workflow_env, tmp_path, monkeypatch
+):
+    """The face detailer's `pixlstash_parameters` put "Keep lowered eyes" and
+    the redraw strength on its Run form, named, beside the default pins.
+
+    Wrong if the rows are missing (nothing seeded), or if steps and cfg drop
+    off the form (only the declared rows pinned). The same file without the
+    declaration is the control: nothing exposed, pins left to the client."""
+    _isolate_workflow_folders(tmp_path, monkeypatch)
+    builtin = tmp_path / "built-in"
+    builtin.mkdir()
+    graph = _face_detailer_graph()
+    shutil.copy(
+        os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, FACE_DETAILER_FILE), builtin
+    )
+    bare = {k: v for k, v in graph.items() if k != DECLARATION_KEY}
+    (builtin / "Undeclared detailer.json").write_text(
+        json.dumps(bare), encoding="utf-8"
+    )
+    monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
+    monkeypatch.setattr(
+        comfyui_module,
+        "_workflow_dirs",
+        lambda: [("user", str(tmp_path)), ("built-in", str(builtin))],
+    )
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    filed = comfyui_module.list_builtin_workflows(hub)
+    names = {card["name"]: key for key, card in _by_key(_cards(owner)).items()}
+    declared, undeclared = (
+        names["Z-Image Face Detailer (PixlStash)"],
+        names["Undeclared detailer"],
+    )
+    assert {declared, undeclared} <= set(filed)
+
+    def served(key):
+        r = owner.get(f"{API}/workflows/{key}")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        rows = {row["input_name"]: row for row in body["card"]["defaults"]}
+        return rows, body["pins"]
+
+    rows, pins = served(declared)
+    # The switch is no sampler setting, so only the declaration exposes it.
+    assert rows["switch"]["exposed"] is True
+    assert rows["switch"]["name"] == "Keep lowered eyes"
+    assert rows["switch"]["value"] is False
+    assert rows["denoise"]["name"] == "Redraw strength"
+    assert rows["denoise"]["value"] == 0.7
+    assert sorted(p["input_name"] for p in pins) == sorted(
+        ["steps", "cfg", "switch", "denoise"]
+    )
+    rows, pins = served(undeclared)
+    assert "switch" not in rows and not rows["denoise"].get("name")
+    assert pins is None
+
+
+def test_a_bad_declaration_still_lists_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """A declaration naming no input costs that file its Run-form rows only:
+    the workflow is listed and reported as listed. Wrong if it is missing
+    from the answer, as an unreadable file is."""
+    _isolate_workflow_folders(tmp_path, monkeypatch)
+    builtin = tmp_path / "built-in"
+    builtin.mkdir()
+    graph = _face_detailer_graph()
+    graph[DECLARATION_KEY] = [{"node": "nope", "input": "x", "name": "Gone"}]
+    (builtin / "Bad declaration.json").write_text(json.dumps(graph), encoding="utf-8")
+    monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
+    monkeypatch.setattr(
+        comfyui_module,
+        "_workflow_dirs",
+        lambda: [("user", str(tmp_path)), ("built-in", str(builtin))],
+    )
+    (filed,) = comfyui_module.list_builtin_workflows(workflow_env.server.hub)
+    card = _by_key(_cards(workflow_env.owner))[filed]
+    assert card["name"] == "Bad declaration"
+
+
+def test_a_declaration_with_nothing_to_pin_leaves_the_clients_pins(monkeypatch):
+    """No `ask` row and no default-pin literal: nothing is pinned, so the
+    client's defaults stand. Wrong if `[]` is written, which reads as somebody
+    having unpinned everything."""
+    declared = workflow_declared_parameters
+    written = []
+    monkeypatch.setattr(declared, "group_pins", lambda hub, key: None)
+    monkeypatch.setattr(declared, "replace_parameter_defaults", lambda *a: None)
+    monkeypatch.setattr(
+        declared, "replace_group_pins", lambda hub, key, pins: written.append(pins)
+    )
+    graph = {
+        "s": {"class_type": "PrimitiveInt", "inputs": {"value": 9}},
+        "k": {"class_type": "KSampler", "inputs": {"steps": ["s", 0], "denoise": 0.5}},
+        DECLARATION_KEY: [{"node": "k", "input": "denoise", "name": "Strength"}],
+    }
+    assert declared.seed_declared_parameters(None, "manual:x", graph) == []
+    assert written == []
+
+
+def test_the_face_detailer_takes_the_runs_prompt_before_the_expression():
+    """A typed prompt names the person and keeps the described expression.
+
+    Wrong if the encoder's text becomes the literal: the describer and the
+    firm-eye switch would be cut out of the run."""
+    graph = _face_detailer_graph()
+    report = apply_prompts(graph, "thebaker, a woman in her thirties", None)
+    assert report["positive_settable"] and not report["unplaced"]
+    assert graph["join"]["inputs"]["string_a"] == "thebaker, a woman in her thirties"
+    assert graph["pos"]["inputs"]["text"] == ["join", 0]
+    assert graph["join"]["inputs"]["string_b"] == ["period", 0]
+    # Only because the file says so: the same graph without the marker keeps
+    # the rule every other built prompt gets, the link replaced.
+    graph = _face_detailer_graph()
+    del graph["pixlstash_prompt_input"]
+    apply_prompts(graph, "thebaker", None)
+    assert graph["pos"]["inputs"]["text"] == "thebaker"
+
+
+def test_declared_default_pins_match_the_clients():
+    """`DEFAULT_PINS` is what the Run form asks for with no pins stored; the
+    seeded pins must keep exactly those, or a built-in's form loses rows."""
+    source = (
+        Path(__file__).resolve().parents[1] / "frontend/src/utils/workflowPins.js"
+    ).read_text(encoding="utf-8")
+    block = re.search(r"DEFAULT_PINS = \[(.*?)\]", source, re.S).group(1)
+    assert tuple(re.findall(r'"([^"]+)"', block)) == DEFAULT_PINS
 
 
 def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(

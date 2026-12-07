@@ -468,6 +468,10 @@
           Cropping. Set the frame on the picture and press Crop to a new
           picture there, or press Crop again to stop.
         </p>
+        <p v-else-if="facePicking" class="edit-note">
+          Picking a face. Click one on the picture and press Detail face…
+          there, or press Detail face here again to stop.
+        </p>
         <p v-else-if="needsExtension" id="edit-run-extend-why" class="edit-note">
           Drag an edge out to say where.
         </p>
@@ -477,7 +481,7 @@
           size="sm"
           block
           :loading="submitting"
-          :disabled="!!chosenMissing || cropping"
+          :disabled="!!chosenMissing || cropping || facePicking"
           :aria-disabled="needsExtension ? 'true' : undefined"
           :aria-describedby="needsExtension ? 'edit-run-extend-why' : undefined"
           key-hint="ctrl+enter"
@@ -497,7 +501,7 @@
           block
           icon-left="cog-outline"
           tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
-          :disabled="cropping"
+          :disabled="cropping || facePicking"
           @click="onMoreOptions()"
         >
           More settings…
@@ -606,6 +610,8 @@ const props = defineProps({
   comfyuiProgressPercent: { type: Number, default: 0 },
   /** The lightbox's Paint selection (`usePaintSelection`), or null. */
   paint: { type: Object, default: null },
+  /** Detail face's pick mode is on: Run edit waits, as it does for Crop. */
+  facePicking: { type: Boolean, default: false },
   /** Every picture the grid's *Edit…* named, when it named several. */
   applyToIds: { type: Array, default: () => [] },
   /**
@@ -1381,8 +1387,8 @@ function openInWorkflows() {
  */
 function onMoreOptions(key = workflowId.value, edit = false) {
   // The Run popup is a run too: not while crop is in hand (the picker's
-  // fill-in cards come through here).
-  if (cropping.value) return;
+  // fill-in cards come through here), nor while a face is being picked.
+  if (cropping.value || props.facePicking) return;
   const id = Number(props.pictureId);
   if (!Number.isFinite(id) || id <= 0) return;
   emit("more-options", {
@@ -1402,7 +1408,7 @@ function onMoreOptions(key = workflowId.value, edit = false) {
 async function submit() {
   const id = Number(props.pictureId);
   if (submitting.value || !workflowId.value || chosenMissing.value) return;
-  if (cropping.value) return;
+  if (cropping.value || props.facePicking) return;
   if (needsExtension.value) return;
   if (!Number.isFinite(id) || id <= 0) return;
   submitting.value = true;

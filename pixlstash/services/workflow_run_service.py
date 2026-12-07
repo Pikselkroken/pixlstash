@@ -172,6 +172,11 @@ SEED_NODE_CLASSES = frozenset(
     {"Seed (rgthree)", "Seed", "SeedGenerator", "Seed Generator", "CR Seed"}
 )
 
+# A built-in whose encoder reads a built prompt names the input that holds
+# the typed words: `{"node": "<id>", "input": "<input>"}`. Every other wired
+# text has its link replaced by the run's prompt.
+PROMPT_INPUT_KEY = "pixlstash_prompt_input"
+
 # Text nodes that only hand their own string on, by class_type, to the input
 # holding that string. Same allow-list terms as the seed nodes: WAS's
 # `Text Multiline` (which also drops its `#` comment lines), Comfyroll's
@@ -227,8 +232,9 @@ def _literal_prompt_target(
     """Where a prompt node's text is a literal string, as ``(node, field)``.
 
     The encoder's own *field*, or the text field of the one unshared,
-    unoverridden :data:`TEXT_NODE_CLASSES` node wired into it. Behind a prompt
-    enhancer, the words it rewrites (:func:`rewritten_prompt_input`): writing
+    unoverridden :data:`TEXT_NODE_CLASSES` node wired into it, or the input a
+    shipped graph names in :data:`PROMPT_INPUT_KEY` on the node wired into it.
+    Behind a prompt enhancer, the words it rewrites (:func:`rewritten_prompt_input`): writing
     the encoder's field would cut the enhancer out of the run.
 
     *shared* reads the words wherever they are: a text node several encoders
@@ -258,6 +264,17 @@ def _literal_prompt_target(
             and not overriding_text_inputs(source["class_type"], source_inputs)
         ):
             return str(text[0]), field
+        # A shipped graph that builds its prompt says where the typed words
+        # go: the face detailer joins them to the expression its describer
+        # reads off the crop, which replacing the link would drop.
+        declared = graph.get(PROMPT_INPUT_KEY)
+        if (
+            isinstance(declared, dict)
+            and str(declared.get("node")) == str(text[0])
+            and (readers == 1 or shared)
+            and isinstance(source_inputs.get(declared.get("input")), str)
+        ):
+            return str(text[0]), declared["input"]
     return None
 
 
