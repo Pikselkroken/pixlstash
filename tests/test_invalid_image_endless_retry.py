@@ -447,10 +447,17 @@ def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
 
 
 class _NoCaptionWorkflow:
-    """Returns no caption, as Florence does for a file it cannot open."""
+    """Returns no caption, in either shape a workflow answers with.
+
+    Florence answers ``None`` for each file it cannot open. An empty answer
+    takes the task's batch-wide branch instead.
+    """
+
+    def __init__(self, per_picture: bool):
+        self._per_picture = per_picture
 
     def generate_batch(self, pictures, engine_override=None, stop_event=None):
-        return {}
+        return {pic.id: None for pic in pictures} if self._per_picture else {}
 
 
 @pytest.mark.parametrize(
@@ -469,9 +476,18 @@ class _NoCaptionWorkflow:
             id="text-score",
         ),
         pytest.param(
-            lambda db, pic: DescriptionTask(db, _NoCaptionWorkflow(), [pic]),
+            lambda db, pic: DescriptionTask(
+                db, _NoCaptionWorkflow(per_picture=False), [pic]
+            ),
             lambda session, pid: session.get(Picture, pid).description,
             id="description",
+        ),
+        pytest.param(
+            lambda db, pic: DescriptionTask(
+                db, _NoCaptionWorkflow(per_picture=True), [pic]
+            ),
+            lambda session, pid: session.get(Picture, pid).description,
+            id="description-per-picture",
         ),
         pytest.param(
             lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
@@ -507,8 +523,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
     tmp_path, size_recorded
 ):
     """Only an unplugged drive holds a picture back. A file that is there but
-    will not decode gets -1.0 from both passes, though a stage marked it first:
-    the quality pass's size backfill, or another stage that read it."""
+    will not decode gets -1.0 from both score passes and an empty caption,
+    though a stage marked it first: the quality pass's size backfill, or
+    another stage that read it."""
     path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
@@ -521,6 +538,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
 
         QualityTask(vault.db, [pic])._run_task()
         TextScoreTask(vault.db, [pic])._run_task()
+        DescriptionTask(
+            vault.db, _NoCaptionWorkflow(per_picture=True), [pic]
+        )._run_task()
 
         assert vault.db.run_task(
             lambda session: (
@@ -528,8 +548,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
                     select(Quality.sharpness).where(Quality.picture_id == pic_id)
                 ).first(),
                 session.get(Picture, pic_id).text_score,
+                session.get(Picture, pic_id).description,
             )
-        ) == (-1.0, -1.0)
+        ) == (-1.0, -1.0, "")
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
