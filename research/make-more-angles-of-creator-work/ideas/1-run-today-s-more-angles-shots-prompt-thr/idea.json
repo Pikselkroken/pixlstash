@@ -1,0 +1,10 @@
+{
+  "id": "1-run-today-s-more-angles-shots-prompt-thr",
+  "number": 1,
+  "title": "Run today's More angles shots prompt through Wan 2.2 with the 4-step lightning LoRA, unchanged apart from length",
+  "body": "More angles today asks one video model (MiniMax H3) to film a short clip of several still camera shots of the place, joined by hard cuts, and keeps one sharp frame of each new shot as a new view. This idea swaps in Wan 2.2 14B image-to-video with the lightning LoRA, a small add-on that lets it draw in 4 steps instead of about 20, and keeps the rest: the same prompt written by the app, the same cut finder and frame picker. Wan makes clips of about 81 frames at 16 frames a second, so the clip is cut to about 5 seconds and asks for two new shots instead of three. It might simply work, since a hard cut is a common thing in video; but Wan is trained mostly on one continuous shot, the lightning LoRA is known to make motion smaller, and Wan's text encoder cannot read the prompt's '<Picture 1>' references. This is the baseline every other idea is measured against. On a fixed set of about ten location pictures, measure how many cuts the app's cut finder detects per clip, how many new views a person judges to be the same place from a new angle, the run time and the peak GPU memory, beside the MiniMax H3 run on the same pictures. It works if at least half the clips give one or more usable new views.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-07T20:16:44.663Z",
+  "reopenings": []
+}

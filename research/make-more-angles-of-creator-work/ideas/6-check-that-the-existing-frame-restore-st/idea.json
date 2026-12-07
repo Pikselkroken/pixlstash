@@ -1,0 +1,10 @@
+{
+  "id": "6-check-that-the-existing-frame-restore-st",
+  "number": 6,
+  "title": "Check that the existing frame restore still works on Wan's frames",
+  "body": "After the video, More angles restores each chosen frame with an image model at high resolution, using the original picture as a second reference, and throws away a restore that drifts off the frame or turns back into the original picture. That step was tuned on MiniMax H3's frames. Wan's frames will be lower resolution and may carry motion blur from the lightning LoRA, so the restore may drift more, or be refused more often. Take the frames the best Wan idea produced and run them through the current restore step unchanged. Measure the share that pass the app's check, and whether a person judges the restored view sharp and still the same place. It works if the pass rate is about as high as on MiniMax H3's frames; if not, the restore needs its own idea. This test waits for one of the Wan video ideas to give usable frames.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-07T20:16:44.663Z",
+  "reopenings": []
+}

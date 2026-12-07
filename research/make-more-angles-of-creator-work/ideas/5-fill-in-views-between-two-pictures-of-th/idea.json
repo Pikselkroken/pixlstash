@@ -1,0 +1,10 @@
+{
+  "id": "5-fill-in-views-between-two-pictures-of-th",
+  "number": 5,
+  "title": "Fill in views between two pictures of the place with Wan 2.2 first-and-last-frame",
+  "body": "More angles already has a two-picture mode: the clip starts on one picture of the place and ends on another, and the new views are filmed in between. Wan 2.2 has a first-and-last-frame model made for exactly this (its template is video_wan2_2_14B_flf2v.json). Because both ends are fixed, Wan only has to move the camera from one known view to the other, which it is believed to do well, and the frames in the middle are views from new angles between the two. Run it with the lightning LoRA on pairs of pictures of the same place, and take the steadiest, sharpest frames near the middle. Measure how many middle frames a person judges as the same place from a new angle, without warped or melted objects, and the run time. It works if most pairs give at least one usable in-between view.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-07T20:16:44.663Z",
+  "reopenings": []
+}

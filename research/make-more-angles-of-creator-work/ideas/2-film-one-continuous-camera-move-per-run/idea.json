@@ -1,0 +1,10 @@
+{
+  "id": "2-film-one-continuous-camera-move-per-run",
+  "number": 2,
+  "title": "Film one continuous camera move per run instead of asking for hard cuts",
+  "body": "Instead of asking Wan for several shots joined by hard cuts, ask for one plain camera move per run that ends somewhere new: 'the camera slowly turns to the left and stops', 'the camera walks forward towards the fireplace and stops'. Each of the app's shot choices (closer, left, right, opposite, reverse) becomes its own short run, and the new view is a steady, sharp frame near the end of the clip rather than the frame after a cut. Wan 2.2 is believed to follow simple single-shot camera directions much better than requests for edits within a clip, and with the lightning LoRA one run takes about a minute, so three or four runs may still cost less than one MiniMax H3 run. The risk is that the lightning LoRA damps the move so the end frame is barely different from the picture. Measure, on the same pictures as the baseline idea: how far the end frame has moved from the picture (for example its grey correlation with the picture, where lower means a newer view), whether a person judges it the same place from the asked angle, and its sharpness. It works if most runs end on a usable new view of the asked kind.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-07T20:16:44.663Z",
+  "reopenings": []
+}

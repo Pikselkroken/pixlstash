@@ -1,0 +1,10 @@
+{
+  "id": "3-use-the-lightning-lora-only-on-wan-s-low",
+  "number": 3,
+  "title": "Use the lightning LoRA only on Wan's low-noise pass, so the camera moves further",
+  "body": "Wan 2.2 14B draws a video in two passes with two models: a high-noise model that lays out the motion and composition, then a low-noise model that adds detail. The lightning LoRA is usually put on both. People report that on the high-noise pass it makes motion small and slow, which is exactly what More angles cannot afford, since a new view needs the camera to go somewhere. This idea runs the high-noise pass without the LoRA (a few normal steps with guidance) and only the low-noise pass with it, a common compromise between speed and motion. Compare it with the LoRA on both passes, on the same pictures and prompts: how far the chosen frames are from the picture, how many are usable new views, and the run time. It works if it gives clearly more usable views for less than double the time.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-07T20:16:44.663Z",
+  "reopenings": []
+}

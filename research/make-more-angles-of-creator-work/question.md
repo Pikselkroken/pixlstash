@@ -1,0 +1,1 @@
+Can More angles (Studio › a location › More angles…) get usable new views of a location from Wan 2.2 14B image-to-video run with the 4-step lightning (turbo) LoRA, as many good views per picture as the current MiniMax H3 Location Shots run gives, in clearly less time and GPU memory?

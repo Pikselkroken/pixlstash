@@ -1,0 +1,10 @@
+{
+  "id": "4-steer-the-camera-with-wan-2-2-fun-camera",
+  "number": 4,
+  "title": "Steer the camera with Wan 2.2 Fun Camera instead of words",
+  "body": "Wan 2.2 Fun Camera is a variant of Wan that takes an explicit camera path (pan left, pan right, zoom in, orbit and so on) rather than relying on the prompt to describe the move. PixlStash already ships its ComfyUI template (video_wan2_2_14B_fun_camera.json). The app's shot choices map onto these paths almost one to one: 'closer' is a zoom in, 'left' and 'right' are pans. If words alone cannot move Wan's camera far enough, a camera path might, and it would make each view's angle predictable. It is not known whether the lightning LoRA works with Fun Camera; finding out is part of the test. Measure, per shot choice: whether the end frame shows the asked move, whether it is the same place, sharpness, and run time with and without the LoRA. It works if most runs give a usable view of the asked kind at lightning speed.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-07T20:16:44.663Z",
+  "reopenings": []
+}
