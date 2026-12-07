@@ -87,13 +87,18 @@ export function flattenBranch(children, bySet, isExpanded) {
 }
 
 // A child hangs just past the centre of its parent's mark: the guide drops
-// from that centre, then the child's own caret slot (--gutter-glyph, reserved
-// whether or not it has children, as at the top level), then its mark. The
-// owner ruled under-the-name too deep, and carets in the far-left gutter read
-// as belonging to nothing.
+// from that centre, then the child's own caret slot, then its mark. The owner
+// ruled under-the-name too deep, and carets in the far-left gutter read as
+// belonging to nothing. Each step is then cut to three quarters (half the
+// parent's mark plus a full --gutter-glyph slot still read as too deep) and
+// snapped to the 4px grid: 28px and 24px at a 40px thumbnail, not 38px and
+// 30px. At that size the caret no longer clears the guide, so it sits on the
+// line, which stops behind it (SideBar.css).
 const CARET_SLOT = "var(--space-1) + var(--gutter-glyph)";
-const LEVEL_ONE = `var(--sidebar-thumb-size) / 2 + ${CARET_SLOT}`;
-const DEEPER_STEP = `(var(--tree-kid-thumb) / 2 + ${CARET_SLOT})`;
+const snapStep = (step) =>
+  `round(nearest, 0.75 * (${step} + ${CARET_SLOT}), var(--space-2))`;
+const LEVEL_ONE = snapStep("var(--sidebar-thumb-size) / 2");
+const DEEPER_STEP = snapStep("var(--tree-kid-thumb) / 2");
 
 /**
  * Where the guide line of a level-`level` row falls, from the start of its
