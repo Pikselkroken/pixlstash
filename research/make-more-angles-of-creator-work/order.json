@@ -1,8 +1,7 @@
 {
-  "at": "2026-12-07T20:17:16.167Z",
-  "cause": "first ideas filed",
+  "at": "2026-12-07T21:25:25.412Z",
+  "cause": "after 1 came back negative",
   "order": [
-    "1-run-today-s-more-angles-shots-prompt-thr",
     "2-film-one-continuous-camera-move-per-run",
     "3-use-the-lightning-lora-only-on-wan-s-low",
     "5-fill-in-views-between-two-pictures-of-th",
@@ -10,51 +9,39 @@
     "6-check-that-the-existing-frame-restore-st"
   ],
   "notes": {
-    "1-run-today-s-more-angles-shots-prompt-thr": {
-      "impact": 3,
-      "odds": 1,
-      "time": 2,
-      "line": "The baseline every other idea is measured against, so it goes first.",
-      "why": {
-        "impact": "If Wan cuts on request, More angles works with a small workflow swap.",
-        "odds": "Wan is trained on single shots and the lightning LoRA damps motion, so hard cuts are unlikely.",
-        "time": "A Wan workflow to build plus MiniMax H3 runs on the same ten pictures.",
-        "path": "It sets the pictures, the measures and the MiniMax H3 numbers that ideas 2 to 6 compare against."
-      }
-    },
     "2-film-one-continuous-camera-move-per-run": {
       "impact": 3,
       "odds": 2,
       "time": 2,
-      "line": "The most likely way to get usable views out of Wan, since it plays to single-shot clips.",
+      "line": "Idea 1 saw Wan drift the camera rather than cut, which is what this idea asks for. Not yet judged.",
       "why": {
-        "impact": "A positive result gives More angles a working Wan path on its own.",
-        "odds": "Wan follows simple camera moves well, but the lightning LoRA may keep the move too small.",
-        "time": "A few short runs per picture at about a minute each.",
-        "path": "Its frames are what idea 6 restores; its prompts are what idea 3 reuses."
+        "impact": "With hard cuts failing on Wan, this is the main remaining one-picture route.",
+        "odds": "Wan drifts readily, but idea 1 also saw it barely move, so the end frame may not be new enough.",
+        "time": "A few short runs per picture at about 80 s each, on idea 1's ten pictures.",
+        "path": "Its frames are what idea 6 restores, and its result decides whether idea 3 or 4 is needed."
       }
     },
     "3-use-the-lightning-lora-only-on-wan-s-low": {
       "impact": 2,
       "odds": 2,
       "time": 2,
-      "line": "A cheap fix if ideas 1 or 2 show the camera barely moves.",
+      "line": "Idea 1 saw the camera barely move, the problem this targets. Not yet judged.",
       "why": {
-        "impact": "It only matters if the LoRA's damped motion is what holds Wan back.",
-        "odds": "A common community compromise, often reported to restore motion.",
-        "time": "The same runs again with the high-noise pass changed, at maybe twice the time.",
-        "path": "Most useful once 1 or 2 shows whether motion is the problem."
+        "impact": "It helps only as a fix to idea 2's moves, not as a route by itself.",
+        "odds": "Often reported to bring motion back; idea 1's small drifts fit that cause.",
+        "time": "Idea 2's runs again with the high-noise pass changed, at maybe twice the time.",
+        "path": "Best judged against idea 2's result on the same prompts."
       }
     },
     "5-fill-in-views-between-two-pictures-of-th": {
       "impact": 2,
       "odds": 3,
       "time": 2,
-      "line": "Likely to work, but it only serves the two-picture mode.",
+      "line": "Likely to work, as both ends are fixed, but it serves only the two-picture mode.",
       "why": {
         "impact": "Covers More angles' two-picture mode, not the common one-picture case.",
-        "odds": "Wan's first-and-last-frame model is built for moving between two known views.",
-        "time": "Needs the FLF2V model and pairs of pictures of the same place.",
+        "odds": "Wan's first-and-last-frame model is built to move between two known views; idea 1's failure was about cutting, not moving.",
+        "time": "Needs the first-and-last-frame model and pairs of pictures of the same place.",
         "path": "Nothing waits on it."
       }
     },
@@ -62,9 +49,9 @@
       "impact": 3,
       "odds": 1,
       "time": 3,
-      "line": "A strong fallback if words cannot move the camera, but costly and unsure with the LoRA.",
+      "line": "The fallback if words cannot move Wan's camera far enough in ideas 2 and 3.",
       "why": {
-        "impact": "Predictable angles per shot choice would suit More angles very well.",
+        "impact": "Set camera paths would give each shot choice a predictable angle.",
         "odds": "Nobody knows whether the lightning LoRA works with Fun Camera.",
         "time": "A large model download and a new graph to build.",
         "path": "Worth more if 2 and 3 fail to move the camera."
@@ -74,10 +61,10 @@
       "impact": 2,
       "odds": 2,
       "time": 1,
-      "line": "Waits for ideas 1 and 2 to give Wan frames to restore.",
+      "line": "Waits for idea 2, since idea 1 gave almost no Wan frames worth restoring.",
       "why": {
         "impact": "Without it the views stay low resolution, but the restore step already exists.",
-        "odds": "Lower-resolution, blurred frames may drift or be refused more often.",
+        "odds": "Lower-resolution frames, and idea 1's ghosted dissolves, may drift or be refused more often.",
         "time": "A short script over frames already made.",
         "path": "Waits for ideas 1 and 2."
       }
