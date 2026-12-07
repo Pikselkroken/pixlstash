@@ -17,12 +17,32 @@ alone: thumbnails, likeness and smart score read the stored box.
 
 from __future__ import annotations
 
+from sqlmodel import Session, select
+
 from pixlstash.db_models.face import Face
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 
 # A stored box and the rounding of a fresh detection are the same numbers when
 # nothing changed; below this the stored row is somebody else's face.
 MIN_MATCH_IOU = 0.5
+
+
+def stored_faces(db, picture_id: int) -> list[dict]:
+    """The picture's stored faces on its first frame, as served, with a box."""
+
+    def fetch(session: Session):
+        rows = session.exec(
+            select(Face)
+            .where(
+                Face.picture_id == picture_id,
+                Face.frame_index == 0,
+                Face.face_index >= 0,
+            )
+            .order_by(Face.face_index)
+        ).all()
+        return [face.to_public_dict() for face in rows if face.bbox]
+
+    return db.run_immediate_read_task(fetch)
 
 
 def _iou(a, b) -> float:

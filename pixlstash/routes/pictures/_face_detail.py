@@ -12,13 +12,11 @@ authz gate checks scope before the handler runs.
 import os
 
 from fastapi import HTTPException, Request
-from sqlmodel import Session, select
 
-from pixlstash.db_models import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import picture_service
 from pixlstash.services.edit_selection import UNREADABLE_PICTURE, upright_size
-from pixlstash.services.face_detail_boxes import detail_boxes
+from pixlstash.services.face_detail_boxes import detail_boxes, stored_faces
 from pixlstash.tasks.face_detection_task import FaceDetectionTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -52,19 +50,7 @@ def register_routes(router, server):
         if not path or not os.path.isfile(path):
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        def fetch(session: Session):
-            rows = session.exec(
-                select(Face)
-                .where(
-                    Face.picture_id == id,
-                    Face.frame_index == 0,
-                    Face.face_index >= 0,
-                )
-                .order_by(Face.face_index)
-            ).all()
-            return [face.to_public_dict() for face in rows if face.bbox]
-
-        faces = server.vault.db.run_immediate_read_task(fetch)
+        faces = stored_faces(server.vault.db, id)
         try:
             width, height = upright_size(path)
         except UNREADABLE_PICTURE as exc:

@@ -849,6 +849,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/pictures/{id}/anomaly_region                                          | pictures        | Locate an anomaly region                                      |
 | GET    | /api/v1/pictures/{id}/detections                                              | pictures        | Get picture detections                                        |
 | GET    | /api/v1/pictures/{id}/faces                                                   | pictures        | List picture faces                                            |
+| GET    | /api/v1/pictures/{id}/faces/detail-boxes                                      | pictures        | Face boxes to redraw                                          |
 | GET    | /api/v1/pictures/{id}/layout                                                  | pictures        | Where this picture is, and where the layout would put it      |
 | POST   | /api/v1/pictures/{id}/mask                                                    | pictures        | Render a selection's mask                                     |
 | GET    | /api/v1/pictures/{id}/metadata                                                | pictures        | Get picture metadata                                          |
@@ -3418,7 +3419,25 @@ file is to remove the workflow and add the built-in back (the card route), or
 go back to the filed version, which the next start then updates. A copy
 already holding the new file only has its hash recorded. Nothing is offered
 in the UI. A `.webp` shipped beside a built-in's
-file becomes its thumbnail, unpinned, whenever it is stored. A stored
+file becomes its thumbnail, unpinned, whenever it is stored. **A built-in may declare its
+Run-form rows** in a top-level `pixlstash_parameters` list (`{node, input,
+name, ask}`, beside `pixlstash_output_nodes`; submissions strip every
+`pixlstash_` key). When the file is first stored,
+`services.workflow_declared_parameters.seed_declared_parameters` writes each
+declared input as a named parameter (what `PUT /workflows/{id}/defaults`
+writes) and the pins: the graph's `DEFAULT_PINS` rows (equal to
+`frontend/src/utils/workflowPins.js`, a test reads both) plus every `ask`
+row. A workflow that already has pins is left alone, and a release that
+changes the file does not re-seed. The Z-Image Face Detailer declares *Keep
+lowered eyes* and its redraw strength this way. Its `StringConcatenate`
+puts the run's prompt (`string_a`) before the expression its describer reads
+off the crop, and `prompt_text_target` writes a typed prompt into `string_a`
+rather than cutting the joined text. Its mask is the run's `selection`: the
+Edit tab's Detail face tool sends a face's box from
+`GET /pictures/{id}/faces/detail-boxes`, which re-runs detection on the
+extractor's 512 px copy and answers each stored face's box widened without
+the 64 px round-up (`services.face_detail_boxes`); the stored box is 2.7 to
+7.6 times the area on a small face and turns the head when redrawn. A stored
 document is capped at `MAX_WORKFLOW_FILE_BYTES` serialised (413). Its saved recipes stay, unfiled. An automatic id
 is a 409: hide it instead.
 
