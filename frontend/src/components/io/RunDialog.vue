@@ -58,6 +58,19 @@
         <div class="rund-meta">
           <span class="rund-name">{{ sourceName }}</span>
           <span class="rund-sub">{{ sourceKindLine }}</span>
+          <!-- Detail face: the face was picked on the picture, so it is a
+               settled line here; Pick again goes back to the picture. -->
+          <span v-if="faceDetail" class="rund-sub rund-face">
+            Face · {{ faceDetail.name || "this face" }} · picked on the picture
+            <button
+              type="button"
+              class="rund-face-again"
+              data-testid="run-face-pick-again"
+              @click="pickFaceAgain"
+            >
+              Pick again
+            </button>
+          </span>
         </div>
         <dl class="rund-kv">
           <dt>Results go to</dt>
@@ -1967,7 +1980,10 @@ const picksDestination = computed(
  * picture is what is edited, not a recipe to replay, so its recipe is not read.
  */
 const isEdit = computed(() => kind.value === "edit");
+/** Detail face (the Edit tab): `{name}` of the person whose face it is. */
+const faceDetail = computed(() => props.source?.faceDetail || null);
 const title = computed(() => {
+  if (faceDetail.value) return "Detail face";
   if (isEdit.value) return "Edit";
   if (loraSource.value) return "Create with LoRA";
   return kind.value === "card" ? "Run workflow" : "Run recipe";
@@ -5348,6 +5364,11 @@ function close() {
   return true;
 }
 
+/** Back to the picture's pick mode, which the lightbox reopens. */
+function pickFaceAgain() {
+  if (close()) runDialog.facePickAgain += 1;
+}
+
 /**
  * Escape closes this popup.
  *
@@ -5600,6 +5621,27 @@ void load();
 .rund-name {
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
+}
+
+.rund-face {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.rund-face-again {
+  padding: 0;
+  background: none;
+  border: none;
+  color: rgb(var(--v-theme-primary));
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.rund-face-again:focus-visible {
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: 2px;
 }
 
 .rund-sub,
