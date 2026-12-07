@@ -14,6 +14,7 @@ from . import (
     _crud,
     _export,
     _faces,
+    _face_detail,
     _face_search,
     _import,
     _library_move,
@@ -40,6 +41,7 @@ def create_router(server) -> APIRouter:
     _import.register_routes(router, server)
     _serving.register_routes(router, server)
     _faces.register_routes(router, server)
+    _face_detail.register_routes(router, server)
     # Register the specific /pictures/{id}/... GET routes (anomaly_region,
     # character_likeness, text) before _crud so they are matched ahead of the
     # /pictures/{id}/{field} catch-all registered in _crud.
