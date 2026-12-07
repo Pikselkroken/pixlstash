@@ -38,9 +38,15 @@ from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
+from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
+from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
+from pixlstash.tasks.missing_comfyui_extraction_finder import (
+    MissingComfyUIExtractionFinder,
+)
+from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
@@ -440,6 +446,13 @@ def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
     assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+class _NoCaptionWorkflow:
+    """Returns no caption, as Florence does for a file it cannot open."""
+
+    def generate_batch(self, pictures, engine_override=None, stop_event=None):
+        return {}
+
+
 @pytest.mark.parametrize(
     "make_task, stored",
     [
@@ -455,6 +468,16 @@ def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
             lambda session, pid: session.get(Picture, pid).text_score,
             id="text-score",
         ),
+        pytest.param(
+            lambda db, pic: DescriptionTask(db, _NoCaptionWorkflow(), [pic]),
+            lambda session, pid: session.get(Picture, pid).description,
+            id="description",
+        ),
+        pytest.param(
+            lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
+            lambda session, pid: session.get(Picture, pid).comfyui_models,
+            id="comfyui",
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -463,8 +486,8 @@ def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
 def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     unmounted_vault, make_task, stored, held_by_another_stage, request
 ):
-    """A score is stored once: its finder looks only for a missing one, so a
-    score written while the drive was out would stay after it is back."""
+    """A score or a caption is stored once: its finder looks only for a missing
+    one, so a value written while the drive was out would stay after it is back."""
     vault, drive = unmounted_vault
     path = str(drive / f"{request.node.callspec.id}.jpg")
     pic_id = _seed_picture(vault, path)
@@ -725,6 +748,30 @@ _HELD_SET_QUERIES = [
         None,
         lambda vault, session, _: vault._count_missing_text_score(session),
         id="text-score-count",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, held: (
+            MissingDescriptionFinder._fetch_missing_descriptions(session, 10, held)
+        ),
+        id="description",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_descriptions(session),
+        id="description-count",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: MissingComfyUIExtractionFinder(
+            vault.db, vault.image_root
+        )._fetch_candidates(session, 10),
+        id="comfyui",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_comfyui_extraction(session),
+        id="comfyui-count",
     ),
 ]
 

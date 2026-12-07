@@ -15,6 +15,7 @@ from pixlstash.hub.workflow_card_reads import (
 from pixlstash.hub.workflows import record_api_graph, record_reduction
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.a1111_recipe import reduce_a1111
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.workflow_ghost_service import enqueue_ghost_cascade_in_session
 from pixlstash.services.workflow_hash import HASH_VERSION, WorkflowGraphError
 from pixlstash.services.workflow_inbox import content_hash as document_content_hash
@@ -57,8 +58,9 @@ class ComfyUIExtractionTask(BaseTask):
     (the parameters, per library) and the ``generation`` row in the vault (the
     seed). Pictures filed before those existed come back through here once,
     migration 0118 having cleared their scanned marker. That revisit **never
-    loses a key it already had**: a file that cannot be read now (an unplugged
-    drive, a stripped copy) keeps its hashes, and gets a generation with no seed.
+    loses a key it already had**: a file that cannot be read now (a stripped
+    copy) keeps its hashes, and gets a generation with no seed. A picture on an
+    unplugged drive is held until the drive is back, then scanned.
     """
 
     BATCH_SIZE = 32
@@ -161,6 +163,14 @@ class ComfyUIExtractionTask(BaseTask):
             revisit = pic.workflow_instance_hash is not None
 
             if not resolved or not os.path.exists(resolved):
+                # Held, not marked checked, while its drive is unplugged: the
+                # finder looks only for an unchecked picture. Another stage may
+                # have held it first.
+                if resolved and (
+                    self._db.unprocessable_images.mark_unreachable(pic.id, resolved)
+                    or file_location_is_unreachable(resolved, ())
+                ):
+                    continue
                 # Write the sentinel so the finder never re-queues this picture.
                 updates.append((pic.id, None, "[]", "[]", False, write_comfyui))
                 self._record(workflow_updates, pic.id, None, revisit)

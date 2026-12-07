@@ -2456,6 +2456,11 @@ def test_a_revisit_never_rewrites_what_the_first_extraction_stored(store):
     the "[]" sentinel. The extraction happened once; the revisit adds keys and
     touches nothing else.
     """
+    # The file moved out of a folder that is still there. A folder that is gone
+    # is an unplugged drive, and its picture is held instead.
+    moved_from = Path(store.image_root) / "moved-since"
+    moved_from.mkdir(exist_ok=True)
+    write_png(moved_from, "stayed.png")
 
     def insert(session):
         picture = Picture(

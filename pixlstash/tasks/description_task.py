@@ -10,8 +10,10 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
 if TYPE_CHECKING:
@@ -241,7 +243,8 @@ class DescriptionTask(BaseTask):
         # or a ``__description::`` sentinel, so an empty string is a permanent
         # exclusion. A cancel is not a failure: it says nothing about these
         # pictures, so leave them exactly as they were and let the finder pick
-        # them up on the next run.
+        # them up on the next run. Nor is an unplugged drive: such a picture is
+        # held until its folder is back, and the finder leaves it out meanwhile.
         cancelled = self._cancel_event.is_set()
 
         if not batch_results:
@@ -255,6 +258,8 @@ class DescriptionTask(BaseTask):
                     picture_ids,
                 )
             for pic in pictures:
+                if self._hold_if_unreachable(pic):
+                    continue
                 pic.description = ""
                 descriptions_generated.append(pic)
             return descriptions_generated
@@ -263,11 +268,23 @@ class DescriptionTask(BaseTask):
             description = batch_results.get(pic.id)
             if description:
                 pic.description = description
-            elif cancelled:
-                # Skipped by the cancel, never attempted. Persist nothing.
+            elif cancelled or self._hold_if_unreachable(pic):
+                # Skipped by the cancel, never attempted, or on an unplugged
+                # drive. Persist nothing.
                 continue
             else:
                 logger.error("Failed to generate description for picture %s", pic.id)
                 pic.description = ""
             descriptions_generated.append(pic)
         return descriptions_generated
+
+    def _hold_if_unreachable(self, pic: Picture) -> bool:
+        """Hold *pic* when its drive is unplugged; ``True`` if it is held.
+
+        Another stage may have held it first, so an existing hold counts too.
+        """
+        file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+        if file_path is None:
+            return False
+        held = self._db.unprocessable_images.mark_unreachable(pic.id, file_path)
+        return held or file_location_is_unreachable(file_path, ())
