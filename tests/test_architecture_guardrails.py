@@ -3763,8 +3763,17 @@ _DIRECT_CAPTURE_SITES = {
 }
 
 
-def _video_captures(source: str) -> list[tuple[int, str]]:
-    """Return (line, enclosing function) for every ``VideoCapture(...)`` call."""
+# Capture methods that decode a frame.
+_FRAME_READS = {"read", "grab", "retrieve"}
+
+
+def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
+    """Return (line, enclosing function) for every ``name(...)`` or
+    ``x.name(...)`` call to one of ``names``.
+
+    Calls are matched by name, so an alias (``VC = cv2.VideoCapture``) is
+    not seen.
+    """
     hits = []
 
     def visit(node, owner):
@@ -3772,9 +3781,9 @@ def _video_captures(source: str) -> list[tuple[int, str]]:
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit(child, child.name)
                 continue
-            if isinstance(child, ast.Call) and "VideoCapture" in (
-                getattr(child.func, "attr", None),
-                getattr(child.func, "id", None),
+            if isinstance(child, ast.Call) and (
+                getattr(child.func, "attr", None) in names
+                or getattr(child.func, "id", None) in names
             ):
                 hits.append((child.lineno, owner))
             visit(child, owner)
@@ -3785,14 +3794,22 @@ def _video_captures(source: str) -> list[tuple[int, str]]:
 
 def test_video_frames_are_read_through_open_capture():
     """FFmpeg decodes a frame of whatever size the file declares; open_capture
-    refuses one larger than Pillow decodes a still."""
-    offenders = [
-        f"  {rel}:{lineno} in {owner}"
-        for path in sorted(PIXLSTASH_DIR.rglob("*.py"))
-        for rel in [path.relative_to(REPO_ROOT).as_posix()]
-        for lineno, owner in _video_captures(path.read_text("utf-8"))
-        if (rel, owner) not in _DIRECT_CAPTURE_SITES
-    ]
+    refuses one larger than Pillow decodes a still. The functions allowed to
+    call VideoCapture directly read no frame from it."""
+    offenders = []
+    for path in sorted(PIXLSTASH_DIR.rglob("*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        source = path.read_text("utf-8")
+        offenders += [
+            f"  {rel}:{lineno} opens a capture in {owner}"
+            for lineno, owner in _calls_to(source, {"VideoCapture"})
+            if (rel, owner) not in _DIRECT_CAPTURE_SITES
+        ]
+        offenders += [
+            f"  {rel}:{lineno} reads a frame in {owner}"
+            for lineno, owner in _calls_to(source, _FRAME_READS)
+            if (rel, owner) in _DIRECT_CAPTURE_SITES
+        ]
     assert not offenders, (
         "Open a video with VideoUtils.open_capture, which refuses frames "
         "larger than a picture:\n" + "\n".join(offenders)
@@ -3801,9 +3818,11 @@ def test_video_frames_are_read_through_open_capture():
 
 def test_video_capture_guardrail_has_teeth():
     planted = "def read(p):\n    cap = cv2.VideoCapture(p)\n"
-    assert _video_captures(planted) == [(2, "read")]
-    assert _video_captures("cap = VideoCapture(p)") == [(1, "<module>")]
-    assert not _video_captures("cap = VideoUtils.open_capture(p)")
+    assert _calls_to(planted, {"VideoCapture"}) == [(2, "read")]
+    assert _calls_to("cap = VideoCapture(p)", {"VideoCapture"}) == [(1, "<module>")]
+    assert not _calls_to("cap = VideoUtils.open_capture(p)", {"VideoCapture"})
+    planted = "def describe(cap):\n    cap.grab(), cap.retrieve(), cap.read()\n"
+    assert _calls_to(planted, _FRAME_READS) == [(2, "describe")] * 3
 
 
 # ---------------------------------------------------------------------------
