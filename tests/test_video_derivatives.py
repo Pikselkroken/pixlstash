@@ -1341,6 +1341,16 @@ def test_a_video_with_frames_larger_than_a_picture_gets_no_copy(
     assert answer["state"] == "unavailable"
 
 
+def test_no_picture_limit_puts_no_limit_on_video_frames(
+    copier, server, tmp_path, monkeypatch
+):
+    pic = _library_clip(server, tmp_path, frames=3)
+    monkeypatch.setattr(_thumbnails, "ffmpeg_executable", lambda: "ffmpeg")
+    monkeypatch.setattr(ffmpeg_utils, "h264_encoder", lambda: "libx264")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+    assert _status(copier, pic)["state"] == "none"
+
+
 def test_ffmpeg_never_inherits_pixlstash_variables(
     fresh_resolver, tmp_path, monkeypatch
 ):
