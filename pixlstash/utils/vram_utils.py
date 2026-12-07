@@ -147,6 +147,10 @@ def is_vram_oom(error: BaseException) -> bool:
         # as transient as torch's.
         if "failed to allocate memory for requested buffer" in message:
             return True
+        # The same arena when the session's own ``gpu_mem_limit`` refuses the
+        # request: "Available memory of N is smaller than requested bytes of M".
+        if "smaller than requested bytes" in message:
+            return True
         # A device word, or SQLite's SQLITE_NOMEM "out of memory" would read as
         # transient GPU pressure. Apple's OOMs say "mps"/"metal", never "gpu".
         if "out of memory" in message and any(
