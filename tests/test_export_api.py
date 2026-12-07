@@ -623,36 +623,26 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
         assert _exported_stems(client, [("query", "lighthouse")]) == sorted(
             stems[picture_id] for picture_id in searched
         )
-    finally:
-        server.close()
-        temp_dir.cleanup()
-        gc.collect()
 
-
-def test_a_selection_or_search_export_is_not_refused_for_the_listing_filter(
-    monkeypatch,
-):
-    """An export by ``id=`` or by search does not list, so the view's filter,
-    sort and flags it carries are not read and not refused."""
-    temp_dir, client, server = _setup()
-    try:
-        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
-        monkeypatch.setattr(
-            server.vault, "generate_clip_text_embedding", lambda q: None
-        )
-        picture = _upload_picture(client, "Bad1.png")
-        for tag in ("lighthouse", "cliff", "fog", "outdoors", "no_humans"):
-            resp = client.post(f"/pictures/{picture}/tags", json={"tag": tag})
-            assert resp.status_code == 200, resp.text
+        # An export by ``id=`` or by search does not list, so the view's
+        # filter, sort and flags it carries are not read and not refused.
         unread = [
             ("favourite", "maybe"),
             ("set_mode", "maybe"),
             ("sort", "maybe"),
             ("descending", "maybe"),
         ]
-
-        assert _exported_stems(client, [("id", picture)] + unread) == ["Bad1"]
+        assert _exported_stems(client, [("id", lighthouse)] + unread) == ["Bad1"]
         assert _exported_stems(client, [("query", "lighthouse")] + unread) == ["Bad1"]
+        # Every export reads only_deleted, so a malformed one is still refused.
+        for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
+            resp = client.get(
+                "/pictures/export", params=scope + [("only_deleted", "maybe")]
+            )
+            assert (resp.status_code, resp.json().get("detail")) == (
+                422,
+                "Invalid boolean 'maybe'",
+            ), scope
     finally:
         server.close()
         temp_dir.cleanup()
