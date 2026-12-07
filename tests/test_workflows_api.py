@@ -6316,6 +6316,29 @@ def test_a_built_in_declares_its_run_form_rows_when_first_listed(
     assert pins is None
 
 
+def test_a_bad_declaration_still_lists_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """A declaration naming no input costs that file its Run-form rows only:
+    the workflow is listed and reported as listed. Wrong if it is missing
+    from the answer, as an unreadable file is."""
+    _isolate_workflow_folders(tmp_path, monkeypatch)
+    builtin = tmp_path / "built-in"
+    builtin.mkdir()
+    graph = _face_detailer_graph()
+    graph[DECLARATION_KEY] = [{"node": "nope", "input": "x", "name": "Gone"}]
+    (builtin / "Bad declaration.json").write_text(json.dumps(graph), encoding="utf-8")
+    monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
+    monkeypatch.setattr(
+        comfyui_module,
+        "_workflow_dirs",
+        lambda: [("user", str(tmp_path)), ("built-in", str(builtin))],
+    )
+    (filed,) = comfyui_module.list_builtin_workflows(workflow_env.server.hub)
+    card = _by_key(_cards(workflow_env.owner))[filed]
+    assert card["name"] == "Bad declaration"
+
+
 def test_a_declaration_with_nothing_to_pin_leaves_the_clients_pins(monkeypatch):
     """No `ask` row and no default-pin literal: nothing is pinned, so the
     client's defaults stand. Wrong if `[]` is written, which reads as somebody

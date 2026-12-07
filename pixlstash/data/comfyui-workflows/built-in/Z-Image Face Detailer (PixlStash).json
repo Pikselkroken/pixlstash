@@ -127,7 +127,7 @@
     "kclip",
     0
    ],
-   "prompt": "Look at the woman's face in this picture. Write one short phrase describing her facial expression, then her head angle, in exactly this form:\n<expression>, seen in <angle>\nFor the expression, say whether she smiles or laughs and how strongly, whether her mouth is open or closed, whether her teeth show, and where her eyes look if they are not looking ahead. For the angle, say frontal, three-quarter profile or profile, which way she faces in the picture (left or right), and whether her head tilts up or down.\nExample: with a slight closed-mouth smile and her eyes looking down, seen in three-quarter profile facing left\nAnswer with the phrase only.",
+   "prompt": "Look at the person's face in this picture. Write one short phrase describing their facial expression, then their head angle, in exactly this form:\n<expression>, seen in <angle>\nFor the expression, say whether they smile or laugh and how strongly, whether their mouth is open or closed, whether their teeth show, and where their eyes look if they are not looking ahead. For the angle, say frontal, three-quarter profile or profile, which way they face in the picture (left or right), and whether their head tilts up or down.\nExample: with a slight closed-mouth smile and their eyes looking down, seen in three-quarter profile facing left\nAnswer with the phrase only.",
    "images.image1": [
     "crop",
     1
@@ -155,8 +155,8 @@
     "trim",
     0
    ],
-   "regex_pattern": "\\b(?:her |his )?eyes (?:looking |gazing |cast )?(?:slightly )?(?:down|downward|downwards|downcast|lowered)\\b",
-   "replace": "her eyelids lowered and her eyes almost closed, gazing down",
+   "regex_pattern": "\\b(?:her |his |their )?eyes (?:looking |gazing |cast )?(?:slightly )?(?:down|downward|downwards|downcast|lowered)\\b",
+   "replace": "their eyelids lowered and their eyes almost closed, gazing down",
    "case_insensitive": true,
    "count": 0
   }

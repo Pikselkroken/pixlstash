@@ -828,8 +828,17 @@ def store_builtin_workflow(hub, name: str, path: str) -> str:
         ),
     )
     _keep_builtin_thumbnail(hub, path, workflow_id)
-    # The Run-form rows the file declares (`pixlstash_parameters`).
-    seed_declared_parameters(hub, workflow_id, stored)
+    # The Run-form rows the file declares (`pixlstash_parameters`). The
+    # workflow is stored by now, so a bad declaration costs only its rows.
+    try:
+        seed_declared_parameters(hub, workflow_id, stored)
+    except ValueError as exc:
+        logger.warning(
+            "Built-in workflow %s (%s) is listed without its Run-form rows: %s",
+            name,
+            path,
+            exc,
+        )
     return workflow_id
 
 
