@@ -629,6 +629,36 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
         gc.collect()
 
 
+def test_a_selection_or_search_export_is_not_refused_for_the_listing_filter(
+    monkeypatch,
+):
+    """An export by ``id=`` or by search does not list, so the view's filter,
+    sort and flags it carries are not read and not refused."""
+    temp_dir, client, server = _setup()
+    try:
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        picture = _upload_picture(client, "Bad1.png")
+        for tag in ("lighthouse", "cliff", "fog", "outdoors", "no_humans"):
+            resp = client.post(f"/pictures/{picture}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+        unread = [
+            ("favourite", "maybe"),
+            ("set_mode", "maybe"),
+            ("sort", "maybe"),
+            ("descending", "maybe"),
+        ]
+
+        assert _exported_stems(client, [("id", picture)] + unread) == ["Bad1"]
+        assert _exported_stems(client, [("query", "lighthouse")] + unread) == ["Bad1"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
     temp_dir, client, server = _setup()
     try:

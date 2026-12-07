@@ -189,14 +189,18 @@ def register_routes(router, server):
     def refuse_a_malformed_filter(request: Request) -> None:
         """Refuse a filter the export task would fail on, before it starts.
 
-        The task reads the filter too late to answer. Beside the
-        PredicateFilter, the listing reads set_mode, sort, descending,
-        shared_only and apply_tag_filter, and the task reads only_deleted.
+        The task reads the filter too late to answer. It reads only_deleted
+        on every export. The PredicateFilter, set_mode, sort, descending,
+        shared_only and apply_tag_filter are the listing's, and the task
+        lists only when the export names no ``id`` and no ``query``.
         """
         params = request.query_params
+        is_truthy_flag(params.get("only_deleted"))
+        if params.getlist("id") or params.get("query"):
+            return
         PredicateFilter.from_query_params(request)
         normalize_set_mode(params.get("set_mode"))
-        for flag in ("only_deleted", "descending", "shared_only", "apply_tag_filter"):
+        for flag in ("descending", "shared_only", "apply_tag_filter"):
             is_truthy_flag(params.get(flag))
         sort = params.get("sort")
         if sort:
