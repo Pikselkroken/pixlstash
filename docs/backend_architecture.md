@@ -1892,7 +1892,7 @@ combined, 0 pixels different.
 - **Landmarks at apply time**: `utils/insightface_landmarks.face_landmarks(app, img, box)` cuts the picture
   around a stored face box (padded 0.6, resized to 1024 px), detects at 640 px and returns the centre
   face's 68 and 106 points. `BatchedFaceRunner` still skips the landmark models; `build_landmark_app` makes
-  a separate detector + landmark `FaceAnalysis`. Measured on CPU: about 0.2 s a face for the landmarks and
+  a separate CPU-only detector + landmark `FaceAnalysis` (a GPU one would need the VRAM budget's cap, §7). Measured on CPU: about 0.2 s a face for the landmarks and
   about 2 s a face for all three layers on a 1-2 MP picture.
 
 ---

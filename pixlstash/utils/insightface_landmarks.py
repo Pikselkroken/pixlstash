@@ -26,18 +26,20 @@ DET_THRESH = 0.25
 LANDMARK_MODULES = ["detection", "landmark_3d_68", "landmark_2d_106"]
 
 
-def build_landmark_app(model_pack=DEFAULT_MODEL_PACK, providers=None, ctx_id=-1):
-    """A FaceAnalysis that runs only the detector and the two landmark models."""
+def build_landmark_app(model_pack=DEFAULT_MODEL_PACK):
+    """A FaceAnalysis that runs only the detector and the two landmark models, on the CPU (about 0.2 s a
+    face). A GPU session would have to take its memory cap from the VRAM budget like face extraction's;
+    add that with a caller that needs it."""
     from insightface.app import FaceAnalysis  # heavy; only loaded when skin detail runs
 
     ensure_model_pack_available(model_pack)
     app = FaceAnalysis(
         name=model_pack,
         root=insightface_root(),
-        providers=providers or ["CPUExecutionProvider"],
+        providers=["CPUExecutionProvider"],
         allowed_modules=LANDMARK_MODULES,
     )
-    app.prepare(ctx_id=ctx_id, det_thresh=DET_THRESH, det_size=DET_SIZE)
+    app.prepare(ctx_id=-1, det_thresh=DET_THRESH, det_size=DET_SIZE)
     return app
 
 

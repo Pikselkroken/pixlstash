@@ -131,6 +131,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "inference/anime_face_detector.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
+        "utils/insightface_landmarks.py",
     }, sorted(by_file)
 
     def classify(window: str) -> str:
@@ -155,6 +156,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     assert kinds["tagger_plugins/wd14.py"] == ["ladder"], kinds
     assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
+    assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source
