@@ -94,7 +94,7 @@ class SkinDetailPlugin(ImagePlugin):
                 total=len(images),
                 message=f"Skin detail on picture {idx + 1}",
             )
-            if not context["people"]:
+            if not any(person["sets"] for person in context["people"].values()):
                 logger.info(
                     "Skin detail: picture %s has no person with a set, left as it was",
                     context.get("picture_id"),

@@ -362,9 +362,10 @@ def new_id(prefix: str) -> str:
 def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
     """What the plugin needs for one picture, read from the database here and never by the plugin.
 
-    ``people`` has one entry per person who has a face on the picture and at least one set: their name, their
-    faces with landmarks (the faces that cannot be measured are listed in ``unfitted`` instead), and every set in
-    display order with each layer's dict, strength and map file. Map files are loaded only when a set is drawn.
+    ``people`` has one entry per person who has a face on the picture: their name, their faces with landmarks (the
+    faces that cannot be measured are listed in ``unfitted`` instead), and every set in display order with each
+    layer's dict, strength and map file. A person with no set gets no faces measured and ``sets: []``, so a request
+    naming a set for them is refused rather than passed over. Map files are loaded only when a set is drawn.
     """
 
     def fetch(session: Session):
@@ -381,8 +382,6 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             .where(SkinDetailSet.character_id.in_(cids))
             .order_by(SkinDetailSet.id)
         ).all()
-        if not sets:
-            return None
         members = _members_by_set(session, [s.id for s in sets])
         layer_ids = {m.layer_id for rows in members.values() for m in rows}
         layers = (
@@ -402,11 +401,12 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
         people: dict[str, Any] = {}
         for cid in cids:
             own_sets = [s for s in sets if s.character_id == cid]
-            if not own_sets:
-                continue
             people[str(cid)] = {
                 "name": names.get(cid, f"person {cid}"),
-                "faces": [(f.id, f.bbox) for f in faces if f.character_id == cid],
+                # Nothing to draw without a set, so no landmarks are worth measuring.
+                "faces": [(f.id, f.bbox) for f in faces if f.character_id == cid]
+                if own_sets
+                else [],
                 "sets": [
                     {
                         "set_id": s.id,
@@ -478,9 +478,9 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
     """The stack a person's choice draws: the named set (or the first set) at its saved strengths, with the
     named overrides. ValueError when the choice names a set or a layer the person does not have."""
     sets = person["sets"]
-    if not sets:
-        return []
     if choice is None:
+        if not sets:
+            return []
         chosen, strengths = sets[0], {}
     else:
         wanted = choice.get("set_id")

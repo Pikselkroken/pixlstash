@@ -108,6 +108,16 @@ def test_a_picture_with_no_person_who_has_a_set_comes_back_as_it_went_in():
     )
     assert out[0] is image
     assert errors == []
+    # A person on the picture who has no set yet is listed, and still nothing is drawn or re-encoded.
+    no_set = {"3": {"name": "Alder", "faces": [], "unfitted": [], "sets": []}}
+    out = plugin.run(
+        [image],
+        parameters={},
+        error_callback=errors.append,
+        picture_context=[_context(no_set)],
+    )
+    assert out[0] is image
+    assert errors == []
 
 
 def test_the_default_draws_each_persons_first_set_and_changes_the_face():
