@@ -45,7 +45,11 @@ describe("useFacePick", () => {
   });
 
   it("rings the face it can detail and opens the detailer on its box", async () => {
-    const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
+    const pick = useFacePick({
+      pictureId: ref(42),
+      pictureUrl: ref("/api/v1/pictures/42.png"),
+      runDialogStore: store,
+    });
     await pick.start();
     // Not the largest face: its person has no Z-Image LoRA.
     expect(pick.state.pickedId).toBe(2);
@@ -61,7 +65,8 @@ describe("useFacePick", () => {
       workflowId: "manual:9",
       fromEditTab: true,
       lora: { entityType: "character", entityId: 6, name: "The Baker" },
-      faceDetail: { name: "The Baker" },
+      // The whole picture, for the popup to draw the face's box on.
+      faceDetail: { name: "The Baker", pictureUrl: "/api/v1/pictures/42.png" },
     });
     expect(source.selection.steps[0].box).toEqual([0.6, 0.2, 0.1, 0.2]);
     expect(pick.state.active).toBe(false);

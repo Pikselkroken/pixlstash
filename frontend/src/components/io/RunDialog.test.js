@@ -7020,3 +7020,147 @@ describe("favourites lead the Run popup's pickers (#1578)", () => {
     expect(wrapper.vm.adapterOptions.map((o) => o.value)).toEqual([FILM, MIRA]);
   });
 });
+
+// Detail face (design A, "task first"): the face, the person, the redraw
+// strength and the count up top; the workflow's own form folded below.
+describe("Detail face", () => {
+  const PERSON_LORA = {
+    sha256: "f".repeat(64),
+    filename: "example-v2.safetensors",
+    base_model_family: "zimage",
+  };
+  const redraw = { ...def("Redraw strength", "denoise", 0.7, "sample"), exposed: true };
+  const eyes = { ...def("Keep lowered eyes", "switch", false, "firmness"), exposed: true };
+  // As `useFacePick.confirm` opens it.
+  const fromFace = {
+    kind: "edit",
+    pictureIds: [42],
+    workflowId: KEY,
+    stack: true,
+    fromEditTab: true,
+    selection: {
+      version: 1,
+      steps: [{ tool: "rect", mode: "new", box: [0.25, 0.5, 0.2, 0.1] }],
+    },
+    lora: { entityType: "character", entityId: 3, name: "Example" },
+    faceDetail: { name: "Example", pictureUrl: "/api/v1/pictures/42.png" },
+  };
+  const menuStub = {
+    template: "<div><slot name='activator' :props='{}' /><slot /></div>",
+  };
+
+  async function mountFace() {
+    const wrapper = mount(RunDialog, {
+      props: { source: fromFace, context: {} },
+      global: {
+        ...globalOpts.global,
+        stubs: { ...globalOpts.global.stubs, "v-menu": menuStub },
+      },
+    });
+    await flushPromises();
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    listAdapters.mockImplementation(async ({ fileKind, characterId } = {}) =>
+      characterId && fileKind === "adapter" ? [PERSON_LORA] : [],
+    );
+    getWorkflowCard.mockResolvedValue({
+      card: card({
+        // The detailer's one denoise is its own "Redraw strength".
+        defaults: [
+          ...card().defaults.filter((f) => f.input_name !== "denoise"),
+          redraw,
+          eyes,
+        ],
+        specials: [],
+      }),
+      pins: [
+        { slot_label: "KSampler", input_name: "steps" },
+        { slot_label: "sample", input_name: "denoise" },
+        { slot_label: "firmness", input_name: "switch" },
+      ],
+    });
+  });
+
+  it("asks the task first, at the md width, with the person once", async () => {
+    const wrapper = await mountFace();
+    expect(wrapper.findComponent({ name: "AppDialog" }).attributes("size")).toBe("md");
+    const task = wrapper.find('[data-testid="rund-face-task"]');
+    expect(task.exists()).toBe(true);
+    // The face is a box on the whole picture, where the selection put it.
+    expect(task.find(".rund-task-img").attributes("src")).toBe("/api/v1/pictures/42.png");
+    expect(task.find(".rund-task-box").attributes("style")).toContain("left: 25%");
+    expect(task.find(".rund-task-box").attributes("style")).toContain("top: 50%");
+    // The person once: no source column, no tiles, no LoRA row in the fold.
+    expect(wrapper.find(".rund-src").exists()).toBe(false);
+    expect(wrapper.find('[data-testid="rund-person"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="rund-face-person"]').text()).toBe("Example");
+    const loraRows = wrapper.findAll(".rund-task-lora, .rund-lora");
+    expect(loraRows).toHaveLength(1);
+    expect(loraRows[0].classes()).toContain("rund-task-lora");
+    // Redraw strength is a slider; the yes-or-no value is a checkbox with its
+    // own name alone, never a select saying "false".
+    expect(wrapper.find('[data-testid="rund-redraw"] input[type="range"]').exists()).toBe(
+      true,
+    );
+    const checks = wrapper.findAll(".rund-task-checks label").map((l) => l.text());
+    expect(checks).toEqual(["Keep lowered eyes", "Stack with the original"]);
+    expect(
+      wrapper
+        .findAllComponents({ name: "AppSelect" })
+        .filter((s) => s.attributes("data-testid") === "rund-param-choice"),
+    ).toHaveLength(0);
+    // One Count, and where the pictures go is the person's.
+    expect(wrapper.findAll('[aria-label="How many to make"]')).toHaveLength(1);
+    expect(wrapper.find('[data-testid="rund-face-destination"]').text()).toBe(
+      "Example's reference pictures",
+    );
+  });
+
+  it("folds the workflow's settings closed and counts what differs", async () => {
+    const wrapper = await mountFace();
+    const fold = wrapper.find('[data-testid="rund-fold"]');
+    expect(fold.element.tagName).toBe("DETAILS");
+    expect(fold.element.open).toBe(false);
+    expect(wrapper.find('[data-testid="rund-fold-changed"]').exists()).toBe(false);
+    // The task block's own values are not the fold's.
+    const denoise = wrapper.vm.defaults.find((f) => f.input_name === "denoise");
+    wrapper.vm.typeValue(denoise, "0.5");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="rund-fold-changed"]').exists()).toBe(false);
+    const steps = wrapper.vm.defaults.find((f) => f.input_name === "steps");
+    wrapper.vm.typeValue(steps, "12");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="rund-fold-changed"]').text()).toBe("1 changed");
+  });
+
+  it("runs with the slider's and the checkbox's values", async () => {
+    const wrapper = await mountFace();
+    const slider = wrapper.find('[data-testid="rund-redraw"] input[type="range"]');
+    slider.element.value = "0.45";
+    await slider.trigger("input");
+    await wrapper.find(".rund-task-checks input").setValue(true);
+    await wrapper.vm.submit();
+    const body = runWorkflowCard.mock.calls[0][0];
+    expect(sentValue(body, "denoise").value).toBe(0.45);
+    expect(sentValue(body, "switch").value).toBe(true);
+    expect(body.selection).toEqual(fromFace.selection);
+    expect(body.add_loras).toEqual([{ sha256: PERSON_LORA.sha256, strength_model: 1 }]);
+  });
+
+  it("keeps Cancel and Run, with the other two in More", async () => {
+    const wrapper = await mountFace();
+    const footer = wrapper.find("footer");
+    expect(footer.text()).not.toContain("Save as recipe\n");
+    expect(footer.find('[data-testid="rund-more-menu"]').exists()).toBe(true);
+    const save = footer.find('[data-testid="rund-more-save"]');
+    expect(save.text()).toBe("Save as recipe");
+    await save.trigger("click");
+    expect(wrapper.vm.saveOpen).toBe(true);
+    // Only one Save as recipe: the menu's.
+    expect(footer.findAll("button").filter((b) => b.text() === "Save as recipe")).toHaveLength(
+      1,
+    );
+  });
+});

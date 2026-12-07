@@ -19,7 +19,11 @@ import {
   personLoraState,
 } from "../utils/faceDetail";
 
-export function useFacePick({ pictureId, runDialogStore, beforeOpen }) {
+/**
+ * *pictureUrl*, optional, is the whole picture as the lightbox shows it: the
+ * Run popup draws the face's box on it, which a square thumbnail cannot hold.
+ */
+export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen }) {
   const state = reactive({
     active: false,
     loading: false,
@@ -172,7 +176,7 @@ export function useFacePick({ pictureId, runDialogStore, beforeOpen }) {
         entityId: face.character_id,
         name: nameOf(face),
       },
-      faceDetail: { name: nameOf(face) },
+      faceDetail: { name: nameOf(face), pictureUrl: pictureUrl?.value || "" },
     });
     state.active = false;
     return true;

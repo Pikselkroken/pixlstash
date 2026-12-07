@@ -48,8 +48,9 @@ export const useRunDialogStore = defineStore("runDialog", () => {
    *   selection     - the Edit tab's Paint selection on its one picture
    *                   (`{version, steps, refine}`), sent as the run's
    *                   `selection`: where on the picture the edit goes.
-   *   faceDetail    - `{name}`: opened by Detail face, on the face of that
-   *                   person (the selection is the face's box).
+   *   faceDetail    - `{name, pictureUrl}`: opened by Detail face, on the
+   *                   face of that person (the selection is the face's box,
+   *                   drawn over `pictureUrl`, the whole picture).
    */
   const source = ref(null);
   /**
