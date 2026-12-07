@@ -3795,20 +3795,19 @@ class TestResourceScopedReadTokenIsolation:
                 )
                 assert seen == dict.fromkeys(seen, expected), name
 
-        # Nor can a link filter the grid on the stored fields.
+        # Nor can a link filter the grid on the stored fields: they are not
+        # declared filters, so nobody can (#3038).
         filters = [
             ("stack_id", stack_id),
             ("stack_id", stack_id + 1),
             ("stack_position", 0),
             ("stack_position", 1),
         ]
-        for name, client, _paths, expected in cases:
+        for name, client, _paths, _expected in cases:
             seen = [
-                {row["id"] for row in client.get(f"{API}/pictures", params=[f]).json()}
-                for f in filters
+                client.get(f"{API}/pictures", params=[f]).status_code for f in filters
             ]
-            owner_sees = [{env.pic_a, env.pic_b}, set(), {env.pic_a}, {env.pic_b}]
-            assert seen == (owner_sees if expected[0] else [{env.pic_a}] * 4), name
+            assert seen == [400] * 4, name
 
         # Nor do the stack routes show it: to a link the stack id answers as a
         # missing one does, and pic A's stack lookup answers as if unstacked.

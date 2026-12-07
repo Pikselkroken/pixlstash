@@ -1,3 +1,4 @@
+import inspect
 import re
 import sys
 from datetime import datetime, timezone
@@ -72,6 +73,32 @@ from ._helpers import (
 
 
 logger = get_logger(__name__)
+
+# What may reach ``Picture.find(**query_params)`` from the leftovers of a
+# listing request: the column filters ``PictureListFilters`` declares, and the
+# names the listing's own parsing puts there, which a URL may not name itself.
+# ``find`` filters on any other Picture attribute (``column == value``) and
+# reads its own keyword arguments from the same splat, so every other key it
+# would act on is refused (#3038).
+_URL_FILTER_KEYS = frozenset(
+    {"id", "project_id", "reference_folder_id", "import_source_folder"}
+)
+_PARSED_FILTER_KEYS = frozenset(
+    {
+        "workflow_structural_hashes",
+        "tags_filter",
+        "tags_rejected_filter",
+        "tags_confidence_above_filter",
+        "tags_confidence_below_filter",
+        "comfyui_models_filter",
+        "comfyui_loras_filter",
+    }
+)
+_FIND_ARGUMENTS = frozenset(
+    name
+    for name, parameter in inspect.signature(Picture.find).parameters.items()
+    if parameter.kind is not inspect.Parameter.VAR_KEYWORD
+)
 
 
 class GridPicture(BaseModel):
@@ -839,19 +866,20 @@ def select_pictures_for_listing(
         "stack_leaders_only", None
     )  # already consumed as an explicit kwarg; must not leak into **query_params
     query_params.pop("stack_scope", None)  # server-side kwarg; must not leak either
-    if stack_scope is not None:
-        # The stored stack fields are global, so filtering on them would tell a
-        # link what its rows' narrowed stack fields hide; to it they filter
-        # nothing.
-        query_params.pop("stack_id", None)
-        query_params.pop("stack_position", None)
     # The routes parse it as the boolean they declare and pass it in.
     query_params.pop("only_deleted", None)
-    # What is left reaches ``Picture.find``'s generic ``column == value`` filter.
-    # A Picture attribute that is not a column (``tags`` is a relationship, a
-    # natural typo for ``tag``) makes SQLAlchemy raise there, a 500 (#3034).
+    # What is left reaches ``Picture.find``. Only the filters it is meant to get
+    # pass: any other column would let a request filter its rows on a value
+    # they do not show (``full_sha``, ``ocr_text``, the stored stack fields a
+    # share link sees narrowed; #3038), a relationship (``tags``, a natural
+    # typo for ``tag``) makes SQLAlchemy raise, a 500 (#3034), and one of
+    # ``find``'s own arguments would set it from the URL. Keys ``find`` ignores
+    # stay ignored.
     for key in query_params:
-        if hasattr(Picture, key) and key not in Picture.scalar_fields():
+        allowed = key in _URL_FILTER_KEYS or (
+            key in _PARSED_FILTER_KEYS and key not in request.query_params
+        )
+        if not allowed and (hasattr(Picture, key) or key in _FIND_ARGUMENTS):
             hint = " (use the repeatable 'tag' parameter)" if key == "tags" else ""
             raise HTTPException(
                 status_code=400,
