@@ -396,8 +396,8 @@ _ARENA_LIMIT = (
 )
 
 
-def test_a_wd14_batch_that_runs_out_of_gpu_memory_fails_its_task():
-    """A logged error and no tags completed the task with nothing retried."""
+def test_a_wd14_picture_that_runs_out_of_gpu_memory_on_its_own_is_raised():
+    """Raised, for the task runner to retry: as no tags it would complete the task."""
 
     def run(_outputs, _feed):
         raise OrtRuntimeException(_ARENA_LIMIT)
