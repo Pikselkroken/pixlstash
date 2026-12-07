@@ -391,12 +391,13 @@ def test_a_client_whose_sends_fail_together_is_logged_once(caplog):
 
 @pytest.mark.parametrize(
     "value",
-    [Path("example-output.png"), "example-\udcff.png"],
-    ids=["path", "surrogate"],
+    [Path("example-output.png"), "example-\udcff.png", float("nan"), float("inf")],
+    ids=["path", "surrogate", "nan", "infinity"],
 )
 def test_a_plugin_value_a_socket_cannot_send_drops_no_tab(value):
-    """A plugin fills the progress payload. A value the socket cannot send
-    fails that broadcast, and the tab still gets the next event."""
+    """A plugin fills the progress payload. A value the socket cannot send,
+    or the tab cannot parse, fails that broadcast, and the tab still gets the
+    next event."""
     frames = []
 
     async def receive():

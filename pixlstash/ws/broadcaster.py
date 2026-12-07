@@ -472,7 +472,9 @@ class WsBroadcasterMixin:
         # Encoded once, as a socket's send would encode it, because a send that
         # fails below drops its socket as dead. A plugin fills the progress
         # payload, so a value it cannot carry fails the broadcast here instead.
-        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # NaN and infinities fail here too: the send would carry them, but the
+        # tab's JSON parser refuses the frame.
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         stale = []
 
         async def send(client) -> None:
