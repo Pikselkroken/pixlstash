@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.server import Server
+from pixlstash.task_runner import TaskRunner
+from pixlstash.work_planner import WorkPlanner
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder
@@ -744,8 +746,8 @@ def _import_watch_folder(tmp_path, monkeypatch, watch):
 
 def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkeypatch):
     """A restore stops a running import and restarts the same planner, so the
-    finder that handed the batch out lives on. Wrong if the files the import
-    stopped before are not offered by a later scan."""
+    finder that handed the batch out lives on. Wrong if the file the import
+    stopped before is not offered by a later scan, or the one it imported is."""
     watch = tmp_path / "watch"
     watch.mkdir()
     for name, colour in (("first.png", (200, 0, 0)), ("second.png", (0, 200, 0))):
@@ -759,12 +761,23 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
-        task.on_cancel()
+        real_calculate_hash = ImageUtils.calculate_hash_from_file_path
+
+        def hash_then_stop(file_path):
+            task.on_cancel()
+            return real_calculate_hash(file_path)
+
+        # The stop lands while the first file is read, so it is imported.
+        monkeypatch.setattr(
+            ImageUtils, "calculate_hash_from_file_path", staticmethod(hash_then_stop)
+        )
         task.run()
+        unreached = task.candidate_paths[1:]
 
         finder._find_task_from_db(rows)
         retry = finder._find_task_from_db(rows)
         assert retry is not None
+        assert retry.candidate_paths == unreached
         retry.run()
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
@@ -772,6 +785,45 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         "first.png",
         "second.png",
     ]
+
+
+def test_files_of_an_import_cancelled_while_queued_are_offered_again(
+    tmp_path, monkeypatch
+):
+    """A full restore drains the queue and restarts the same planner, so the
+    finder that handed the batch out lives on. Wrong if the files of an import
+    that never ran are not offered by a later scan."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(
+            finder, "find_task", lambda: finder._find_task_from_db(rows)
+        )
+        finder.find_task()
+        # No workers are started, so the task can only leave through the drain.
+        runner = TaskRunner(name="watch-cancel-test", num_workers=1)
+        planner = WorkPlanner(task_runner=runner, task_finders=[finder])
+        runner.add_task_complete_callback(planner.on_task_complete)
+        try:
+            assert planner._run_finders_once() is True
+            assert runner.cancel_pending_tasks() == 1
+        finally:
+            runner.stop()
+
+        finder.find_task()
+        retry = finder.find_task()
+        assert retry is not None, "the cancelled import's file was not offered"
+        retry.run()
+        pictures = server.vault.db.run_task(lambda session: Picture.find(session))
+
+    assert [pic.original_file_name for pic in pictures] == ["first.png"]
 
 
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
