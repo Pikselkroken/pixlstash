@@ -50,9 +50,11 @@ from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
 from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.ocr_task import OcrTask
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
@@ -672,6 +674,10 @@ def _await_tagging(session, picture_id):
     session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=picture_id))
 
 
+def _give_a_text_score(session, picture_id):
+    session.get(Picture, picture_id).text_score = 0.5
+
+
 # Each query that leaves out the held set, with what a picture needs to be its
 # work. A finder's query returns the pictures it picks, a counter's a number.
 _HELD_SET_QUERIES = [
@@ -794,6 +800,18 @@ _HELD_SET_QUERIES = [
         lambda vault, session, _: vault._count_missing_comfyui_extraction(session),
         id="comfyui-count",
     ),
+    pytest.param(
+        _give_a_text_score,
+        lambda vault, session, _: MissingOcrFinder(
+            vault.db, engine_getter=object
+        )._fetch_candidates(session, 10),
+        id="ocr",
+    ),
+    pytest.param(
+        _give_a_text_score,
+        lambda vault, session, _: vault._count_ocr_progress(session)[1],
+        id="ocr-count",
+    ),
 ]
 
 
@@ -841,3 +859,41 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
             event.remove(vault.db._engine, "connect", _lower_limit)
 
         assert found == (1 if isinstance(found, int) else {free})
+
+
+class _ReadsOnlyFilesThatAreThere:
+    """Leaves out a file it cannot open, as Florence does."""
+
+    def read_text(self, paths):
+        return {path: [] for path in paths if os.path.isfile(path)}
+
+
+@pytest.mark.parametrize(
+    "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
+)
+def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
+    unmounted_vault, tmp_path, held_by_another_stage, request
+):
+    """Read text is stored once: the finder looks only for an unread picture.
+    A batch the reader returns nothing for stores nothing, so the held picture
+    shares its batch with one that can be read."""
+    vault, drive = unmounted_vault
+    held_path = str(drive / f"ocr-{request.node.callspec.id}.jpg")
+    readable_path = str(tmp_path / "readable.jpg")
+    with open(readable_path, "wb") as handle:
+        handle.write(b"a picture")
+    held = _seed_picture(vault, held_path)
+    readable = _seed_picture(vault, readable_path)
+    if held_by_another_stage:
+        assert vault.db.unprocessable_images.mark_unreachable(held, held_path)
+    pictures = [
+        SimpleNamespace(id=held, file_path=held_path),
+        SimpleNamespace(id=readable, file_path=readable_path),
+    ]
+
+    OcrTask(vault.db, _ReadsOnlyFilesThatAreThere(), pictures)._run_task()
+
+    assert vault.db.unprocessable_images.is_suppressed(held)
+    assert (
+        vault.db.run_task(lambda session: session.get(Picture, held).ocr_text) is None
+    )
