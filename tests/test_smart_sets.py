@@ -355,6 +355,43 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
     assert len(warnings) == 2
 
 
+def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
+    """Set ids start again in each library, so a set with the same id and rule
+    in another library is another set: its refusal is logged there too."""
+    server, _ = env
+    refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
+
+    def add_refused_set(session, set_id=None):
+        picture_set = PictureSet(
+            id=set_id,
+            name="Refused in each library",
+            smart={"filter": refused, "removed": []},
+        )
+        session.add(picture_set)
+        session.commit()
+        return int(picture_set.id)
+
+    original = server.library_registry.active_library()
+    other = server.library_registry.create(str(tmp_path / "other"), "Other")
+    with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
+        set_id = server.vault.db.run_task(add_refused_set)
+        refresh_smart_sets(server, [set_id])
+        server.library_switch.switch_to(other.uuid)
+        try:
+            assert server.vault.db.run_task(add_refused_set, set_id) == set_id
+            refresh_smart_sets(server, [set_id])
+            refresh_smart_sets(server, [set_id])
+        finally:
+            server.library_switch.switch_to(original.uuid)
+        refresh_smart_sets(server, [set_id])
+    refusal = (
+        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
+        f"{refused!r}:"
+    )
+    logged = [r for r in caplog.records if r.getMessage().startswith(refusal)]
+    assert len(logged) == 2
+
+
 def test_a_sets_projects_scope_its_filter(env):
     server, client = env
     inside, outside = _pictures(server, "smart-project", [5, 5])
