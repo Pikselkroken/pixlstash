@@ -171,6 +171,9 @@ def check_layer(layer):
             )
         if not all(isinstance(b, dict) for b in recs):
             raise ValueError("each blemish is a record")
+        ids = [b.get("id") for b in recs]
+        if len(set(ids)) != len(ids) or not all(isinstance(i, str) and i for i in ids):
+            raise ValueError("each blemish needs its own non-empty id")
         for b in recs:
             if b.get("kind") not in rule["kinds"]:
                 raise ValueError(

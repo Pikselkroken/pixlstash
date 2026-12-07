@@ -249,6 +249,21 @@ def test_strength_at_the_approved_limits_is_accepted():
             [dict(id="b", kind="red", u=500.0, v=600.0, d_mm=3.0, seed=-5)],
         ),
         ("moles", ("moles",), ["m1"]),
+        (
+            "blemishes",
+            ("blemishes",),
+            [dict(id="b", kind="red", u=500.0, v=600.0, d_mm=3.0, seed=1)] * 2,
+        ),
+        (
+            "blemishes",
+            ("blemishes",),
+            [dict(id="", kind="red", u=500.0, v=600.0, d_mm=3.0, seed=1)],
+        ),
+        (
+            "blemishes",
+            ("blemishes",),
+            [dict(kind="red", u=500.0, v=600.0, d_mm=3.0, seed=1)],
+        ),
     ],
 )
 def test_a_layer_outside_what_was_approved_is_refused(scene, kind, path, value):
@@ -389,3 +404,12 @@ def test_a_face_running_off_the_picture_is_drawn_or_reported_never_raised(scene,
     lm = _shifted(scene["lm"], _edge_shift(scene) + extra)
     _, report = apply(scene["img"], [lm], scene["stack"][1:])
     assert len(report.drawn) + len(report.skipped) == 1
+
+
+def test_every_freckle_part_has_skin_to_place_marks_on():
+    """The program freckles spread each part's count over its area; the parts are fixed regions of the
+    face map (not of a picture), so none may be empty."""
+    area = SM.area()
+    for masks in (SM.nose_part_masks(), SM.part_masks()):
+        for name, mask in masks.items():
+            assert float(area[mask].sum()) > 1.0, name
