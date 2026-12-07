@@ -43,6 +43,14 @@ const CARDS = [
   { id: "i2i", name: "Relight", type: "img2img", type_label: "Image to Image" },
 ];
 
+// Enough edit cards that the picker offers its find field.
+const MANY = Array.from({ length: 12 }, (_, i) => ({
+  id: `e${i}`,
+  name: i === 7 ? "Stormy sky" : `Edit ${i}`,
+  type: "img2img",
+  type_label: "Image to Image",
+}));
+
 const checkedRow = (wrapper) =>
   wrapper.find("[role=menuitemradio][aria-checked=true]").text();
 
@@ -239,13 +247,7 @@ describe("the Edit tab", () => {
   it("offers a find field only once the list is long enough to scroll", async () => {
     expect((await mountPanel()).find("input[aria-label='Find a workflow']").exists())
       .toBe(false);
-    const many = Array.from({ length: 12 }, (_, i) => ({
-      id: `e${i}`,
-      name: i === 7 ? "Stormy sky" : `Edit ${i}`,
-      type: "img2img",
-      type_label: "Image to Image",
-    }));
-    listWorkflowCards.mockResolvedValue({ cards: many });
+    listWorkflowCards.mockResolvedValue({ cards: MANY });
     const wrapper = await mountPanel();
     const find = wrapper.find("input[aria-label='Find a workflow']");
     // Enter with nothing typed keeps the card in use, not the first row.
@@ -255,13 +257,6 @@ describe("the Edit tab", () => {
     await find.setValue("STORMY");
     const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(rows).toEqual(["Stormy sky, Image to Image"]);
-    // The Enter that commits a composition is the input method's.
-    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
-      await find.trigger("keydown", { key: "Enter", ...init });
-    }
-    expect(
-      wrapper.find("[role=menuitemradio][aria-checked=true]").exists(),
-    ).toBe(false);
     // Enter takes the one it found.
     await find.trigger("keydown", { key: "Enter" });
     expect(checkedRow(wrapper)).toBe("Stormy sky, Image to Image");
@@ -269,6 +264,28 @@ describe("the Edit tab", () => {
     expect(wrapper.findAll("[role=menuitemradio]")).toHaveLength(0);
     expect(wrapper.find("[role=menu]").text()).not.toContain("No workflow matches.");
     expect(wrapper.find("[role=status]").text()).toBe("No workflow matches.");
+  });
+
+  it("leaves the keys of a composition to the input method", async () => {
+    listWorkflowCards.mockResolvedValue({ cards: MANY });
+    const wrapper = await mountPanel();
+    const find = wrapper.find("input[aria-label='Find a workflow']");
+    await find.setValue("STORMY");
+    // The Enter that commits a composition is the input method's.
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "Enter", ...init });
+    }
+    expect(
+      wrapper.find("[role=menuitemradio][aria-checked=true]").exists(),
+    ).toBe(false);
+    // So is the arrow that moves through its candidates.
+    const focus = vi.spyOn(wrapper.find(".ctx-item").element, "focus");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "ArrowDown", ...init });
+    }
+    expect(focus).not.toHaveBeenCalled();
+    await find.trigger("keydown", { key: "ArrowDown" });
+    expect(focus).toHaveBeenCalledOnce();
   });
 
   it("says why when there is nothing to run the picture through", async () => {

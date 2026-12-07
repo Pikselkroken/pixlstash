@@ -287,7 +287,7 @@
                   @keydown.enter.stop.prevent="
                     !isImeKey($event) && chooseFirstFound()
                   "
-                  @keydown.down.prevent="focusRow(0)"
+                  @keydown.down.prevent="!isImeKey($event) && focusRow(0)"
                 />
               </div>
             </div>

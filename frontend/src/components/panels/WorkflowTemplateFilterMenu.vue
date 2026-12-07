@@ -30,7 +30,9 @@
           placeholder="Filter templates…"
           label="Filter templates by title, tag or model"
           @update:model-value="(name) => store.setFilters({ name })"
-          @keydown.down.prevent="rowRefs[ROW_ORDER[0]]?.focus()"
+          @keydown.down.prevent="
+            !isImeKey($event) && rowRefs[ROW_ORDER[0]]?.focus()
+          "
         />
       </div>
 
@@ -97,7 +99,7 @@
               :placeholder="`Find a ${KINDS[sub].noun}…`"
               :aria-label="`Find a ${KINDS[sub].noun}`"
               autocomplete="off"
-              @keydown.down.prevent="focusChosen"
+              @keydown.down.prevent="!isImeKey($event) && focusChosen()"
               @keydown.enter.stop
             />
           </div>
@@ -182,6 +184,7 @@ import {
 import NameFilterField from "../widgets/NameFilterField.vue";
 import OptionRows from "../widgets/OptionRows.vue";
 import PixlstashIcon from "../widgets/PixlstashIcon.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   // The v-menu keeps its content mounted, so a closed menu says so here and
