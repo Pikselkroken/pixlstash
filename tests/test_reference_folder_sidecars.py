@@ -1172,6 +1172,29 @@ def test_metadata_export_takes_a_scope_by_the_host_path_of_a_mapped_folder(
     assert not os.path.exists(os.path.join(folder_dir, "out_tags.txt"))
 
 
+def test_metadata_export_takes_a_container_path_scope_a_host_prefix_also_covers(
+    server, tmp_path, monkeypatch
+):
+    """A host prefix can also start the container path. A scope already inside
+    the container root is taken as given, not mapped a second time."""
+    client = _login_client(server)
+    host_dir = str(tmp_path / "refs")
+    folder_dir = str(tmp_path / "refs" / "mounted")
+    sub_dir = os.path.join(folder_dir, "sub")
+    os.makedirs(sub_dir)
+    monkeypatch.setattr(server, "path_mapper", PathMapper({host_dir: folder_dir}))
+    folder_id = _make_folder(server, host_dir)
+    _index_picture(server, folder_id, _make_image(sub_dir, "in.png"), tags=["cat"])
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/metadata/export",
+        json={"scope_path": sub_dir, "types": ["tags"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tags_count"] == 1
+
+
 def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
     server, tmp_path
 ):
