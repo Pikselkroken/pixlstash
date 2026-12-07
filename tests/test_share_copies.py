@@ -464,14 +464,23 @@ def test_a_resized_copy_of_a_picture_whose_exif_does_not_parse_is_made(library, 
         assert len(img.getexif()) == 0
 
 
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
 def test_a_resized_copy_of_a_picture_whose_exif_does_not_write_back_is_made(
-    library,
+    library, fmt
 ):
     """Pillow parses the block but raises when it writes it back. Wrong if the
-    picture is left out of the copies as unreadable."""
+    picture is left out of the copies as unreadable, or the copy carries the
+    block (a PNG's in its ``Raw profile type exif`` chunk)."""
+    raw = exif_that_does_not_write_back(1)
+    kwargs = {"exif": raw}
+    if fmt == "PNG":
+        kwargs = {"pnginfo": PngImagePlugin.PngInfo()}
+        kwargs["pnginfo"].add_text(
+            "Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n"
+        )
     buffer = BytesIO()
-    _pattern().save(buffer, format="JPEG", exif=exif_that_does_not_write_back(1))
-    library["add"](buffer.getvalue(), "odd-exif.jpg")
+    _pattern().save(buffer, format=fmt, **kwargs)
+    library["add"](buffer.getvalue(), f"odd-exif.{fmt.lower()}")
 
     result = _copy(library, max_long_edge=24, keep_generation_data=True)
 
@@ -479,6 +488,7 @@ def test_a_resized_copy_of_a_picture_whose_exif_does_not_write_back_is_made(
     (entry,) = result["files"]
     with Image.open(entry["path"]) as img:
         assert img.size == (24, 16)
+        assert len(img.getexif()) == 0
 
 
 ORIENTED_XMP = XMP.replace(
