@@ -281,6 +281,12 @@ Every PR title and description follows the rules in `.github/pull-requests.md`:
 
 @pull-requests.md
 
+## Issue title and description
+
+Every issue title and description follows the rules in `.github/issues.md`:
+
+@issues.md
+
 ## Never open a PR onto another PR
 
 **A PR's base must be a long-lived branch: `develop`, `main`, a release branch.
