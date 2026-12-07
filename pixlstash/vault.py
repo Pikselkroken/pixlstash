@@ -3101,11 +3101,14 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_feature_extractions(session: Session) -> int:
-        result = session.exec(
-            select(func.count()).select_from(Picture).where(~Picture.faces.any())
-        ).one()
+    def _count_missing_feature_extractions(self, session: Session) -> int:
+        """Mirrors ``MissingFaceExtractionFinder.fetch_missing_features``, so the
+        row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(~Picture.faces.any())
+        suppressed = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed:
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
