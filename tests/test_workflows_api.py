@@ -131,6 +131,7 @@ from pixlstash.services import (
     model_shelf_service,
     vram_history,
     workflow_card_service,
+    workflow_declared_parameters,
 )
 from pixlstash.services.workflow_declared_parameters import (
     DECLARATION_KEY,
@@ -6313,6 +6314,26 @@ def test_a_built_in_declares_its_run_form_rows_when_first_listed(
     rows, pins = served(undeclared)
     assert "switch" not in rows and not rows["denoise"].get("name")
     assert pins is None
+
+
+def test_a_declaration_with_nothing_to_pin_leaves_the_clients_pins(monkeypatch):
+    """No `ask` row and no default-pin literal: nothing is pinned, so the
+    client's defaults stand. Wrong if `[]` is written, which reads as somebody
+    having unpinned everything."""
+    declared = workflow_declared_parameters
+    written = []
+    monkeypatch.setattr(declared, "group_pins", lambda hub, key: None)
+    monkeypatch.setattr(declared, "replace_parameter_defaults", lambda *a: None)
+    monkeypatch.setattr(
+        declared, "replace_group_pins", lambda hub, key, pins: written.append(pins)
+    )
+    graph = {
+        "s": {"class_type": "PrimitiveInt", "inputs": {"value": 9}},
+        "k": {"class_type": "KSampler", "inputs": {"steps": ["s", 0], "denoise": 0.5}},
+        DECLARATION_KEY: [{"node": "k", "input": "denoise", "name": "Strength"}],
+    }
+    assert declared.seed_declared_parameters(None, "manual:x", graph) == []
+    assert written == []
 
 
 def test_the_face_detailer_takes_the_runs_prompt_before_the_expression():

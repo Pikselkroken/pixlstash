@@ -70,6 +70,7 @@ export function useFacePick({ pictureId, runDialogStore, beforeOpen }) {
     const lora = state.loras[face.character_id];
     if (lora === null) return `${name || "Someone"} · no LoRA`;
     if (lora === false) return `${name || "Someone"} · no Z-Image LoRA`;
+    if (lora === "unread") return `${name || "Someone"} · LoRAs unread`;
     return name || "…";
   }
 
@@ -116,7 +117,11 @@ export function useFacePick({ pictureId, runDialogStore, beforeOpen }) {
                 console.debug(`No name for character ${characterId}`, err);
                 return "";
               }),
-            personLoraState(characterId),
+            // One person's shelf read failing leaves only their face unread.
+            personLoraState(characterId).catch((err) => {
+              console.warn(`No LoRA state for character ${characterId}`, err);
+              return "unread";
+            }),
           ]);
           if (mine !== ask) return;
           state.names[characterId] = name;

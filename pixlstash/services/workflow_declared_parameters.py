@@ -76,5 +76,8 @@ def seed_declared_parameters(hub, workflow_id: str, graph: dict) -> list[str]:
         if name in DEFAULT_PINS and not isinstance(value, list)
     ]
     pins = kept + [a for a in asked if a not in kept]
-    replace_group_pins(hub, workflow_id, pins)
+    # Nothing to pin leaves the client's defaults: `[]` would say somebody
+    # unpinned everything.
+    if pins:
+        replace_group_pins(hub, workflow_id, pins)
     return pins

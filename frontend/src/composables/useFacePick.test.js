@@ -67,6 +67,26 @@ describe("useFacePick", () => {
     expect(pick.state.active).toBe(false);
   });
 
+  it("keeps the mode when one person's LoRAs cannot be read", async () => {
+    const shelf = await import("../api/modelShelf");
+    const usual = shelf.listAdapters.getMockImplementation();
+    shelf.listAdapters.mockImplementation(async (args) => {
+      if (args.characterId === 5) throw new Error("403");
+      return usual(args);
+    });
+    const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
+    try {
+      await pick.start();
+    } finally {
+      shelf.listAdapters.mockImplementation(usual);
+    }
+    expect(pick.state.error).toBe("");
+    expect(pick.state.pickedId).toBe(2);
+    expect(pick.label(boxes.faces[0])).toBe("The Captain · LoRAs unread");
+    pick.pick(boxes.faces[0]);
+    expect(pick.confirmReason.value).toMatch(/Could not read The Captain/);
+  });
+
   it("will not open on a face that cannot be detailed", async () => {
     const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
     await pick.start();
