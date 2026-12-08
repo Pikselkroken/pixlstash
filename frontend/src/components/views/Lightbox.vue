@@ -129,22 +129,6 @@
             </div>
           </template>
         </Tooltip>
-        <!-- On the Workbench (W): olive while this picture is on the
-             Workbench of the project on show; a press puts it on or takes it
-             off. The band's wrench shows the Workbench itself. -->
-        <AppBarButton
-          v-if="image && !isReadOnly"
-          icon="wrench-outline"
-          :active="onWorkbench"
-          :aria-pressed="onWorkbench ? 'true' : 'false'"
-          aria-keyshortcuts="W"
-          :tooltip="onWorkbench ? 'Take off the Workbench (W)' : 'Put on the Workbench (W)'"
-          data-testid="lightbox-workbench"
-          @click.stop="toggleWorkbench"
-        >
-          On the Workbench
-          <kbd class="fm-kbd" aria-hidden="true">W</kbd>
-        </AppBarButton>
         <span class="lightbox-topbar-spacer"></span>
 
         <!-- Set and Project float their menus (`float-menu`): the topbar
@@ -967,13 +951,7 @@
           />
         </template>
         <template v-if="band !== 'pictures'" #clip>
-          <LightboxWorkbenchShelf
-            v-if="band === 'workbench'"
-            :current-id="image?.id ?? null"
-            @show="(id) => showEditResult(id)"
-          />
           <VideoStoryboard
-            v-else
             :src="storyboardSrc"
             :duration="videoMeta.duration"
             :media="videoRef"
@@ -1414,7 +1392,6 @@ import InspectorEdgeTab from "../widgets/InspectorEdgeTab.vue";
 import CharacterEditor from "../editors/CharacterEditor.vue";
 import LightboxDescriptionPanel from "./LightboxDescriptionPanel.vue";
 import LightboxFilmstrip from "./LightboxFilmstrip.vue";
-import LightboxWorkbenchShelf from "./LightboxWorkbenchShelf.vue";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
@@ -1439,7 +1416,6 @@ import VideoStoryboard from "../widgets/VideoStoryboard.vue";
 import { isDescriptionSentinel } from "../../utils/descriptions";
 import { videoCopyNotice } from "../../utils/videoCopy";
 import { FAVOURITE_KEY } from "../../stores/useFavouritesStore";
-import { WORKBENCH_KEY, useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import Tooltip from "../widgets/Tooltip.vue";
 import ViewBackButton from "../widgets/ViewBackButton.vue";
 import {
@@ -3177,16 +3153,6 @@ function setScore(n) {
   emit("apply-score", image.value, image.value.score);
 }
 
-// The Workbench of the project on show (useWorkbenchStore).
-const workbench = useWorkbenchStore();
-if (!isReadOnly.value && !workbench.loaded) workbench.refresh();
-const onWorkbench = computed(() =>
-  image.value ? workbench.has(image.value.id) : false,
-);
-function toggleWorkbench() {
-  if (image.value) workbench.toggle([image.value.id]);
-}
-
 // The owner's heart is not label data, so a locked picture can still take one.
 function toggleFavourite() {
   if (!image.value || isReadOnly.value || !props.favouritable) return;
@@ -3820,16 +3786,6 @@ function handleKeydown(e) {
     !e.altKey
   ) {
     toggleFavourite();
-  } else if (
-    e.key.toLowerCase() === WORKBENCH_KEY &&
-    !e.ctrlKey &&
-    !e.metaKey &&
-    !e.altKey &&
-    !isReadOnly.value
-  ) {
-    // On the Edit tab W is the Colour wand (handlePaintKey, above).
-    e.preventDefault();
-    toggleWorkbench();
   }
 }
 
@@ -4693,19 +4649,12 @@ const videoError = ref(null); // set to MediaError when browser can't play the v
 // one switch away from the set's pictures. The choice holds while the
 // lightbox steps: pictures always show the filmstrip, videos what was last
 // chosen. A clip whose storyboard cannot be made keeps the filmstrip.
-// The Workbench shelf is the band's third view, on pictures and videos alike,
-// and the owner's alone: a share link has no Workbench.
 const BAND_PICTURES = {
   id: "pictures",
   label: "Pictures in this view",
   icon: "image-multiple",
 };
 const BAND_CLIP = { id: "clip", label: "Frames of this clip", icon: "movie" };
-const BAND_WORKBENCH = {
-  id: "workbench",
-  label: "The Workbench",
-  icon: "wrench-outline",
-};
 const bandShows = ref("clip");
 const storyboardMissingId = ref(null);
 const storyboardShown = computed(
@@ -4725,12 +4674,10 @@ const storyboardSrc = computed(() => {
 const bandOptions = computed(() => [
   BAND_PICTURES,
   ...(storyboardShown.value ? [BAND_CLIP] : []),
-  ...(isReadOnly.value ? [] : [BAND_WORKBENCH]),
 ]);
 /** What the band shows now: the choice, where this picture offers it. */
 const band = computed({
   get: () => {
-    if (bandShows.value === "workbench" && !isReadOnly.value) return "workbench";
     if (bandShows.value === "clip" && storyboardShown.value) return "clip";
     return "pictures";
   },

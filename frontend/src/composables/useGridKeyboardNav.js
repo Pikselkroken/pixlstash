@@ -11,7 +11,6 @@ import { useGridStore } from "../stores/useGridStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { FAVOURITE_KEY } from "../stores/useFavouritesStore";
-import { WORKBENCH_KEY, useWorkbenchStore } from "../stores/useWorkbenchStore";
 import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { bareDigit } from "../utils/shortcutKeys";
 import { hasNativeCopyContext } from "../utils/dom.js";
@@ -587,25 +586,6 @@ export function useGridKeyboardNav(
       if (!ids.length) return;
       event.preventDefault();
       toggleFavourite(ids);
-    } else if (
-      String(event.key).toLowerCase() === WORKBENCH_KEY &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !lightboxOpen.value &&
-      !isReadOnly.value &&
-      !isScrapheap()
-    ) {
-      // W puts the selection, else the hovered picture, else the cursor's, on
-      // the Workbench, or takes it off when it is all there, as H favourites.
-      const ids = selectedImageIds.value.length
-        ? selectedImageIds.value.slice()
-        : [
-            allGridImages.value[hoveredImageIdx.value ?? cursorIdx.value]?.id,
-          ].filter(Boolean);
-      if (!ids.length) return;
-      event.preventDefault();
-      useWorkbenchStore().toggle(ids);
     } else if (
       (event.ctrlKey || event.metaKey) &&
       String(event.key).toLowerCase() === "c" &&

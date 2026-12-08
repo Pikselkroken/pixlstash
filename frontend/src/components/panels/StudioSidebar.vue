@@ -34,8 +34,6 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 import DrawProgress from "../widgets/DrawProgress.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import { isReadOnly } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -51,9 +49,6 @@ const emit = defineEmits(["item-sheets", "new-person"]);
 const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
-const workbench = useWorkbenchStore();
-// The owner's alone: a share link has no Workbench.
-if (!isReadOnly.value && !workbench.loaded) workbench.refresh();
 const locationDraw = useLocationDrawStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
@@ -544,37 +539,6 @@ async function stopUsing(kind, item) {
       class="studio-sidebar__list sidebar-nav-list sidebar-scroll"
       aria-label="Studio navigation"
     >
-      <!-- The Workbench of the project on show, above everything. Not a
-           place: it opens and closes the dock under the open section
-           (StudioWorkbenchDock), so it never takes the olive wash; its dock
-           mark is olive while the dock is open. -->
-      <button
-        v-if="!isReadOnly"
-        type="button"
-        class="sidebar-list-item"
-        :aria-pressed="workbench.docked ? 'true' : 'false'"
-        data-testid="studio-row-workbench"
-        @click="workbench.docked = !workbench.docked"
-      >
-        <span class="sidebar-list-icon" aria-hidden="true"
-          ><v-icon size="16">mdi-wrench-outline</v-icon></span
-        >
-        <span class="sidebar-list-label sidebar-list-label-text">Workbench</span>
-        <span v-if="workbench.loaded" class="sidebar-list-count">{{
-          workbench.pictureIds.length
-        }}</span>
-        <span
-          class="studio-sidebar__dock-mark"
-          :class="{ 'studio-sidebar__dock-mark--on': workbench.docked }"
-          aria-hidden="true"
-          data-testid="studio-row-workbench-dock"
-          ><v-icon size="16">mdi-dock-bottom</v-icon></span
-        >
-        <Tooltip
-          :text="workbench.docked ? 'Close the Workbench' : 'Show the Workbench under the Studio'"
-          activator="parent"
-        />
-      </button>
       <template v-if="!inProject">
         <template v-for="row in topRows" :key="row.id">
         <button
@@ -858,18 +822,6 @@ async function stopUsing(kind, item) {
 
 .studio-child {
   --depth: 1;
-}
-
-/* The Workbench row's dock mark: muted while the dock is closed, olive
-   (a mark, not a word) while it is open. */
-.studio-sidebar__dock-mark {
-  display: inline-flex;
-  flex: none;
-  color: rgba(var(--v-theme-sidebar-text), var(--opacity-text-secondary));
-}
-
-.studio-sidebar__dock-mark--on {
-  color: var(--selected-ink);
 }
 
 /* A category is its icon in the kind's colour, no tile behind it; a project

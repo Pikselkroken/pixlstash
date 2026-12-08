@@ -147,24 +147,6 @@
             />
           </template>
         </Tooltip>
-        <!-- Workbench: put the selection on the Workbench of the project on
-             show (W), or take it off when it is all there. The tray rises to
-             show them land. -->
-        <AppBarButton
-          v-if="selectedCount > 0 && !isScrapheapView && !isReadOnly"
-          class="pill-verb"
-          shape="round"
-          icon="wrench-outline"
-          data-verb="workbench"
-          :aria-label="workbenchLabel"
-          :aria-pressed="workbenchOn ? 'true' : 'false'"
-          aria-keyshortcuts="W"
-          :tooltip="`${workbenchLabel} (W)`"
-          @click="workbench.toggle(props.selectedImageIds)"
-        >
-          <span class="pill-verb-label">Workbench</span>
-          <kbd class="fm-kbd pill-verb-kbd" aria-hidden="true">W</kbd>
-        </AppBarButton>
         <!-- Export: the zip or folder export of the selection. A whole view
              is Ctrl+A, then this. -->
         <v-menu
@@ -378,7 +360,6 @@ import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { isEditableElement } from "../../utils/dom.js";
 import { favouriteVerb } from "../../stores/useFavouritesStore";
-import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 
 const props = defineProps({
   selectedCount: Number,
@@ -564,17 +545,6 @@ const favouriteOn = computed(() => {
   return rows.length > 0 && rows.every((img) => img.favourite);
 });
 const favouriteLabel = computed(() => favouriteVerb(favouriteOn.value));
-
-const workbench = useWorkbenchStore();
-// Off only when every selected picture is already on the Workbench.
-const workbenchOn = computed(
-  () =>
-    props.selectedImageIds.length > 0 &&
-    props.selectedImageIds.every((id) => workbench.has(id)),
-);
-const workbenchLabel = computed(() =>
-  workbenchOn.value ? "Take off the Workbench" : "Put on the Workbench",
-);
 
 // One number opens the half. Pictures and faces are different units, so when
 // both are live they are stated as two, never summed.
