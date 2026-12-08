@@ -232,7 +232,11 @@ def sort_stack_by_cover_order(
     if stack_id is None:
         return
     members = session.exec(select(Picture).where(Picture.stack_id == stack_id)).all()
-    members.sort(key=lambda pic: stack_cover_sort_key(pic, order, smart_score_by_id))
+    members.sort(
+        key=lambda pic: (
+            (bool(pic.deleted),) + stack_cover_sort_key(pic, order, smart_score_by_id)
+        )
+    )
     for idx, pic in enumerate(members):
         if pic.stack_position != idx:
             pic.stack_position = idx
