@@ -1394,20 +1394,28 @@ export function useStackOrdering(
   }
 
   // Computed helpers (need selectedImageIds + allGridImages) ─────────────────
+
+  // The grid's cards by String(id). It rebuilds only when the grid does, so a
+  // selection change costs one lookup per selected id. A computed that reads the
+  // selection must not walk allGridImages: that array is a deep ref, and a
+  // 40k-card walk per click is what made switching the selection take seconds
+  // in a large library (#3336). ImageGrid keeps its own copy of this index for
+  // its own computeds.
+  const gridCardById = computed(() => {
+    const byId = new Map();
+    for (const img of allGridImages.value || []) {
+      if (img?.id != null) byId.set(String(img.id), img);
+    }
+    return byId;
+  });
+
   const selectedStackId = computed(() => {
     const ids = Array.isArray(selectedImageIds.value)
       ? selectedImageIds.value
       : [];
     if (!ids.length) return null;
-    const images = Array.isArray(allGridImages.value)
-      ? allGridImages.value
-      : [];
-    if (!images.length) return null;
-    const imageById = new Map(
-      images
-        .filter((img) => img && img.id != null)
-        .map((img) => [String(img.id), img]),
-    );
+    const imageById = gridCardById.value;
+    if (!imageById.size) return null;
     let stackId = null;
     for (const id of ids) {
       const img = imageById.get(String(id));
@@ -1427,14 +1435,7 @@ export function useStackOrdering(
       ? selectedImageIds.value
       : [];
     if (!ids.length) return [];
-    const images = Array.isArray(allGridImages.value)
-      ? allGridImages.value
-      : [];
-    const imageById = new Map(
-      images
-        .filter((img) => img && img.id != null)
-        .map((img) => [String(img.id), img]),
-    );
+    const imageById = gridCardById.value;
     const stackIds = new Set();
     for (const id of ids) {
       const img = imageById.get(String(id));

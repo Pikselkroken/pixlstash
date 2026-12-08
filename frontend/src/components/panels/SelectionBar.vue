@@ -421,7 +421,8 @@ const props = defineProps({
   availablePlugins: { type: Array, default: () => [] },
   taggerPlugins: { type: Array, default: () => [] },
   captionerPlugins: { type: Array, default: () => [] },
-  allGridImages: { type: Array, default: () => [] },
+  // The selected pictures' grid cards (only the loaded ones).
+  selectedPictures: { type: Array, default: () => [] },
   selectedCharacter: String,
   impossibleSources: { type: Array, default: () => [] },
   clearingImpossible: { type: Boolean, default: false },
@@ -559,10 +560,7 @@ const hasSelection = computed(
 // Unfavourite only when every selected picture already is one; a mixed
 // selection reads Favourite and makes them all favourites.
 const favouriteOn = computed(() => {
-  const ids = new Set((props.selectedImageIds ?? []).map(String));
-  const rows = (props.allGridImages ?? []).filter(
-    (img) => img?.id != null && ids.has(String(img.id)),
-  );
+  const rows = props.selectedPictures ?? [];
   return rows.length > 0 && rows.every((img) => img.favourite);
 });
 const favouriteLabel = computed(() => favouriteVerb(favouriteOn.value));
