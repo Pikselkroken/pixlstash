@@ -1,5 +1,6 @@
 // Detail face (the Edit tab's Quick changes): pick a face on the picture and
-// redraw it with that person's LoRA through the face-detailer built-in.
+// redraw it with that person's LoRA through a face detailer: a workflow whose
+// file declares the `detailer` type, as the Z-Image and Krea 2 built-ins do.
 //
 // The face is sent as the run's selection, one rectangle, from the box
 // `POST /pictures/{id}/faces/detail-boxes` answers: the detector's box widened
@@ -9,49 +10,69 @@
 import { apiClient } from "./apiClient";
 import { unwrap } from "./unwrap";
 import { listAdapters } from "../api/modelShelf";
+import { checkpointModel } from "./workflowCard";
 
-/** The built-in this tool opens, by the name its file is listed under. */
-export const FACE_DETAILER_NAME = "Z-Image Face Detailer (PixlStash)";
-/** The base-model family its LoRAs must be for (`known_base_models`). */
-export const FACE_DETAILER_FAMILY = "zimage";
+/** A face detailer's card type (`declared_workflow_type` on the server). */
+export const DETAILER_TYPES = new Set(["detailer"]);
 
 /** `{width, height, faces: [{face_id, face_index, character_id, bbox, detected}]}`. */
 export async function fetchFaceDetailBoxes(pictureId) {
   return unwrap(apiClient.post(`/pictures/${pictureId}/faces/detail-boxes`));
 }
 
-/** The face-detailer built-in's card, or null when it is not listed. */
-export function findFaceDetailer(cards) {
-  return (
-    (cards || []).find(
-      (card) => card?.built_in && card.name === FACE_DETAILER_NAME,
-    ) || null
-  );
+/** The face-detailer cards among *cards*, in the server's order. */
+export function detailerCards(cards) {
+  return (cards || []).filter((card) => DETAILER_TYPES.has(card?.type));
 }
 
 /**
- * Whether *loras* (a person's shelf rows) hold one the detailer can load: a
- * Z-Image LoRA, or one whose base model nobody recorded (the Run popup then
- * says if it does not fit). `null` for no LoRA at all, `false` for LoRAs of
- * another model only.
+ * The base-model families *detailers* are for, or null when one of them has
+ * no family read: that one may fit any LoRA.
  */
-export function hasDetailerLora(loras) {
+export function detailerFamilies(detailers) {
+  const families = new Set();
+  for (const card of detailers || []) {
+    const family = checkpointModel(card)?.base_model_family;
+    if (!family) return null;
+    families.add(family);
+  }
+  return families;
+}
+
+/** The detailers' base models in words, such as "Z-Image or Krea 2". */
+export function detailerModels(detailers) {
+  const names = (detailers || []).map((card) => {
+    const model = checkpointModel(card);
+    return model?.base_model_folded || model?.base_model || "";
+  });
+  return [...new Set(names.filter(Boolean))].join(" or ");
+}
+
+/**
+ * Whether *loras* (a person's shelf rows) hold one a detailer can load: one
+ * for a base model in *families* (`detailerFamilies`; null fits any), or one
+ * whose base model nobody recorded (the Run popup then says if it does not
+ * fit). `null` for no LoRA at all, `false` for LoRAs of other models only.
+ */
+export function hasDetailerLora(loras, families) {
   const usable = (loras || []).filter((row) => row?.sha256 && !row.hidden);
   if (!usable.length) return null;
   return usable.some(
     (row) =>
-      !row.base_model_family || row.base_model_family === FACE_DETAILER_FAMILY,
+      !families ||
+      !row.base_model_family ||
+      families.has(row.base_model_family),
   );
 }
 
 /** The LoRA state of one person, read from the shelf: see `hasDetailerLora`. */
-export async function personLoraState(characterId) {
+export async function personLoraState(characterId, families) {
   const kinds = await Promise.all(
     ["adapter", "unknown"].map((fileKind) =>
       listAdapters({ fileKind, characterId: Number(characterId) }),
     ),
   );
-  return hasDetailerLora(kinds.flat());
+  return hasDetailerLora(kinds.flat(), families);
 }
 
 function area(face) {
@@ -61,9 +82,10 @@ function area(face) {
 
 /**
  * Why *face* cannot be detailed, or "" when it can. *loraState* is
- * `personLoraState`'s answer for its person (undefined while it loads).
+ * `personLoraState`'s answer for its person (undefined while it loads);
+ * *models* is `detailerModels`.
  */
-export function faceBlockedReason(face, name, loraState) {
+export function faceBlockedReason(face, name, loraState, models) {
   if (face?.character_id == null) {
     return "Nobody is named for this face, so there is no LoRA to draw it with.";
   }
@@ -73,7 +95,7 @@ export function faceBlockedReason(face, name, loraState) {
   }
   if (loraState === null) return `${name || "This person"} has no LoRA.`;
   if (loraState === false) {
-    return `${name || "This person"} has no Z-Image LoRA, which the face detailer needs.`;
+    return `${name || "This person"} has no ${models || "matching"} LoRA, which the face detailers need.`;
   }
   return "";
 }

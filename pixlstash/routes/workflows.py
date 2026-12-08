@@ -4259,6 +4259,8 @@ _TYPE_LABELS = {
     "outpaint": "Outpaint",
     "upscale": "Upscale",
     "video": "Video",
+    # Declared by the file, never read off the nodes (`declared_workflow_type`).
+    "detailer": "Face Detailer",
 }
 
 # What a set is matched to a workflow by (`match_type`), in the same words: a

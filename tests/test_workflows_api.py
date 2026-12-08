@@ -6316,6 +6316,46 @@ def test_a_built_in_declares_its_run_form_rows_when_first_listed(
     assert pins is None
 
 
+def test_the_face_detailers_are_listed_as_detailers(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Both shipped face detailers say `"pixlstash_workflow_type": "detailer"`,
+    which Detail face lists them by; their nodes alone read as inpaint.
+
+    Wrong if a declared file lists as `inpaint` (the declaration unread), if
+    the copy without it lists as anything but `inpaint`, or if a type outside
+    the declarable list is taken."""
+    _isolate_workflow_folders(tmp_path, monkeypatch)
+    builtin = tmp_path / "built-in"
+    builtin.mkdir()
+    for name in (FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"):
+        shutil.copy(os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name), builtin)
+    graph = _face_detailer_graph()
+    bare = {k: v for k, v in graph.items() if k != "pixlstash_workflow_type"}
+    (builtin / "Undeclared detailer.json").write_text(
+        json.dumps(bare), encoding="utf-8"
+    )
+    (builtin / "Odd declaration.json").write_text(
+        json.dumps({**bare, "pixlstash_workflow_type": "txt2img"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
+    monkeypatch.setattr(
+        comfyui_module,
+        "_workflow_dirs",
+        lambda: [("user", str(tmp_path)), ("built-in", str(builtin))],
+    )
+    comfyui_module.list_builtin_workflows(workflow_env.server.hub)
+    cards = {card["name"]: card for card in _cards(workflow_env.owner)["cards"]}
+    for name in (
+        "Z-Image Face Detailer (PixlStash)",
+        "Krea 2 Face Detailer (PixlStash)",
+    ):
+        assert cards[name]["type"] == "detailer", name
+        assert cards[name]["type_label"] == "Face Detailer", name
+    assert cards["Undeclared detailer"]["type"] == "inpaint"
+    assert cards["Odd declaration"]["type"] == "inpaint"
+
+
 def test_a_bad_declaration_still_lists_the_built_in(
     workflow_env, tmp_path, monkeypatch
 ):

@@ -491,5 +491,6 @@
  "pixlstash_prompt_input": {
   "node": "join",
   "input": "string_a"
- }
+ },
+ "pixlstash_workflow_type": "detailer"
 }

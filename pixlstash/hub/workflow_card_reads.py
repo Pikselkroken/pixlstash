@@ -48,6 +48,7 @@ from pixlstash.services.workflow_hash import (
 from pixlstash.services.workflow_identity import (
     NEGATIVE_PROMPT,
     WORKFLOW_KEY_VERSION,
+    declared_workflow_type,
     model_fix_kind,
     reduced_traits,
     reduced_workflow_type,
@@ -323,8 +324,12 @@ def _manual_facts_of(
     cached = _MANUAL_FACTS.get(workflow_id)
     if cached is not None and cached[0] == version:
         return cached[1]
-    nodes = _manual_reduction(workflow_id, document)
+    nodes, declared = _manual_reduction(workflow_id, document)
     facts = (None, None) if nodes is None else _manual_facts(workflow_id, nodes)
+    if nodes is not None and declared is not None:
+        # A built-in's own word for what it is (a face detailer, which its
+        # nodes read as inpaint) wins over the node-class rule.
+        facts = (declared, facts[1])
     _MANUAL_FACTS[workflow_id] = (
         version,
         facts,
@@ -379,15 +384,21 @@ def _manual_facts(
     return workflow_type, traits
 
 
-def _manual_reduction(workflow_id: str, document: str) -> Optional[dict]:
-    """A manual workflow's own graph, reduced; ``None`` (logged) if it won't.
+def _manual_reduction(
+    workflow_id: str, document: str
+) -> tuple[Optional[dict], Optional[str]]:
+    """A manual workflow's own graph, reduced, and the type its file declares
+    (``declared_workflow_type``); ``(None, None)`` (logged) if it won't reduce.
 
     Either serialisation: an editor file reduces as the UI graph it is.
     """
     try:
         parsed = json.loads(document)
         graph = api_graph(parsed)
-        return reduce_api_graph(graph) if graph is not None else reduce_ui_graph(parsed)
+        nodes = (
+            reduce_api_graph(graph) if graph is not None else reduce_ui_graph(parsed)
+        )
+        return nodes, declared_workflow_type(parsed)
     except (
         ValueError,
         TypeError,
@@ -400,7 +411,7 @@ def _manual_reduction(workflow_id: str, document: str) -> Optional[dict]:
             workflow_id,
             exc,
         )
-        return None
+        return None, None
 
 
 def workflow_id_successors(hub: HubDatabase) -> dict[str, str]:

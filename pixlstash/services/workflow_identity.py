@@ -1420,6 +1420,22 @@ def reduced_workflow_type(nodes: dict[str, ReducedNode]) -> Optional[str]:
     return None
 
 
+# What a shipped graph says it is where its nodes cannot: a face detailer is
+# built as an inpaint graph (it crops to the run's selection and redraws it),
+# so its file says ``"pixlstash_workflow_type": "detailer"``. Only the types
+# listed here can be declared; any other value is ignored. Submissions strip
+# every ``pixlstash_`` key, so a picture's own graph never carries it.
+DECLARED_TYPE_KEY = "pixlstash_workflow_type"
+DETAILER = "detailer"
+_DECLARABLE_TYPES = frozenset({DETAILER})
+
+
+def declared_workflow_type(graph: object) -> Optional[str]:
+    """The type *graph* (a parsed file) declares, or ``None``."""
+    value = graph.get(DECLARED_TYPE_KEY) if isinstance(graph, dict) else None
+    return value if value in _DECLARABLE_TYPES else None
+
+
 # Where an edit model takes the picture it is to keep: Flux's
 # ``ReferenceLatent``, the Qwen and MOSS edit encoders' image inputs, and
 # Qwen-Image 2.1's encoder, which edits without "Edit" in its name, and

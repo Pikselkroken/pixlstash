@@ -107,6 +107,8 @@ const TYPE_ICONS = {
   outpaint: "mdi-arrow-expand-all",
   upscale: "mdi-magnify-plus-outline",
   video: "mdi-video-outline",
+  // The Edit tab's Detail face button wears the same glyph.
+  detailer: "mdi-face-recognition",
 };
 
 const typeRows = computed(() =>
