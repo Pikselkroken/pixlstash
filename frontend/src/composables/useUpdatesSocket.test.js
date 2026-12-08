@@ -484,12 +484,17 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       socket.onclose({ code: 1006 });
       await vi.advanceTimersByTimeAsync(2000);
       isFullRestoreRequestInFlight.mockReturnValue(true);
+      const close = vi.spyOn(socket, "close");
 
       receive({ type: "connected", epoch: "test-epoch-b" });
+      await vi.advanceTimersByTimeAsync(2500);
 
       expect(reload).not.toHaveBeenCalled();
-      // The library changed under it, so even a failed request reloads it.
+      // The library changed under it, so even a failed request reloads it,
+      // and until then it hears nothing about the restored library.
       expect(markFullRestoreSocketClosed).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(socketCount).toBe(2);
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

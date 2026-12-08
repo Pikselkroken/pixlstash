@@ -390,7 +390,10 @@ export function useUpdatesSocket({
           // restore is left to its request, which reloads the tab once it
           // settles, a failure with an answer included.
           if (isFullRestoreRequestInFlight()) {
+            // Its events are about the restored library, which this tab does
+            // not show yet, so it stops listening until the request settles.
             markFullRestoreSocketClosed();
+            disconnectUpdatesSocket();
             return;
           }
           disconnectUpdatesSocket();
