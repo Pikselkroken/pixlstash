@@ -709,7 +709,9 @@ const close = () => desktop?.windowClose?.();
   background: transparent;
   color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  /* The app's top-level navigation, so it is never smaller than the bar
+     buttons beside it: the control tier (visual-language.md §3). */
+  font-size: var(--text-base);
   font-weight: var(--weight-regular);
   text-decoration: none;
   white-space: nowrap;

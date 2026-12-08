@@ -66,6 +66,12 @@
   box-shadow: var(--focus-ring-inset);
 }
 
+/* Set and Project are toolbar commands like their neighbours, so they take the
+   bar button's label size, not the stand-alone trigger's smaller one. */
+.lightbox-topbar :deep(.ate-btn) {
+  font-size: var(--text-base);
+}
+
 .lightbox-topbar-spacer {
   flex: 1;
 }
