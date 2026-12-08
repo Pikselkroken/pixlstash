@@ -166,6 +166,7 @@
       @rotate-left="rotateSelectedPictures(ROTATE_CCW)"
       @rotate-right="rotateSelectedPictures(ROTATE_CW)"
       @open-with="openPictureInApp"
+      @show-in-folder="showPictureInFolder"
     />
 
     <!-- ── Lightbox context menu ─────────────────────
@@ -198,6 +199,7 @@
       @remove-from-group="handleLightboxScrapheapRestore"
       @use-as-input="runWorkflowOnPicture"
       @open-with="openPictureInApp"
+      @show-in-folder="showPictureInFolder"
     />
 
     <!-- ── New person from the context menu (#645) ─────────────
@@ -726,7 +728,7 @@
                   type="button"
                   class="thumbnail-reference-badge thumbnail-badge"
                   :aria-label="`Open reference location for ${imageCardAriaLabel(img)}`"
-                  @click.stop="openReferenceLocation(img.id)"
+                  @click.stop="showPictureInFolder(img.id)"
                 >
                   <Tooltip
                     :text="img.file_path || 'Reference picture'"
@@ -5857,16 +5859,21 @@ async function confirmRestoreScrapheap() {
   }
 }
 
-async function openReferenceLocation(picId) {
+// A reference tile's folder button and Show in folder in both context menus.
+// The reasons match the rail's Show in folder: 403 is a page opened from
+// another machine, 404 a file gone since it was imported.
+async function showPictureInFolder(picId) {
   try {
     await openPictureLocation(picId);
   } catch (err) {
-    // Was a silent ignore ("the OS might not support it"), which left a click
-    // doing nothing with no explanation. The cause is worth stating: it is
-    // usually a headless/remote server with no desktop file manager.
+    const status = err?.response?.status;
     console.warn(`Failed to open the location of picture ${picId}`, err);
     noticeStore.warning(
-      "Couldn't open that folder - the server has no desktop file manager.",
+      status === 403
+        ? "A file manager opens on the machine running PixlStash, so this only works when you are sitting at it."
+        : status === 404
+          ? "That file is not where PixlStash last saw it."
+          : "Couldn't open that folder - the machine running PixlStash has no desktop file manager.",
       { key: "open-location" },
     );
   }

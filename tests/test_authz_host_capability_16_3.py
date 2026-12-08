@@ -50,6 +50,7 @@ from pixlstash.authz.policy import (
 )
 from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.db_models import Picture, ReferenceFolder
+from pixlstash.routes.pictures import _misc as pictures_misc
 from pixlstash.route_inventory import api_endpoint_set
 from pixlstash.services import node_pack_install_service
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -1525,6 +1526,9 @@ def test_open_location_resolves_a_library_picture_against_the_library(
         server, owner = env["server"], env["owner"]
         image_root = server.vault.image_root
         os.makedirs(os.path.join(image_root, "show-in-folder"), exist_ok=True)
+        picture_file = os.path.join(image_root, "show-in-folder", "a.png")
+        with open(picture_file, "wb") as fh:
+            fh.write(b"not really a png")
 
         def _add(session):
             pic = Picture(file_path=os.path.join("show-in-folder", "a.png"))
@@ -1543,12 +1547,23 @@ def test_open_location_resolves_a_library_picture_against_the_library(
                 return subprocess.CompletedProcess(argv, 0)
             return real_run(argv, **kw)
 
+        shown = []
         monkeypatch.setattr(subprocess, "run", _run)
         monkeypatch.setattr(os, "startfile", opened.append, raising=False)
+        # The file is there: the route asks for it selected (#3316).
+        monkeypatch.setattr(
+            pictures_misc, "show_in_file_manager", lambda p: shown.append(p) or True
+        )
         with _enforcing(server):
+            r = owner.post(f"{API}/pictures/{pic_id}/open-location")
+            assert r.status_code == 200, r.text
+            assert shown == [picture_file] and opened == []
+            # Gone from a folder still there: the folder opens, as it always did.
+            os.remove(picture_file)
             r = owner.post(f"{API}/pictures/{pic_id}/open-location")
         monkeypatch.undo()
         assert r.status_code == 200, r.text
+        assert shown == [picture_file]
         assert opened == [os.path.join(image_root, "show-in-folder")]
 
 

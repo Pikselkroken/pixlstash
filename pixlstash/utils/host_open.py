@@ -1,9 +1,10 @@
 """Spawn the host's file manager on a path.
 
-The mechanism three route modules already carry inline (``config.py``'s
-``_open_in_os``, ``reference_folders.open_reference_folder``,
-``pictures/_misc.open_picture_location``): ``os.startfile`` on Windows, ``open``
-on macOS, ``xdg-open`` everywhere else. The shelf is the fourth caller, and it
+The mechanism route modules carry inline (``config.py``'s ``_open_in_os``,
+``reference_folders.open_reference_folder``): ``os.startfile`` on Windows,
+``open`` on macOS, ``xdg-open`` everywhere else. :func:`show_in_file_manager`
+selects a file instead, and on Windows cannot read a status (Explorer has none
+worth reading). The shelf is the fourth caller, and it
 is here rather than inline **because it is not byte-identical to the three**:
 this one reads the opener's exit status, which is what makes a headless host an
 honest refusal instead of a reported success (below). Migrating the other three
@@ -77,3 +78,51 @@ def open_in_file_manager(path: str) -> bool:
             sys.platform,
         )
         return False
+
+
+def show_in_file_manager(file_path: str) -> bool:
+    """Open the file manager on *file_path*'s folder, the file selected.
+
+    Windows (``explorer /select,``) and macOS (``open -R``) select the file.
+    Linux opens the folder: there is no one call every desktop answers, and the
+    D-Bus ``FileManager1.ShowItems`` many do answer would need a second path for
+    the ones that do not.
+
+    Args:
+        file_path: A file on the server's own disk.
+
+    Returns:
+        True when the opener accepted the path, False as
+        :func:`open_in_file_manager` reports it.
+    """
+    if not file_path or not os.path.isfile(file_path):
+        logger.warning("Refusing to show %r: no file is there.", file_path)
+        return False
+    if sys.platform.startswith("win"):
+        try:
+            # A command line, not an argv: Explorer splits its own on commas, so
+            # the path must be quoted whatever it holds, and list2cmdline quotes
+            # only for spaces. A Windows path cannot contain '"'. normpath
+            # because folder imports store '/' and /select ignores such a path.
+            # Popen, not run: Explorer's exit status means nothing (1 on
+            # success) and a fresh explorer.exe need not exit soon.
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(file_path)}"')
+            return True
+        except Exception:
+            logger.exception("Failed to show %s in Explorer.", file_path)
+            return False
+    if sys.platform == "darwin":
+        try:
+            completed = subprocess.run(["open", "-R", file_path], check=False)
+        except Exception:
+            logger.exception("Failed to show %s in Finder.", file_path)
+            return False
+        if completed.returncode != 0:
+            logger.warning(
+                "open -R refused %s (exit %s).", file_path, completed.returncode
+            )
+            return False
+        return True
+    # ponytail: Linux shows the folder, unselected; FileManager1.ShowItems
+    # when somebody asks for the selection there.
+    return open_in_file_manager(os.path.dirname(file_path))

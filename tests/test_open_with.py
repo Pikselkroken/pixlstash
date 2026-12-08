@@ -263,6 +263,34 @@ def test_launch_puts_the_file_in_argv_and_detaches(monkeypatch):
     assert "shell" not in kwargs
 
 
+def test_windows_launch_waits_for_the_helper_and_reports_its_failure(monkeypatch):
+    """#3316: detached, the helper never started the app and nobody knew.
+
+    Waited for, its exit status (Invoke's HRESULT) decides: a failure raises,
+    which the route turns into a refusal instead of "Opened in ...".
+    """
+    runs = []
+    monkeypatch.setattr(
+        open_with.subprocess,
+        "Popen",
+        lambda *a, **kw: pytest.fail("the Windows helper must not be detached"),
+    )
+    monkeypatch.setattr(open_with.sys, "platform", "win32")
+    app = OpenWithApp(id="C:\\Apps\\paint.exe", name="Paint")
+
+    monkeypatch.setattr(
+        open_with, "_run_tool", lambda argv, env=None: runs.append(env) or ""
+    )
+    open_with.launch(app, "C:\\pics\\a, b.png")
+    assert runs[0]["PIXL_MODE"] == "open"
+    assert runs[0]["PIXL_FILE"] == "C:\\pics\\a, b.png"
+    assert runs[0]["PIXL_HANDLER"] == "C:\\Apps\\paint.exe"
+
+    monkeypatch.setattr(open_with, "_run_tool", lambda argv, env=None: None)
+    with pytest.raises(OSError, match="Paint"):
+        open_with.launch(app, "C:\\pics\\a, b.png")
+
+
 # ---- edit-copy sessions ----------------------------------------------------------
 
 

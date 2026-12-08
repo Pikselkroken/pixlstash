@@ -267,10 +267,13 @@ describe("lightbox-mode context menu - action set", () => {
       ...globalStubs,
     });
 
-    expect(itemLabels(wrapper).slice(0, 4)).toEqual([
+    // Show in folder (#3316) ends the extraction group: jsdom's page is on
+    // localhost, and a video has a folder even though it has no Open with.
+    expect(itemLabels(wrapper).slice(0, 5)).toEqual([
       "Save video",
       "Save video as…",
       "Copy current frame",
+      "Show in folder",
       "Share picture",
     ]);
     expect(wrapper.findAll('[role="separator"]').length).toBeGreaterThanOrEqual(2);
