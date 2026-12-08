@@ -24,6 +24,7 @@ import { useProjectStore } from "../stores/useProjectStore";
 import { NOT_IN_PROJECT_QUERY } from "../stores/useViewStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
 import TitleBarLibraryPicker from "./TitleBarLibraryPicker.vue";
 import TitleBarTasks from "./TitleBarTasks.vue";
@@ -38,9 +39,17 @@ const props = defineProps({
   // Empty for a share/read-only session, which gets neither the name nor the
   // picker: the registry is owner-only.
   activeLibraryName: { type: String, default: "" },
+  // A Lightbox is open in this window: Detach Lightbox is offered (#3331).
+  lightboxOpen: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["open-settings"]);
+const emit = defineEmits(["open-settings", "detach-lightbox", "attach-lightbox"]);
+
+// The detached Lightbox window (#3331) has the slim bar: logo, "Lightbox ·
+// library", Attach, the window controls. Workspaces, Tasks, the Guide and
+// Settings belong to the main window. Fixed for the window's life.
+const lightboxWindow = useLightboxWindowStore();
+const slim = lightboxWindow.isLightboxWindow;
 
 const desktop = typeof window !== "undefined" ? window.pixlstashDesktop : null;
 const isMac = /mac/i.test(
@@ -263,7 +272,7 @@ const close = () => desktop?.windowClose?.();
       </a>
       <WordmarkLogo class="titlebar-name" />
       <button
-        v-if="userPrefsStore.telemetryActive"
+        v-if="userPrefsStore.telemetryActive && !slim"
         type="button"
         class="titlebar-telemetry-dot"
         :aria-label="`${telemetryIndicatorTitle}. Open privacy settings.`"
@@ -275,7 +284,13 @@ const close = () => desktop?.windowClose?.();
           :describe="false"
         />
       </button>
-      <template v-if="activeLibraryName">
+      <template v-if="slim">
+        <span class="titlebar-divider" aria-hidden="true"></span>
+        <span class="titlebar-window-title">{{
+          activeLibraryName ? `Lightbox · ${activeLibraryName}` : "Lightbox"
+        }}</span>
+      </template>
+      <template v-else-if="activeLibraryName">
         <span class="titlebar-divider" aria-hidden="true"></span>
         <TitleBarLibraryPicker
           :active-library-name="activeLibraryName"
@@ -284,7 +299,8 @@ const close = () => desktop?.windowClose?.();
       </template>
     </div>
 
-    <nav class="titlebar-workspaces" aria-label="Workspace">
+    <span v-if="slim" aria-hidden="true"></span>
+    <nav v-else class="titlebar-workspaces" aria-label="Workspace">
       <template v-for="workspace in workspaces" :key="workspace.id">
         <!-- Locked: a button, so `aria-disabled` reaches the accessibility
              tree as a disabled state and the segment stays tabbable for its
@@ -328,7 +344,49 @@ const close = () => desktop?.windowClose?.();
 
     <div class="titlebar-end">
       <div class="titlebar-drag" @dblclick="toggleMaximize"></div>
-      <div v-if="updateAvailable && !updateDismissed" class="titlebar-update">
+      <!-- Detach and Attach (#3331): the first item of this group, in both
+           windows. Detach only while a Lightbox is open here; while it is
+           out, the pill says where it is and offers Attach beside it. -->
+      <AppBarButton
+        v-if="slim"
+        icon="dock-window"
+        tooltip="Put the Lightbox back in the main window"
+        data-testid="titlebar-attach"
+        @click="emit('attach-lightbox')"
+        >Attach to main window</AppBarButton
+      >
+      <div
+        v-else-if="lightboxWindow.detached"
+        class="bar-split-button bar-split-button--open"
+        data-testid="titlebar-detached"
+      >
+        <AppBarButton
+          class="bar-split-toggle"
+          icon="monitor-multiple"
+          tooltip="Bring the Lightbox window to the front"
+          @click="lightboxWindow.focus()"
+          >Lightbox on display 2</AppBarButton
+        >
+        <AppBarButton
+          class="bar-split-menu"
+          tooltip="Put the Lightbox back in this window"
+          data-testid="titlebar-attach"
+          @click="emit('attach-lightbox')"
+          >Attach</AppBarButton
+        >
+      </div>
+      <AppBarButton
+        v-else-if="lightboxOpen"
+        icon="open-in-new"
+        tooltip="Move the Lightbox to a window of its own, for a second display"
+        data-testid="titlebar-detach"
+        @click="emit('detach-lightbox')"
+        >Detach Lightbox</AppBarButton
+      >
+      <div
+        v-if="updateAvailable && !updateDismissed && !slim"
+        class="titlebar-update"
+      >
         <a
           :href="latestVersionUrl"
           target="_blank"
@@ -357,15 +415,21 @@ const close = () => desktop?.windowClose?.();
            beside the tasks pill, not over the grid. Outside the read-only
            gate, since a share session sorts too. -->
       <ProgressOverlay
+        v-if="!slim"
         :visible="tasksStore.transientProgress.visible"
         :status="tasksStore.transientProgress.status"
         :message="tasksStore.transientProgress.message"
         :percent="tasksStore.transientProgress.percent"
         anchor="inline"
       />
-      <TitleBarTasks v-if="!isReadOnly" />
+      <TitleBarTasks v-if="!isReadOnly && !slim" />
       <!-- The Guide (#2825): what PixlStash can do, and where to click. -->
-      <RouterLink v-if="!isReadOnly" v-slot="{ navigate }" to="/guide" custom>
+      <RouterLink
+        v-if="!isReadOnly && !slim"
+        v-slot="{ navigate }"
+        to="/guide"
+        custom
+      >
         <AppBarButton
           icon="book-open-variant"
           tooltip="What PixlStash can do (F1)"
@@ -377,6 +441,7 @@ const close = () => desktop?.windowClose?.();
         >
       </RouterLink>
       <AppBarButton
+        v-if="!slim"
         class="titlebar-settings"
         icon="cog-outline"
         tooltip="Settings"
@@ -559,6 +624,16 @@ const close = () => desktop?.windowClose?.();
   background: rgb(var(--v-theme-accent));
   padding: 0;
   flex-shrink: 0;
+}
+
+/* The detached Lightbox window's name, where the library picker sits. */
+.titlebar-window-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
 }
 
 .titlebar-divider {

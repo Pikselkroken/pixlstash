@@ -747,6 +747,8 @@ describe("the store matrix is complete", () => {
     "useExportStore.js": "export dialog form state",
     "useGenStackPrefsStore.js": "localStorage view preference",
     "useGridStore.js": "grid layout and display toggles",
+    "useLightboxWindowStore.js":
+      "whether the Lightbox is detached, and the picture id it shows",
     "useNoticeStore.js": "transient toast queue",
     "useScrapheapRetentionStore.js":
       "server-level policy from server-config.json, identical for every " +

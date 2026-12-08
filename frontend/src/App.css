@@ -65,6 +65,11 @@ body {
   padding: 0;
   position: relative;
 }
+/* The detached Lightbox window (#3331): the Lightbox is the whole window, so
+   the library sidebar and its auto-hide trigger are not drawn. */
+.file-manager--lightbox-window :is(.sidebar-shell, .sidebar-hover-trigger, .sidebar-backdrop) {
+  display: none;
+}
 /* The centre column plus the right rail, the box a picture opened in the
    lightbox fills (#2163). `isolation` keeps the lightbox's own layers inside
    it, so the auto-hide sidebar, its trigger and its scrim (`--z-floating` on

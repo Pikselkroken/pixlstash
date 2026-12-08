@@ -32,3 +32,23 @@ export function restoredWindowSize(
     maximized: saved?.maximized === true,
   };
 }
+
+interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Where the detached Lightbox window opens (#3331): the work area of the first
+ * display other than the one the main window is on, so it lands on display 2.
+ * With one display, null: the window opens where the OS puts it.
+ */
+export function secondDisplayBounds(
+  displays: { id: number; workArea: Rect }[],
+  mainDisplayId: number,
+): Rect | null {
+  const other = displays.find((display) => display.id !== mainDisplayId);
+  return other ? { ...other.workArea } : null;
+}

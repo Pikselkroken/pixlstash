@@ -31,6 +31,7 @@
     :editRequest="lightboxEditRequest"
     :compareRequest="lightboxCompareRequest"
     :view-label="activeCategoryLabel"
+    :dismissable="!detachedLightbox.store.isLightboxWindow"
     @close="closeLightbox()"
     @apply-score="applyScore"
     @apply-favourite="applyLightboxFavourite"
@@ -1427,6 +1428,7 @@ import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import StackBadge from "../widgets/StackBadge.vue";
 import StackEdgeTicks from "../widgets/StackEdgeTicks.vue";
 import { useGridComfyuiRuns } from "../../composables/useGridComfyuiRuns";
+import { useDetachedLightbox } from "../../composables/useDetachedLightbox";
 import ProgressOverlay from "../widgets/ProgressOverlay.vue";
 import ShareDialog from "../io/ShareDialog.vue";
 import SnapshotsWithDeletedDialog from "../widgets/SnapshotsWithDeletedDialog.vue";
@@ -2264,7 +2266,10 @@ function triggerFaceOverlayRedraw() {
 function openRunForPicture(pictureId) {
   const id = Number(getPictureId(pictureId ?? contextMenuImage.value?.id));
   if (!Number.isFinite(id) || id <= 0) return;
-  if (lightboxOpen.value) closeLightbox(false);
+  // The detached Lightbox window has no grid to reveal: its popup opens over it.
+  if (lightboxOpen.value && !detachedLightbox.store.isLightboxWindow) {
+    closeLightbox(false);
+  }
   runDialogStore.openRun({ kind: "picture", pictureIds: [id] });
 }
 
@@ -2323,7 +2328,9 @@ let decidingMakeMore = false;
 /** The Run popup with its workflow picker unset, over these pictures. */
 function openRunWithWorkflowPicker(ids) {
   if (isReadOnly.value || !ids.length) return;
-  if (lightboxOpen.value) closeLightbox(false);
+  if (lightboxOpen.value && !detachedLightbox.store.isLightboxWindow) {
+    closeLightbox(false);
+  }
   runDialogStore.openRun({
     kind: "selection",
     pictureIds: ids,
@@ -6586,6 +6593,37 @@ watch(
     }
   },
 );
+
+// The Lightbox on its own display (#3331): see useDetachedLightbox.
+const detachedLightbox = useDetachedLightbox({
+  route: _lightboxRoute,
+  router: _lightboxRouter,
+  lightboxOpen,
+  lightboxRef,
+  selectedImageIds,
+  sidebarStore,
+  noticeStore,
+  openLightbox,
+  closeLightbox,
+  selectAndRevealPicture,
+  runGridAction: runDisplay2GridAction,
+});
+
+/** A search display 2's Lightbox asked for: its results belong in this grid. */
+function runDisplay2GridAction(action, id) {
+  if (id == null) return;
+  if (action === "reverse-image-search") {
+    faceLikenessSearchFaceId.value = null;
+    reverseImageSearchPictureIds.value = [id];
+  } else if (action === "find-similar-faces") {
+    reverseImageSearchPictureIds.value = [];
+    faceLikenessSearchFaceId.value = id;
+  } else {
+    console.warn("[lightbox-window] unknown grid action", action);
+    return;
+  }
+  emit("clear-search", "");
+}
 const lightboxInitialExpandedStackIds = ref([]);
 const lightboxGuestScore = computed(() => {
   const id = lightboxImageId.value;
@@ -7438,6 +7476,7 @@ function handleLightboxChange(payload) {
 
 async function openLightbox(img) {
   if (!img || !img.id) return;
+  if (detachedLightbox.openOnDisplay2(img.id)) return;
   markStart("pixlstash:interaction-open-picture");
   lightboxInitialExpandedStackIds.value = Array.from(
     expandedStackIds.value || [],
@@ -8635,6 +8674,10 @@ function handleLightboxShare() {
 function handleLightboxReverseImageSearch() {
   const id = lightboxCtxImage.value?.id;
   if (id == null) return;
+  if (detachedLightbox.store.isLightboxWindow) {
+    detachedLightbox.store.sendGridAction("reverse-image-search", id);
+    return;
+  }
   faceLikenessSearchFaceId.value = null;
   reverseImageSearchPictureIds.value = [id];
   // Reveal the results behind the lightbox and clear any text search.
@@ -8644,6 +8687,10 @@ function handleLightboxReverseImageSearch() {
 
 function handleLightboxFindSimilarFaces(faceId) {
   if (!faceId) return;
+  if (detachedLightbox.store.isLightboxWindow) {
+    detachedLightbox.store.sendGridAction("find-similar-faces", faceId);
+    return;
+  }
   reverseImageSearchPictureIds.value = [];
   faceLikenessSearchFaceId.value = faceId;
   // Same contract as the overlay's reverse-image-search sibling: the results
@@ -8954,6 +9001,9 @@ defineExpose({
   updateDescriptionForImage,
   handleLightboxChange,
   handleTagsApplied,
+  // The title bar's Detach Lightbox and Attach (#3331).
+  detachLightbox: () => detachedLightbox.detach(),
+  attachLightboxToMain: () => detachedLightbox.attachToMain(),
 });
 
 // The cards by id, for `cardsByIds`. Rating and favouriting replace a card

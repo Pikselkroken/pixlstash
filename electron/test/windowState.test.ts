@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { restoredWindowSize } from '../src/windowState';
+import { restoredWindowSize, secondDisplayBounds } from '../src/windowState';
 
 const SCREEN = { width: 1920, height: 1080 };
 const MIN = { width: 800, height: 600 };
@@ -38,5 +38,19 @@ describe('main window size restore', () => {
       height: 700,
       maximized: false,
     });
+  });
+});
+
+describe('detached Lightbox placement', () => {
+  const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+  const second = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
+
+  it('opens on the display the main window is not on', () => {
+    assert.deepEqual(secondDisplayBounds([primary, second], 1), second.workArea);
+    assert.deepEqual(secondDisplayBounds([primary, second], 2), primary.workArea);
+  });
+
+  it('leaves placement to the OS with one display', () => {
+    assert.equal(secondDisplayBounds([primary], 1), null);
   });
 });

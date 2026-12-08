@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
 import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
-import { restoredWindowSize } from './windowState';
+import { restoredWindowSize, secondDisplayBounds } from './windowState';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
@@ -289,6 +289,34 @@ function saveWindowState(win: BrowserWindow): void {
   }
 }
 
+/**
+ * The detached Lightbox window (#3331): frameless like the main window (it
+ * draws the same title bar), on the display the main window is not on.
+ */
+function lightboxWindowOptions(): Electron.BrowserWindowConstructorOptions {
+  const bounds = mainWindow
+    ? secondDisplayBounds(
+        screen.getAllDisplays(),
+        screen.getDisplayMatching(mainWindow.getBounds()).id,
+      )
+    : null;
+  return {
+    ...(bounds ?? {}),
+    minWidth: 800,
+    minHeight: 600,
+    backgroundColor: '#1b1f24',
+    icon: APP_ICON,
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { height: 39 } }
+      : { frame: false }),
+    webPreferences: {
+      preload: join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  };
+}
+
 function createMainWindow(): void {
   const size = restoredWindowSize(
     existsSync(windowStatePath()) ? readJsonFile(windowStatePath()) : null,
@@ -346,8 +374,12 @@ function createMainWindow(): void {
   // child window is only allowed for content we load ourselves, decided by the
   // same parsed-origin policy as in-window navigation - a string prefix test
   // would classify http://127.0.0.1.example.com/ as loopback (#1020).
-  const openHandler = ({ url }: { url: string }): { action: 'allow' | 'deny' } => {
-    if (isAllowedTarget(url)) return { action: 'allow' };
+  const openHandler = ({ url, frameName }: { url: string; frameName: string }): Electron.WindowOpenHandlerResponse => {
+    if (isAllowedTarget(url)) {
+      return frameName === 'pixlstash-lightbox'
+        ? { action: 'allow', overrideBrowserWindowOptions: lightboxWindowOptions() }
+        : { action: 'allow' };
+    }
     openExternalSafely(url);
     return { action: 'deny' };
   };
@@ -2228,13 +2260,17 @@ function registerIpc(): void {
   });
 
   // Custom title-bar window controls (the window is frameless).
-  ipcMain.handle('window:minimize', () => mainWindow?.minimize());
-  ipcMain.handle('window:toggleMaximize', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    else mainWindow.maximize();
+  // They act on the window that asked: the detached Lightbox has them too.
+  const senderWindow = (event: Electron.IpcMainInvokeEvent): BrowserWindow | null =>
+    BrowserWindow.fromWebContents(event.sender);
+  ipcMain.handle('window:minimize', (event) => senderWindow(event)?.minimize());
+  ipcMain.handle('window:toggleMaximize', (event) => {
+    const win = senderWindow(event);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
   });
-  ipcMain.handle('window:close', () => mainWindow?.close());
+  ipcMain.handle('window:close', (event) => senderWindow(event)?.close());
 
   ipcMain.handle('accel:list', async (event) => {
     requireAppRenderer(event, 'accel:list');
