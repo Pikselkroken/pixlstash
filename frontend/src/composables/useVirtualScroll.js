@@ -1,4 +1,4 @@
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, nextTick } from "vue";
 import {
   packJustifiedRows,
   rowAtOffset,
@@ -150,14 +150,52 @@ export function useVirtualScroll(
     );
   }
 
+  // Square mode: the row pitch (card height plus the grid's row gap) as the
+  // browser actually lays it out, read off the first two rendered rows. 0 when
+  // fewer than two rows are rendered.
+  //
+  // ANTI-JITTER: rowHeight sizes the top spacer, so when the render window
+  // moves down by one row the spacer grows by rowHeight while the browser drops
+  // a row that was `pitch` tall. Any difference moves every card on screen, and
+  // the browser's scroll anchoring answers by moving scrollTop the same amount.
+  // With scrollTop just past a row boundary that moves the window back again,
+  // and the grid shakes up and down for as long as it is left there (#3333).
+  // An estimate from the column width cannot match: the pitch also holds the
+  // card padding, the info row's margin and the gap, all of them CSS.
+  function measureSquareRowPitch() {
+    const cards = gridContainer.value?.querySelectorAll?.(".image-card");
+    const cols = Math.max(1, gridStore.columns || 1);
+    if (!cards || cards.length <= cols) return 0;
+    const pitch =
+      cards[cols].getBoundingClientRect().top -
+      cards[0].getBoundingClientRect().top;
+    return pitch > 0 ? pitch : 0;
+  }
+
+  // Replaces rowHeight with the measured pitch. Returns true when it changed.
+  function syncRowHeightFromDom() {
+    if (isJustifiedMode.value) return false;
+    const pitch = measureSquareRowPitch();
+    if (!(pitch > 0) || pitch === rowHeight.value) return false;
+    rowHeight.value = pitch;
+    return true;
+  }
+
   function updateRowHeightFromGrid() {
     const columnWidth = getGridColumnWidth();
     const infoHeight = gridStore.compactMode ? 0 : THUMBNAIL_INFO_ROW_HEIGHT;
+    // An estimate until the grid has re-rendered and can be measured below.
     rowHeight.value = Math.round(columnWidth + infoHeight);
     if (isJustifiedMode.value) {
       remeasureJustifiedWidth();
     }
     afterRowHeightUpdate?.();
+    // Not measured at once: the column-count, compact-mode and layout-mode
+    // watchers call this before the grid re-renders, and the cards still have
+    // their old size.
+    nextTick(() => {
+      if (syncRowHeightFromDom()) recalculateVisibleRange();
+    });
   }
 
   // Re-measures the container and, when the width actually changed, re-packs
@@ -298,7 +336,9 @@ export function useVirtualScroll(
     }
     const cols = gridStore.columns;
     const rowsAbove = Math.floor(renderStart.value / cols);
-    return rowsAbove > 0 ? rowsAbove * rowHeight.value : 1;
+    // The 1px spacer stays when no row is above, so every window keeps it: a
+    // row then sits at the same y whichever window renders it.
+    return rowsAbove * rowHeight.value + 1;
   });
 
   const bottomSpacerHeight = computed(() => {
@@ -328,6 +368,9 @@ export function useVirtualScroll(
     if (window._scrollDebounceTimeout)
       clearTimeout(window._scrollDebounceTimeout);
     window._scrollDebounceTimeout = setTimeout(() => {
+      // Cards appear after a fetch without a resize, so the pitch is first
+      // measurable here.
+      syncRowHeightFromDom();
       const range = computeVisibleRange();
       if (!range) return;
       if (

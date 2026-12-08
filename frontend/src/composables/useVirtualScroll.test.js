@@ -212,3 +212,76 @@ describe("useVirtualScroll render window (square mode)", () => {
     expect(vs.renderEnd.value).toBe(0);
   });
 });
+
+// #3333: with a row only just showing at the top, the square grid shook up and
+// down for as long as it was left there. The top spacer must change by exactly
+// the height of the rows a window shift removes, or every card on screen moves
+// when the window moves, and the browser's scroll anchoring answers by moving
+// scrollTop back across the row boundary, which moves the window back.
+describe("useVirtualScroll square row pitch", () => {
+  // A row of 1000px / 6 columns: card, padding, info row and gap together.
+  // Fractional on purpose, as the real pitch usually is.
+  const REAL_PITCH = 197.328125;
+
+  function measuredHarness() {
+    const gridStore = useGridStore();
+    gridStore.sizeLevel = 3; // the 6-column step
+    gridStore.thumbnailMode = "square";
+    gridStore.thumbnailSize = 256;
+    gridStore.compactMode = false;
+    const cols = gridStore.columns;
+    // Rendered cards, laid out REAL_PITCH px apart row to row.
+    const cards = Array.from({ length: cols * 4 }, (_, i) => ({
+      getBoundingClientRect: () => ({ top: Math.floor(i / cols) * REAL_PITCH }),
+    }));
+    const scrollWrapper = ref({
+      scrollTop: 0,
+      clientHeight: VIEWPORT_H,
+      clientWidth: CONTAINER_W,
+    });
+    const gridContainer = ref({
+      clientWidth: CONTAINER_W,
+      getBoundingClientRect: () => ({ width: CONTAINER_W }),
+      querySelectorAll: (selector) => (selector === ".image-card" ? cards : []),
+    });
+    const vs = useVirtualScroll(
+      scrollWrapper,
+      gridContainer,
+      reactive({}),
+      computed(() => 600),
+      { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
+    );
+    return { vs, cols };
+  }
+
+  it("takes the row height from the rendered grid, not from an estimate", async () => {
+    const { vs } = measuredHarness();
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+
+    expect(vs.rowHeight.value).toBe(REAL_PITCH);
+  });
+
+  it("moves the top spacer by exactly the rows a window shift removes", async () => {
+    const { vs, cols } = measuredHarness();
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+
+    // initialRender keeps the buffer at 0, so renderStart is visibleStart.
+    vs.visibleStart.value = 0;
+    vs.visibleEnd.value = cols * 4;
+    const spacerAtTop = vs.topSpacerHeight.value;
+    // The spacer is a grid item with a gap after it. Dropped at the top, it
+    // takes that gap with it, and every row moves on the first window shift.
+    expect(spacerAtTop).toBeGreaterThan(0);
+
+    for (const rowsAbove of [1, 2, 37]) {
+      vs.visibleStart.value = rowsAbove * cols;
+      vs.visibleEnd.value = (rowsAbove + 4) * cols;
+      expect(
+        vs.topSpacerHeight.value - spacerAtTop,
+        `spacer for ${rowsAbove} rows above`,
+      ).toBe(rowsAbove * REAL_PITCH);
+    }
+  });
+});
