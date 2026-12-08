@@ -133,7 +133,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
       }
     }
     if (handler) handler(message);
-    else if (message.type !== "here" && message.type !== "gone") {
+    else if (!["here", "gone", "ping"].includes(message.type)) {
       console.warn(
         "[lightbox-window] no grid is up to take",
         message.type,
