@@ -257,6 +257,13 @@ describe("SkinDetailSection", () => {
     expect(fresh.find('[data-testid="skin-layer-amount"]').exists()).toBe(true);
     expect(wrapper.findAll('[data-testid="skin-layer-editor"]')).toHaveLength(1);
 
+    // Folding it with its own Edit button keeps it; only Cancel takes it back.
+    await wrapper.get('[data-testid="skin-detail-edit-11"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-testid="skin-layer-editor"]').exists()).toBe(false);
+    expect(skinApi.deleteSkinLayer).not.toHaveBeenCalled();
+    wrapper.vm.$.setupState.openEditor(FRESH, true);
+    await settle();
     wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("cancel");
     await settle();
     expect(skinApi.deleteSkinLayer).toHaveBeenCalledWith(3, 11);

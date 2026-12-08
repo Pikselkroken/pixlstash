@@ -604,9 +604,14 @@ function openEditor(layer, fresh = false) {
   layerDraft.value = null;
 }
 
+/** Edit again folds the sliders away without saving. It never takes a just-added layer back: only Cancel does. */
 function toggleEditor(layer) {
-  if (editor.value?.layer.id === layer.id) closeEditor();
-  else openEditor(layer);
+  if (editor.value?.layer.id !== layer.id) {
+    openEditor(layer);
+    return;
+  }
+  editor.value = null;
+  layerDraft.value = null;
 }
 
 function onEditorDraft(settings) {
