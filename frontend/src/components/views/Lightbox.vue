@@ -2081,7 +2081,8 @@ function setLightboxImageById(nextId) {
         ? { smartScore: existingSmartScore }
         : {}),
       // Preserve the locally-edited score. `target` here is the frozen navigation
-      // snapshot captured on open, so it carries the pre-edit score. Re-applying it
+      // snapshot captured on open; the score/heart write-back watcher keeps it
+      // in step, but only once the edit's own reactive flush has run. Re-applying it
       // for the same image would clobber an optimistic rating change (a 0 toggle is a
       // valid edit, hence the != null guard rather than a truthiness check).
       ...(isSameImage && existingScore != null ? { score: existingScore } : {}),
@@ -3188,6 +3189,47 @@ function toggleFavourite() {
   image.value.favourite = !image.value.favourite;
   emit("apply-favourite", image.value, image.value.favourite);
 }
+
+// A rating or heart changed here lives on `image.value`, a copy. Moving to
+// another picture and back rebuilds that copy from the snapshot frozen on open
+// or, for a stack member, from the members read for the filmstrip - both
+// still holding the old values, and the metadata merge lets them win (#3339).
+// So write the change back into both. Watching rather than patching in
+// setScore/toggleFavourite also carries back a refused heart's revert that
+// lands while the reader is still on the picture (one that lands after they
+// moved on mutates the old copy, which this cannot see).
+watch(
+  [
+    () => image.value?.id,
+    () => image.value?.score,
+    () => image.value?.favourite,
+  ],
+  ([id, score, favourite], [previousId] = []) => {
+    if (id == null || String(id) !== String(previousId ?? "")) return;
+    const key = String(id);
+    const patch = (item) =>
+      String(item?.id) === key &&
+      (item.score !== score || item.favourite !== favourite)
+        ? { ...item, score, favourite }
+        : item;
+    const frozen = frozenAllImages.value;
+    if (Array.isArray(frozen) && frozen.some((item) => patch(item) !== item)) {
+      frozenAllImages.value = frozen.map(patch);
+    }
+    let membersChanged = false;
+    const nextMembers = new Map();
+    for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+      const images = entry?.images;
+      if (Array.isArray(images) && images.some((m) => patch(m) !== m)) {
+        membersChanged = true;
+        nextMembers.set(stackId, { ...entry, images: images.map(patch) });
+      } else {
+        nextMembers.set(stackId, entry);
+      }
+    }
+    if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
+  },
+);
 
 function showPrevImage() {
   return navigateLightboxImage(-1);
