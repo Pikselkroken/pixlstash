@@ -956,15 +956,20 @@ async function removeAndReject(...tags) {
   for (const t of tags) await removeTagFromAll(t, { batchId });
 }
 
-/** A part-tinted chip's click adds it to the rest of the selection. */
-const addsToRest = (t) => !readOnly.value && t.count < totalWithTagData.value;
+/**
+ * A part-tinted chip's click adds it to the rest of the selection. Not past
+ * the read cap: there "the rest" is every picture not read one by one, a
+ * request each, so the click selects instead (#3323).
+ */
+const addsToRest = (t) =>
+  !readOnly.value && !tagDataCapped.value && t.count < totalWithTagData.value;
 
 function chipTip(t) {
   if (many.value) {
     const total = totalWithTagData.value;
     if (t.count === total) return `On all ${total}`;
     const rest = total - t.count;
-    return readOnly.value
+    return !addsToRest(t)
       ? `On ${t.count} of ${total}`
       : `On ${t.count} of ${total} · click to add it to the other ${rest}`;
   }

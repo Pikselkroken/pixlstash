@@ -43,6 +43,11 @@ export function confirmTagRemoval(tags) {
   if (count <= LARGE_REMOVAL || isHidden()) return Promise.resolve(true);
   const locked = Math.max(0, ...tags.map((t) => Number(t.locked) || 0));
   const n = count.toLocaleString();
+  // The button names what changes: the locked pictures stay as they are.
+  const changes = Math.max(
+    0,
+    ...tags.map((t) => (Number(t.count) || 0) - (Number(t.locked) || 0)),
+  ).toLocaleString();
   const one = tags.length === 1;
   let lockedSentence = "";
   if (locked === 1) lockedSentence = " 1 is in a locked set and stays as it is.";
@@ -59,7 +64,7 @@ export function confirmTagRemoval(tags) {
         : "The tags go from every selected picture. The tagger will not add them back.") +
       " You can undo this with Ctrl+Z." +
       lockedSentence,
-    confirmLabel: `Remove from ${n}`,
+    confirmLabel: `Remove from ${changes}`,
     danger: true,
     onDontShowAgain: hide,
     dontShowAgainLabel: "Don't ask again for large removals",

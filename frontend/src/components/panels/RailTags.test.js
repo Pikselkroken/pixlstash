@@ -1135,6 +1135,19 @@ describe("a large selection's tags (#3323)", () => {
     );
   });
 
+  it("selects a part-covered chip on a click rather than add it to thousands", async () => {
+    const wrapper = await mountTags(ids);
+    expect(chip(wrapper, "night").find(".tip").attributes("data-text")).toBe(
+      "On 550 of 600",
+    );
+    await chip(wrapper, "night").find(".rail-chip__label").trigger("click");
+    await flush();
+    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(
+      chip(wrapper, "night").find(".rail-chip__label").attributes("aria-pressed"),
+    ).toBe("true");
+  });
+
   it("asks once before removing, and removes nothing on cancel", async () => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     try {

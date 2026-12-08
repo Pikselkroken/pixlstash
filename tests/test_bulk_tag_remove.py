@@ -4,6 +4,8 @@ In-memory DB. The API, undo and authz sides are in ``test_operation_log.py`` and
 ``test_picture_mutation_scope.py``, which already build a server.
 """
 
+from datetime import datetime, timezone
+
 import pixlstash.db_models  # noqa: F401  (register all models for create_all)
 from pixlstash.db_models import Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
@@ -112,3 +114,31 @@ def test_summary_counts_every_picture_and_the_locked_ones_and_skips_sentinels():
             {"tag": "output", "count": 253, "locked": 1},
             {"tag": "night", "count": 3, "locked": 1},
         ]
+
+
+def test_removing_a_penalised_tag_recomputes_the_anomaly_uncertainty():
+    with _session() as s:
+        pid = _add(s, 1, ["malformed hand"])
+        s.add(
+            TagPrediction(
+                picture_id=pid,
+                tag="malformed hand",
+                confidence=0.9,
+                model_version="test-v1",
+                predicted_at=datetime.now(timezone.utc),
+            )
+        )
+        pic = s.get(Picture, pid)
+        # Applied and predicted at 0.9: the stored disagreement is 1 - 0.9.
+        pic.anomaly_tag_uncertainty = 0.1
+        pic.smart_score = 3.5
+        s.commit()
+
+        remove_tag_in_session(s, [pid], "malformed hand")
+        s.commit()
+        s.refresh(pic)
+
+        # No longer applied: the disagreement is the model's 0.9 itself.
+        assert pic.anomaly_tag_uncertainty == 0.9
+        # Its anomaly inputs moved, so the cached smart score is dropped.
+        assert pic.smart_score is None

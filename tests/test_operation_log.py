@@ -2481,6 +2481,13 @@ def test_bulk_tag_remove_is_one_undo_step_over_the_whole_selection(client, serve
         assert _tags(server, pid) == ["output"]
         assert _prediction(server, pid, "output") is None
 
+    # The pending-retag sentinel is bookkeeping, never removed in bulk.
+    refused = client.post(
+        f"{API}/pictures/tags/bulk_remove",
+        json={"picture_ids": carrying, "tag": "__tag"},
+    )
+    assert refused.status_code == 400, refused.text
+
 
 def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     """The rail's coverage over a large selection: no 200-id cap, no sentinels."""

@@ -30,7 +30,7 @@ describe("confirmTagRemoval", () => {
     expect(options.title).toBe(
       `Remove “output” from ${(40000).toLocaleString()} pictures?`,
     );
-    expect(options.confirmLabel).toBe(`Remove from ${(40000).toLocaleString()}`);
+    expect(options.confirmLabel).toBe(`Remove from ${(39962).toLocaleString()}`);
     expect(options.message).toContain("38 are in a locked set");
     expect(options.danger).toBe(true);
     resolveConfirm(false);

@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, delete, select
 
@@ -167,7 +167,7 @@ class TagSummaryItem(BaseModel):
 class TagSummaryResponse(BaseModel):
     """Tag counts over a selection of any size."""
 
-    total: int = Field(..., description="Pictures counted (after the scope filter).")
+    total: int = Field(..., description="Picture ids counted, after the scope filter.")
     tags: list[TagSummaryItem] = []
 
 
@@ -195,6 +195,20 @@ class RestoreClearedTagsResponse(BaseModel):
 
 def _sync_sidecar(server, pic_id: int, edited_tags: list[str]) -> list[dict]:
     return sync_picture_sidecar(server, pic_id, edited_tags=edited_tags)
+
+
+def _sync_sidecars(server, picture_ids: list[int], tag: str) -> None:
+    """Write the sidecar of each picture a bulk remove changed; log, never raise."""
+    for pid in picture_ids:
+        try:
+            _sync_sidecar(server, pid, [tag])
+        except Exception as exc:
+            logger.error(
+                "Sidecar sync after bulk remove of '%s' failed for picture %s: %s",
+                tag,
+                pid,
+                exc,
+            )
 
 
 def create_router(server) -> APIRouter:
@@ -512,9 +526,17 @@ def create_router(server) -> APIRouter:
         ),
         response_model=BulkRemoveTagResponse,
     )
-    def bulk_remove_tag(request: Request, payload: BulkRemoveTagRequest):
+    def bulk_remove_tag(
+        request: Request,
+        payload: BulkRemoveTagRequest,
+        background_tasks: BackgroundTasks,
+    ):
         origin_client_id = getattr(request.state, "origin_client_id", None)
         tag = payload.tag
+        # The pending-retag sentinel is bookkeeping, not a tag: removing it in
+        # bulk would drop pictures off the retag queue and record NEGs for it.
+        if is_tag_sentinel(tag):
+            raise HTTPException(status_code=400, detail="Not a removable tag")
         picture_ids = sorted({int(p) for p in payload.picture_ids})
         if not picture_ids:
             return {"status": "success", "count": 0}
@@ -534,19 +556,32 @@ def create_router(server) -> APIRouter:
                 origin_client_id=origin_client_id,
             )
 
-        (touched, skipped_locked), _ = operation_log_service.run_recorded_metadata_task(
-            server.vault,
-            remove,
-            op_type="pictures.tags.bulk_remove",
-            # Snapshot only the pictures that carry the tag: on a large
-            # selection most of the rest would be captured twice for nothing.
-            picture_ids=[],
-            resolve_picture_ids=lambda session: pictures_carrying(
-                session, picture_ids, tag
-            ),
-            summary=summary,
-            **operation_log_service.request_context(request),
-        )
+        try:
+            (touched, skipped_locked), _ = (
+                operation_log_service.run_recorded_metadata_task(
+                    server.vault,
+                    remove,
+                    op_type="pictures.tags.bulk_remove",
+                    # Snapshot only the pictures that carry the tag: on a large
+                    # selection the rest would be captured twice for nothing.
+                    picture_ids=[],
+                    resolve_picture_ids=lambda session: pictures_carrying(
+                        session, picture_ids, tag
+                    ),
+                    summary=summary,
+                    **operation_log_service.request_context(request),
+                )
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception(
+                "Failed to remove tag '%s' from %d pictures: %s",
+                tag,
+                len(picture_ids),
+                exc,
+            )
+            raise HTTPException(status_code=500, detail="Failed to remove tag")
         if touched:
             server.vault.notify(
                 EventType.CHANGED_TAGS,
@@ -556,8 +591,9 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            for pid in touched:
-                _sync_sidecar(server, pid, [tag])
+            # One writer task per picture: after the response, so a large
+            # removal does not outlast the client's timeout after it committed.
+            background_tasks.add_task(_sync_sidecars, server, touched, tag)
         return {
             "status": "success",
             "count": len(touched),
@@ -586,7 +622,9 @@ def create_router(server) -> APIRouter:
         try:
             tags = server.vault.db.run_immediate_read_task(summarise_tags, ids)
         except Exception as exc:
-            logger.error("Failed to summarise tags over %d pictures: %s", len(ids), exc)
+            logger.exception(
+                "Failed to summarise tags over %d pictures: %s", len(ids), exc
+            )
             raise HTTPException(status_code=500, detail="Failed to summarise tags")
         return {"total": len(ids), "tags": tags}
 
