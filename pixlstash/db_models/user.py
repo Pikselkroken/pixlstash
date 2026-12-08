@@ -35,6 +35,8 @@ class User(SQLModel, table=True):
     show_format: Optional[bool] = Field(default=True)
     show_resolution: Optional[bool] = Field(default=True)
     show_problem_icon: Optional[bool] = Field(default=True)
+    # A picture's sets as coloured tabs on its grid card (#3320).
+    show_set_tabs: Optional[bool] = Field(default=True)
     show_stacks: Optional[bool] = Field(default=True)
     compact_mode: Optional[bool] = Field(default=True)
     # Sidebar width preference: False = full sidebar, True = narrow icon dock.

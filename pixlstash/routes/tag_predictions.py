@@ -186,7 +186,7 @@ def create_router(server) -> APIRouter:
         summary="Confirm a tag prediction",
         description=(
             "Marks the prediction as CONFIRMED and ensures a corresponding row "
-            "exists in the Tag table.  Emits a CHANGED_PICTURES event and records "
+            "exists in the Tag table.  Emits CHANGED_PICTURES and CHANGED_TAGS events and records "
             "an undoable ``pictures.tags.confirm`` operation, so undo reverses "
             "both the Tag row and the human-label ledger entry.  423 when a "
             "locked picture set freezes the picture (nothing is recorded)."
@@ -230,6 +230,16 @@ def create_router(server) -> APIRouter:
         server.handle_vault_event(
             EventType.CHANGED_PICTURES,
             {"picture_ids": [pic_id], "origin_client_id": origin_client_id},
+        )
+        # The tag the confirm adds can move the picture into or out of a
+        # tag-filtered grid; that grid listens for tags_changed (#3332).
+        server.vault.notify(
+            EventType.CHANGED_TAGS,
+            {
+                "picture_ids": [pic_id],
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+            },
         )
         sync_picture_sidecar(server, pic_id, edited_tags=[tag])
         return {"status": "confirmed", "tag": tag}
@@ -279,6 +289,15 @@ def create_router(server) -> APIRouter:
         )
         server.handle_vault_event(
             EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": [pic_id],
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+            },
+        )
+        # A rejection changes what a rejected-tag filter matches (#3332).
+        server.vault.notify(
+            EventType.CHANGED_TAGS,
             {
                 "picture_ids": [pic_id],
                 "origin_client_id": origin_client_id,

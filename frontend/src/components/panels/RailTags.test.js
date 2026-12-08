@@ -9,16 +9,18 @@ import { createPinia, setActivePinia } from "pinia";
 const bulkFetchTags = vi.fn();
 const listTagPredictions = vi.fn();
 const addPictureTag = vi.fn(async () => ({}));
-const removePictureTag = vi.fn(async () => ({}));
+const bulkRemoveTag = vi.fn(async () => ({}));
 const confirmTagPrediction = vi.fn(async () => ({}));
+const fetchTagSummary = vi.fn();
 const rejectTagPrediction = vi.fn(async () => ({}));
 vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...a) => bulkFetchTags(...a),
   listTagPredictions: (...a) => listTagPredictions(...a),
   addPictureTag: (...a) => addPictureTag(...a),
-  removePictureTag: (...a) => removePictureTag(...a),
+  bulkRemoveTag: (...a) => bulkRemoveTag(...a),
   confirmTagPrediction: (...a) => confirmTagPrediction(...a),
   rejectTagPrediction: (...a) => rejectTagPrediction(...a),
+  fetchTagSummary: (...a) => fetchTagSummary(...a),
   listTags: vi.fn(async () => [
     { tag: "filing cabinet", count: 3 },
     { tag: "film grain", count: 412 },
@@ -90,7 +92,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   for (const fn of [
     addPictureTag,
-    removePictureTag,
+    bulkRemoveTag,
     confirmTagPrediction,
     rejectTagPrediction,
   ]) {
@@ -143,23 +145,12 @@ describe("several pictures' tags", () => {
 
     await chip(wrapper, "man").find(".rail-chip__x").trigger("click");
     await flush();
-    expect(removePictureTag.mock.calls.map(([id, tagId]) => [id, tagId])).toEqual([
-      [1, 11],
-      [2, 21],
-      [3, 31],
+    // One request for the whole selection; the server records the reject.
+    expect(bulkRemoveTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[1, 2, 3], "man"],
     ]);
-    // As the lightbox's ×: the tagger is told, in the same undo step.
-    expect(rejectTagPrediction.mock.calls.map(([id, tag]) => [id, tag])).toEqual([
-      [1, "man"],
-      [2, "man"],
-      [3, "man"],
-    ]);
-    const batches = new Set(
-      [...removePictureTag.mock.calls, ...rejectTagPrediction.mock.calls].map(
-        ([, , opts]) => opts?.batchId,
-      ),
-    );
-    expect([...batches]).toEqual([expect.any(String)]);
+    expect(bulkRemoveTag.mock.calls[0][2].batchId).toEqual(expect.any(String));
+    expect(rejectTagPrediction).not.toHaveBeenCalled();
   });
 
   it("take the next tag while the last is still being written", async () => {
@@ -412,15 +403,12 @@ describe("selecting tags", () => {
     );
     await chip(wrapper, "rain").find(".rail-chip__x").trigger("click");
     await flush();
-    expect(removePictureTag.mock.calls.map(([id, tagId]) => [id, tagId])).toEqual([
-      [5, 52],
-      [5, 51],
+    expect(bulkRemoveTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[5], "coat"],
+      [[5], "rain"],
     ]);
-    expect(rejectTagPrediction.mock.calls.map(([, tag]) => tag)).toEqual(["coat", "rain"]);
     const batches = new Set(
-      [...removePictureTag.mock.calls, ...rejectTagPrediction.mock.calls].map(
-        ([, , opts]) => opts?.batchId,
-      ),
+      bulkRemoveTag.mock.calls.map(([, , opts]) => opts?.batchId),
     );
     expect(batches.size).toBe(1);
   });
@@ -432,7 +420,7 @@ describe("selecting tags", () => {
     expect(wrapper.findAll(".rail-chip--remove-hot")).toHaveLength(0);
     await chip(wrapper, "desk").find(".rail-chip__x").trigger("click");
     await flush();
-    expect(removePictureTag.mock.calls.map(([, tagId]) => tagId)).toEqual([53]);
+    expect(bulkRemoveTag.mock.calls.map(([, tag]) => tag)).toEqual(["desk"]);
   });
 
   it("drops the selection when the picture changes", async () => {
@@ -457,7 +445,7 @@ describe("selecting tags", () => {
       // sends pictures to the Scrapheap).
       expect(press("Delete").defaultPrevented).toBe(true);
       await flush();
-      expect(removePictureTag.mock.calls.map(([, tagId]) => tagId)).toEqual([51]);
+      expect(bulkRemoveTag.mock.calls.map(([, tag]) => tag)).toEqual(["rain"]);
       await label(wrapper, "coat").trigger("click");
       expect(press("Escape").defaultPrevented).toBe(true);
       await flush();
@@ -484,7 +472,7 @@ describe("selecting tags", () => {
     await flush();
     expect(selected(wrapper)).toEqual([]);
     expect(press("Delete").defaultPrevented).toBe(false);
-    expect(removePictureTag).not.toHaveBeenCalled();
+    expect(bulkRemoveTag).not.toHaveBeenCalled();
   });
 
   it("takes no keys while out of sight (the lightbox's pane shut, or another tab)", async () => {
@@ -495,7 +483,7 @@ describe("selecting tags", () => {
       expect(press("Delete").defaultPrevented).toBe(false);
       expect(press("Escape").defaultPrevented).toBe(false);
       await flush();
-      expect(removePictureTag).not.toHaveBeenCalled();
+      expect(bulkRemoveTag).not.toHaveBeenCalled();
     } finally {
       wrapper.element.parentElement.style.display = "";
     }
@@ -510,7 +498,7 @@ describe("selecting tags", () => {
     press("Escape", {}, input);
     await flush();
     expect(selected(wrapper)).toEqual(["rain"]);
-    expect(removePictureTag).not.toHaveBeenCalled();
+    expect(bulkRemoveTag).not.toHaveBeenCalled();
   });
 
   it("with only rejected chips selected, Delete removes nothing and keeps them", async () => {
@@ -518,7 +506,7 @@ describe("selecting tags", () => {
     await label(wrapper, "umbrella").trigger("click");
     press("Delete");
     await flush();
-    expect(removePictureTag).not.toHaveBeenCalled();
+    expect(bulkRemoveTag).not.toHaveBeenCalled();
     expect(selected(wrapper)).toEqual(["umbrella"]);
   });
 
@@ -536,8 +524,7 @@ describe("selecting tags", () => {
     );
     await wrapper.find(".rail-tags__rejected").trigger("drop");
     await flush();
-    expect(removePictureTag.mock.calls.map(([, tagId]) => tagId)).toEqual([51]);
-    expect(rejectTagPrediction.mock.calls.map(([, tag]) => tag)).toEqual(["rain"]);
+    expect(bulkRemoveTag.mock.calls.map(([, tag]) => tag)).toEqual(["rain"]);
 
     await chip(wrapper, "umbrella").trigger("dragstart", { dataTransfer });
     await wrapper.find(".rail-tags__applied").trigger("dragover");
@@ -1112,5 +1099,102 @@ describe("the library's tag list", () => {
     expect(chip(wrapper, "watermark").classes()).not.toContain(
       "rail-chip--anomaly",
     );
+  });
+});
+
+describe("a large selection's tags (#3323)", () => {
+  const ids = Array.from({ length: 600 }, (_, i) => i + 1);
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    bulkFetchTags.mockReset().mockResolvedValue(
+      ids.slice(0, 100).map((id) => ({
+        id,
+        tags: [
+          { id: id * 10, tag: "output" },
+          { id: id * 10 + 1, tag: "night" },
+        ],
+      })),
+    );
+    fetchTagSummary.mockReset().mockResolvedValue({
+      total: 600,
+      tags: [
+        { tag: "output", count: 600, locked: 0 },
+        { tag: "night", count: 550, locked: 0 },
+      ],
+    });
+  });
+
+  it("counts over every selected picture, not the first 100", async () => {
+    const wrapper = await mountTags(ids);
+    expect(chip(wrapper, "output").find(".tip").attributes("data-text")).toBe(
+      "On all 600",
+    );
+    expect(wrapper.text()).toContain(
+      `Counts cover all ${(600).toLocaleString()} selected.`,
+    );
+  });
+
+  it("selects a part-covered chip on a click rather than add it to thousands", async () => {
+    const wrapper = await mountTags(ids);
+    expect(chip(wrapper, "night").find(".tip").attributes("data-text")).toBe(
+      "On 550 of 600",
+    );
+    await chip(wrapper, "night").find(".rail-chip__label").trigger("click");
+    await flush();
+    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(
+      chip(wrapper, "night").find(".rail-chip__label").attributes("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("asks about the whole selection for a tag the summary missed", async () => {
+    // The first 100 carry it but the summary does not list it, so its own
+    // count (100) understates a removal that reaches all 600.
+    fetchTagSummary.mockResolvedValue({
+      total: 600,
+      tags: [{ tag: "night", count: 550, locked: 0 }],
+    });
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const wrapper = await mountTags(ids);
+      await chip(wrapper, "output").find(".rail-chip__x").trigger("click");
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(bulkRemoveTag).not.toHaveBeenCalled();
+    } finally {
+      ask.mockRestore();
+    }
+  });
+
+  it("asks once before removing, and removes nothing on cancel", async () => {
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const wrapper = await mountTags(ids);
+      await chip(wrapper, "output").find(".rail-chip__x").trigger("click");
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(bulkRemoveTag).not.toHaveBeenCalled();
+
+      // Two selected chips: still one question, then one request per tag.
+      ask.mockClear().mockReturnValue(true);
+      // Ctrl: a part-covered chip's plain click adds it to the rest.
+      for (const name of ["output", "night"]) {
+        await chip(wrapper, name)
+          .find(".rail-chip__label")
+          .trigger("click", { ctrlKey: true });
+      }
+      await chip(wrapper, "night").find(".rail-chip__x").trigger("click");
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(bulkRemoveTag.mock.calls.map(([sent, tag]) => [sent.length, tag])).toEqual(
+        [
+          [600, "output"],
+          [600, "night"],
+        ],
+      );
+    } finally {
+      ask.mockRestore();
+    }
   });
 });

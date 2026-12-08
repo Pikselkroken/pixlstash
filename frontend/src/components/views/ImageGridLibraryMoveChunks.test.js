@@ -101,7 +101,7 @@ describe("a move spanning multiple requests", () => {
     expect(wrapper.vm.allGridImages.some((picture) => picture.id === 2)).toBe(true);
     expect(wrapper.emitted("refresh-sidebar")).toBeTruthy();
     await vi.waitFor(() => expect(
-      apiGet.mock.calls.some(([url]) => String(url).includes("/pictures/count")),
+      apiGet.mock.calls.some(([url]) => String(url).includes("/pictures/stream")),
     ).toBe(true), { timeout: 2500 });
   });
 
@@ -150,7 +150,7 @@ describe("a move spanning multiple requests", () => {
     expect(wrapper.emitted("refresh-sidebar")).toBeTruthy();
     // Let the debounced grid reload run and confirm that it reads server state.
     await vi.waitFor(() => expect(
-      apiGet.mock.calls.some(([url]) => String(url).includes("/pictures/count")),
+      apiGet.mock.calls.some(([url]) => String(url).includes("/pictures/stream")),
       JSON.stringify(apiGet.mock.calls.map(([url]) => url)),
     ).toBe(true), { timeout: 2500 });
   });
@@ -184,7 +184,7 @@ describe("a delete spanning multiple requests", () => {
       () =>
         expect(
           apiGet.mock.calls.some(([url]) =>
-            String(url).includes("/pictures/count"),
+            String(url).includes("/pictures/stream"),
           ),
         ).toBe(true),
       { timeout: 2500 },

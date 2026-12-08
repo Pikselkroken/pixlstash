@@ -80,6 +80,7 @@ import {
   UNSUPPORTED_FILES_NOTICE,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
+import { endSetDrag, startSetDrag } from "../../utils/setDrag.js";
 import {
   PROJECT_VIEW_MODE,
   characterCountUpdates,
@@ -5892,6 +5893,9 @@ defineExpose({
                       @contextmenu.prevent="
                         openSidebarCtxMenu('set', row.set, $event)
                       "
+                      :draggable="isReadOnly ? undefined : 'true'"
+                      @dragstart="startSetDrag($event, row.set)"
+                      @dragend="endSetDrag"
                       @dragover="dragOverSetItem(row.set.id, $event)"
                       @dragleave="dragLeaveSetItem($event)"
                       @drop.prevent="handleDropOnSet(row.set.id, $event)"
@@ -6178,6 +6182,9 @@ defineExpose({
                       @contextmenu.prevent="
                         openSidebarCtxMenu('set', row.set, $event)
                       "
+                      :draggable="isReadOnly ? undefined : 'true'"
+                      @dragstart="startSetDrag($event, row.set)"
+                      @dragend="endSetDrag"
                       @dragover="dragOverSetItem(row.set.id, $event)"
                       @dragleave="dragLeaveSetItem($event)"
                       @drop.prevent="handleDropOnSet(row.set.id, $event)"

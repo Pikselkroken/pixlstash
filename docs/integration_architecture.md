@@ -61,6 +61,8 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 **Colour filter and colour summary (#2151).** `colour=<swatch>:<min_percent>` (repeatable, ANDed) on `GET /pictures`, `/pictures/count`, `/pictures/search`, `/pictures/stats` and `/pictures/likeness-groups`: swatches are `red, orange, yellow, green, teal, blue, purple, pink, brown, white, grey, black`, percent 0-100. An unknown swatch or malformed entry is HTTP 422. `GET /pictures/{id}/metadata` returns `colour_shares`: a list of 12 numbers in that swatch order, summing to 100, or null when not computed or unreadable.
 
+**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected and removes through `bulk_remove` at any size.
+
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
 
 ### 2.1 The `/dedup` contract
@@ -420,6 +422,11 @@ number as its stack badge.
   `GET /pictures/{id}/metadata` does not carry it at all, so the per-card
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.
+- **`set_ids` rides the same `fields=grid` projection (#3320)** and is also
+  listing-only. The SPA keeps it current from its own membership calls
+  (`onSetMembershipChange`), not from the per-card metadata refresh. A
+  resource-scoped token reads it as `null`. An undo of a membership change does
+  not update it until the next fetch.
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved
@@ -2467,7 +2474,7 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
+2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. A full restore replaces it once its drain has closed every socket, not when it starts, so a tab that reconnects in between reloads once, when the drain closes it. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
 3. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
 4. The server pushes JSON events as state changes occur.
 5. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).

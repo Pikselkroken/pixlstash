@@ -146,6 +146,12 @@ def test_patch_user_config():
         assert cfg["grid_open_gesture"] == "double"
         assert cfg["viewer_wheel_action"] == "zoom"
 
+        # Set tabs on grid cards (#3320): on by default, and the off sticks.
+        assert cfg["show_set_tabs"] is True
+        resp = client.patch("/users/me/config", json={"show_set_tabs": False})
+        assert resp.status_code == 200
+        assert client.get("/users/me/config").json()["show_set_tabs"] is False
+
         # What's changed (#2145): defaults, a round trip, refusals, and a reset.
         cfg = client.get("/users/me/config").json()
         assert cfg["last_seen_version"] is None

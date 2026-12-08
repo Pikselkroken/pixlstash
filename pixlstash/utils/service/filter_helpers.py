@@ -710,6 +710,46 @@ def narrow_cross_object_ids(
                 row[field] = None
 
 
+def attach_picture_set_ids(server, request, payloads: Iterable[dict]) -> None:
+    """Add ``set_ids``, the sets each picture is in, to grid rows in place.
+
+    The grid draws a tab per set on each card (#3320). One query covers a
+    whole page of rows.
+
+    A resource-scoped token gets nothing: a picture's other sets are objects
+    outside its grant, and their ids are facts it may not learn (§16.6). The
+    key stays absent, which the routes' ``GridPicture`` model serialises as
+    ``null``. The owner and unscoped tokens see every set.
+
+    Args:
+        server: The server instance, used to run the membership read.
+        request: The current FastAPI request.
+        payloads: Serialised picture rows, mutated in place. A row without an
+            ``id`` is left alone.
+    """
+    if is_resource_scoped_request(request):
+        return
+    rows = [row for row in payloads if isinstance(row, dict) and row.get("id")]
+    if not rows:
+        return
+    picture_ids = {int(row["id"]) for row in rows}
+
+    def read_memberships(session: Session) -> dict[int, list[int]]:
+        scope = scope_id_subquery(session, picture_ids, name="_pixlstash_grid_set_ids")
+        grouped: dict[int, list[int]] = {}
+        for picture_id, set_id in session.exec(
+            select(PictureSetMember.picture_id, PictureSetMember.set_id).where(
+                PictureSetMember.picture_id.in_(scope)
+            )
+        ).all():
+            grouped.setdefault(int(picture_id), []).append(int(set_id))
+        return grouped
+
+    membership = server.vault.db.run_immediate_read_task(read_memberships)
+    for row in rows:
+        row["set_ids"] = sorted(membership.get(int(row["id"]), []))
+
+
 def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> None:
     """Narrow the scalar ``project_id`` on serialised picture rows, in place.
 

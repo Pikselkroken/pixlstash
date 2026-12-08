@@ -211,6 +211,9 @@ READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
+        # Tag counts over a selection - a pure GROUP BY that scope-filters its
+        # ids (see tags.tag_summary).
+        "/api/v1/pictures/tags/summary",
         "/api/v1/pictures/guest-scores",
         "/api/v1/pictures/guest-scores/session",
         # Membership lookup endpoints use POST for body size but are semantically read-only.
@@ -794,6 +797,11 @@ class AuthService:
         # Set by ``Server``; left None for a Vault built without one (tests, the
         # CLI tools), where minting is not exercised.
         self.library_uuid_provider = None
+        # Called with no arguments once a full restore's drain has closed every
+        # socket, with the gate still closed. ``Server`` rolls the updates
+        # epoch here, so only a socket opened after the restore carries the
+        # new one. Left None without a server.
+        self.on_restore_drained = None
         # The *active library's* database, as distinct from ``self._db``, which
         # is the hub. This service is not purely identity: guest sessions are
         # per-library state and stay in the vault (plan §9), so the guest-session
@@ -1293,6 +1301,8 @@ class AuthService:
                         "restore; authentication remains disabled."
                     )
                 self._restore_admission_condition.wait(timeout=remaining)
+        if self.on_restore_drained is not None:
+            self.on_restore_drained()
 
     def reopen_auth_after_restore(self) -> None:
         """Re-enable authentication after a fully successful restore."""

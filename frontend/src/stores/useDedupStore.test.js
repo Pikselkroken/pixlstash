@@ -3350,6 +3350,32 @@ describe("useDedupStore: a scrapheap move while the queue is open", () => {
     expect(store.groups.map((g) => g.signature)).toEqual(["g1"]);
   });
 
+  // Every reconnect resyncs the store, in every tab, so a tab that never
+  // opened Duplicates must not read the queue then.
+  it("does not fetch the queue for a tab that never opened it", () => {
+    const store = useDedupStore();
+
+    expect(store.resync()).toEqual({
+      action: "ignored",
+      reason: "resync-never-loaded",
+    });
+    expect(store.applyPictureEvent(event("restored", [4242])).action).toBe(
+      "ignored",
+    );
+    expect(listGroups).not.toHaveBeenCalled();
+  });
+
+  it("refills an empty queue on resync once it was opened", async () => {
+    servePage([], { total: 0 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    listGroups.mockClear();
+    servePage([group("g1")], { total: 1 });
+
+    expect(store.resync().action).toBe("reload");
+    expect(listGroups).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores events that are not a scrapheap move", async () => {
     servePage([group("g1")], { total: 1 });
     const store = useDedupStore();

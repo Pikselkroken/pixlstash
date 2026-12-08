@@ -46,6 +46,7 @@ from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.request_origin import require_client_batch_id
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
+    attach_picture_set_ids,
     fetch_scope_allowed_picture_ids,
     narrow_picture_project_ids,
 )
@@ -903,6 +904,8 @@ def create_router(server) -> APIRouter:
         # model filters nothing (issue #719, §16.6).
         narrow_picture_project_ids(server, request, rows)
         _narrow_stack_fields(server, request, rows)
+        if fields == "grid":
+            attach_picture_set_ids(server, request, rows)
         return rows
 
     @router.get(

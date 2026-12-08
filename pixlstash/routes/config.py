@@ -171,6 +171,13 @@ def create_router(server) -> APIRouter:
         show_format: Optional[bool] = None
         show_resolution: Optional[bool] = None
         show_problem_icon: Optional[bool] = None
+        show_set_tabs: Optional[bool] = Field(
+            default=None,
+            description=(
+                "When true, each grid card shows the picture's sets as "
+                "coloured tabs on its right edge."
+            ),
+        )
         compact_mode: Optional[bool] = None
         sidebar_docked: Optional[bool] = None
         sidebar_pinned: Optional[bool] = Field(

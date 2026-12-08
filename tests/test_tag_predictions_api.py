@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from pixlstash.db_models import Picture
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.tasks import TaskType
 from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
@@ -60,6 +61,20 @@ def _seed_prediction(server, pic_id, tag, confidence=0.9, status="PENDING"):
     server.vault.db.run_task(insert)
 
 
+def _record_tag_events(server):
+    """Record the picture ids of each CHANGED_TAGS the vault sends."""
+    seen = []
+    real_notify = server.vault.notify
+
+    def notify(event_type, data=None):
+        if event_type == EventType.CHANGED_TAGS:
+            seen.append(list((data or {}).get("picture_ids") or []))
+        return real_notify(event_type, data)
+
+    server.vault.notify = notify
+    return seen
+
+
 def test_get_tag_predictions_empty():
     temp_dir, client, server = _setup()
     try:
@@ -79,10 +94,13 @@ def test_confirm_prediction_adds_tag():
     try:
         pic_id = _upload_picture(client)
         _seed_prediction(server, pic_id, "sunny")
+        tag_events = _record_tag_events(server)
 
         resp = client.post(f"/pictures/{pic_id}/tag_predictions/sunny/confirm")
         assert resp.status_code == 200
         assert resp.json()["status"] == "confirmed"
+        # A tag-filtered grid refreshes on this event, not on the response.
+        assert [pic_id] in tag_events
 
         resp = client.get(f"/pictures/{pic_id}/tags")
         assert resp.status_code == 200
@@ -106,10 +124,12 @@ def test_reject_prediction_does_not_add_tag():
     try:
         pic_id = _upload_picture(client)
         _seed_prediction(server, pic_id, "rainy")
+        tag_events = _record_tag_events(server)
 
         resp = client.post(f"/pictures/{pic_id}/tag_predictions/rainy/reject")
         assert resp.status_code == 200
         assert resp.json()["status"] == "rejected"
+        assert [pic_id] in tag_events
 
         resp = client.get(f"/pictures/{pic_id}/tags")
         assert resp.status_code == 200

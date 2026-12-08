@@ -74,7 +74,6 @@ export function useGridKeyboardNav(
     toggleFavourite = () => {},
     moveStackMember = () => false,
     getOpenStackPlace = () => null,
-    onPasteResult = () => {},
   },
 ) {
   const searchStore = useSearchStore();
@@ -138,17 +137,16 @@ export function useGridKeyboardNav(
     );
   }
 
-  /** Ctrl+V on the grid selection: paste the copied tags. */
+  /**
+   * Ctrl+V on the grid selection: paste the copied tags. The grid refreshes
+   * from the backend's tags_changed event, not from here (#3332).
+   */
   function pasteOnSelection(ids) {
-    Promise.resolve(tagClipboard.pasteClipboard(ids))
-      .then((result) => {
-        if (result?.pictureIds.length) onPasteResult(result);
-      })
-      .catch((error) => {
-        // pasteClipboard reports its own failures; this is a failed refresh
-        // of the grid afterwards.
-        console.error("Refreshing the grid after a paste failed on", ids, error);
-      });
+    Promise.resolve(tagClipboard.pasteClipboard(ids)).catch((error) => {
+      // pasteClipboard reports its own failures to the person; this logs
+      // anything it threw past that.
+      console.error("Pasting tags failed on", ids, error);
+    });
   }
   // ── Scrapheap ghosts ────────────────────────────────────────────────────
   // A ghosted tile is on screen but inert: it is already in the Scrapheap and

@@ -1,0 +1,143 @@
+"""Tests for the bulk tag remove and the tag summary (#3323).
+
+In-memory DB. The API, undo and authz sides are in ``test_operation_log.py`` and
+``test_picture_mutation_scope.py``, which already build a server.
+"""
+
+from datetime import datetime, timezone
+
+from pixlstash.db_models import Picture, PictureSet, PictureSetMember, Tag
+from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.services.bulk_tag_remove_service import (
+    remove_tag_in_session,
+    summarise_tags,
+)
+from sqlmodel import Session, SQLModel, create_engine, select
+
+
+def _session() -> Session:
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    return Session(engine)
+
+
+def _add(session: Session, n: int, tags: list[str]) -> int:
+    pic = Picture(file_path=f"/{n}.jpg", pixel_sha=f"sha{n}", format="JPEG")
+    session.add(pic)
+    session.flush()
+    for t in tags:
+        session.add(Tag(picture_id=pic.id, tag=t))
+    session.flush()
+    return pic.id
+
+
+def _tags(session: Session, pid: int) -> set[str]:
+    return set(session.exec(select(Tag.tag).where(Tag.picture_id == pid)).all())
+
+
+def _label(session: Session, pid: int, tag: str):
+    row = session.exec(
+        select(TagPrediction).where(
+            TagPrediction.picture_id == pid, TagPrediction.tag == tag
+        )
+    ).first()
+    return None if row is None else (row.label_state, row.label_source)
+
+
+def _lock(session: Session, pid: int) -> None:
+    locked = PictureSet(name="frozen", locked=True)
+    session.add(locked)
+    session.flush()
+    session.add(PictureSetMember(set_id=locked.id, picture_id=pid))
+    session.flush()
+
+
+def test_removes_the_tag_from_every_picture_past_the_old_cap_and_records_a_neg():
+    with _session() as s:
+        ids = [_add(s, n, ["output", "portrait"]) for n in range(150)]
+        s.commit()
+
+        touched, skipped = remove_tag_in_session(s, ids, "output")
+        s.commit()
+
+        assert touched == sorted(ids)
+        assert skipped == []
+        for pid in ids:
+            assert _tags(s, pid) == {"portrait"}
+            assert _label(s, pid, "output") == ("NEG", "human")
+            # Only the removed tag is adjudicated.
+            assert _label(s, pid, "portrait") is None
+
+
+def test_pictures_without_the_tag_are_neither_touched_nor_counted():
+    with _session() as s:
+        tagged = _add(s, 1, ["output"])
+        untagged = _add(s, 2, ["portrait"])
+        s.commit()
+
+        touched, _ = remove_tag_in_session(s, [tagged, untagged], "output")
+        s.commit()
+
+        assert touched == [tagged]
+        assert _tags(s, untagged) == {"portrait"}
+        assert _label(s, untagged, "output") is None
+
+
+def test_a_locked_picture_keeps_its_tag_and_is_reported():
+    with _session() as s:
+        free = _add(s, 1, ["output"])
+        frozen = _add(s, 2, ["output"])
+        _lock(s, frozen)
+        s.commit()
+
+        touched, skipped = remove_tag_in_session(s, [free, frozen], "output")
+        s.commit()
+
+        assert touched == [free]
+        assert skipped == [frozen]
+        assert _tags(s, frozen) == {"output"}
+        assert _label(s, frozen, "output") is None
+
+
+def test_summary_counts_every_picture_and_the_locked_ones_and_skips_sentinels():
+    with _session() as s:
+        ids = [_add(s, n, ["output"]) for n in range(250)]
+        ids += [_add(s, 1000 + n, ["output", "night"]) for n in range(3)]
+        sentinel = _add(s, 2000, ["__tag"])
+        _lock(s, ids[-1])
+        s.commit()
+
+        summary = summarise_tags(s, [*ids, sentinel])
+
+        assert summary == [
+            {"tag": "output", "count": 253, "locked": 1},
+            {"tag": "night", "count": 3, "locked": 1},
+        ]
+
+
+def test_removing_a_penalised_tag_recomputes_the_anomaly_uncertainty():
+    with _session() as s:
+        pid = _add(s, 1, ["malformed hand"])
+        s.add(
+            TagPrediction(
+                picture_id=pid,
+                tag="malformed hand",
+                confidence=0.9,
+                model_version="test-v1",
+                predicted_at=datetime.now(timezone.utc),
+            )
+        )
+        pic = s.get(Picture, pid)
+        # Applied and predicted at 0.9: the stored disagreement is 1 - 0.9.
+        pic.anomaly_tag_uncertainty = 0.1
+        pic.smart_score = 3.5
+        s.commit()
+
+        remove_tag_in_session(s, [pid], "malformed hand")
+        s.commit()
+        s.refresh(pic)
+
+        # No longer applied: the disagreement is the model's 0.9 itself.
+        assert pic.anomaly_tag_uncertainty == 0.9
+        # Its anomaly inputs moved, so the cached smart score is dropped.
+        assert pic.smart_score is None

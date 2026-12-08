@@ -665,9 +665,18 @@
               draggable="true"
               @dragstart.capture="handleContainerDragStart(img, $event)"
               @dragend.capture="handleDragEnd"
-              @dragover="handleStackReorderDragOver(img, $event)"
-              @drop="handleStackReorderDrop(img, $event)"
-              @dragleave="handleStackReorderDragLeave(img, $event)"
+              @dragover="
+                handleSetDragOver(img, $event) ||
+                  handleStackReorderDragOver(img, $event)
+              "
+              @drop="
+                handleSetDrop(img, $event) ||
+                  handleStackReorderDrop(img, $event)
+              "
+              @dragleave="
+                handleSetDragLeave(img, $event) ||
+                  handleStackReorderDragLeave(img, $event)
+              "
             >
               <!-- Top-left permanent badges (top→bottom): stack count, new run,
                    stack place, problem, reference folder, lock, share, Workbench -->
@@ -1119,6 +1128,32 @@
                   @toggle-favourite="toggleFavourite([img.id])"
                 />
               </div>
+              <!-- The picture's sets as tabs on the right edge (#3320), and
+                   what a set dragged over the card would do. -->
+              <SetTabs
+                :sets="cardSetTabs(img)"
+                :slot-set="
+                  setDropFor(img) && !setDropFor(img).refused
+                    ? setDropFor(img).drag
+                    : null
+                "
+                @open="openSetFromTab"
+              />
+              <div
+                v-if="setDropFor(img)"
+                class="set-drop-ring"
+                :class="{ 'set-drop-ring--refused': setDropFor(img).refused }"
+                :style="{ '--set-drop-color': setDropFor(img).drag.color }"
+                data-testid="set-drop-ring"
+              >
+                <span class="set-drop-tip">
+                  <v-icon
+                    v-if="setDropFor(img).drag.locked"
+                    size="14"
+                    >mdi-lock</v-icon
+                  >{{ setDropFor(img).label }}
+                </span>
+              </div>
             </div>
           </div>
           <div v-if="isImageSelected(img.id)" class="selection-overlay"></div>
@@ -1267,7 +1302,7 @@
           :available-plugins="availablePlugins"
           :tagger-plugins="taggerPlugins"
           :captioner-plugins="captionerPlugins"
-          :all-grid-images="allGridImages"
+          :selected-pictures="selectedPictures"
           :selected-character="String(selectionStore.selectedCharacter)"
               :impossible-sources="filterStore.impossibleSources"
           :clearing-impossible="clearingImpossibleTags"
@@ -1426,6 +1461,8 @@ import ImageGridContextMenu from "../widgets/ImageGridContextMenu.vue";
 import SearchResultBar from "../widgets/SearchResultBar.vue";
 import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import StackBadge from "../widgets/StackBadge.vue";
+import SetTabs from "../widgets/SetTabs.vue";
+import { useGridSetTabs } from "../../composables/useGridSetTabs.js";
 import StackEdgeTicks from "../widgets/StackEdgeTicks.vue";
 import { useGridComfyuiRuns } from "../../composables/useGridComfyuiRuns";
 import { useDetachedLightbox } from "../../composables/useDetachedLightbox";
@@ -1558,6 +1595,10 @@ import { useGridFetch } from "../../composables/useGridFetch.js";
 import { useGridScoring } from "../../composables/useGridScoring.js";
 import { useGridKeyboardNav } from "../../composables/useGridKeyboardNav.js";
 import { debounce } from "../../utils/utils";
+import {
+  captureScrollAnchor,
+  resolveScrollAnchor,
+} from "../../utils/scrollAnchor";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSortStore } from "../../stores/useSortStore";
@@ -1615,6 +1656,8 @@ const emit = defineEmits([
   // `{ id, name, seeds, returnFocusTo }`: the person's face clusters, seeded
   // from the selection (App.vue's FaceClustersDialog).
   "face-clusters",
+  // `{ id, name }`: a set tab on a card was clicked (#3320).
+  "open-set",
 ]);
 
 // Props
@@ -2037,19 +2080,6 @@ async function fetchTaggerPlugins() {
     console.warn("Failed to load tagger plugins:", err);
     allTaggerPlugins.value = [];
   }
-}
-
-function handleTagsApplied(payload) {
-  // A reset only marks pictures for the background tagger; the grid shows
-  // nothing of that until the tagger's own tags_changed event lands, so the
-  // reload that blanked the grid buys nothing here (#1162).
-  if (payload?.action === "reset") return;
-  debouncedFetchAllGridImages({ force: true });
-}
-
-/** Refresh the grid after Ctrl+V pasted copied tags onto the selection (#2139). */
-function handlePasteResult() {
-  handleTagsApplied({ action: "add" });
 }
 
 async function handleAutoTag({ model } = {}) {
@@ -2808,7 +2838,15 @@ watch(
     // Only refresh the grid when a tag filter is active - without a filter,
     // tagging doesn't change anything visible in the grid (thumbnails and sort
     // order are unaffected), so refreshing just hammers the DB for no benefit.
+    // The hidden-tag filter counts: a hidden tag added takes the picture out.
+    // This is the only grid refresh for a rail tag edit or a Ctrl+V paste
+    // (#3332); a smart-score change arrives as its own picture event.
     if (
+      !(
+        userPrefsStore.applyTagFilter &&
+        userPrefsStore.hiddenTags &&
+        userPrefsStore.hiddenTags.length
+      ) &&
       !(filterStore.tagFilter && filterStore.tagFilter.length) &&
       !(
         filterStore.tagRejectedFilter && filterStore.tagRejectedFilter.length
@@ -5225,12 +5263,7 @@ const selectedMediaSupport = computed(() => {
     return { hasImages: false, hasVideos: false };
   }
 
-  const images = Array.isArray(allGridImages.value) ? allGridImages.value : [];
-  const imageById = new Map(
-    images
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
+  const imageById = gridCardById.value;
 
   let hasImages = false;
   let hasVideos = false;
@@ -5253,15 +5286,11 @@ const selectedMediaSupport = computed(() => {
 // The selection's picture records, in selection order, for the gates that need
 // to look at the files rather than only count them.
 function selectedPictureRecords() {
-  const ids = Array.isArray(selectedImageIds.value) ? selectedImageIds.value : [];
-  if (!ids.length) return [];
-  const byId = new Map(
-    (Array.isArray(allGridImages.value) ? allGridImages.value : [])
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
-  return ids.map((id) => byId.get(String(id))).filter(Boolean);
+  return cardsByIds(selectedImageIds.value);
 }
+
+// The same records, cached, for the selection bar's Favourite label.
+const selectedPictures = computed(() => selectedPictureRecords());
 
 // Why the context menu's rotate items are greyed, or null while at least one
 // selected picture can be rotated in place.
@@ -5430,12 +5459,7 @@ const partialStackGroupingReason = computed(() => {
     .filter((id) => Number.isFinite(id) && id > 0);
   if (!ids.length) return null;
   const idSet = new Set(ids);
-  const images = allGridImages.value || [];
-  const byId = new Map(
-    images
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
+  const byId = gridCardById.value;
 
   // Which stacks does the selection touch? (Members share stack_id even when
   // expanded - only the collapsed leader tile carries a >1 stack_count, so we
@@ -5453,11 +5477,9 @@ const partialStackGroupingReason = computed(() => {
     if (!expandedStackIds.value.has(stackId)) continue;
     // An expanded stack is whole-stack only when every rendered member is
     // selected.
-    const memberIds = images
-      .filter(
-        (img) => img && img.id != null && getPictureStackId(img) === stackId,
-      )
-      .map((img) => Number(img.id));
+    const memberIds = (gridCardsByStackId.value.get(stackId) || []).map(
+      (img) => Number(img.id),
+    );
     const allSelected =
       memberIds.length > 0 && memberIds.every((mid) => idSet.has(mid));
     if (!allSelected) return PARTIAL_STACK_GROUPING_MESSAGE;
@@ -5499,12 +5521,43 @@ const selectionLockReason = computed(() => {
 // Both computations are pure and live in `utils/keepCoverOnly.js`, where they
 // are unit-tested without a mounted grid; the whole-stack locked refusal in
 // particular is a rule that has to hold, not a rule that has to render.
-const keepCoverOnlyStacks = computed(() =>
-  selectedKeepCoverOnlyStacks({
+// The grid's cards grouped by stack id, in grid order. Like gridCardById it
+// rebuilds only when the grid does, so the selection computeds below can find a
+// stack's members without walking every card on each click (#3336).
+const gridCardsByStackId = computed(() => {
+  const byStack = new Map();
+  for (const img of allGridImages.value || []) {
+    if (img?.id == null) continue;
+    const stackId = getPictureStackId(img);
+    if (!stackId) continue;
+    const held = byStack.get(stackId);
+    if (held) held.push(img);
+    else byStack.set(stackId, [img]);
+  }
+  return byStack;
+});
+
+// The helper only reads the selected cards and their stacks' members, so it is
+// handed just those rather than the whole grid. Each stack's members go in
+// first, so they keep their grid order.
+const keepCoverOnlyStacks = computed(() => {
+  const selected = selectedPictures.value;
+  const images = new Set();
+  const seenStacks = new Set();
+  for (const img of selected) {
+    const stackId = getPictureStackId(img);
+    if (!stackId || seenStacks.has(stackId)) continue;
+    seenStacks.add(stackId);
+    for (const member of gridCardsByStackId.value.get(stackId) || []) {
+      images.add(member);
+    }
+  }
+  for (const img of selected) images.add(img);
+  return selectedKeepCoverOnlyStacks({
     selectedIds: selectedImageIds.value,
-    images: allGridImages.value,
-  }),
-);
+    images: [...images],
+  });
+});
 
 const keepCoverOnlyStackCount = computed(
   () => keepCoverOnlyStacks.value.length,
@@ -5527,9 +5580,7 @@ const stackEdit = computed(() => {
   const stackId = selectedStackId.value;
   if (!stackId) return { kind: "stacks", stacks: stackIds.length };
   const ids = selectedImageIds.value;
-  const first = allGridImages.value.find(
-    (img) => img?.id != null && String(img.id) === String(ids[0]),
-  );
+  const first = gridCardById.value.get(String(ids[0]));
   if (!expandedStackIds.value.has(stackId)) {
     return { kind: "collapsed", count: getStackBadgeCount(first) };
   }
@@ -5575,15 +5626,10 @@ function moveLightboxStackMember(where) {
 
 const selectedExpandedCount = computed(() => {
   const selectedSet = new Set(selectedPictureIds());
-  const visibleIds = new Set(
-    allGridImages.value
-      .map((img) => Number(img?.id))
-      .filter((id) => Number.isFinite(id) && id > 0),
-  );
   const isFullVisibleSelection =
-    visibleIds.size > 0 &&
-    selectedSet.size === visibleIds.size &&
-    [...visibleIds].every((id) => selectedSet.has(id));
+    gridPictureIdCount.value > 0 &&
+    selectedSet.size === gridPictureIdCount.value &&
+    [...selectedSet].every((id) => gridCardById.value.has(String(id)));
 
   const isTopCategorySelection = [
     String(ALL_PICTURES_ID),
@@ -5625,9 +5671,9 @@ const selectedExpandedCount = computed(() => {
 
   const seenStacks = new Set();
   let total = 0;
-  for (const img of allGridImages.value) {
-    if (!img || !img.id) continue;
-    if (!selectedSet.has(Number(img.id))) continue;
+  for (const id of selectedSet) {
+    const img = gridCardById.value.get(String(id));
+    if (!img) continue;
     const stackId = getPictureStackId(img);
     const stackCount = Number(img.stack_count ?? img.stackCount ?? 0);
     if (stackId != null && stackCount > 1) {
@@ -5639,6 +5685,15 @@ const selectedExpandedCount = computed(() => {
     total += 1;
   }
   return total;
+});
+// How many distinct picture ids the grid holds, cached with the grid.
+const gridPictureIdCount = computed(() => {
+  let count = 0;
+  for (const id of gridCardById.value.keys()) {
+    const n = Number(id);
+    if (Number.isFinite(n) && n > 0) count += 1;
+  }
+  return count;
 });
 const showScrapheapBar = computed(() => {
   return isScrapheapView.value;
@@ -6588,7 +6643,16 @@ watch(
         // The route has already moved - this is catching up with it, not the
         // reader closing the lightbox - so it must not act on a `?from=` of its
         // own accord.
+        //
+        // It does still go back to the picture the reader walked to (#3321):
+        // re-clicking the view already showing closes the lightbox this way.
+        // The lookup waits for the end of this flush. When the navigation
+        // really changed the view, the view-change watcher has reset the grid
+        // by then, so the reveal finds nothing - including Back/forward, where
+        // the store writes land in the same flush as this watcher.
+        const lastShown = lightboxRef.value?.currentPicture?.() ?? null;
         closeLightbox(false);
+        void nextTick(() => selectAndRevealPicture(lastShown));
       }
     }
   },
@@ -6923,6 +6987,7 @@ const {
     onGridFetchStart,
     onGridVisibleMetadataReady,
     onGridFetchDone,
+    gridItemTopOffset,
   },
 );
 // The sort/search wait cannot be aborted and is over in seconds, so it sits in
@@ -7087,8 +7152,26 @@ const {
     setPendingRanges: (v) => {
       pendingRanges = v;
     },
+    keepViewAnchored,
   },
 );
+
+// Set tabs on the cards, and dropping a set onto a card (#3320).
+const {
+  cardSetTabs,
+  openSetFromTab,
+  setDropFor,
+  handleSetDragOver,
+  handleSetDragLeave,
+  handleSetDrop,
+} = useGridSetTabs({
+  allGridImages,
+  lastFetchedGridImages,
+  selectedImageIds,
+  viewedSetIds: normalizedSelectedSetIds,
+  isReadOnly,
+  openSet: (set) => emit("open-set", { id: set.id, name: set.name }),
+});
 
 // Resolve circular dependency: wire _stackOps with the real functions now
 // that useStackOrdering has returned them.
@@ -7236,7 +7319,6 @@ const gridKeyboard = useGridKeyboardNav(
     toggleFavourite,
     moveStackMember,
     getOpenStackPlace,
-    onPasteResult: handlePasteResult,
   },
 );
 const { onGlobalKeyPress, handleKeyDown, escapeClearsFilters } = gridKeyboard;
@@ -7574,7 +7656,12 @@ function selectAndRevealPicture(picture) {
   selectedImageIds.value = [card.id];
   lastSelectedImageId.value = card.id;
   cursorIdx.value = idx;
-  void nextTick(() => scrollCursorIntoView(idx));
+  void nextTick(() => {
+    scrollCursorIntoView(idx, { center: true });
+    // Move the render window and its thumbnail fetch now, rather than after
+    // the scroll handler's debounce shows a screenful of blank tiles.
+    recalculateVisibleRange();
+  });
 }
 
 // ============================================================
@@ -7614,7 +7701,12 @@ watch(
   [
     () => selectionStore.selectedCharacter,
     () => selectionStore.selectedSet,
-    () => selectionStore.selectedSetIds,
+    // By value (#3321). Every sidebar navigation writes a fresh array, so by
+    // reference a re-click on the view already showing - All Pictures, the
+    // same set - looked like a view change and reset and refetched the whole
+    // grid, dropping the reader at the top. Order is kept: overlap and
+    // difference views tell [1,2] from [2,1].
+    () => (selectionStore.selectedSetIds || []).join(","),
     // The folder facet, by value. A sidebar folder click also writes a fresh
     // `selectedSetIds`, which is what used to set this off; a route that only
     // changes the facet (the Inbox, or its period) writes nothing else.
@@ -7638,6 +7730,9 @@ watch(
     () => sortStore.selectedDescending,
     () => sortStore.selectedSimilarityCharacter,
     () => sortStore.stackThreshold,
+    // The people of a multi-person view, by value. The fetch reads them, and
+    // only the fresh `selectedSetIds` above used to make their change refetch.
+    () => (selectionStore.selectedCharacterIds || []).join(","),
   ],
   (next, prev) => {
     // Dropping the armed searches has to happen HERE, before the refetch below,
@@ -8482,8 +8577,9 @@ function handleImageCardClick(img, idx, event) {
   const isShift = event.shiftKey;
   let newSelection;
   const allGrid = allGridImages.value;
+  // Only a shift-click reads the anchor; a plain click skips the grid walk.
   const anchorIndex =
-    lastSelectedImageId.value != null
+    isShift && lastSelectedImageId.value != null
       ? allGrid.findIndex(
           (item) =>
             getPictureId(item?.id) === getPictureId(lastSelectedImageId.value),
@@ -9004,7 +9100,6 @@ defineExpose({
   toggleFavourite,
   updateDescriptionForImage,
   handleLightboxChange,
-  handleTagsApplied,
 });
 
 // The cards by id, for `cardsByIds`. Rating and favouriting replace a card
@@ -9154,6 +9249,37 @@ function gridItemTopOffset(index) {
   }
   const cols = Math.max(1, gridStore.columns || 1);
   return Math.floor(index / cols) * rowHeight.value;
+}
+
+/**
+ * Run a change to the grid list and keep the view on the same picture.
+ *
+ * Folding a new stack removes tiles, often above the view, and every later
+ * picture moves up. See `utils/scrollAnchor.js` for which picture is kept.
+ *
+ * @param {() => void} change - updates `allGridImages` synchronously.
+ */
+async function keepViewAnchored(change) {
+  const wrapper = scrollWrapper.value;
+  const anchor = wrapper
+    ? captureScrollAnchor(
+        allGridImages.value,
+        gridItemTopOffset,
+        wrapper.scrollTop,
+      )
+    : null;
+  change();
+  if (!anchor) return;
+  await nextTick();
+  const target = resolveScrollAnchor(
+    anchor,
+    allGridImages.value,
+    gridItemTopOffset,
+  );
+  if (target !== null && Math.abs(target - wrapper.scrollTop) > 1) {
+    wrapper.scrollTop = target;
+    updateVisibleThumbnails();
+  }
 }
 
 /**
