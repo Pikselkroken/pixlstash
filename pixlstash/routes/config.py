@@ -35,7 +35,7 @@ from pixlstash.services import (
     scrapheap_service,
     workflow_ghost_service,
 )
-from pixlstash.services import run_log, tag_preferences, vram_history
+from pixlstash.services import display_preferences, run_log, vram_history
 from pixlstash.services.comfyui_service import live_runs
 from pixlstash.services.model_downloads import live_downloads
 from pixlstash.resources.arbiter import arbiter
@@ -103,7 +103,7 @@ def create_router(server) -> APIRouter:
             server.hub, getattr(user, "id", None)
         )
         # A table of its own in the hub too.
-        payload["tag_chip_size"] = tag_preferences.read(
+        payload["font_size"] = display_preferences.read(
             server.hub, getattr(user, "id", None)
         )
         return payload
@@ -305,8 +305,8 @@ def create_router(server) -> APIRouter:
         smart_score_penalised_tags: Optional[dict] = None
         hidden_tags: Optional[list] = None
         tagger_settings: Optional[dict] = None
-        tag_chip_size: Optional[str] = Field(
-            default=None, description="`compact`, `comfortable` or `large`."
+        font_size: Optional[str] = Field(
+            default=None, description="`small`, `medium` or `large`."
         )
 
     class PenalisedTagsResponse(BaseModel):
@@ -636,15 +636,15 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=400, detail="auto_exclusive_after_oom must be true or false"
             )
-        chip_size = None
-        if tag_preferences.CONFIG_KEY in patch_data:
+        font_size = None
+        if display_preferences.CONFIG_KEY in patch_data:
             # Its own hub table, not the user row. Checked here, before any
             # write, and stored only once the user row has been saved, so a
             # PATCH refused for any value saves none of them.
-            require_hub(server, "No hub is attached to keep the chip size in.")
+            require_hub(server, "No hub is attached to keep the font size in.")
             try:
-                chip_size = tag_preferences.validate(
-                    patch_data.pop(tag_preferences.CONFIG_KEY)
+                font_size = display_preferences.validate(
+                    patch_data.pop(display_preferences.CONFIG_KEY)
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -802,8 +802,12 @@ def create_router(server) -> APIRouter:
             # After the commit, so the ping goes out with consent persisted
             # and the cohort classification above already on disk.
             server.send_telemetry_ping_after_opt_in()
-        if chip_size is not None:
-            tag_preferences.write(server.hub, user_id, chip_size)
+        # Written only when it differs, so an unchanged size is not an update.
+        font_size_changed = font_size is not None and font_size != (
+            display_preferences.read(server.hub, user_id)
+        )
+        if font_size_changed:
+            display_preferences.write(server.hub, user_id, font_size)
         # Keep the process-local owner cache coherent with its new hub home.
         # Background work (notably smart scoring) has no request from which to
         # reload these settings.
@@ -896,7 +900,7 @@ def create_router(server) -> APIRouter:
                     server.hub, user_id, auto_exclusive
                 )
                 updated = True
-        updated = updated or chip_size is not None
+        updated = updated or font_size_changed
         elapsed = time.time() - start_time
         logger.debug(
             f"[TIMING] PATCH /users/me/config completed in {elapsed:.3f} seconds"

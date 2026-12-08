@@ -1,7 +1,13 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { isReadOnly } from "../utils/apiClient";
 import { patchUserConfig } from "../api/config";
+import { useNoticeStore } from "./useNoticeStore";
+
+export const FONT_SIZES = ["small", "medium", "large"];
+// The root font size. Every type token is in rem, so all text follows it.
+// Medium clears it, which leaves the browser default the app always had.
+const ROOT_FONT_SIZE = { small: "75%", medium: "", large: "125%" };
 
 export const useUserPrefsStore = defineStore("userPrefs", () => {
   const dateFormat = ref("locale");
@@ -12,6 +18,7 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   // zoom the viewer, "browse" steps pictures. Ctrl/Shift override either way.
   const gridOpenGesture = ref("double");
   const viewerWheelAction = ref("zoom");
+  const fontSize = ref("medium");
   const hiddenTags = ref([]);
   const applyTagFilter = ref(false);
   const penalisedTagWeights = ref({});
@@ -78,6 +85,37 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
       if (apply[key]) apply[key].value = Boolean(value);
     }
     return true;
+  }
+
+  watch(
+    fontSize,
+    (size) => {
+      if (typeof document === "undefined") return;
+      document.documentElement.style.fontSize = ROOT_FONT_SIZE[size] ?? "";
+    },
+    { immediate: true },
+  );
+
+  function hydrateFontSize(cfg) {
+    fontSize.value = FONT_SIZES.includes(cfg?.font_size)
+      ? cfg.font_size
+      : "medium";
+  }
+
+  async function setFontSize(size) {
+    if (!FONT_SIZES.includes(size) || size === fontSize.value) return;
+    fontSize.value = size;
+    if (isReadOnly.value) return;
+    try {
+      await patchUserConfig({ font_size: size });
+    } catch (e) {
+      console.error("Failed to save the font size:", size, e);
+      useNoticeStore().push({
+        level: "error",
+        text: "Couldn't save the font size. It is kept until the app closes.",
+        key: "font-size-save",
+      });
+    }
   }
 
   /** Hydrate the telemetry refs from a fetched user-config payload. */
@@ -186,6 +224,9 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     showKeyboardHint,
     gridOpenGesture,
     viewerWheelAction,
+    fontSize,
+    hydrateFontSize,
+    setFontSize,
     hiddenTags,
     applyTagFilter,
     penalisedTagWeights,

@@ -1868,7 +1868,7 @@ defineExpose({
   background: rgba(var(--ink), var(--a));
   /* A colour-named chip sets --chip-ink (tagColour.js); the rest stay on-surface. */
   color: rgb(var(--chip-ink, var(--v-theme-on-surface)));
-  font-size: var(--tag-chip-font, var(--text-xs));
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 

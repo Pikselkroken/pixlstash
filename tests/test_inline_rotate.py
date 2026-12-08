@@ -88,6 +88,12 @@ _REGENERATION_FINDERS = (
     # ImageEmbeddingTask selects on `image_embedding IS NULL` and owns the
     # perceptual hash beside it - the same race, one assertion further down.
     TaskType.IMAGE_EMBEDDING,
+    # OrientationTask selects on `orientation IS NULL`. The tests that clear the
+    # orientation to stand for "priming found no file" race it: it read 1 from
+    # the file and stored it before the rotate, so shard 1 of the CI gate saw
+    # the picture turned instead of skipped (`assert [] == [2]`). The import
+    # reads the orientation itself, so no upload here waits on this finder.
+    TaskType.ORIENTATION,
 )
 
 

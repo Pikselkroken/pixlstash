@@ -1,13 +1,12 @@
-// Tag copy and paste (#2139), and the tag chip size.
+// Tag copy and paste (#2139).
 //
 // * Copy remembers the tags here and also puts them on the system clipboard as
 //   comma-separated text for a prompt. Ctrl+V pastes what was remembered onto
 //   pictures: it only adds what each picture is missing, as one undo step. The
 //   copied tags are not stored on the server and last until the next copy or
 //   until the app closes.
-// * The chip size is stored with the user's settings (hub, follows the user).
 
-import { onScopeDispose, ref, watch } from "vue";
+import { onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 
 import {
@@ -15,7 +14,6 @@ import {
   newOperationBatchId,
   onSessionReset,
 } from "../utils/apiClient";
-import { patchUserConfig } from "../api/config";
 import { addPictureTag, bulkFetchTags } from "../api/tags";
 import { errorDetail } from "../utils/apiError";
 import {
@@ -24,14 +22,6 @@ import {
   lockedSkipSentence,
 } from "../utils/dedup";
 import { useNoticeStore } from "./useNoticeStore";
-
-export const CHIP_SIZES = ["compact", "comfortable", "large"];
-// Three steps on the type ramp: 11, 12 and 13px.
-const CHIP_FONT = {
-  compact: "var(--text-2xs)",
-  comfortable: "var(--text-xs)",
-  large: "var(--text-sm)",
-};
 
 /**
  * Split pasted text (a prompt, a comma list) into one tag per item.
@@ -85,49 +75,12 @@ function plural(n, word) {
 
 export const useTagClipboardStore = defineStore("tagClipboard", () => {
   const clipboardTags = ref([]);
-  const chipSize = ref("comfortable");
 
-  // The tags copied in one session are not the next credential's. The chip
-  // size is a display preference and stays.
+  // The tags copied in one session are not the next credential's.
   const unsubscribeSessionReset = onSessionReset(() => {
     clipboardTags.value = [];
   });
   onScopeDispose(() => unsubscribeSessionReset());
-
-  // The chip size is one CSS variable on the root, read by every tag chip.
-  watch(
-    chipSize,
-    (size) => {
-      if (typeof document === "undefined") return;
-      document.documentElement.style.setProperty(
-        "--tag-chip-font",
-        CHIP_FONT[size] || CHIP_FONT.comfortable,
-      );
-    },
-    { immediate: true },
-  );
-
-  function hydrate(cfg) {
-    chipSize.value = CHIP_SIZES.includes(cfg?.tag_chip_size)
-      ? cfg.tag_chip_size
-      : "comfortable";
-  }
-
-  async function setChipSize(size) {
-    if (!CHIP_SIZES.includes(size) || size === chipSize.value) return;
-    chipSize.value = size;
-    if (isReadOnly.value) return;
-    try {
-      await patchUserConfig({ tag_chip_size: size });
-    } catch (e) {
-      console.error("Failed to save the tag chip size:", size, e);
-      useNoticeStore().push({
-        level: "error",
-        text: "Couldn't save the chip size. It is kept until the app closes.",
-        key: "tag-chip-size-save",
-      });
-    }
-  }
 
   /**
    * Copy tags: remember them for Ctrl+V and put them on the system clipboard
@@ -277,9 +230,6 @@ export const useTagClipboardStore = defineStore("tagClipboard", () => {
 
   return {
     clipboardTags,
-    chipSize,
-    hydrate,
-    setChipSize,
     copyTags,
     pasteClipboard,
   };
