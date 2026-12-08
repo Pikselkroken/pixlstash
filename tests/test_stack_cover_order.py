@@ -280,6 +280,33 @@ def test_putting_back_a_deleted_cover_never_lets_it_lead(env):
     assert resp.json()["picture_ids"][-1] == ordered[0]
 
 
+def test_a_stack_without_positions_never_leads_with_a_deleted_member(env):
+    """A stack read before it has any order is sorted then, live members first."""
+    client, server = env
+    live, scrapped = _insert(server, [{}, {"favourite": True}])
+
+    def make_unordered_stack(session):
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        for picture_id in (live, scrapped):
+            pic = session.get(Picture, picture_id)
+            pic.stack_id = stack.id
+            pic.stack_position = None
+            pic.deleted = picture_id == scrapped
+            session.add(pic)
+        session.commit()
+        return int(stack.id)
+
+    stack_id = server.vault.db.run_task(
+        make_unordered_stack, priority=DBPriority.IMMEDIATE
+    )
+    resp = client.get(f"/stacks/{stack_id}")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["picture_ids"][0] == live
+    assert _order(server, stack_id) == [live, scrapped]
+
+
 def test_a_bulk_heart_reports_every_stack_whose_cover_moved(env):
     client, server = env
     a1, a2, b1, b2, c1 = _insert(server, [{}, {}, {}, {}, {}])

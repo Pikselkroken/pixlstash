@@ -202,8 +202,12 @@ def load_stack_cover_order(raw: Optional[str]) -> list[str]:
 def stack_cover_sort_key(
     pic: Picture, order, smart_score_by_id: dict[int, float]
 ) -> tuple:
-    """Sort key putting the best member first under the cover *order*."""
-    key = []
+    """Sort key putting the best member first under the cover *order*.
+
+    Live members always rank ahead of soft-deleted ones, so a Scrapheaped
+    picture never becomes the cover however well it scores.
+    """
+    key = [bool(pic.deleted)]
     for signal in order:
         if signal == "favourite":
             key.append(0 if pic.favourite else 1)
@@ -227,16 +231,12 @@ def sort_stack_by_cover_order(
     """Renumber a stack in the cover *order*, so its best member leads.
 
     Only called when a stack is made: afterwards the order belongs to whoever
-    reorders it. Soft-deleted members stay behind the live ones. Does not commit.
+    reorders it. Does not commit.
     """
     if stack_id is None:
         return
     members = session.exec(select(Picture).where(Picture.stack_id == stack_id)).all()
-    members.sort(
-        key=lambda pic: (
-            (bool(pic.deleted),) + stack_cover_sort_key(pic, order, smart_score_by_id)
-        )
-    )
+    members.sort(key=lambda pic: stack_cover_sort_key(pic, order, smart_score_by_id))
     for idx, pic in enumerate(members):
         if pic.stack_position != idx:
             pic.stack_position = idx
