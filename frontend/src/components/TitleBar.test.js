@@ -565,21 +565,36 @@ describe("the tasks pill", () => {
     expect(pill.text()).toContain("Tasks");
     expect(pill.text()).toContain("mdi-format-list-checks");
     expect(pill.classes()).not.toContain("ttp-pill--busy");
-    expect(pill.classes()).not.toContain("ttp-pill--pulse");
+    const pulsing = () =>
+      pill.classes().filter((c) => c.startsWith("ttp-pill--pulse"));
+    expect(pulsing()).toEqual([]);
 
     tasks.activeCount = 3;
     tasks.hasActiveTasks = true;
     await flushPromises();
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    await flushPromises();
     expect(pill.text()).toContain("3 tasks");
     expect(pill.classes()).toContain("ttp-pill--busy");
     // The count changed, so the glyph pulses once.
-    expect(pill.classes()).toContain("ttp-pill--pulse");
-    await pill.trigger("animationend");
-    expect(pill.classes()).not.toContain("ttp-pill--pulse");
+    expect(pulsing()).toEqual(["ttp-pill--pulse-a"]);
+    // A change mid-pulse swaps the keyframes, which restarts it.
+    tasks.activeCount = 4;
+    await flushPromises();
+    expect(pulsing()).toEqual(["ttp-pill--pulse-b"]);
+    // Another animation inside the button does not end the pulse.
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), { animationName: "fade" }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual(["ttp-pill--pulse-b"]);
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), {
+        animationName: "ttp-glyph-land-b-1a2b3c",
+      }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual([]);
     expect(pill.attributes("aria-label")).toBe(
-      "3 active tasks. Open the task list",
+      "4 active tasks. Open the task list",
     );
   });
 

@@ -16,7 +16,7 @@
           'ttp-pill',
           {
             'ttp-pill--busy': tasksStore.hasActiveTasks,
-            'ttp-pill--pulse': pulse,
+            [`ttp-pill--pulse-${pulse}`]: pulse,
           },
         ]"
         icon="format-list-checks"
@@ -27,7 +27,7 @@
         :aria-label="label"
         aria-haspopup="dialog"
         data-testid="titlebar-tasks"
-        @animationend="pulse = false"
+        @animationend="onPulseEnd"
       >
         {{ text }}
       </AppBarButton>
@@ -79,18 +79,21 @@ watch(
 );
 
 // The glyph's one-shot landing pulse, replayed each time the count changes:
-// a task started or finished. Off for one frame so a change that lands mid-
-// pulse starts it again.
-const pulse = ref(false);
+// a task started or finished. Two identical keyframes, swapped on each change,
+// so a change that lands mid-pulse starts it again (as TbGlobalActions' nudge).
+const pulse = ref("");
 watch(
   () => tasksStore.activeCount,
   () => {
-    pulse.value = false;
-    requestAnimationFrame(() => {
-      pulse.value = true;
-    });
+    pulse.value = pulse.value === "a" ? "b" : "a";
   },
 );
+
+// Scoped keyframe names carry a hash suffix, so match the prefix. Other
+// animations inside the button (a tooltip) bubble here too.
+function onPulseEnd(event) {
+  if (event.animationName?.startsWith("ttp-glyph-land")) pulse.value = "";
+}
 
 const text = computed(() => {
   const n = tasksStore.activeCount;
@@ -114,11 +117,15 @@ const label = computed(() => {
   color: rgb(var(--v-theme-accent));
 }
 
-.ttp-pill--pulse :deep(.v-icon) {
-  animation: ttp-glyph-land 2.2s ease-out;
+.ttp-pill--pulse-a :deep(.v-icon) {
+  animation: ttp-glyph-land-a 2.2s ease-out;
 }
 
-@keyframes ttp-glyph-land {
+.ttp-pill--pulse-b :deep(.v-icon) {
+  animation: ttp-glyph-land-b 2.2s ease-out;
+}
+
+@keyframes ttp-glyph-land-a {
   0% {
     transform: scale(1);
     color: rgb(var(--v-theme-accent));
@@ -134,11 +141,24 @@ const label = computed(() => {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ttp-pill--pulse :deep(.v-icon) {
-    animation: none;
+@keyframes ttp-glyph-land-b {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
   }
 }
+
+/* Reduced motion: the global reset in design-tokens.css cuts the pulse to an
+   instant, so the glyph simply turns amber, and animationend still clears it. */
 
 .ttp-panel {
   display: flex;
