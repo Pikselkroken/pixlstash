@@ -747,6 +747,9 @@ export function useGridScoring({
       }
     } catch (e) {
       console.error("Failed to set score", e);
+      // Nothing was stored, so no WS echo comes to consume the skip, and it
+      // would eat the next real refresh (as in setFavourite).
+      skipNextWsRefresh.value = false;
       noticeStore.error(`Couldn't set that score. ${errorDetail(e)}`, {
         key: "score-set",
       });

@@ -571,6 +571,20 @@ describe("an operation's page", () => {
     expect(operations.shown).toBe(null);
   });
 
+  it("moves the link to another operation picked in the sidebar", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint" };
+    const wrapper = mountView();
+    await flush();
+
+    // The sidebar's pickOperation changes only the store.
+    operations.shown = "outpaint";
+    await flush();
+    expect(route.query).toEqual({ operation: "outpaint" });
+    expect(operations.shown).toBe("outpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
+  });
+
   it("keeps a page picked in the sidebar, which has no link", async () => {
     const operations = useWorkflowOperationsStore();
     operations.shown = "outpaint";
