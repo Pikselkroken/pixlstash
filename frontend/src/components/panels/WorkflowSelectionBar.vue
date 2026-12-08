@@ -643,6 +643,7 @@ const NOT_CONVERTIBLE = {
   outpaint: "This workflow already works on part of a picture",
   video: "A video workflow cannot be converted to inpainting",
   upscale: "An upscale workflow has no sampler to inpaint with",
+  detailer: "This workflow already works on a selection",
 };
 const inpaintRefusal = computed(() =>
   single.value && Object.hasOwn(NOT_CONVERTIBLE, cards.value[0]?.type ?? "")
@@ -662,6 +663,7 @@ const NOT_OUTPAINTABLE = {
   outpaint: "This workflow already outpaints",
   video: "A video workflow cannot be converted to outpainting",
   upscale: "An upscale workflow has no sampler to outpaint with",
+  detailer: "A face detailer redraws a face, so it cannot outpaint",
 };
 const outpaintRefusal = computed(() =>
   single.value && Object.hasOwn(NOT_OUTPAINTABLE, cards.value[0]?.type ?? "")

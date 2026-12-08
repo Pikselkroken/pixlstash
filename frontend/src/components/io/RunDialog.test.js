@@ -7083,6 +7083,58 @@ describe("Detail face", () => {
     });
   });
 
+  it("lists the face detailers that fit the person's LoRAs, and follows them", async () => {
+    const ZIMAGE = `manual:${"1".repeat(32)}`;
+    const KREA = `manual:${"2".repeat(32)}`;
+    const KREA_LORA = {
+      sha256: "k".repeat(64),
+      filename: "example-krea2.safetensors",
+      base_model_family: "krea2",
+    };
+    const model = (family) => [{ kind: "unet", name: "model", base_model_family: family }];
+    listWorkflowCards.mockResolvedValue({
+      cards: [
+        // An inpaint and a text-to-image card on the same models: not detailers.
+        { id: KEY, name: "Krea inpaint", type: "inpaint", models: model("krea2") },
+        { id: "auto:t2i", name: "Krea T2I", type: "txt2img", models: model("krea2") },
+        { id: ZIMAGE, name: "Z-Image detailer", type: "detailer", models: model("zimage") },
+        { id: KREA, name: "Krea detailer", type: "detailer", models: model("krea2") },
+      ],
+    });
+    listAdapters.mockImplementation(async ({ fileKind, characterId } = {}) =>
+      characterId && fileKind === "adapter" ? [KREA_LORA] : [],
+    );
+    const { workflowId: _named, ...opened } = fromFace;
+    let wrapper = mount(RunDialog, {
+      props: { source: opened, context: {} },
+      global: globalOpts.global,
+    });
+    await flushPromises();
+    // A Krea 2 LoRA alone: the Krea 2 detailer, opened on, and nothing else.
+    expect(wrapper.vm.workflowOptions.map((o) => o.value)).toEqual([KREA]);
+    expect(wrapper.vm.workflowId).toBe(KREA);
+    wrapper.unmount();
+
+    // Both LoRAs: both detailers, and picking one loads its model's LoRA.
+    listAdapters.mockImplementation(async ({ fileKind, characterId } = {}) =>
+      characterId && fileKind === "adapter" ? [KREA_LORA, PERSON_LORA] : [],
+    );
+    wrapper = mount(RunDialog, {
+      props: { source: opened, context: {} },
+      global: globalOpts.global,
+    });
+    await flushPromises();
+    expect(wrapper.vm.workflowOptions.map((o) => o.value).sort()).toEqual(
+      [ZIMAGE, KREA].sort(),
+    );
+    wrapper.vm.workflowId = ZIMAGE;
+    await flushPromises();
+    expect(wrapper.vm.addedLoras[0].sha256).toBe(PERSON_LORA.sha256);
+    wrapper.vm.workflowId = KREA;
+    await flushPromises();
+    expect(wrapper.vm.addedLoras[0].sha256).toBe(KREA_LORA.sha256);
+  });
+
   it("asks the task first, at the md width, with the person once", async () => {
     const wrapper = await mountFace();
     expect(wrapper.findComponent({ name: "AppDialog" }).attributes("size")).toBe("md");

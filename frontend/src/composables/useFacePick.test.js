@@ -15,6 +15,23 @@ const loras = {
   5: [{ sha256: "k", base_model_family: "krea2" }],
   6: [{ sha256: "z", base_model_family: "zimage" }],
 };
+/** A face detailer on *family*'s model, as `GET /workflows` lists it. */
+const detailer = (id, family, label) => ({
+  id,
+  type: "detailer",
+  built_in: true,
+  models: [
+    {
+      kind: "unet",
+      name: `${id}.safetensors`,
+      base_model_family: family,
+      base_model_folded: label,
+    },
+  ],
+});
+const zimage = detailer("manual:9", "zimage", "Z-Image");
+const krea = detailer("manual:8", "krea2", "Krea 2");
+let listed = [zimage];
 
 vi.mock("../utils/apiClient", () => ({
   apiClient: { post: vi.fn(async () => ({ data: boxes })) },
@@ -30,9 +47,7 @@ vi.mock("../api/characters", () => ({
 }));
 vi.mock("../api/workflows", () => ({
   listWorkflowCards: vi.fn(async () => ({
-    cards: [
-      { id: "manual:9", name: "Z-Image Face Detailer (PixlStash)", built_in: true },
-    ],
+    cards: [{ id: "manual:1", type: "inpaint", models: [] }, ...listed],
   })),
 }));
 
@@ -42,6 +57,7 @@ describe("useFacePick", () => {
   let store;
   beforeEach(() => {
     store = { openRun: vi.fn() };
+    listed = [zimage];
   });
 
   it("rings the face it can detail and opens the detailer on its box", async () => {
@@ -59,10 +75,11 @@ describe("useFacePick", () => {
 
     expect(pick.confirm()).toBe(true);
     const source = store.openRun.mock.calls[0][0];
+    // The popup picks the detailer that fits the LoRA: none is named here.
+    expect(source.workflowId).toBeUndefined();
     expect(source).toMatchObject({
       kind: "edit",
       pictureIds: [42],
-      workflowId: "manual:9",
       fromEditTab: true,
       lora: { entityType: "character", entityId: 6, name: "The Baker" },
       // The whole picture, for the popup to draw the face's box on.
@@ -70,6 +87,25 @@ describe("useFacePick", () => {
     });
     expect(source.selection.steps[0].box).toEqual([0.6, 0.2, 0.1, 0.2]);
     expect(pick.state.active).toBe(false);
+  });
+
+  it("details a Krea 2 person's face once a Krea 2 detailer is listed", async () => {
+    listed = [zimage, krea];
+    const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
+    await pick.start();
+    // The largest face, now that its person's Krea 2 LoRA has a detailer.
+    expect(pick.state.pickedId).toBe(1);
+    expect(pick.label(boxes.faces[0])).toBe("The Captain");
+    expect(pick.confirm()).toBe(true);
+    expect(store.openRun.mock.calls[0][0].lora.entityId).toBe(5);
+  });
+
+  it("says no detailer is listed when none is", async () => {
+    listed = [];
+    const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
+    await pick.start();
+    expect(pick.confirmReason.value).toMatch(/No face detailer is on the Workflows page/);
+    expect(pick.confirm()).toBe(false);
   });
 
   it("keeps the mode when one person's LoRAs cannot be read", async () => {

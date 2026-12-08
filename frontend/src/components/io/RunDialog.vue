@@ -344,7 +344,7 @@
             </v-icon>
             <span>Workflow settings</span>
             <span class="rund-quiet rund-fold-hint">
-              Prompt, steps, CFG, seed, checkpoint
+              Workflow, prompt, steps, CFG, seed, checkpoint
             </span>
             <span class="rund-sp" />
             <span
@@ -1632,6 +1632,7 @@ import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
 import { editLorasRoute, loraBase, loraStem } from "../../utils/loraChain";
 import { fitPeople, fitWorkflows } from "../../utils/loraWorkflows";
+import { DETAILER_TYPES, detailerCards } from "../../utils/faceDetail";
 import { deriveModelName } from "../../utils/modelShelf";
 import { insertWords, namesWord, triggerWord, wordSpans } from "../../utils/triggerWords";
 import { wouldDuplicate } from "../../utils/recipeKey";
@@ -3218,7 +3219,11 @@ const loraFits = computed(() => {
   const loras = attached
     ? attachedLoras.value
     : adapters.value.filter((row) => row.sha256 === sha).slice(0, 1);
-  const fits = fitWorkflows(cards.value, loras, handMadeSets.value);
+  // Detail face offers the face detailers only, fitted as Create with LoRA's
+  // prompt-only workflows are.
+  const fits = faceDetail.value
+    ? fitWorkflows(detailerCards(cards.value), loras, handMadeSets.value, DETAILER_TYPES)
+    : fitWorkflows(cards.value, loras, handMadeSets.value);
   // A workflow whose own base model nobody has read is not one the LoRA is
   // for: beside a LoRA with a known base model it is left out and counted.
   // (A LoRA with no base model recorded narrows nothing, so it stays.)
@@ -5547,7 +5552,7 @@ async function load() {
   // The caller's own checkbox, explicit false included; else the popup decides.
   stackChoice.value = props.source?.stack ?? null;
   try {
-    if (props.source?.pickWorkflow) {
+    if (props.source?.pickWorkflow || faceDetail.value) {
       cards.value = (await listWorkflowCards()).cards;
     }
     if (loraSource.value) {

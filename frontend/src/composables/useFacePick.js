@@ -2,8 +2,9 @@
 //
 // A mode the way Crop is one: pressing the tool rings the face PixlStash
 // would choose, a click on another face switches, and the bar over the
-// picture finishes the pick by opening the Run popup on the face-detailer
-// built-in, with that face's box as the selection and its person's LoRA
+// picture finishes the pick by opening the Run popup on a face detailer (the
+// one that fits the person's LoRA best; the popup's Workflow list offers the
+// others), with that face's box as the selection and its person's LoRA
 // added. While it is on, Run edit and More settings wait (the Edit tab greys
 // them), so the bar's Detail face… is the one action on screen.
 
@@ -12,10 +13,12 @@ import { getCharacterName } from "../api/characters";
 import { listWorkflowCards } from "../api/workflows";
 import {
   defaultFace,
+  detailerCards,
+  detailerFamilies,
+  detailerModels,
   faceBlockedReason,
   faceSelection,
   fetchFaceDetailBoxes,
-  findFaceDetailer,
   personLoraState,
 } from "../utils/faceDetail";
 
@@ -35,7 +38,8 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     // character id -> personLoraState's answer
     loras: {},
     pickedId: null,
-    detailer: null,
+    // The face-detailer cards (`detailerCards`).
+    detailers: [],
   });
   let ask = 0;
 
@@ -44,11 +48,15 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     return state.names[face.character_id] || "";
   }
 
+  /** The detailers' base models in words: "Z-Image or Krea 2". */
+  const models = computed(() => detailerModels(state.detailers));
+
   function blockedReason(face) {
     return faceBlockedReason(
       face,
       nameOf(face),
       face?.character_id == null ? undefined : state.loras[face.character_id],
+      models.value,
     );
   }
 
@@ -60,8 +68,8 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
   const confirmReason = computed(() => {
     if (state.loading) return "Finding the faces…";
     if (state.error) return state.error;
-    if (!state.detailer) {
-      return "The Z-Image Face Detailer workflow is not on the Workflows page. Add it back from Workflows to detail faces.";
+    if (!state.detailers.length) {
+      return "No face detailer is on the Workflows page. Add the Z-Image or Krea 2 Face Detailer back from Workflows to detail faces.";
     }
     if (!state.faces.length) return "No faces were found on this picture.";
     if (!picked.value) return "Click a face on the picture.";
@@ -73,7 +81,9 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     if (face.character_id == null) return "Nobody named";
     const lora = state.loras[face.character_id];
     if (lora === null) return `${name || "Someone"} · no LoRA`;
-    if (lora === false) return `${name || "Someone"} · no Z-Image LoRA`;
+    if (lora === false) {
+      return `${name || "Someone"} · no ${models.value || "matching"} LoRA`;
+    }
     if (lora === "unread") return `${name || "Someone"} · LoRAs unread`;
     return name || "…";
   }
@@ -106,7 +116,8 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
       state.width = boxes.width;
       state.height = boxes.height;
       state.faces = boxes.faces || [];
-      state.detailer = findFaceDetailer(cards?.cards);
+      state.detailers = detailerCards(cards?.cards);
+      const families = detailerFamilies(state.detailers);
       const people = [
         ...new Set(
           state.faces.map((f) => f.character_id).filter((c) => c != null),
@@ -122,7 +133,7 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
                 return "";
               }),
             // One person's shelf read failing leaves only their face unread.
-            personLoraState(characterId).catch((err) => {
+            personLoraState(characterId, families).catch((err) => {
               console.warn(`No LoRA state for character ${characterId}`, err);
               return "unread";
             }),
@@ -157,7 +168,11 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     state.pickedId = face.face_id;
   }
 
-  /** Open the Run popup on the detailer, this face as the selection. */
+  /**
+   * Open the Run popup on a detailer, this face as the selection. No
+   * workflow is named: the popup opens on the detailer that fits the
+   * person's LoRA best, as Create with LoRA does.
+   */
   function confirm() {
     if (confirmReason.value) return false;
     const face = picked.value;
@@ -167,7 +182,6 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
       // The picture is what is edited: its own recipe is not read.
       kind: "edit",
       pictureIds: [id],
-      workflowId: state.detailer.id,
       stack: true,
       fromEditTab: true,
       selection: faceSelection(face, state.width, state.height),
