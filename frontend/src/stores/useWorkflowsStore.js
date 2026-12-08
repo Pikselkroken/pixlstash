@@ -17,6 +17,7 @@ import {
   workflowFilterChips,
 } from "../utils/filterChips";
 import {
+  baseModelOf,
   baseModels,
   markRow,
   modelDisplayName,
@@ -144,6 +145,9 @@ export const DEFAULT_FILTERS = Object.freeze({
   ghosts: false,
   type: null,
   checkpoint: null,
+  // The sidebar's Base model facet: `baseModelOf` a card's base models, so
+  // one row holds every fine-tune and variant of that base model.
+  baseModel: null,
   // `imported` (a workflow file on this machine runs it) or `found` (it came
   // in with the pictures it made).
   source: null,
@@ -281,6 +285,12 @@ export const useWorkflowsStore = defineStore("workflows", () => {
       ) {
         return false;
       }
+      if (
+        view.baseModel != null &&
+        !baseModels(card).some((model) => baseModelOf(model) === view.baseModel)
+      ) {
+        return false;
+      }
       if (view.source != null) {
         const imported = view.source === "imported";
         if (Boolean(card.imported) !== imported) return false;
@@ -344,7 +354,7 @@ export const useWorkflowsStore = defineStore("workflows", () => {
    */
   const viewName = computed(() => {
     if (templates.shown) return "ComfyUI templates";
-    const { type, checkpoint } = filters.value;
+    const { type, checkpoint, baseModel } = filters.value;
     if (type != null) {
       return (
         cards.value.find((card) => card.type === type)?.type_label ?? type
@@ -354,6 +364,12 @@ export const useWorkflowsStore = defineStore("workflows", () => {
       return (
         filterOptions.value.checkpoints.find((model) => model.id === checkpoint)
           ?.label ?? checkpoint
+      );
+    }
+    if (baseModel != null) {
+      return (
+        filterOptions.value.baseModels.find((base) => base.id === baseModel)
+          ?.label ?? baseModel
       );
     }
     return PLACE_LABELS[place.value];
@@ -410,6 +426,8 @@ export const useWorkflowsStore = defineStore("workflows", () => {
     // name, drawn by the first card's payload of it (the mark is the file's,
     // so any card's copy draws the same one).
     const checkpoints = new Map();
+    // The same, one row per base model rather than per file.
+    const bases = new Map();
     let imported = 0;
     let ghosts = 0;
     const origins = { comfyui: 0, pictures: 0, own: 0 };
@@ -434,6 +452,24 @@ export const useWorkflowsStore = defineStore("workflows", () => {
         seen.count += 1;
         checkpoints.set(model.name, seen);
       }
+      // A card counts once per base model, even with two of its files.
+      const cardBases = new Map();
+      for (const model of baseModels(card)) {
+        const id = baseModelOf(model);
+        if (!cardBases.has(id)) cardBases.set(id, model);
+      }
+      for (const [id, model] of cardBases) {
+        const seen = bases.get(id) ?? {
+          count: 0,
+          // A model with no base model known is listed as itself.
+          label: id === model.name ? modelDisplayName(model) : id,
+          mark: markRow(model),
+        };
+        // The base model's own band tile, not a re-branded fine-tune's.
+        if (!seen.mark.mark_band && model.mark_band) seen.mark = markRow(model);
+        seen.count += 1;
+        bases.set(id, seen);
+      }
       if (card.imported) imported += 1;
       if (card.origin_category in origins) origins[card.origin_category] += 1;
       if (keepsGhost(card)) ghosts += 1;
@@ -445,6 +481,9 @@ export const useWorkflowsStore = defineStore("workflows", () => {
       ghosts,
       types: [...types.values()].sort((a, b) => b.count - a.count),
       checkpoints: [...checkpoints.entries()]
+        .map(([id, { count, label, mark }]) => ({ id, label, count, mark }))
+        .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)),
+      baseModels: [...bases.entries()]
         .map(([id, { count, label, mark }]) => ({ id, label, count, mark }))
         .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)),
       sources: [
@@ -829,6 +868,7 @@ export const useWorkflowsStore = defineStore("workflows", () => {
       recent: next === "recent",
       type: null,
       checkpoint: null,
+      baseModel: null,
     });
   }
 

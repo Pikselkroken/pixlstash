@@ -7800,7 +7800,12 @@ the library sidebar docked, both still draw at full width.
   marks them seen again.
 - **Type** and **Base model** are facets over `store.filterOptions` (all cards,
   so a count never narrows to zero under its own neighbour), toggling
-  `filters.type` / `filters.checkpoint`. Places are not chips (the lit row
+  `filters.type` / `filters.baseModel`. A Base model row is a base model, not
+  a file: `filterOptions.baseModels` groups each card's base models by
+  `baseModelOf` (the slot's `base_model_canonical`, else the shelf's
+  `base_model`, else the file), so fine-tunes, quants and variants share one
+  row and a card counts once in it. The Filter menu's Checkpoint
+  (`filters.checkpoint`) still lists each file. Places are not chips (the lit row
   says which is on, and the Filter menu has no Favourites box any more);
   facets and the Filter menu's filters are. A Type row carries one MDI glyph
   per served type (`TYPE_ICONS`, a generic one for a type it does not know);
