@@ -869,7 +869,8 @@ def create_router(server) -> APIRouter:
                 session,
                 stack_id=stack_id_value,
                 sort_mech=sort_mech_value,
-                select_fields=select_fields,
+                # The cover sort reads `deleted`; it is loaded, not returned.
+                select_fields=set(select_fields) | {"deleted"},
                 include_deleted=include_deleted_value,
             )
             return select_fields, pictures
