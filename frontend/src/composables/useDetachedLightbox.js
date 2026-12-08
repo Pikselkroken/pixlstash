@@ -135,7 +135,7 @@ export function useDetachedLightbox({
       !sameView(location.query, route.query)
     ) {
       // Another view: its grid is the filmstrip, so load the window on it.
-      window.location.replace(href);
+      store.reloadTo(href);
       return;
     }
     if (lightboxOpen.value) lightboxRef.value?.showPicture?.(id);

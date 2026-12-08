@@ -816,10 +816,22 @@ describe("the lightbox Edit tab", () => {
     expect(useSidebarStore().lightboxRailOpen).toBe(false);
   });
 
-  it("has no chip, and E does nothing, in a narrow window", async () => {
+  it("keeps the chip and E in a small desktop window (900 px or less)", async () => {
     useSidebarStore().lightboxRailOpen = false;
     const wrapper = await openOn(7, undefined, configured);
     wrapper.vm.isMobile = true;
+    await flush();
+    expect(wrapper.find(".lightbox-edit-chip").exists()).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "e" }));
+    await flush();
+    expect(useSidebarStore().lightboxRailOpen).toBe(true);
+  });
+
+  it("has no chip, and E does nothing, in a window with no rail", async () => {
+    useSidebarStore().lightboxRailOpen = false;
+    const wrapper = await openOn(7, undefined, configured);
+    wrapper.vm.isMobile = true;
+    wrapper.vm.railDropped = true;
     await flush();
     expect(wrapper.find(".lightbox-edit-chip").exists()).toBe(false);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "e" }));

@@ -44,18 +44,15 @@ describe('main window size restore', () => {
 describe('detached Lightbox placement', () => {
   const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
   const second = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
+  const MAIN = { x: 100, y: 80, width: 1280, height: 860 };
 
   it('opens on the display the main window is not on', () => {
-    assert.deepEqual(lightboxWindowBounds([primary, second], 1), second.workArea);
-    assert.deepEqual(lightboxWindowBounds([primary, second], 2), primary.workArea);
+    assert.deepEqual(lightboxWindowBounds([primary, second], 1, MAIN), second.workArea);
+    assert.deepEqual(lightboxWindowBounds([primary, second], 2, MAIN), primary.workArea);
   });
 
-  it('fills the main window\'s display when there is only one', () => {
-    // Left to the OS it opened at 800x600, the Lightbox's narrow layout.
-    assert.deepEqual(lightboxWindowBounds([primary], 1), primary.workArea);
-  });
-
-  it('leaves placement to the OS when the main display is not listed', () => {
-    assert.equal(lightboxWindowBounds([], 1), null);
+  it('opens at the main window\'s size and place when there is only one display', () => {
+    // Left to the OS it opened at 800x600; the whole screen was too large.
+    assert.deepEqual(lightboxWindowBounds([primary], 1, MAIN), MAIN);
   });
 });

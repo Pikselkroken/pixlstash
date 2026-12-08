@@ -1173,17 +1173,8 @@
   background-image: var(--hover-shade);
 }
 
-/* Narrow: no rail (the rating comes back to the toolbar as a menu), and the
-   toolbar sheds its words. */
+/* Narrow: the toolbar sheds its words. */
 @media (max-width: 900px) {
-  .lightbox-sidebar {
-    display: none !important;
-  }
-
-  .lightbox-topbar-sidebar-toggle {
-    display: none !important;
-  }
-
   .bar-btn-kbd {
     display: none;
   }
@@ -1199,8 +1190,19 @@
   }
 }
 
+/* Narrower than the desktop app's smallest window (800 px): no rail (the
+   rating comes back to the toolbar as a menu). RAIL_BREAKPOINT in Lightbox.vue
+   is the same width. */
 @media (max-width: 720px) {
   .lightbox-nav {
     display: none;
+  }
+
+  .lightbox-sidebar {
+    display: none !important;
+  }
+
+  .lightbox-topbar-sidebar-toggle {
+    display: none !important;
   }
 }

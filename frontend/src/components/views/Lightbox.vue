@@ -233,7 +233,7 @@
         <!-- Narrow windows have no rail, so the rating comes back here as a
              menu. -->
         <v-menu
-          v-if="image && isMobile"
+          v-if="image && railDropped"
           v-model="starMenuOpen"
           location="bottom end"
           origin="top end"
@@ -3835,6 +3835,11 @@ function handleKeydown(e) {
 
 const isMobile = ref(false);
 const MOBILE_BREAKPOINT = 900;
+// The rail (and its toggle) goes only below the desktop app's smallest window
+// (800 px), so a small desktop window keeps its inspector. Lightbox.css drops
+// the rail at the same width.
+const railDropped = ref(false);
+const RAIL_BREAKPOINT = 720;
 // Teleport target, found on mount (see `onMounted`); null in a test that
 // mounts the lightbox on its own, which then draws it in place.
 const lightboxHost = ref(null);
@@ -3850,6 +3855,7 @@ let lastTouchEndTime = 0;
 function updateViewportMetrics() {
   if (typeof window !== "undefined") {
     isMobile.value = window.innerWidth <= MOBILE_BREAKPOINT;
+    railDropped.value = window.innerWidth <= RAIL_BREAKPOINT;
   }
 }
 
@@ -4120,7 +4126,7 @@ function isEditKey(e) {
  * `display: none` - opening the tab there would arm the Paint layer over the
  * picture with no toolbox in sight. */
 const editTabOffered = computed(
-  () => editTabShown.value && !paintActive.value && !isMobile.value,
+  () => editTabShown.value && !paintActive.value && !railDropped.value,
 );
 
 /** E and the canvas's Edit chip: the Edit tab, in a pane opened for it if the
@@ -4141,7 +4147,7 @@ function toggleSidebar() {
 }
 
 const edgeTabShown = computed(
-  () => !!image.value && !inspectorShown.value && !isMobile.value,
+  () => !!image.value && !inspectorShown.value && !railDropped.value,
 );
 /** What the closed inspector's edge tab names: the tab it reopens on. */
 const edgeTabLabel = computed(

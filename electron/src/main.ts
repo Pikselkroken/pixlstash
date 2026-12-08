@@ -292,13 +292,14 @@ function saveWindowState(win: BrowserWindow): void {
 /**
  * The detached Lightbox window (#3331): frameless like the main window (it
  * draws the same title bar), filling the display the main window is not on,
- * or the main window's own display when there is only one.
+ * or at the main window's size and place when there is only one display.
  */
 function lightboxWindowOptions(): Electron.BrowserWindowConstructorOptions {
   const bounds = mainWindow
     ? lightboxWindowBounds(
         screen.getAllDisplays(),
         screen.getDisplayMatching(mainWindow.getBounds()).id,
+        mainWindow.getNormalBounds(),
       )
     : null;
   return {
