@@ -11,9 +11,9 @@
 // real ImageGrid.vue, as ten of its siblings here already do.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
-import { ref } from "vue";
+import { reactive, ref } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
@@ -50,7 +50,8 @@ vi.mock("vuetify/components", async () => {
 
 // The query the grid reads on close. Written per test, which is the whole point:
 // the lightbox was opened from somewhere, and that somewhere is in the URL.
-const routeQuery = {};
+// Reactive, so dropping `?overlay=` runs the grid's route watcher (#3321).
+const routeQuery = reactive({});
 const replace = vi.fn().mockResolvedValue(undefined);
 
 // The real router's shape for the two answers that matter: a named record for a
@@ -241,5 +242,90 @@ describe("closing the lightbox selects the picture it ended on", () => {
     shown = { id: 3, stack_id: null };
     wrapper.vm.closeLightbox(false);
     expect(wrapper.vm.selectedImageIds).toEqual([1]);
+  });
+});
+
+// #3321: re-clicking the view already showing (All Pictures, with the lightbox
+// open or not) used to reset and refetch the whole grid, because the sidebar
+// writes a fresh but identical id array and the view watcher compared it by
+// reference. It also closed the lightbox through the route, which skipped the
+// reveal above, so the reader landed nowhere near the picture they were on.
+describe("re-clicking the view already showing", () => {
+  let shown = null;
+  const lightboxStub = {
+    Lightbox: {
+      name: "Lightbox",
+      template: "<div></div>",
+      methods: { currentPicture: () => shown },
+    },
+  };
+  const ROWS = [
+    { id: 1, stack_id: null },
+    { id: 2, stack_id: null },
+    { id: 3, stack_id: null },
+  ];
+
+  async function settledGrid() {
+    const wrapper = mountGrid(lightboxStub);
+    await flushPromises();
+    wrapper.vm.allGridImages = ROWS.slice();
+    wrapper.vm.selectedImageIds = [2];
+    return wrapper;
+  }
+
+  // The view watcher resets the grid and starts the refetch in one body, so
+  // the rows and the selection surviving means neither ran.
+  it("does not reset or refetch for a fresh but identical set list", async () => {
+    const wrapper = await settledGrid();
+    useSelectionStore().selectedSetIds = [];
+    await flushPromises();
+    expect(wrapper.vm.allGridImages.map((img) => img.id)).toEqual([1, 2, 3]);
+    expect(wrapper.vm.selectedImageIds).toEqual([2]);
+  });
+
+  it("still resets and refetches when the set list really changes", async () => {
+    const wrapper = await settledGrid();
+    useSelectionStore().selectedSetIds = [5];
+    await flushPromises();
+    expect(wrapper.vm.allGridImages).toEqual([]);
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
+  });
+
+  it("still refetches when the people of the view change", async () => {
+    // Nothing else in the watcher moves for this: it was only the fresh set
+    // list that used to make a change of people refetch.
+    const wrapper = await settledGrid();
+    useSelectionStore().selectedCharacterIds = [4, 7];
+    await flushPromises();
+    expect(wrapper.vm.allGridImages).toEqual([]);
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
+  });
+
+  it("selects the picture it ended on when the route closes the lightbox", async () => {
+    Object.assign(routeQuery, { overlay: "812" });
+    const wrapper = await settledGrid();
+    wrapper.vm.lightboxOpen = true;
+    shown = { id: 3, stack_id: null };
+    delete routeQuery.overlay;
+    await flushPromises();
+    expect(wrapper.vm.lightboxOpen).toBe(false);
+    expect(wrapper.vm.selectedImageIds).toEqual([3]);
+    expect(wrapper.vm.cursorIdx).toBe(2);
+  });
+
+  it("reveals nothing when the same flush also changes the view", async () => {
+    // Back/forward: the route moves first, and the store writes it causes land
+    // in the same flush as the overlay watcher, which runs before the view
+    // reset. The old rows must not be revealed into the new view.
+    Object.assign(routeQuery, { overlay: "812" });
+    const wrapper = await settledGrid();
+    wrapper.vm.lightboxOpen = true;
+    shown = { id: 3, stack_id: null };
+    delete routeQuery.overlay;
+    useSelectionStore().selectedSetIds = [5];
+    await flushPromises();
+    expect(wrapper.vm.lightboxOpen).toBe(false);
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
+    expect(wrapper.vm.cursorIdx).not.toBe(2);
   });
 });

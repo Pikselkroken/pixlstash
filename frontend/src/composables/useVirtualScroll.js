@@ -417,7 +417,10 @@ export function useVirtualScroll(
   });
 
   // ── Cursor scroll-into-view ───────────────────────────────────────────────
-  function scrollCursorIntoView(idx) {
+  // Minimal by default, which is what arrow keys want. `center` is for a jump
+  // (back from the lightbox, #3321): flush against an edge reads as "lost".
+  // Either way a row already fully on screen is left where it is.
+  function scrollCursorIntoView(idx, { center = false } = {}) {
     if (!scrollWrapper.value) return;
     let itemTop;
     let itemBottom;
@@ -441,7 +444,15 @@ export function useVirtualScroll(
     }
     const scrollTop = scrollWrapper.value.scrollTop;
     const clientHeight = scrollWrapper.value.clientHeight;
-    if (itemTop < scrollTop) {
+    const offScreen =
+      itemTop < scrollTop || itemBottom > scrollTop + clientHeight;
+    if (center && offScreen) {
+      scrollWrapper.value.scrollTop = Math.max(
+        0,
+        // A row taller than the viewport is shown from its top, not cut off.
+        itemTop - Math.max(0, clientHeight - (itemBottom - itemTop)) / 2,
+      );
+    } else if (itemTop < scrollTop) {
       scrollWrapper.value.scrollTop = itemTop;
     } else if (itemBottom > scrollTop + clientHeight) {
       scrollWrapper.value.scrollTop = itemBottom - clientHeight;

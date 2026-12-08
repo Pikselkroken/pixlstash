@@ -442,6 +442,30 @@ The core image display engine. Responsibilities:
 - Emits: `open-lightbox`, `refresh-sidebar`, `clear-search`, `reset-to-all`, `search-all`, `update:selected-sort`, `update:stack-stats`, `import-started`, `import-ended`, `clear-multi-selection`, `update:character-multi-mode`, `update:set-multi-mode`, `update:set-difference-base-id`, `update:embed-watermark`, `update:visible-range-label`, `load-pending-imports`
 - Key props: `thumbnailSize`, `columns`, `selectedCharacter`, `selectedSet`, `searchQuery`, `selectedSort`, `wsTagUpdate`, `wsPluginProgress`, `gridVersion`, `wsUpdateKey`, `publicUrl`, `embedWatermark`, + all filter props.
 
+##### What counts as a view change
+
+The view-change watcher (reset to the top, `_resetGridState()`, a forced
+`fetchAllGridImages`) keys `selectedSetIds` and `selectedCharacterIds` **by
+value**, joined in order. Every sidebar click writes a fresh array, so by
+reference a re-click on the view already showing — All Pictures, the same set,
+the same person — counted as a change and rebuilt the whole grid, which on a
+40k library meant seconds of loading and the reader landing at row 0 (#3321).
+Order still counts: overlap and difference views tell `[1,2]` from `[2,1]`.
+`handleSelectCharacter` matches this: it clears the "new pictures" and
+"re-sorted" pills only when the click goes somewhere else, because a click the
+grid ignores must not drop pills it would otherwise never act on.
+
+Every way out of the lightbox returns to the picture it ended on, selected and
+**centred** (`scrollCursorIntoView(idx, { center: true })`, then an immediate
+`recalculateVisibleRange()` so its thumbnails are requested without waiting for
+the scroll debounce). That includes a close driven by the route, such as a
+re-click in the sidebar dropping `?overlay=`. That reveal waits for the end of
+the flush, so when the navigation did change the view (a sidebar click,
+Back/forward) the view watcher has already emptied the grid and the reveal
+finds nothing. The grid's own closes (delete, restore, reverse search, run
+dialogs) still skip the reveal to show their result. A picture already fully on
+screen is not moved, and arrow keys keep the minimal scroll.
+
 ##### The empty library is a different question from an empty grid
 
 `ImageGrid` has three empty states and they are not variants of one screen.

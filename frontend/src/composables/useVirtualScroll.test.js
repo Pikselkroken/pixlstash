@@ -144,6 +144,35 @@ describe("useVirtualScroll justified layout", () => {
       layout.rowOffsets[row] + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
     expect(scrollWrapper.value.scrollTop + VIEWPORT_H).toBe(ringBottom);
   });
+
+  // #3321: back from the lightbox the picture is centred, not left flush
+  // against an edge where it reads as "somewhere off screen".
+  it("centres the cursor row when asked to", async () => {
+    const { vs, aspectRatios, scrollWrapper } = makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 120 }, () => 1.5);
+    await nextTick();
+
+    const layout = vs.justifiedLayout.value;
+    const row = 8;
+    vs.scrollCursorIntoView(layout.rowStarts[row], { center: true });
+    const top = layout.rowOffsets[row];
+    const bottom = top + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
+    const above = top - scrollWrapper.value.scrollTop;
+    const below = scrollWrapper.value.scrollTop + VIEWPORT_H - bottom;
+    expect(above).toBeGreaterThan(0);
+    expect(above).toBeCloseTo(below, 6);
+  });
+
+  it("does not scroll above the top to centre the first row", async () => {
+    const { vs, aspectRatios, scrollWrapper } = makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 120 }, () => 1.5);
+    await nextTick();
+
+    vs.scrollCursorIntoView(0, { center: true });
+    expect(scrollWrapper.value.scrollTop).toBe(0);
+  });
 });
 
 // The grid geometry now comes from the store rather than from props, and the
@@ -171,7 +200,7 @@ describe("useVirtualScroll render window (square mode)", () => {
       getBoundingClientRect: () => ({ width: CONTAINER_W }),
     });
     const length = computed(() => itemCount);
-    return useVirtualScroll(
+    const vs = useVirtualScroll(
       scrollWrapper,
       gridContainer,
       reactive({}),
@@ -182,6 +211,7 @@ describe("useVirtualScroll render window (square mode)", () => {
         getAspectRatios: () => [],
       },
     );
+    return Object.assign(vs, { scrollWrapper });
   }
 
   it("renders a non-empty window for a non-empty grid", () => {
@@ -202,6 +232,42 @@ describe("useVirtualScroll render window (square mode)", () => {
 
     expect(Number.isFinite(vs.topSpacerHeight.value)).toBe(true);
     expect(Number.isFinite(vs.bottomSpacerHeight.value)).toBe(true);
+  });
+
+  it("centres an off-screen cursor row on request, and scrolls minimally by default", () => {
+    // #3321. Arrow keys keep the minimal scroll: centring on every step
+    // would move the whole grid under the reader.
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    expect(rowH).toBeGreaterThan(0);
+    const cols = useGridStore().columns;
+    const idx = 30 * cols;
+    const top = 30 * rowH;
+
+    vs.scrollCursorIntoView(idx);
+    expect(vs.scrollWrapper.value.scrollTop).toBe(top + rowH - VIEWPORT_H);
+
+    // Already fully on screen after the minimal scroll: left alone.
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(top + rowH - VIEWPORT_H);
+
+    vs.scrollWrapper.value.scrollTop = 0;
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(
+      top - (VIEWPORT_H - rowH) / 2,
+    );
+  });
+
+  it("shows a row taller than the viewport from its top when centring", () => {
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    vs.scrollWrapper.value.clientHeight = Math.floor(rowH / 2);
+    const idx = 30 * useGridStore().columns;
+
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(30 * rowH);
   });
 
   it("still yields an empty window for an empty grid", () => {
