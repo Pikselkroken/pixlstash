@@ -13,6 +13,8 @@
       <AppBarButton
         v-bind="menuProps"
         class="ttp-pill"
+        :icon="compact ? 'format-list-checks' : ''"
+        :tooltip="compact ? 'Tasks' : ''"
         chevron
         :open="open"
         :aria-label="label"
@@ -59,6 +61,9 @@ import { useTasksStore } from "../stores/useTasksStore";
 import TasksPanel from "./panels/TasksPanel.vue";
 import AppBarButton from "./widgets/AppBarButton.vue";
 
+// A narrow window folds the pill to its glyph and the bare count (TitleBar).
+const props = defineProps({ compact: { type: Boolean, default: false } });
+
 const tasksStore = useTasksStore();
 const sidebarStore = useSidebarStore();
 const open = ref(false);
@@ -72,6 +77,7 @@ watch(
 
 const text = computed(() => {
   const n = tasksStore.activeCount;
+  if (props.compact) return n ? String(n) : "";
   if (!n) return "Tasks";
   return `${n} task${n === 1 ? "" : "s"}`;
 });
