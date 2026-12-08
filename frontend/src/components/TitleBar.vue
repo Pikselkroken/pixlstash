@@ -520,6 +520,7 @@ const close = () => desktop?.windowClose?.();
      setting cannot grow it. Its controls keep their Medium sizes here (only
      their text follows the setting), or at Large the 40px track would not fit
      the 40px strip. */
+  --control-h: 28px;
   --control-h-bar: 32px;
   --control-h-sm: 24px;
   --space-2: 4px;
