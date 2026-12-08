@@ -62,19 +62,6 @@
           @update:open="openGroup = $event ? 'open-with' : null"
           @pick="onAction('open-with', $event)"
         />
-        <button
-          v-if="showShowInFolder"
-          class="ctx-item"
-          role="menuitem"
-          @click="onAction('show-in-folder', contextImage.id)"
-        >
-          <Tooltip
-            text="Open the folder this file is in, on the machine running PixlStash"
-            activator="parent"
-          />
-          <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
-          Show in folder
-        </button>
         <!-- The slot form, so the reason span below keeps `aria-describedby`:
              a parent-activated tip would overwrite it. -->
         <Tooltip
@@ -111,6 +98,20 @@
         >
           {{ copyPictureTitle }}
         </span>
+        <!-- After Copy, so Save / Save as / Copy stay the extraction group. -->
+        <button
+          v-if="showShowInFolder"
+          class="ctx-item"
+          role="menuitem"
+          @click="onAction('show-in-folder', contextImage.id)"
+        >
+          <Tooltip
+            text="Open the folder this file is in, on the machine running PixlStash"
+            activator="parent"
+          />
+          <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
+          Show in folder
+        </button>
         <div class="ctx-sep" role="separator" />
         <template v-if="!isScrapheapView">
           <template v-if="stackEdit">
