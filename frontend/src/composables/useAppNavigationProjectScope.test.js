@@ -34,6 +34,7 @@ vi.mock("vue-router", async () => {
 import { useAppNavigation } from "./useAppNavigation";
 import { useSelectionStore } from "../stores/useSelectionStore";
 import { useWsStore } from "../stores/useWsStore";
+import { useFilterStore } from "../stores/useFilterStore";
 
 function mountNav() {
   let api = null;
@@ -145,6 +146,21 @@ describe("the pills on a sidebar click", () => {
 
     await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
 
+    expect(ws.pendingExternalImportIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("are cleared when a Scrapheap re-click turns Favourites off", async () => {
+    // Turning the filter off refetches the grid, so it is not a re-click.
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: "SCRAPHEAP", projectContext: ANY });
+    useFilterStore().favouriteOnlyFilter = true;
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([11]);
+
+    await api.handleSelectCharacter({ id: "SCRAPHEAP", projectContext: ANY });
+
+    expect(useFilterStore().favouriteOnlyFilter).toBe(false);
     expect(ws.pendingExternalImportIds).toEqual([]);
     wrapper.unmount();
   });

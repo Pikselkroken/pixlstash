@@ -105,6 +105,8 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
       selectionStore.selectedSet == null &&
       !(selectionStore.selectedSetIds || []).length &&
       !selectionStore.selectedFolderFilter &&
+      // Clearing Favourites below on the way into the Scrapheap refetches.
+      !(charId === SCRAPHEAP_PICTURES_ID && filterStore.favouriteOnlyFilter) &&
       (!projectContext ||
         (projectContext.mode === projectStore.projectViewMode &&
           projectContext.projectId === projectStore.selectedProjectId));
