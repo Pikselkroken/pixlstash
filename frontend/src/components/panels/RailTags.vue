@@ -366,7 +366,7 @@
         + {{ hiddenSingles }} more on one picture
       </button>
       <p v-if="tagDataCapped" class="rail-tags__note">
-        Tags of the first {{ MAX_TAG_FETCH }}.
+        Counts cover all {{ n.toLocaleString() }} selected.
       </p>
     </div>
 
@@ -430,6 +430,9 @@
           class="rail-tags__note rail-tags__note--error"
         >
           Some pictures' rejected tags couldn't be read.
+        </p>
+        <p v-if="tagDataCapped" class="rail-tags__note">
+          Rejected tags of the first {{ MAX_TAG_FETCH }}.
         </p>
         <div v-if="shownRejected.length" class="rail-tags__chips">
           <span
@@ -643,6 +646,7 @@ import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
 import { confirmRetag } from "../../composables/confirmRetag";
+import { confirmTagRemoval } from "../../composables/confirmTagRemoval";
 import {
   MAX_TAG_FETCH,
   useSelectionTags,
@@ -744,7 +748,6 @@ const {
   addTagToRemaining,
   addTagsToAll,
   confirmPredictionOnAll,
-  rejectTagOnAll,
 } = useSelectionTags(() => props.ids, {
   onApplied: (payload) => emit("tags-applied", payload),
 });
@@ -942,15 +945,15 @@ const isDragSource = (from, name) =>
   drag.value?.from === from && drag.value.names.includes(name);
 
 /**
- * ×: the tag goes and the tagger is told it was wrong, one gesture, so one
- * undo step. Several tags (a selection) are one gesture too.
+ * ×: the tag goes from every selected picture and the tagger is told it was
+ * wrong (the server records that with the removal), one gesture, so one undo
+ * step. Several tags (a selection) are one gesture too, and a large one asks
+ * once first, not once per tag.
  */
 async function removeAndReject(...tags) {
+  if (!(await confirmTagRemoval(tags))) return;
   const batchId = newOperationBatchId();
-  for (const t of tags) {
-    await removeTagFromAll(t, { batchId });
-    await rejectTagOnAll(t, { batchId });
-  }
+  for (const t of tags) await removeTagFromAll(t, { batchId });
 }
 
 /** A part-tinted chip's click adds it to the rest of the selection. */

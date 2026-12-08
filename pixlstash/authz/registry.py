@@ -1065,6 +1065,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ): _LIST_AWARE,  # READ_SAFE; scope-filters ids
     (
         "POST",
+        "/api/v1/pictures/tags/summary",
+    ): _LIST_AWARE,  # READ_SAFE; scope-filters ids
+    (
+        "POST",
         "/api/v1/pictures/character_likeness/batch",
     ): _LIST_AWARE,  # drops out-of-scope ids via fetch_scope_allowed
     ("POST", "/api/v1/pictures/plugins/{name}"): _LIST_AWARE,
@@ -1261,6 +1265,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
     ("DELETE", "/api/v1/pictures/{id}/tags/{tag_id}"): RoutePolicy(_PIC, id_param="id"),
     ("POST", "/api/v1/pictures/{id}/tags/remove_all"): RoutePolicy(_PIC, id_param="id"),
+    ("POST", "/api/v1/pictures/tags/bulk_remove"): RoutePolicy(
+        _PIC, body_ids="picture_ids"
+    ),
     ("DELETE", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
     # ── tag_predictions.py: #504 mutators (enforce_picture_scope) ────────────
     ("GET", "/api/v1/pictures/{id}/tag_predictions"): RoutePolicy(_PIC, id_param="id"),

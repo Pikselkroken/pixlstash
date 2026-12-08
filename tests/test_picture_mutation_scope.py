@@ -425,6 +425,43 @@ def test_remove_tag_everywhere_scoped_token_blocked(env, scoped):
     assert r.status_code == 403, r.text
 
 
+def test_bulk_remove_tag_scoped_token_blocked_owner_succeeds(env, scoped):
+    server, client, picture_ids, _ = env
+    anon, tok = scoped
+    target = picture_ids[1]
+    assert (
+        client.post(f"{API}/pictures/{target}/tags", json={"tag": "bulkx"}).status_code
+        == 200
+    )
+    # The READ-token write block runs before routing; prove the route is real.
+    assert_real_route(server.api, "POST", f"{API}/pictures/tags/bulk_remove")
+    body = {"picture_ids": [target], "tag": "bulkx"}
+    r = anon.post(f"{API}/pictures/tags/bulk_remove", json=body, headers=_bearer(tok))
+    assert r.status_code == 403, r.text
+    r = client.post(f"{API}/pictures/tags/bulk_remove", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["picture_ids"] == [target]
+
+
+def test_tag_summary_counts_only_in_scope_pictures(env, monkeypatch):
+    server, client, picture_ids, _ = env
+    in_scope, out_of_scope = picture_ids[0], picture_ids[1]
+    for pid in (in_scope, out_of_scope):
+        assert (
+            client.post(f"{API}/pictures/{pid}/tags", json={"tag": "summ"}).status_code
+            == 200
+        )
+    body = {"picture_ids": [in_scope, out_of_scope]}
+    _scope_to(monkeypatch, [tags_module], {in_scope})
+    r = client.post(f"{API}/pictures/tags/summary", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == 1
+    assert {t["tag"]: t["count"] for t in r.json()["tags"]}["summ"] == 1
+    _scope_to(monkeypatch, [tags_module], None)
+    r = client.post(f"{API}/pictures/tags/summary", json=body)
+    assert {t["tag"]: t["count"] for t in r.json()["tags"]}["summ"] == 2
+
+
 def test_create_face_scoped_token_blocked(env, scoped):
     server, client, picture_ids, _ = env
     anon, tok = scoped

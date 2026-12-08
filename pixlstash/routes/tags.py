@@ -31,6 +31,11 @@ from pixlstash.utils.service.tag_prediction_utils import (
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
 from pixlstash.services import operation_log_service
 from pixlstash.services.set_lock_service import enforce_pictures_not_locked
+from pixlstash.services.bulk_tag_remove_service import (
+    pictures_carrying,
+    remove_tag_in_session,
+    summarise_tags,
+)
 from pixlstash.services.impossible_tag_clear_service import (
     VALID_FILTERS,
     clear_impossible_tags,
@@ -119,6 +124,51 @@ class ClearImpossibleTagsResponse(BaseModel):
             "unlock the set to clear them."
         ),
     )
+
+
+class BulkRemoveTagRequest(BaseModel):
+    """Remove one tag from every selected picture that carries it."""
+
+    picture_ids: list[int] = Field(..., description="The selected picture ids.")
+    tag: str = Field(..., min_length=1, description="The exact tag to remove.")
+
+
+class BulkRemoveTagResponse(BaseModel):
+    """Result of a bulk remove."""
+
+    status: str
+    count: int = Field(..., description="Pictures that lost the tag.")
+    picture_ids: list[int] = Field(
+        default=[], description="The pictures that lost the tag."
+    )
+    skipped_locked: list[int] = Field(
+        default=[],
+        description=(
+            "Picture ids that carry the tag but sit in a locked set; "
+            "unlock the set to remove it from them."
+        ),
+    )
+
+
+class TagSummaryRequest(BaseModel):
+    """The pictures to count tags over."""
+
+    picture_ids: list[int] = []
+
+
+class TagSummaryItem(BaseModel):
+    """One tag and how many of the pictures carry it."""
+
+    tag: str
+    count: int
+    locked: int = Field(0, description="How many of those a locked set freezes.")
+
+
+class TagSummaryResponse(BaseModel):
+    """Tag counts over a selection of any size."""
+
+    total: int = Field(..., description="Pictures counted (after the scope filter).")
+    tags: list[TagSummaryItem] = []
 
 
 class RestoreClearedTagsRequest(BaseModel):
@@ -450,6 +500,95 @@ def create_router(server) -> APIRouter:
         )
         fresh_tags = _sync_sidecar(server, pic_id, [tag_value])
         return {"status": "success", "tags": fresh_tags}
+
+    @router.post(
+        "/pictures/tags/bulk_remove",
+        summary="Remove a tag from many pictures",
+        description=(
+            "Removes one tag from every listed picture that carries it and records "
+            "a human NEG for each, so a re-tag does not bring it back. One undo "
+            "step. Pictures in a locked set are skipped and listed. No cap on "
+            "the number of ids."
+        ),
+        response_model=BulkRemoveTagResponse,
+    )
+    def bulk_remove_tag(request: Request, payload: BulkRemoveTagRequest):
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        tag = payload.tag
+        picture_ids = sorted({int(p) for p in payload.picture_ids})
+        if not picture_ids:
+            return {"status": "success", "count": 0}
+
+        def summary(_before: dict, after: dict) -> Optional[str]:
+            n = len(after)
+            if not n:
+                return None
+            return f"Removed tag '{tag}' from {n} picture{'' if n == 1 else 's'}"
+
+        def remove(session: Session):
+            return remove_tag_in_session(
+                session,
+                picture_ids,
+                tag,
+                registry=server.vault.interactive_rescore_registry,
+                origin_client_id=origin_client_id,
+            )
+
+        (touched, skipped_locked), _ = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            remove,
+            op_type="pictures.tags.bulk_remove",
+            # Snapshot only the pictures that carry the tag: on a large
+            # selection most of the rest would be captured twice for nothing.
+            picture_ids=[],
+            resolve_picture_ids=lambda session: pictures_carrying(
+                session, picture_ids, tag
+            ),
+            summary=summary,
+            **operation_log_service.request_context(request),
+        )
+        if touched:
+            server.vault.notify(
+                EventType.CHANGED_TAGS,
+                {
+                    "picture_ids": touched,
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
+            for pid in touched:
+                _sync_sidecar(server, pid, [tag])
+        return {
+            "status": "success",
+            "count": len(touched),
+            "picture_ids": touched,
+            "skipped_locked": skipped_locked,
+        }
+
+    @router.post(
+        "/pictures/tags/summary",
+        summary="Count tags over many pictures",
+        description=(
+            "For each tag, how many of the listed pictures carry it, and how many "
+            "of those a locked set freezes. No cap on the number of ids."
+        ),
+        response_model=TagSummaryResponse,
+    )
+    def tag_summary(request: Request, payload: TagSummaryRequest):
+        ids = list({int(p) for p in payload.picture_ids})
+        # Scope guard (BOLA): a READ-scoped share token counts only pictures in
+        # its grant. None == owner / unscoped == no filter. Mirrors bulk_fetch.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        if scope_allowed is not None:
+            ids = [pid for pid in ids if pid in scope_allowed]
+        if not ids:
+            return {"total": 0, "tags": []}
+        try:
+            tags = server.vault.db.run_immediate_read_task(summarise_tags, ids)
+        except Exception as exc:
+            logger.error("Failed to summarise tags over %d pictures: %s", len(ids), exc)
+            raise HTTPException(status_code=500, detail="Failed to summarise tags")
+        return {"total": len(ids), "tags": tags}
 
     @router.delete(
         "/pictures/{id}/tags",

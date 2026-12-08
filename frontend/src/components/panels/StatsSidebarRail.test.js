@@ -37,6 +37,8 @@ vi.mock("../../api/tags", () => ({
   removePictureTag: vi.fn(),
   confirmTagPrediction: vi.fn(),
   rejectTagPrediction: vi.fn(),
+  bulkRemoveTag: vi.fn(),
+  fetchTagSummary: vi.fn(),
 }));
 // As the server answers for a library with no tag groups.
 vi.mock("../../api/tagGroups", () => ({
@@ -64,9 +66,10 @@ import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
 import {
   addPictureTag,
+  bulkRemoveTag,
   confirmTagPrediction,
+  fetchTagSummary,
   listTagPredictions,
-  rejectTagPrediction,
 } from "../../api/tags";
 
 enableAutoUnmount(afterEach);
@@ -987,7 +990,7 @@ describe("the selection's tag reads", () => {
     addPictureTag.mockReset();
   });
 
-  it("say nothing was tagged when every picture is locked, and not twice for a drop", async () => {
+  it("say nothing was tagged when every picture is locked", async () => {
     const locked = Object.assign(new Error("locked"), {
       response: { status: 423 },
     });
@@ -998,17 +1001,7 @@ describe("the selection's tag reads", () => {
     expect(notices.notices.map((n) => n.text)).toEqual([
       "Nothing was tagged; 2 pictures are in a locked set.",
     ]);
-    // The reject after a removal is the same gesture: it reports nothing.
-    notices.clear();
-    rejectTagPrediction.mockReset().mockRejectedValue(locked);
-    await tags.rejectTagOnAll({
-      name: "sun",
-      tagsByImageId: new Map([[1, 10]]),
-    });
-    expect(notices.notices).toHaveLength(0);
-    expect(tags.tagError.value).toBe("");
     addPictureTag.mockReset();
-    rejectTagPrediction.mockReset();
   });
 
   it("say a failed rejected-tag read failed, rather than show none", async () => {
@@ -1055,6 +1048,78 @@ describe("the selection's tag reads", () => {
     expect(tagged).toContain(105);
     expect(tagged).not.toContain(1);
     bulkFetchTags.mockReset().mockResolvedValue([]);
+  });
+
+  it("count coverage over the whole selection past the read cap", async () => {
+    const ids = Array.from({ length: 40000 }, (_, i) => i + 1);
+    bulkFetchTags.mockResolvedValue(
+      ids.slice(0, 100).map((id) => ({ id, tags: [{ id: id + 1e6, tag: "output" }] })),
+    );
+    fetchTagSummary.mockReset().mockResolvedValue({
+      total: 40000,
+      tags: [
+        { tag: "output", count: 40000, locked: 38 },
+        { tag: "night", count: 2140, locked: 0 },
+      ],
+    });
+    const tags = useSelectionTags(() => ids);
+    await tags.fetchSelectedImageTags();
+    expect(fetchTagSummary).toHaveBeenCalledWith(ids, expect.anything());
+    expect(tags.totalWithTagData.value).toBe(40000);
+    expect(tags.tagsOnAll.value.map((t) => [t.name, t.count, t.locked])).toEqual(
+      [["output", 40000, 38]],
+    );
+    // A tag the first 100 do not carry still shows, with its true count.
+    expect(tags.tagsOnSome.value.map((t) => [t.name, t.count])).toEqual([
+      ["night", 2140],
+    ]);
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+    fetchTagSummary.mockReset();
+  });
+
+  it("do not read the summary under the cap", async () => {
+    fetchTagSummary.mockReset();
+    bulkFetchTags.mockResolvedValue([{ id: 1, tags: [] }]);
+    const tags = useSelectionTags(() => [1]);
+    await tags.fetchSelectedImageTags();
+    expect(fetchTagSummary).not.toHaveBeenCalled();
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+  });
+
+  it("remove a tag from every selected picture in one request", async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => i + 1);
+    bulkRemoveTag.mockReset().mockResolvedValue({
+      count: 148,
+      picture_ids: ids.slice(0, 148),
+      skipped_locked: [149, 150],
+    });
+    const applied = vi.fn();
+    const tags = useSelectionTags(() => ids, { onApplied: applied });
+    await tags.removeTagFromAll({ name: "output" }, { batchId: "cli-g" });
+    expect(bulkRemoveTag).toHaveBeenCalledTimes(1);
+    expect(bulkRemoveTag).toHaveBeenCalledWith(ids, "output", {
+      batchId: "cli-g",
+    });
+    expect(applied).toHaveBeenCalledWith({
+      tag: "output",
+      pictureIds: ids.slice(0, 148),
+      action: "remove",
+    });
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "Untagged 148 pictures; 2 are in a locked set and were skipped.",
+    ]);
+    expect(tags.tagError.value).toBe("");
+    bulkRemoveTag.mockReset();
+  });
+
+  it("say a failed bulk remove failed", async () => {
+    bulkRemoveTag.mockReset().mockRejectedValue(new Error("offline"));
+    const applied = vi.fn();
+    const tags = useSelectionTags(() => [1, 2], { onApplied: applied });
+    await tags.removeTagFromAll({ name: "output" });
+    expect(applied).not.toHaveBeenCalled();
+    expect(tags.tagError.value).toMatch(/^output was not removed/);
+    bulkRemoveTag.mockReset();
   });
 
   it("add as one undo step: every request shares one batch id", async () => {

@@ -2438,3 +2438,64 @@ def test_a_server_minted_batch_id_is_namespaced():
         operation_log_service.SERVER_BATCH_ID_PREFIX
     )
     assert operation_log_service.new_batch_id() != operation_log_service.new_batch_id()
+
+
+def test_bulk_tag_remove_is_one_undo_step_over_the_whole_selection(client, server):
+    """#3323: the rail's × reaches every selected picture in one request.
+
+    Only pictures carrying the tag change; a locked one is skipped and listed;
+    each removal records the human NEG; one Ctrl+Z puts every tag back and
+    clears the NEGs with it.
+    """
+    carrying = [_upload(client), _upload(client)]
+    other = _upload(client)
+    frozen = _upload(client)
+    for pid in [*carrying, frozen]:
+        client.post(f"{API}/pictures/{pid}/tags", json={"tag": "output"})
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "portrait"})
+    _lock_picture(server, frozen, name="frozen-bulk-remove")
+
+    resp = client.post(
+        f"{API}/pictures/tags/bulk_remove",
+        json={"picture_ids": [*carrying, other, frozen], "tag": "output"},
+        headers={"X-Operation-Batch-Id": "cli-bulk-remove-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["count"] == 2
+    assert body["picture_ids"] == sorted(carrying)
+    assert body["skipped_locked"] == [frozen]
+    for pid in carrying:
+        assert _tags(server, pid) == []
+        assert _prediction(server, pid, "output")["label_state"] == "NEG"
+    assert _tags(server, other) == ["portrait"]
+    assert _tags(server, frozen) == ["output"]
+
+    recorded = _operations(server, op_type="pictures.tags.bulk_remove")
+    assert len(recorded) == 1
+    assert recorded[0]["batch_id"] == "cli-bulk-remove-1"
+    assert recorded[0]["summary"] == "Removed tag 'output' from 2 pictures"
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    for pid in carrying:
+        assert _tags(server, pid) == ["output"]
+        assert _prediction(server, pid, "output") is None
+
+
+def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
+    """The rail's coverage over a large selection: no 200-id cap, no sentinels."""
+    a, b = _upload(client), _upload(client)
+    client.post(f"{API}/pictures/{a}/tags", json={"tag": "output"})
+    client.post(f"{API}/pictures/{b}/tags", json={"tag": "output"})
+    client.post(f"{API}/pictures/{b}/tags", json={"tag": "night"})
+    # Over 200 ids, most of them unknown: the summary must still see a and b.
+    padding = list(range(10_000_000, 10_000_250))
+
+    resp = client.post(
+        f"{API}/pictures/tags/summary", json={"picture_ids": [*padding, a, b]}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total"] == 252
+    counts = {t["tag"]: t["count"] for t in body["tags"]}
+    assert counts == {"output": 2, "night": 1}

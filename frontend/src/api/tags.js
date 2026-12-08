@@ -79,6 +79,51 @@ export async function bulkFetchTags(pictureIds, { signal } = {}) {
 }
 
 /**
+ * Count each tag over a selection of any size.
+ *
+ * Unlike {@link bulkFetchTags} there is no cap: it returns counts, not each
+ * picture's tags.
+ *
+ * @param {Array<number|string>} pictureIds
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+ * @returns {Promise<{total: number, tags: Array<{tag: string, count: number,
+ *   locked: number}>}>} the response body; `locked` is how many of the
+ *   pictures carrying the tag a locked set freezes.
+ */
+export async function fetchTagSummary(pictureIds, { signal } = {}) {
+  const url = `/pictures/tags/summary`;
+  const body = { picture_ids: pictureIds };
+  return unwrap(
+    signal
+      ? apiClient.post(url, body, { signal })
+      : apiClient.post(url, body),
+  );
+}
+
+/**
+ * Remove one tag from every listed picture that carries it, in one request.
+ *
+ * The server records the human reject for each, so a re-tag does not bring
+ * the tag back, and the whole removal is one undo step.
+ *
+ * @param {Array<number|string>} pictureIds
+ * @param {string} tag
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - gesture batch id; removing several
+ *   chips at once shares one, so the gesture is one undo step.
+ * @returns {Promise<{count: number, picture_ids: Array<number>,
+ *   skipped_locked: Array<number>}>} the response body.
+ */
+export async function bulkRemoveTag(pictureIds, tag, { batchId } = {}) {
+  return unwrap(apiClient.post(
+    `/pictures/tags/bulk_remove`,
+    { picture_ids: pictureIds, tag },
+    operationBatchHeaders(batchId),
+  ));
+}
+
+/**
  * Remove a tag from EVERY picture that carries it, by name.
  *
  * The picture id only scopes which library the call runs against; the removal
