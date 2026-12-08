@@ -1537,7 +1537,14 @@ watch(
   },
 );
 
-defineExpose({ submit });
+// The typed instruction travels with the Lightbox between windows (#3331).
+defineExpose({
+  submit,
+  instruction: () => instruction.value,
+  setInstruction: (text) => {
+    instruction.value = text;
+  },
+});
 </script>
 
 <style scoped>

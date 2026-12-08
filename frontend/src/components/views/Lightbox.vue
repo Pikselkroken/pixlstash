@@ -1561,6 +1561,10 @@ const props = defineProps({
   // The view the picture was opened from ("All Pictures", a set's name): the
   // toolbar's way back names where it goes.
   viewLabel: { type: String, default: "Back" },
+  // False in the detached Lightbox window (#3331): a window on another screen
+  // is not an overlay, so Escape, a click on the dark area and a middle click
+  // leave it up. The back button still closes it.
+  dismissable: { type: Boolean, default: true },
 });
 
 const {
@@ -3688,7 +3692,7 @@ function handleKeydown(e) {
       // The Faces panel, not the lightbox, wherever focus was left.
       namingFaces.value = false;
       railPictureRef.value?.focusPencil();
-    } else {
+    } else if (props.dismissable) {
       emit("close");
     }
   } else if (["ArrowLeft", "Left", "ArrowUp", "Up"].includes(e.key)) {
@@ -3880,7 +3884,7 @@ function handleMiddleClick(event) {
   if (middleClickKept(event)) return;
   if (menuWasOpenOnPointerDown) return;
   event.preventDefault();
-  emit("close");
+  if (props.dismissable) emit("close");
 }
 
 // ── Media context menu (right-click / keyboard) ────────────────────────────
@@ -4012,7 +4016,7 @@ function handleLightboxClick(event) {
   // Ahead of the chrome branches: the dark area closes whether the chrome is
   // shown or hidden.
   if (isDarkAreaClick(event, target)) {
-      emit("close");
+    if (props.dismissable) emit("close");
     return;
   }
   if (chromeHidden.value) {
@@ -6750,9 +6754,42 @@ function extractFrame(target = null) {
   });
 }
 
+/**
+ * What travels with the Lightbox between windows (#3331): the inspector's
+ * tab and the Edit tab's typed instruction. A description being typed is not
+ * here: the field drops its draft on blur, which clicking Detach or Attach
+ * already is.
+ */
+function handoffState() {
+  return {
+    tab: chosenSidebarTab.value,
+    instruction: editPanelRef.value?.instruction?.() ?? "",
+  };
+}
+
+// The Edit tab may mount after the handoff lands (the picture still loading).
+let pendingInstruction = "";
+watch(editPanelRef, (panel) => {
+  if (!panel || !pendingInstruction) return;
+  panel.setInstruction(pendingInstruction);
+  pendingInstruction = "";
+});
+
+function restoreHandoff(state) {
+  if (!state) return;
+  if (state.tab) chosenSidebarTab.value = state.tab;
+  pendingInstruction = state.instruction || "";
+  if (editPanelRef.value && pendingInstruction) {
+    editPanelRef.value.setInstruction(pendingInstruction);
+    pendingInstruction = "";
+  }
+}
+
 defineExpose({
   // The picture on screen, which the grid selects when the reader closes.
   currentPicture: () => image.value,
+  handoffState,
+  restoreHandoff,
   saveMedia,
   saveMediaAs,
   copyMedia,
