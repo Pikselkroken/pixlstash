@@ -1713,6 +1713,8 @@ defineExpose({
   /** The caret is in the tag field: a host defers re-renders that would blur it. */
   editing: focused,
   pasteClipboard,
+  /** The pictures' tags are still being read. */
+  loading: tagDataLoading,
 });
 </script>
 
