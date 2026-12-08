@@ -490,6 +490,10 @@ export function useGridDragDrop(
     if (event.target && event.target.closest?.(".face-bbox-overlay")) {
       return;
     }
+    // A set tab drags the set, not the picture (#3320).
+    if (event.target && event.target.closest?.(".set-tabs")) {
+      return;
+    }
     const existing = event.dataTransfer.getData("application/json");
     if (existing) return;
     const selectionIds = getDragSelectionIds(img);

@@ -564,6 +564,7 @@ jobs:
           tests/test_folder_structure_commit.py
           tests/test_folder_structure_read.py
           tests/test_frame_count.py
+          tests/test_grid_set_ids.py
           tests/test_hub_bootstrap.py
           tests/test_hub_engine.py
           tests/test_hub_model_shelf_schema.py

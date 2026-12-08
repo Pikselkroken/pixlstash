@@ -665,9 +665,18 @@
               draggable="true"
               @dragstart.capture="handleContainerDragStart(img, $event)"
               @dragend.capture="handleDragEnd"
-              @dragover="handleStackReorderDragOver(img, $event)"
-              @drop="handleStackReorderDrop(img, $event)"
-              @dragleave="handleStackReorderDragLeave(img, $event)"
+              @dragover="
+                handleSetDragOver(img, $event) ||
+                  handleStackReorderDragOver(img, $event)
+              "
+              @drop="
+                handleSetDrop(img, $event) ||
+                  handleStackReorderDrop(img, $event)
+              "
+              @dragleave="
+                handleSetDragLeave(img, $event) ||
+                  handleStackReorderDragLeave(img, $event)
+              "
             >
               <!-- Top-left permanent badges (top→bottom): stack count, new run,
                    stack place, problem, reference folder, lock, share, Workbench -->
@@ -1119,6 +1128,32 @@
                   @toggle-favourite="toggleFavourite([img.id])"
                 />
               </div>
+              <!-- The picture's sets as tabs on the right edge (#3320), and
+                   what a set dragged over the card would do. -->
+              <SetTabs
+                :sets="cardSetTabs(img)"
+                :slot-set="
+                  setDropFor(img) && !setDropFor(img).refused
+                    ? setDropFor(img).drag
+                    : null
+                "
+                @open="openSetFromTab"
+              />
+              <div
+                v-if="setDropFor(img)"
+                class="set-drop-ring"
+                :class="{ 'set-drop-ring--refused': setDropFor(img).refused }"
+                :style="{ '--set-drop-color': setDropFor(img).drag.color }"
+                data-testid="set-drop-ring"
+              >
+                <span class="set-drop-tip">
+                  <v-icon
+                    v-if="setDropFor(img).drag.locked"
+                    size="14"
+                    >mdi-lock</v-icon
+                  >{{ setDropFor(img).label }}
+                </span>
+              </div>
             </div>
           </div>
           <div v-if="isImageSelected(img.id)" class="selection-overlay"></div>
@@ -1426,6 +1461,8 @@ import ImageGridContextMenu from "../widgets/ImageGridContextMenu.vue";
 import SearchResultBar from "../widgets/SearchResultBar.vue";
 import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import StackBadge from "../widgets/StackBadge.vue";
+import SetTabs from "../widgets/SetTabs.vue";
+import { useGridSetTabs } from "../../composables/useGridSetTabs.js";
 import StackEdgeTicks from "../widgets/StackEdgeTicks.vue";
 import { useGridComfyuiRuns } from "../../composables/useGridComfyuiRuns";
 import { useDetachedLightbox } from "../../composables/useDetachedLightbox";
@@ -1615,6 +1652,8 @@ const emit = defineEmits([
   // `{ id, name, seeds, returnFocusTo }`: the person's face clusters, seeded
   // from the selection (App.vue's FaceClustersDialog).
   "face-clusters",
+  // `{ id, name }`: a set tab on a card was clicked (#3320).
+  "open-set",
 ]);
 
 // Props
@@ -7089,6 +7128,23 @@ const {
     },
   },
 );
+
+// Set tabs on the cards, and dropping a set onto a card (#3320).
+const {
+  cardSetTabs,
+  openSetFromTab,
+  setDropFor,
+  handleSetDragOver,
+  handleSetDragLeave,
+  handleSetDrop,
+} = useGridSetTabs({
+  allGridImages,
+  lastFetchedGridImages,
+  selectedImageIds,
+  viewedSetIds: normalizedSelectedSetIds,
+  isReadOnly,
+  openSet: (set) => emit("open-set", { id: set.id, name: set.name }),
+});
 
 // Resolve circular dependency: wire _stackOps with the real functions now
 // that useStackOrdering has returned them.

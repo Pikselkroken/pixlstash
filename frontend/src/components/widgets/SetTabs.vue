@@ -1,0 +1,272 @@
+<template>
+  <div
+    v-if="sets.length || slotSet"
+    ref="root"
+    class="set-tabs"
+    :class="{ 'set-tabs--open': open }"
+    role="group"
+    :aria-label="`In ${sets.length} ${sets.length === 1 ? 'set' : 'sets'}`"
+    data-testid="set-tabs"
+    @mouseenter="scheduleOpen"
+    @mouseleave="closeUnlessPinned"
+    @click.stop
+    @dblclick.stop
+    @contextmenu.stop
+    @touchstart.stop
+  >
+    <button
+      v-for="set in shownSets"
+      :key="set.id"
+      type="button"
+      class="set-tab"
+      :class="`set-tab--ink-${setTabInk(set.set_color)}`"
+      :style="{ background: set.set_color || undefined }"
+      :aria-label="`Open set ${set.name}`"
+      draggable="true"
+      data-testid="set-tab"
+      @click="emit('open', set)"
+      @dragstart.stop="startSetDrag($event, set)"
+      @dragend="endSetDrag"
+    >
+      <v-icon :size="open ? 14 : 12" class="set-tab__icon">{{
+        iconFor(set)
+      }}</v-icon>
+      <template v-if="open">
+        <span class="set-tab__name">{{ set.name }}</span>
+        <span class="set-tab__count">{{ set.picture_count ?? 0 }}</span>
+        <v-icon size="14" class="set-tab__go">mdi-chevron-right</v-icon>
+      </template>
+    </button>
+    <!-- Where a set being dropped on this card will land. -->
+    <span
+      v-if="slotSet"
+      class="set-tab set-tab--slot"
+      :class="`set-tab--ink-${setTabInk(slotSet.color)}`"
+      :style="{ background: slotSet.color || undefined }"
+      aria-hidden="true"
+    >
+      <v-icon size="12" class="set-tab__icon">{{
+        slotSet.icon && slotSet.icon !== ICON_CARDS
+          ? slotSet.icon
+          : "mdi-bookmark"
+      }}</v-icon>
+    </span>
+    <button
+      v-if="!open && hiddenCount > 0"
+      type="button"
+      class="set-tab set-tab--more"
+      :aria-label="`Show all ${sets.length} sets`"
+      :aria-expanded="String(open)"
+      data-testid="set-tab-more"
+      @click="pinOpen"
+    >
+      +{{ hiddenCount }}
+    </button>
+  </div>
+</template>
+
+<script setup>
+// A picture's sets as index tabs on its grid card's right edge (#3320).
+//
+// At rest each set is a small tab in the set's colour, four deep, the fourth
+// turning into `+N` past that. Resting the pointer on the column pulls the
+// tabs out into labelled ones with the set's name and size. Every set tab opens
+// its set, collapsed or pulled out; `+N` pins the pulled-out shelf instead, so
+// a touch screen reaches the hidden sets. Dragging a tab drags the set, not the
+// picture (utils/setDrag.js).
+
+import { computed, onBeforeUnmount, ref } from "vue";
+import { ICON_CARDS } from "../../utils/setAppearance.js";
+import {
+  MAX_SET_TABS,
+  endSetDrag,
+  setTabInk,
+  startSetDrag,
+} from "../../utils/setDrag.js";
+
+const props = defineProps({
+  /** The set rows to draw, already filtered (see `cardSets`). */
+  sets: { type: Array, default: () => [] },
+  /** A set being dragged onto the card (`activeSetDrag`), drawn dashed. */
+  slotSet: { type: Object, default: null },
+});
+
+const emit = defineEmits(["open"]);
+
+// The shelf waits for the pointer to rest (--dur-1), so sweeping across the
+// grid does not set off a wave of shelves.
+const OPEN_DELAY_MS = 150;
+
+const root = ref(null);
+const open = ref(false);
+const pinned = ref(false);
+let openTimer = null;
+
+const hiddenCount = computed(() =>
+  props.sets.length > MAX_SET_TABS ? props.sets.length - (MAX_SET_TABS - 1) : 0,
+);
+
+const shownSets = computed(() =>
+  open.value || !hiddenCount.value
+    ? props.sets
+    : props.sets.slice(0, MAX_SET_TABS - 1),
+);
+
+function iconFor(set) {
+  return set.set_icon && set.set_icon !== ICON_CARDS
+    ? set.set_icon
+    : "mdi-bookmark";
+}
+
+function scheduleOpen() {
+  clearTimeout(openTimer);
+  openTimer = setTimeout(() => {
+    open.value = true;
+  }, OPEN_DELAY_MS);
+}
+
+function close() {
+  clearTimeout(openTimer);
+  open.value = false;
+  pinned.value = false;
+  document.removeEventListener("pointerdown", onOutsidePointer, true);
+}
+
+function closeUnlessPinned() {
+  if (pinned.value) {
+    clearTimeout(openTimer);
+    return;
+  }
+  close();
+}
+
+function onOutsidePointer(event) {
+  if (root.value && !root.value.contains(event.target)) close();
+}
+
+function pinOpen() {
+  clearTimeout(openTimer);
+  open.value = true;
+  pinned.value = true;
+  document.addEventListener("pointerdown", onOutsidePointer, true);
+}
+
+onBeforeUnmount(close);
+
+defineExpose({ open, pinned });
+</script>
+
+<style scoped>
+/* Under the score strip, so the hover-only stars keep their corner, and well
+   above the resolution badge. */
+.set-tabs {
+  position: absolute;
+  top: calc(var(--space-7) + var(--space-3));
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  z-index: var(--z-sticky);
+}
+
+.set-tabs--open {
+  z-index: var(--z-dropdown);
+}
+
+.set-tab {
+  display: flex;
+  align-items: center;
+  height: var(--control-h-sm);
+  width: calc(var(--space-6) + var(--space-1));
+  padding: 0 0 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  box-shadow: var(--elevation-2);
+  cursor: pointer;
+  transition: transform var(--dur-1) var(--ease-standard);
+}
+
+/* Shingled: each tab tucks a little under the one above. */
+.set-tab + .set-tab {
+  margin-top: calc(-1 * var(--space-1));
+}
+
+.set-tab--ink-dark {
+  color: rgb(var(--v-theme-dark-surface));
+}
+
+.set-tab--ink-light {
+  color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.set-tab--slot {
+  opacity: 0.55;
+  outline: var(--space-1) dashed rgb(var(--v-theme-on-dark-surface));
+  outline-offset: calc(-1 * var(--space-1));
+  cursor: default;
+}
+
+.set-tab--more {
+  background: rgb(var(--v-theme-dark-surface));
+  color: rgb(var(--v-theme-on-dark-surface));
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The tab under the pointer nudges out with a ring: that is the one a click
+   opens. */
+.set-tabs:not(.set-tabs--open) .set-tab:hover,
+.set-tab:focus-visible {
+  transform: translateX(calc(-1 * var(--space-1)));
+  box-shadow:
+    0 0 0 var(--focus-width) rgb(var(--v-theme-on-dark-surface)),
+    var(--elevation-2);
+  outline: none;
+  position: relative;
+}
+
+.set-tabs--open .set-tab {
+  width: auto;
+  min-width: var(--space-6);
+  height: var(--control-h);
+  gap: var(--space-3);
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  box-shadow: var(--elevation-3);
+}
+
+.set-tabs--open .set-tab + .set-tab {
+  margin-top: var(--space-1);
+}
+
+.set-tabs--open .set-tab:hover,
+.set-tabs--open .set-tab:focus-visible {
+  transform: translateX(calc(-1 * var(--space-2)));
+}
+
+.set-tab__count {
+  margin-left: auto;
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  opacity: var(--opacity-text-secondary);
+}
+
+/* The chevron marks the tab a click opens. */
+.set-tab__go {
+  display: none;
+}
+
+.set-tab:hover .set-tab__go,
+.set-tab:focus-visible .set-tab__go {
+  display: inline-flex;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .set-tab {
+    transition: none;
+  }
+}
+</style>
