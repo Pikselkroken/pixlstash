@@ -293,3 +293,14 @@ export function comfyuiOpenTarget(raw: unknown): string | null {
   }
   return url.toString();
 }
+
+/**
+ * Whether a window going from `from` to `to` lands on another origin: a
+ * backend restarted on a new port, or a bundled setup page. A URL that does
+ * not parse (the empty URL of a window that has loaded nothing yet) leaves
+ * nothing behind, so it answers false.
+ */
+export function changesOrigin(from: string, to: string): boolean {
+  if (!URL.canParse(from) || !URL.canParse(to)) return false;
+  return new URL(from).origin !== new URL(to).origin;
+}

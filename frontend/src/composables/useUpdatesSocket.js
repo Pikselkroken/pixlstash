@@ -26,6 +26,7 @@ import { patchWorkflowCard } from "../api/workflows";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
@@ -787,7 +788,14 @@ export function useUpdatesSocket({
         clearTimeout(updatesReconnectTimer);
       }
       handleUpdatesSocketClose(event, {
-        reload: () => window.location.reload(),
+        // The detached Lightbox window closes instead: its URL names a picture
+        // by an id from the old library, which in the new one is some other
+        // picture or none. The main window reloads and opens a new one on
+        // the next picture shown.
+        reload: () =>
+          useLightboxWindowStore().isLightboxWindow
+            ? window.close()
+            : window.location.reload(),
         reconnect: () => {
           // After a credential close this runs once the session check
           // answers, and the tab may have been torn down by then.

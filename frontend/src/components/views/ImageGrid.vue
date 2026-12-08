@@ -33,7 +33,7 @@
     :view-label="activeCategoryLabel"
     :dismissable="!detachedLightbox.store.isLightboxWindow"
     @close="closeLightbox()"
-    @apply-score="applyScore"
+    @apply-score="applyLightboxScore"
     @apply-favourite="applyLightboxFavourite"
     @set-guest-score="(img, n) => setGuestScore(img, n)"
     @update-description="updateDescriptionForImage"
@@ -7271,9 +7271,17 @@ const {
 });
 
 // The lightbox flips its own copy at once; a refused change puts it back there
-// as well as on the tiles.
+// as well as on the tiles, even after the reader has moved to another picture.
 async function applyLightboxFavourite(img, on) {
-  if (!(await setFavourite([img.id], on))) img.favourite = !on;
+  if (!(await setFavourite([img.id], on))) {
+    lightboxRef.value?.restoreRating(img.id, "favourite", on, !on);
+  }
+}
+
+async function applyLightboxScore(img, score, previous) {
+  if (!(await applyScore(img, score))) {
+    lightboxRef.value?.restoreRating(img.id, "score", score, previous);
+  }
 }
 
 // ============================================================
@@ -7604,8 +7612,13 @@ function closeLightbox(returnToOrigin = true) {
   }
   if (pendingGridImages.value !== null) {
     // A background fetch completed while the lightbox was open. Apply its
-    // result now that we're safe to update the grid.
-    allGridImages.value = pendingGridImages.value;
+    // result now that we're safe to update the grid. Kept on the same picture,
+    // not the same pixel: a stack or a removal made from the lightbox moves
+    // every later picture, and the fetch could not anchor while it was open.
+    const parked = pendingGridImages.value;
+    void keepViewAnchored(() => {
+      allGridImages.value = parked;
+    });
     pendingGridImages.value = null;
     pendingTagFilterRefresh.value = false;
     pendingLightboxGridRefresh.value = false;

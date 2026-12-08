@@ -45,7 +45,12 @@ const push = vi.fn();
 // produces `from: undefined` — which is a link that does not come back.
 const route = reactive({ name: "workflows", path: "/workflows", query: {} });
 vi.mock("vue-router", () => ({
-  useRouter: () => ({ push }),
+  useRouter: () => ({
+    push,
+    replace: ({ query }) => {
+      route.query = query;
+    },
+  }),
   useRoute: () => route,
 }));
 
@@ -550,6 +555,20 @@ describe("an operation's page", () => {
     await flush();
     expect(operations.shown).toBe(null);
     expect(wrapper.find(".owp").exists()).toBe(false);
+  });
+
+  it("drops the link when the sidebar leaves the linked page", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint", keep: "1" };
+    mountView();
+    await flush();
+    expect(operations.shown).toBe("inpaint");
+
+    // The sidebar's "All workflows" (pickPlace) changes only the store.
+    operations.shown = null;
+    await flush();
+    expect(route.query).toEqual({ keep: "1" });
+    expect(operations.shown).toBe(null);
   });
 
   it("keeps a page picked in the sidebar, which has no link", async () => {
