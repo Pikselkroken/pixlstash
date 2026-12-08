@@ -3,10 +3,10 @@ import { newOperationBatchId } from "../utils/apiClient";
 import {
   addPictureTag,
   bulkFetchTags,
+  bulkRemoveTag,
   confirmTagPrediction,
+  fetchTagSummary,
   listTagPredictions,
-  rejectTagPrediction,
-  removePictureTag,
 } from "../api/tags";
 import { errorDetail } from "../utils/apiError";
 import {
@@ -16,7 +16,10 @@ import {
 } from "../utils/dedup";
 import { useNoticeStore } from "../stores/useNoticeStore";
 
-/** How many pictures' tags a selection reads at most. */
+/**
+ * How many pictures' tags a selection reads one by one. Past it, coverage
+ * comes from the summary read, which counts over the whole selection.
+ */
 export const MAX_TAG_FETCH = 100;
 
 /**
@@ -50,6 +53,9 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
   // Likewise for the rejected tags: set when any picture's read failed.
   const predictionReadFailed = ref(false);
   const tagDataCapped = ref(false);
+  // Past the cap: `{ total, tags: [{ tag, count, locked }] }` over the whole
+  // selection, so coverage is true however many are selected. Null under it.
+  const tagSummary = ref(null);
   const fetchedPredictionData = ref([]);
   const predictionLoading = ref(false);
   const predictionAcceptanceThreshold = ref(0.95);
@@ -92,23 +98,36 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     const mine = (tagRead = new AbortController());
     if (!toFetch.length) {
       fetchedTagData.value = [];
+      tagSummary.value = null;
       tagDataReadFor.value = readFor;
       tagReadOut.value = false;
       return;
     }
     // A re-read of the same pictures (after a gesture) keeps its rows on
     // screen; another selection's rows go.
-    if (tagDataReadFor.value !== readFor) fetchedTagData.value = [];
+    if (tagDataReadFor.value !== readFor) {
+      fetchedTagData.value = [];
+      tagSummary.value = null;
+    }
     if (!fetchedTagData.value.length) tagReadOut.value = true;
     try {
-      const rows = await bulkFetchTags(toFetch, { signal: mine.signal });
+      // The first pictures' own tags (their tag ids, for the add-to-rest
+      // gesture), and past the cap the counts over all of them.
+      const [rows, summary] = await Promise.all([
+        bulkFetchTags(toFetch, { signal: mine.signal }),
+        tagDataCapped.value
+          ? fetchTagSummary(ids, { signal: mine.signal })
+          : null,
+      ]);
       if (mine !== tagRead) return;
       fetchedTagData.value = Array.isArray(rows) ? rows : [];
+      tagSummary.value = summary;
     } catch (e) {
       if (mine.signal.aborted) return;
       console.warn("Couldn't read the selected pictures' tags", e);
       if (mine === tagRead) {
         fetchedTagData.value = [];
+        tagSummary.value = null;
         tagReadFailed.value = true;
       }
     } finally {
@@ -215,19 +234,41 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     ]);
   }
 
-  const totalWithTagData = computed(() => fetchedTagData.value.length);
+  const totalWithTagData = computed(() =>
+    tagSummary.value
+      ? Number(tagSummary.value.total) || 0
+      : fetchedTagData.value.length,
+  );
 
   const tagFrequency = computed(() => {
     const freq = new Map();
+    const summary = tagSummary.value;
+    // Past the cap the counts are the summary's, over every selected picture;
+    // `tagsByImageId` still holds only the pictures read one by one.
+    for (const { tag, count, locked } of summary?.tags || []) {
+      freq.set(tag, {
+        count: Number(count) || 0,
+        locked: Number(locked) || 0,
+        tagsByImageId: new Map(),
+      });
+    }
     for (const img of fetchedTagData.value) {
       for (const t of img.tags || []) {
         const name = typeof t === "string" ? t : t.tag;
         const tagId = typeof t === "string" ? null : t.id;
         if (!name) continue;
-        if (!freq.has(name))
-          freq.set(name, { count: 0, tagsByImageId: new Map() });
+        if (!freq.has(name)) {
+          // Not in the summary (added between the two reads): counted here
+          // from the pictures read one by one, so it can still be removed.
+          freq.set(name, {
+            count: 0,
+            locked: 0,
+            fromRows: true,
+            tagsByImageId: new Map(),
+          });
+        }
         const entry = freq.get(name);
-        entry.count++;
+        if (!summary || entry.fromRows) entry.count++;
         entry.tagsByImageId.set(Number(img.id), tagId);
       }
     }
@@ -241,6 +282,8 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
       .map(([name, v]) => ({
         name,
         count: v.count,
+        locked: v.locked,
+        fromRows: Boolean(v.fromRows),
         tagsByImageId: v.tagsByImageId,
       }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
@@ -253,6 +296,8 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
       .map(([name, v]) => ({
         name,
         count: v.count,
+        locked: v.locked,
+        fromRows: Boolean(v.fromRows),
         tagsByImageId: v.tagsByImageId,
       }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
@@ -404,30 +449,41 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
   }
 
   /**
-   * Remove one tag from every selected picture that carries it.
+   * Remove one tag from every selected picture that carries it, however many
+   * are selected, in one request. The server also records the reject, so the
+   * tagger does not add the tag back (#3323).
    *
-   * @param {Object} tagEntry - the aggregated tag row (`name`, `tagsByImageId`).
+   * @param {Object} tagEntry - the aggregated tag row (`name`).
    * @param {Object} [options]
-   * @param {string} [options.batchId] - gesture batch id shared across the
-   *   fan-out (and with the reject that follows it on a drag), so the whole
-   *   gesture is one history step and one Ctrl+Z.
+   * @param {string} [options.batchId] - gesture batch id; removing several
+   *   chips at once shares one, so the whole gesture is one Ctrl+Z.
    */
   async function removeTagFromAll(
     tagEntry,
     { batchId = newOperationBatchId() } = {},
   ) {
-    if (tagActionLoading.value.includes(tagEntry.name)) return;
+    const ids = pictureIds();
+    if (!ids.length || tagActionLoading.value.includes(tagEntry.name)) return;
     tagActionLoading.value = [...tagActionLoading.value, tagEntry.name];
     tagError.value = "";
-    const tagIdOf = new Map(
-      [...tagEntry.tagsByImageId.entries()].filter(([, tagId]) => tagId != null),
-    );
     try {
-      const { done } = await fanOut(
-        [...tagIdOf.keys()],
-        (imgId) => removePictureTag(imgId, tagIdOf.get(imgId), { batchId }),
-        { verb: "Untagged" },
-      );
+      let result = null;
+      try {
+        result = await bulkRemoveTag(ids, tagEntry.name, { batchId });
+      } catch (e) {
+        console.warn(`Couldn't remove ${tagEntry.name} from the selection`, e);
+        tagError.value = `${tagEntry.name} was not removed: ${
+          errorDetail(e) || e?.message || String(e)
+        }`;
+      }
+      const done = result?.picture_ids || [];
+      const skipped = result?.skipped_locked?.length || 0;
+      if (skipped) {
+        useNoticeStore().warning(
+          lockedSkipSentence("Untagged", done.length, skipped),
+          { key: LOCKED_SKIP_NOTICE_KEY },
+        );
+      }
       if (done.length) {
         onApplied({ tag: tagEntry.name, pictureIds: done, action: "remove" });
       }
@@ -462,38 +518,6 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
         onApplied({ tag: tagEntry.name, pictureIds: done, action: "add" });
       }
       await refreshSelectionTags();
-    } finally {
-      tagActionLoading.value = tagActionLoading.value.filter(
-        (n) => n !== tagEntry.name,
-      );
-    }
-  }
-
-  /**
-   * Record the human NEG for a tag on every picture it was just removed from.
-   *
-   * @param {Object} tagEntry - the aggregated tag row (`name`, `tagsByImageId`).
-   * @param {Object} [options]
-   * @param {string} [options.batchId] - the gesture batch id of the removal this
-   *   reject belongs to.
-   */
-  async function rejectTagOnAll(tagEntry, { batchId } = {}) {
-    const imageIds = [...tagEntry.tagsByImageId.keys()];
-    // A second drop of the same tag while the first is still out would
-    // record every NEG twice.
-    if (!imageIds.length || tagActionLoading.value.includes(tagEntry.name)) {
-      return;
-    }
-    tagActionLoading.value = [...tagActionLoading.value, tagEntry.name];
-    try {
-      // The removal this follows already said which pictures a locked set
-      // kept, so its refusals here are not reported twice.
-      await fanOut(
-        imageIds,
-        (id) => rejectTagPrediction(id, tagEntry.name, { batchId }),
-        { verb: null },
-      );
-      await fetchSelectedImagePredictions();
     } finally {
       tagActionLoading.value = tagActionLoading.value.filter(
         (n) => n !== tagEntry.name,
@@ -564,6 +588,5 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
     addTagToRemaining,
     addTagsToAll,
     confirmPredictionOnAll,
-    rejectTagOnAll,
   };
 }

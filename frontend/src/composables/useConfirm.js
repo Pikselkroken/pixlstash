@@ -37,6 +37,7 @@ function normalizeOptions(options) {
     // this once if the user confirms with it ticked.
     onDontShowAgain:
       typeof o.onDontShowAgain === "function" ? o.onDontShowAgain : null,
+    dontShowAgainLabel: o.dontShowAgainLabel ?? "Don't show this again",
   };
 }
 
@@ -48,7 +49,8 @@ export function useConfirm() {
   /**
    * Ask the user to confirm. Resolves true (confirmed) / false (cancelled).
    * @param {string|Object} options - message string, or { title, message,
-   *   warning, confirmLabel, cancelLabel, danger, onDontShowAgain }.
+   *   warning, confirmLabel, cancelLabel, danger, onDontShowAgain,
+   *   dontShowAgainLabel }.
    * @returns {Promise<boolean>}
    */
   function confirm(options) {

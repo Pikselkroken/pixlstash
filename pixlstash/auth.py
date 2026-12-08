@@ -211,6 +211,9 @@ READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
+        # Tag counts over a selection - a pure GROUP BY that scope-filters its
+        # ids (see tags.tag_summary).
+        "/api/v1/pictures/tags/summary",
         "/api/v1/pictures/guest-scores",
         "/api/v1/pictures/guest-scores/session",
         # Membership lookup endpoints use POST for body size but are semantically read-only.

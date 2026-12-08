@@ -250,6 +250,8 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
 | POST | `/api/v1/pictures/tags/bulk_fetch` | scoped_list |  |  |
+| POST | `/api/v1/pictures/tags/bulk_remove` | picture_scoped | body=picture_ids |  |
+| POST | `/api/v1/pictures/tags/summary` | scoped_list |  |  |
 | GET | `/api/v1/pictures/{id}/tags` | picture_scoped | id=id |  |
 | POST | `/api/v1/pictures/{id}/tags` | picture_scoped | id=id |  |
 | DELETE | `/api/v1/pictures/{id}/tags` | picture_scoped | id=id |  |
