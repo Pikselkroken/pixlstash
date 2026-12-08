@@ -243,6 +243,9 @@ export function workflowFilterChips(filters, cards, setFilters) {
   if (filters.checkpoint != null) {
     push("checkpoint", "Checkpoint", filters.checkpoint, { checkpoint: null });
   }
+  if (filters.baseModel != null) {
+    push("base-model", "Base model", filters.baseModel, { baseModel: null });
+  }
   if (filters.source != null) {
     push("source", "Source", WORKFLOW_SOURCE_LABELS[filters.source], {
       source: null,

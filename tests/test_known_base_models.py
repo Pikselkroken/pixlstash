@@ -878,6 +878,7 @@ def test_a_card_slot_the_shelf_does_not_hold_is_named_from_its_filename():
     assert _mark_fields(None, None, "unet") == {
         "quant": None,
         "base_model_family": None,
+        "base_model_canonical": None,
     }
 
 
@@ -893,6 +894,33 @@ def test_a_base_model_the_shelf_cannot_answer_for_takes_its_filenames_family():
     assert _mark_fields(stated, "flux1-dev.sft", "unet")["base_model_family"] == "sdxl"
     # Only a base model: a VAE named for one is not a model of that family.
     assert _mark_fields(None, "flux1-dev.sft", "vae")["base_model_family"] is None
+
+
+def test_a_slot_names_the_base_model_its_fine_tunes_group_under():
+    """Fine-tunes and variants of one base model share one known base model."""
+    names = {
+        "qwen_image_2512_fp8.safetensors": "Qwen-Image",
+        "qwen_image_layered.safetensors": "Qwen-Image",
+        "sd_xl_refiner_1.0.safetensors": "SDXL 1.0",
+        "moodyKrea2MixUncensoredW_v80.safetensors": "Krea 2",
+    }
+    for name, base in names.items():
+        assert _mark_fields(None, name, "checkpoint")["base_model_canonical"] == base
+    # A name several shelf files share is read off the filename.
+    assert (
+        _mark_fields(ShelfMark(), "sd_xl_refiner_1.0.safetensors", "checkpoint")[
+            "base_model_canonical"
+        ]
+        == "SDXL 1.0"
+    )
+    # The shelf's identified base model wins over the filename's.
+    held = ShelfMark(base_model="sdxl", base_model_canonical="SDXL 1.0")
+    assert _mark_fields(held, "flux1-dev.sft", "unet")["base_model_canonical"] == (
+        "SDXL 1.0"
+    )
+    # A base model somebody typed that no entry knows is never second-guessed.
+    typed = ShelfMark(base_model="my own base")
+    assert _mark_fields(typed, "flux1-dev.sft", "unet")["base_model_canonical"] is None
 
 
 def test_a_training_run_wears_its_base_models_release_tile():

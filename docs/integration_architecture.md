@@ -1356,7 +1356,7 @@ the two sides have agreed:
    backend serves that document** with no mapping layer. Since #1623 it is one
    entry per workflow keyed `id`, and the fields are the ones in the `GET
    /workflows` row above; each slot is `{name, title, icon, base_model,
-   base_model_folded, sha256, base_model_family, mark, mark_tab, mark_colors,
+   base_model_folded, sha256, base_model_family, base_model_canonical, mark, mark_tab, mark_colors,
    mark_icon, mark_letters, mark_band, kind, quant, slot_label}` (the `mark*` fields are #1951's named
    tile, not the pre-#1623 card mark), and the stack
    fields are gone. The historical notes below that speak of a card, a stack

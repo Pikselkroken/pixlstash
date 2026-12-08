@@ -61,7 +61,10 @@ const PLACES = [
 ];
 
 const facetLit = computed(
-  () => store.filters.type != null || store.filters.checkpoint != null,
+  () =>
+    store.filters.type != null ||
+    store.filters.checkpoint != null ||
+    store.filters.baseModel != null,
 );
 
 const placeRows = computed(() => {
@@ -155,11 +158,11 @@ const byLabel = (a, b) =>
   }) || a.id.localeCompare(b.id);
 
 const baseRows = computed(() => {
-  const options = [...store.filterOptions.checkpoints];
+  const options = [...store.filterOptions.baseModels];
   if (baseSort.value === "name") options.sort(byLabel);
   return options.map((option) => ({
     ...option,
-    lit: !tpl.shown && store.filters.checkpoint === option.id,
+    lit: !tpl.shown && store.filters.baseModel === option.id,
   }));
 });
 
@@ -222,13 +225,14 @@ function pickFacet(key, id, event) {
     store.setFilters({ [key]: lit ? null : id });
     return;
   }
-  const other = key === "type" ? "checkpoint" : "type";
+  const other = key === "type" ? "baseModel" : "type";
   const alone = lit && store.place === "all" && store.filters[other] == null;
   store.setFilters({
     favouritesOnly: false,
     recent: false,
     type: null,
     checkpoint: null,
+    baseModel: null,
     [key]: alone ? null : id,
   });
 }
@@ -336,7 +340,7 @@ function pickFacet(key, id, event) {
         class="sidebar-list-item"
         :class="{ active: option.lit }"
         :aria-current="option.lit ? 'page' : undefined"
-        @click="pickFacet('checkpoint', option.id, $event)"
+        @click="pickFacet('baseModel', option.id, $event)"
       >
         <!-- The card strip's tile for this model, so a row and the cards it
              narrows to wear the same mark. Hidden: the label names it. -->

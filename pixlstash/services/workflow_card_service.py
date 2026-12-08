@@ -263,6 +263,11 @@ class SlotModel:
     # down to one file; a base model's family is then its filename's.
     sha256: Optional[str] = None
     base_model_family: Optional[str] = None
+    # The known base model this file was identified as, as the shelf's
+    # *Base model* column names it (``Qwen-Image``, ``SDXL 1.0``), filename
+    # guesses included, or ``None`` where nothing names one. What the
+    # Workflows sidebar groups fine-tunes and variants under.
+    base_model_canonical: Optional[str] = None
     # The tile a model with no icon is drawn with
     # (:func:`~pixlstash.utils.known_base_models.model_tile`): its name's one
     # or two lines, the tab, the colour stops, the glyph or the letters in its
@@ -766,6 +771,8 @@ class ShelfMark:
     filename: Optional[str] = None
     # ``model_tile``'s answer for the row, or None.
     tile: Optional[dict] = None
+    # The known base model the tile is drawn for (``tile_canonical``).
+    base_model_canonical: Optional[str] = None
 
 
 # What a default recipe's shelf loader shows when its id names no shelf row any
@@ -830,8 +837,9 @@ def model_marks(hub: HubDatabase, names: list[str]) -> dict[str, ShelfMark]:
             tuple(batch),
         ):
             canonical = row["base_model_canonical"] or fold(row["base_model"])
+            known = tile_canonical(canonical, row["base_model"], row["filename"])
             tile = model_tile(
-                tile_canonical(canonical, row["base_model"], row["filename"]),
+                known,
                 row["filename"],
                 row["display_name"],
                 checkpoint=row["file_kind"] == FILE_CHECKPOINT,
@@ -850,12 +858,13 @@ def model_marks(hub: HubDatabase, names: list[str]) -> dict[str, ShelfMark]:
                     or family_of(identify([row["base_model"]], [row["filename"]])[0]),
                     row["filename"],
                     tile,
+                    known,
                 )
     marks = {}
     for value, models in candidates.items():
         claimed = {titles.get(model_id) for model_id in models}
         title = claimed.pop() if len(claimed) == 1 and None not in claimed else None
-        marks[value] = ShelfMark(title, *pictures.get(value, (None,) * 8))
+        marks[value] = ShelfMark(title, *pictures.get(value, (None,) * 9))
     return marks
 
 
@@ -1330,7 +1339,12 @@ def _mark_fields(
             checkpoint=kind in BASE_MODEL_KINDS,
             adapter=kind == "lora",
         )
-        return {"quant": quant, "base_model_family": guessed, **(tile or {})}
+        return {
+            "quant": quant,
+            "base_model_family": guessed,
+            "base_model_canonical": canonical,
+            **(tile or {}),
+        }
     return {
         "title": mark.title,
         "icon": mark.icon,
@@ -1339,6 +1353,10 @@ def _mark_fields(
         "quant": quant,
         "sha256": mark.sha256,
         "base_model_family": mark.base_model_family or guessed,
+        # A stored base model is never second-guessed by the filename; a
+        # name several shelf files share has no row to read, so it is.
+        "base_model_canonical": mark.base_model_canonical
+        or (None if mark.base_model else canonical),
         **(mark.tile or {}),
     }
 
