@@ -932,7 +932,7 @@ def register_routes(router, server):
             return sorted(int(pid) for pid in changed), covers
 
         verb = "Favourited" if favourite else "Unfavourited"
-        (updated_ids, covers_changed), _operation = (
+        (updated_ids, covers_changed), _ = (
             operation_log_service.run_recorded_metadata_task(
                 server.vault,
                 _set_favourite,
