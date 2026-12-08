@@ -130,10 +130,10 @@ title bar's other buttons.
 | Step | Token | Used for |
 |---|---|---|
 | Heading | `--text-md` 500 | the picture's title in the inspector, the one content heading in the chrome |
-| Control | `--text-base` | everything you click to go somewhere or do something: the workspace switch, title-bar and toolbar buttons (Set and Project included), sidebar rows, the scope slot, the selection pill. The library name takes 600 |
-| Field and reading | `--text-sm` | text fields, the segmented switch, the description, a property's value |
+| Control | `--text-base` | everything you click to go somewhere or do something: the workspace switch (navigation, though it is drawn as a segmented track), the title bar's bar buttons, toolbar buttons (the lightbox's Set and Project included), sidebar rows, the scope slot, the selection pill. The library name takes 600 |
+| Field and reading | `--text-sm` | text fields, the sidebar's Library / Folders switch, the description, a property's value |
 | Metadata | `--text-xs` | counts, the position and zoom readouts, tag chips, a property's name, captions, the grid's breadcrumb and date range |
-| Label | `--text-2xs` | uppercase section labels and inspector tabs, keycaps, a chip's confidence |
+| Label | `--text-2xs` | uppercase section labels and inspector tabs, keycaps, a chip's confidence, the title bar's update notice |
 
 The sidebar's category heads (Review, People, Sets) are labels, so they sit
 below the rows they name. That is on purpose.
