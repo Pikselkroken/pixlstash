@@ -10,7 +10,7 @@
 // region and draws min/maximize/close on non-mac platforms (macOS keeps its
 // native traffic lights). All desktop calls go through
 // `window.pixlstashDesktop?.…`, so they no-op in a browser.
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { useVersionCheck } from "../composables/useVersionCheck";
 import {
@@ -57,6 +57,22 @@ const isMac = /mac/i.test(
     (navigator.platform || navigator.userAgent)) ||
     "",
 );
+
+// A narrow window: Tasks, the Guide and the Lightbox's buttons fold to their
+// glyphs, so the window controls stay on screen. Measured on the e2e fixture,
+// the labelled end group with a Lightbox open is 526px and folded 346px, the
+// switch 398px, and the start column needs ~200px without the wordmark. At
+// Electron's minimum width (MAIN_WINDOW_MIN in electron/src/main.ts, 1024) the
+// start column gets 280px; change the two together. The wordmark yields at NARROW_WORDMARK_PX.
+const NARROW_QUERY = "(max-width: 1280px)";
+const narrowMql =
+  typeof window !== "undefined" ? (window.matchMedia?.(NARROW_QUERY) ?? null) : null;
+const narrow = ref(Boolean(narrowMql?.matches));
+function onNarrowChange(event) {
+  narrow.value = event.matches;
+}
+narrowMql?.addEventListener?.("change", onNarrowChange);
+onBeforeUnmount(() => narrowMql?.removeEventListener?.("change", onNarrowChange));
 
 const route = useRoute();
 const modelShelfStore = useModelShelfStore();
@@ -370,7 +386,9 @@ const close = () => desktop?.windowClose?.();
           "
           :disabled="!lightboxWindow.live"
           @click="lightboxWindow.focus()"
-          >Lightbox on display 2</AppBarButton
+          ><template v-if="!narrow" #default
+            >Lightbox on display 2</template
+          ></AppBarButton
         >
         <AppBarButton
           class="bar-split-menu"
@@ -386,7 +404,7 @@ const close = () => desktop?.windowClose?.();
         tooltip="Move the Lightbox to a window of its own, for a second display"
         data-testid="titlebar-detach"
         @click="emit('detach-lightbox')"
-        >Detach Lightbox</AppBarButton
+        ><template v-if="!narrow" #default>Detach Lightbox</template></AppBarButton
       >
       <div
         v-if="updateAvailable && !updateDismissed && !slim"
@@ -427,7 +445,7 @@ const close = () => desktop?.windowClose?.();
         :percent="tasksStore.transientProgress.percent"
         anchor="inline"
       />
-      <TitleBarTasks v-if="!isReadOnly && !slim" />
+      <TitleBarTasks v-if="!isReadOnly && !slim" :compact="narrow" />
       <!-- The Guide (#2825): what PixlStash can do, and where to click. -->
       <RouterLink
         v-if="!isReadOnly && !slim"
@@ -442,7 +460,7 @@ const close = () => desktop?.windowClose?.();
           :aria-current="currentWorkspace === 'guide' ? 'page' : undefined"
           data-testid="titlebar-guide"
           @click="navigate"
-          >Guide</AppBarButton
+          ><template v-if="!narrow" #default>Guide</template></AppBarButton
         >
       </RouterLink>
       <AppBarButton
@@ -573,6 +591,10 @@ const close = () => desktop?.windowClose?.();
   gap: var(--space-3);
   min-width: 0;
   padding: 0 var(--space-4);
+  /* The library picker keeps a minimum width, so in a window too narrow for
+     it the column cuts it off rather than painting it over the switch. Only
+     across: a focus ring above or below still shows. */
+  overflow-x: clip;
 }
 
 /* Leave room for the native traffic lights on macOS. */
@@ -806,8 +828,10 @@ const close = () => desktop?.windowClose?.();
 }
 
 /* A narrow window: the wordmark and the update line yield before the switch
-   is pushed off centre or the library name is squeezed to a sliver. */
-@media (max-width: 1000px) {
+   is pushed off centre or the library name is squeezed to a sliver. 1100px
+   (NARROW_WORDMARK_PX): below it the folded end group leaves the start column
+   too little for the wordmark as well as the picker. */
+@media (max-width: 1100px) {
   .titlebar-name {
     display: none;
   }
