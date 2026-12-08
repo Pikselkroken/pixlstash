@@ -823,7 +823,8 @@ defineExpose({
   width: 100%;
   min-height: 56px;
   border-radius: var(--radius-md);
-  font-size: var(--text-xs);
+  /* Reading text: one step above the tag chips and captions around it. */
+  font-size: var(--text-sm);
   border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
   background: rgba(var(--v-theme-shadow), 0.35);
   color: rgb(var(--v-theme-on-dark-surface));

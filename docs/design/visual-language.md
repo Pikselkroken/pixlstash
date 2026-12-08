@@ -121,6 +121,23 @@ warm near-black). 700 is reserved. **Hierarchy comes from weight, color, and spa
 much as size** — a 14px 600-weight label in full-strength text over a 13px 400-weight
 secondary in 60% text separates cleanly without changing point size.
 
+### The hierarchy in the chrome
+The title bar, sidebar, toolbars and inspector use five steps of the ramp, and
+each step has one job. Peers share a size. A thing never sits smaller than
+something it ranks above, so the workspace switch is not smaller than the
+title bar's other buttons.
+
+| Step | Token | Used for |
+|---|---|---|
+| Heading | `--text-md` 500 | the picture's title in the inspector, the one content heading in the chrome |
+| Control | `--text-base` | everything you click to go somewhere or do something: the workspace switch, title-bar and toolbar buttons (Set and Project included), sidebar rows, the scope slot, the selection pill. The library name takes 600 |
+| Field and reading | `--text-sm` | text fields, the segmented switch, the description, a property's value |
+| Metadata | `--text-xs` | counts, the position and zoom readouts, tag chips, a property's name, captions, the grid's breadcrumb and date range |
+| Label | `--text-2xs` | uppercase section labels and inspector tabs, keycaps, a chip's confidence |
+
+The sidebar's category heads (Review, People, Sets) are labels, so they sit
+below the rows they name. That is on purpose.
+
 ### The section label
 The recurring uppercase label is already a global class. Use it; do not re-roll it.
 It is the app's one voice for "here is a group": inspector sections, the lightbox

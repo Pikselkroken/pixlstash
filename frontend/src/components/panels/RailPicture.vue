@@ -1017,7 +1017,8 @@ button.rail-face-edit:hover,
   width: 100%;
   height: auto;
   padding: var(--space-1);
-  font-size: var(--text-2xs);
+  /* A caption, not a section label: 11px is for uppercase labels and counts. */
+  font-size: var(--text-xs);
   line-height: 1;
 }
 
@@ -1107,6 +1108,9 @@ button.rail-face-edit:hover,
 
 .rail-picture__props dd {
   margin: 0;
+  /* The value is what you came to read; its name stays at the rail's caption
+     size. */
+  font-size: var(--text-sm);
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
