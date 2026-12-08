@@ -47,6 +47,15 @@ describe("scroll anchor", () => {
     expect(resolveScrollAnchor(null, grid([1]), topOf)).toBeNull();
   });
 
+  it("skips a picture whose place in the new layout is unknown", () => {
+    const anchor = captureScrollAnchor(grid(range(0, 50)), topOf, 500);
+    // Picture 25 has no measured top yet; 24 has one and holds the view.
+    const top = resolveScrollAnchor(anchor, grid(range(0, 50)), (i) =>
+      i === 25 ? null : topOf(i),
+    );
+    expect(top).toBe(topOf(24));
+  });
+
   it("gives up when none of the pictures is left", () => {
     const anchor = captureScrollAnchor(grid(range(0, 50)), topOf, 500);
     expect(resolveScrollAnchor(anchor, grid(range(100, 150)), topOf)).toBe(

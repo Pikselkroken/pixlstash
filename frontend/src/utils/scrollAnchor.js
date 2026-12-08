@@ -70,7 +70,7 @@ export function resolveScrollAnchor(candidates, images, topOf) {
     const index = indexById.get(id);
     if (index === undefined) continue;
     const top = topOf(index);
-    if (top === null) return null;
+    if (top === null) continue;
     return Math.max(0, top - Math.max(0, offset));
   }
   return null;
