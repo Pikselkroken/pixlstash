@@ -164,4 +164,46 @@ describe("the pills on a sidebar click", () => {
     expect(ws.pendingExternalImportIds).toEqual([]);
     wrapper.unmount();
   });
+
+  it("are cleared when a person re-click turns a person-only filter off", async () => {
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: 7, ids: [7], projectContext: ANY });
+    useFilterStore().noSetFilter = true;
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([11]);
+
+    await api.handleSelectCharacter({ id: 7, ids: [7], projectContext: ANY });
+
+    expect(ws.pendingExternalImportIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("survive an All Pictures re-click with a person-only filter on", async () => {
+    // All Pictures keeps those filters, so nothing refetches.
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
+    useFilterStore().noCharacterFilter = true;
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([11]);
+
+    await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
+
+    expect(useFilterStore().noCharacterFilter).toBe(true);
+    expect(ws.pendingExternalImportIds).toEqual([11]);
+    wrapper.unmount();
+  });
+
+  it("are cleared when a re-click resets the multi mode to union", async () => {
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: 7, ids: [7], projectContext: ANY });
+    useSelectionStore().setCharacterMultiMode("intersection");
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([11]);
+
+    await api.handleSelectCharacter({ id: 7, ids: [7], projectContext: ANY });
+
+    expect(useSelectionStore().characterMultiMode).toBe("union");
+    expect(ws.pendingExternalImportIds).toEqual([]);
+    wrapper.unmount();
+  });
 });

@@ -105,8 +105,19 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
       selectionStore.selectedSet == null &&
       !(selectionStore.selectedSetIds || []).length &&
       !selectionStore.selectedFolderFilter &&
-      // Clearing Favourites below on the way into the Scrapheap refetches.
-      !(charId === SCRAPHEAP_PICTURES_ID && filterStore.favouriteOnlyFilter) &&
+      // The writes below that refetch the grid on their own make it a change
+      // too: the person-only filter reset, the multi mode back to union, and
+      // on the way into the Scrapheap Favourites off and the likeness sort.
+      !(
+        charId !== ALL_PICTURES_ID &&
+        (filterStore.noCharacterFilter || filterStore.noSetFilter)
+      ) &&
+      !(ids.length <= 1 && selectionStore.characterMultiMode !== "union") &&
+      !(
+        charId === SCRAPHEAP_PICTURES_ID &&
+        (filterStore.favouriteOnlyFilter ||
+          sortStore.selectedSort === "LIKENESS_GROUPS")
+      ) &&
       (!projectContext ||
         (projectContext.mode === projectStore.projectViewMode &&
           projectContext.projectId === projectStore.selectedProjectId));
