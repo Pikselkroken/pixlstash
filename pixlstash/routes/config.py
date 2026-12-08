@@ -293,6 +293,14 @@ def create_router(server) -> APIRouter:
                 "for. Blank or null resets it, so the welcome shows again."
             ),
         )
+        stack_cover_order: Optional[list[str]] = Field(
+            default=None,
+            description=(
+                "The order a new stack is sorted in, so its first picture is "
+                "the cover: favourite, stars, smart_score, resolution and "
+                "newest or oldest, once each. Null resets it to the default."
+            ),
+        )
         embed_watermark: Optional[bool] = None
         keep_workflow_on_export: Optional[bool] = Field(
             default=None,

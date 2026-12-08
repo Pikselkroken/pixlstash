@@ -218,7 +218,7 @@
           <span class="pill-verb-label">Train LoRA</span>
         </AppBarButton>
         <!-- Upscale… (#1868): the keepers picked after a run, upscaled and
-             stacked on top of themselves. Pictures only: a video has no
+             added to the end of their own stacks. Pictures only: a video has no
              picture loader to go behind. -->
         <AppBarButton
           v-if="canUpscale"

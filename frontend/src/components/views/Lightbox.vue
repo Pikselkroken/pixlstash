@@ -1104,6 +1104,14 @@
           :apply-to-ids="applyToIds"
           :comfyui-configured="comfyuiConfigured"
           @show-picture="showEditResult"
+          @stack-changed="
+            (imageId, stackId) =>
+              emit('lightbox-change', {
+                imageId,
+                fields: { stack: true },
+                stackId: String(stackId),
+              })
+          "
           @running="(on) => (editRunning = on)"
           @more-options="(payload) => emit('edit-more-options', payload)"
         >
@@ -1166,8 +1174,8 @@
                   Crop
                 </AppButton>
                 <!-- Upscale… (#1868): this picture, by the factor and model
-                     the Run popup's added upscale remembers, stacked on top
-                     of it. -->
+                     the Run popup's added upscale remembers, added to the
+                     end of its stack. -->
                 <AppButton
                   v-if="canUpscaleCurrent"
                   size="sm"

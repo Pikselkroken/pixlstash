@@ -38,6 +38,7 @@ vi.mock("./ImportFoldersSection.vue", () => ({
   },
 }));
 vi.mock("./VideoCopiesSection.vue", () => ({ default: sectionStub }));
+vi.mock("./StacksSection.vue", () => ({ default: sectionStub }));
 vi.mock("./ModelFoldersSection.vue", () => ({ default: sectionStub }));
 vi.mock("./PrivacySection.vue", () => ({ default: sectionStub }));
 vi.mock("./SharingSection.vue", () => ({ default: sectionStub }));
@@ -109,6 +110,7 @@ describe("UserSettingsDialog library navigation", () => {
       "Library",
       "settings-nav-libraries",
       "settings-nav-recovery",
+      "settings-nav-stacks",
       "Tags",
       "settings-nav-behaviour",
       "settings-nav-smart-score",
@@ -213,6 +215,7 @@ describe("UserSettingsDialog library navigation", () => {
         "settings-nav-privacy",
         "settings-nav-libraries",
         "settings-nav-recovery",
+        "settings-nav-stacks",
         "settings-nav-behaviour",
         "settings-nav-smart-score",
         "settings-nav-models",

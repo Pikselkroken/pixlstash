@@ -825,7 +825,8 @@ def cover_order_key(member: CandidateMember) -> tuple:
        shot.
     4. **Human stars** (``Picture.score``). Deliberately below the quality
        tiers here, although the canonical stack order
-       (``routes/stacks.py::_stack_order_key`` / the sweep keeper) puts it
+       (the sweep keeper, and the default ``stack_cover_order`` after a
+       favourite) puts it
        first: duplicates of one shot rarely carry different stars, and the
        post-stack metadata union lifts every member to ``max(score)`` anyway,
        so inside a duplicate group stars barely discriminate - and the owner's

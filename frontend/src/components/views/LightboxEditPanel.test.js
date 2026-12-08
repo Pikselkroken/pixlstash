@@ -33,7 +33,10 @@ vi.mock("../../api/pictures", () => ({
   getPictureMetadata: vi.fn(async () => ({ stack_id: null })),
   pictureThumbnailUrl: (id) => `/thumb/${id}`,
 }));
-vi.mock("../../api/stacks", () => ({ listStackPictures: vi.fn(async () => []) }));
+vi.mock("../../api/stacks", () => ({
+  listStackPictures: vi.fn(async () => []),
+  setStackMemberPosition: vi.fn(async () => ({})),
+}));
 vi.mock("../../api/comfyui", () => ({
   getNodePack: vi.fn(),
   installNodePack: vi.fn(),
@@ -704,6 +707,41 @@ describe("the Edit tab", () => {
       await vi.advanceTimersByTimeAsync(1500);
       await showIt().trigger("click");
       expect(wrapper.emitted("show-picture")).toEqual([[99, 7]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The result joins the end of the stack (#3318); Make cover leads with it.
+  it("makes the result the cover of its stack on Make cover", async () => {
+    const pictures = await import("../../api/pictures");
+    const stacks = await import("../../api/stacks");
+    pictures.getPictureMetadata.mockResolvedValue({ stack_id: 3 });
+    stacks.listStackPictures.mockResolvedValue([{ id: 7, stack_id: 3 }]);
+    stacks.setStackMemberPosition.mockClear();
+    const wrapper = await mountPanel();
+    const makeCover = () =>
+      wrapper.findAll("button").find((b) => b.text() === "Make cover");
+    vi.useFakeTimers();
+    try {
+      await wrapper.find("button.run").trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      await wrapper.setProps({ comfyuiProgress: { status: "completed" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makeCover()).toBeUndefined();
+      stacks.listStackPictures.mockResolvedValue([
+        { id: 7, stack_id: 3 },
+        { id: 99, stack_id: 3, created_at: "2026-01-01T00:00:00Z" },
+      ]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(wrapper.text()).toContain("added to the end of the stack");
+      expect(wrapper.text()).not.toContain("Adding it to the stack");
+      await makeCover().trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stacks.setStackMemberPosition).toHaveBeenCalledWith(3, 99, 0);
+      expect(wrapper.emitted("stack-changed")).toEqual([[99, 3]]);
+      expect(makeCover()).toBeUndefined();
+      expect(wrapper.text()).toContain("It is the cover now.");
     } finally {
       vi.useRealTimers();
     }

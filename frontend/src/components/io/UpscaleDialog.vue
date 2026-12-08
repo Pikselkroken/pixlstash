@@ -2,7 +2,7 @@
   <!-- Upscale… (#1868): the selection pill's and the lightbox's verb, for the
        keepers picked by eye after a run. The same nodes and the same
        remembered factor and model as the Run popup's added upscale; each
-       result is stacked on top of its picture. Mounted once, in App.vue. -->
+       result joins the end of its picture's stack. Mounted once, in App.vue. -->
   <AppDialog
     :open="open"
     :title="title"

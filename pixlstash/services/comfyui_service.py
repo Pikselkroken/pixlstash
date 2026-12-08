@@ -1753,11 +1753,17 @@ def _import_comfyui_outputs(
     return new_ids, duplicate_ids
 
 
-def _assign_outputs_to_stack_top(
+def _assign_outputs_to_stack_end(
     server,
     stack_id: int,
     picture_ids: list[int],
 ) -> None:
+    """Add a run's output to the end of its source's stack.
+
+    The output does not take the cover (#3318): the cover changes only when
+    someone presses Make cover or hearts a member, as an import from a watch
+    folder already does.
+    """
     if not stack_id or not picture_ids:
         return
 
@@ -1765,27 +1771,21 @@ def _assign_outputs_to_stack_top(
         stack = session.get(PictureStack, stack_id)
         if stack is None:
             return
-        pics = session.exec(select(Picture).where(Picture.stack_id == stack_id)).all()
-        has_positions = any(pic.stack_position is not None for pic in pics)
-        shift = len(picture_ids)
-        if has_positions and shift:
-            for pic in pics:
-                if pic.id in picture_ids:
-                    continue
-                if pic.stack_position is not None:
-                    pic.stack_position += shift
-                    session.add(pic)
-
+        # Live members renumbered first, so the outputs follow them in order.
+        normalize_stack_positions(session, stack_id)
+        session.flush()
+        end = len(
+            session.exec(select(Picture.id).where(Picture.stack_id == stack_id)).all()
+        )
         for idx, pic_id in enumerate(picture_ids):
             pic = session.get(Picture, pic_id)
-            if pic is None:
+            if pic is None or pic.stack_id == stack_id:
                 continue
             pic.stack_id = stack_id
-            pic.stack_position = idx
+            pic.stack_position = end + idx
             session.add(pic)
-
-        # Guarantee a contiguous 0-based ordering (and a position-0 leader for
-        # the grid) regardless of any pre-existing NULL/gapped positions.
+        session.flush()
+        # Contiguous 0-based again, with the live members ahead of deleted ones.
         normalize_stack_positions(session, stack_id)
 
         stack.updated_at = datetime.now(timezone.utc)
@@ -2459,7 +2459,7 @@ def _process_comfyui_outputs(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
             )
         if stack_id and new_ids:
-            _assign_outputs_to_stack_top(pinned_server, stack_id, new_ids)
+            _assign_outputs_to_stack_end(pinned_server, stack_id, new_ids)
         if new_ids:
             # Both I2I and T2I defer to the same mechanism: mark the output with
             # its source, let face extraction find the output's REAL faces, and

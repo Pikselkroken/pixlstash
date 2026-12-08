@@ -6,6 +6,7 @@ import re
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfyui_connections
+from pixlstash.stacking import load_stack_cover_order, normalize_stack_cover_order
 from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
 
 from pixlstash.utils.system_utils import (  # noqa: F401
@@ -217,6 +218,9 @@ def serialize_user_config(user) -> dict:
     # Include tagger_settings, filling in defaults for any missing entries.
     config["tagger_settings"] = _load_tagger_settings(source)
     config["whats_changed"] = _load_whats_changed(source)
+    config["stack_cover_order"] = load_stack_cover_order(
+        getattr(source, "stack_cover_order", None)
+    )
 
     return config
 
@@ -374,6 +378,7 @@ def apply_user_config_patch(user, patch_data) -> bool:
         "whats_changed",
         "guide_welcome_seen",
         "tagger_settings",
+        "stack_cover_order",
     }
 
     # Every telemetry category is off unless explicitly turned on, so a blank or
@@ -688,6 +693,21 @@ def apply_user_config_patch(user, patch_data) -> bool:
             continue
         if key == "tagger_settings":
             updated |= _apply_tagger_settings_patch(user, value)
+            continue
+        if key == "stack_cover_order":
+            if value in ("", None, "null"):
+                new_value = None
+            else:
+                order = normalize_stack_cover_order(value)
+                if order is None:
+                    raise ValueError(
+                        "stack_cover_order must list favourite, stars, "
+                        "smart_score, resolution and newest or oldest, once each"
+                    )
+                new_value = json.dumps(order)
+            if user.stack_cover_order != new_value:
+                user.stack_cover_order = new_value
+                updated = True
             continue
         current_value = getattr(user, key, None)
         if current_value != value:
