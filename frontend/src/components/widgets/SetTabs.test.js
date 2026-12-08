@@ -54,7 +54,11 @@ describe("SetTabs", () => {
     const wrapper = mountTabs({ sets: SETS.slice(0, 2) });
     await wrapper.get('[data-testid="set-tabs"]').trigger("mouseenter");
     expect(wrapper.text()).not.toContain("Set 1");
-    vi.advanceTimersByTime(150);
+    // Generous, so a pointer that came to click a tab gets there first.
+    vi.advanceTimersByTime(999);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).not.toContain("Set 1");
+    vi.advanceTimersByTime(1);
     await wrapper.vm.$nextTick();
     expect(wrapper.text()).toContain("Set 1");
     expect(wrapper.text()).toContain("20");

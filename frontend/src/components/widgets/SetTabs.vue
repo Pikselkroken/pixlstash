@@ -22,7 +22,7 @@
       type="button"
       class="set-tab"
       :class="`set-tab--ink-${setTabInk(set.set_color)}`"
-      :style="{ background: set.set_color || undefined }"
+      :style="{ '--set-tab-bg': set.set_color || undefined }"
       :aria-label="`Open set ${set.name}`"
       draggable="true"
       data-testid="set-tab"
@@ -30,13 +30,13 @@
       @dragstart.stop="startSetDrag($event, set)"
       @dragend="endSetDrag"
     >
-      <v-icon :size="open ? 14 : 12" class="set-tab__icon">{{
+      <v-icon :size="open ? 12 : 10" class="set-tab__icon">{{
         iconFor(set)
       }}</v-icon>
       <template v-if="open">
         <span class="set-tab__name">{{ set.name }}</span>
         <span class="set-tab__count">{{ set.picture_count ?? 0 }}</span>
-        <v-icon size="14" class="set-tab__go">mdi-chevron-right</v-icon>
+        <v-icon size="12" class="set-tab__go">mdi-chevron-right</v-icon>
       </template>
     </button>
     <!-- Where a set being dropped on this card will land. -->
@@ -44,10 +44,10 @@
       v-if="slotSet"
       class="set-tab set-tab--slot"
       :class="`set-tab--ink-${setTabInk(slotSet.color)}`"
-      :style="{ background: slotSet.color || undefined }"
+      :style="{ '--set-tab-bg': slotSet.color || undefined }"
       aria-hidden="true"
     >
-      <v-icon size="12" class="set-tab__icon">{{
+      <v-icon size="10" class="set-tab__icon">{{
         slotSet.icon && slotSet.icon !== ICON_CARDS
           ? slotSet.icon
           : "mdi-bookmark"
@@ -95,9 +95,10 @@ const props = defineProps({
 
 const emit = defineEmits(["open"]);
 
-// The shelf waits for the pointer to rest (--dur-1), so sweeping across the
-// grid does not set off a wave of shelves.
-const OPEN_DELAY_MS = 150;
+// The shelf waits a full second for the pointer to rest, so a pointer that
+// came to click a tab can do so before the shelf pulls out under it, and
+// sweeping across the grid does not set off a wave of shelves.
+const OPEN_DELAY_MS = 1000;
 
 const root = ref(null);
 const open = ref(false);
@@ -160,37 +161,56 @@ defineExpose({ open, pinned });
 
 <style scoped>
 /* Under the score strip, so the hover-only stars keep their corner, and well
-   above the resolution badge. */
+   above the resolution badge. The tabs stack flush as one strip: only its top
+   and bottom corners are rounded, and the strip carries the one shadow. */
 .set-tabs {
   position: absolute;
   top: calc(var(--space-7) + var(--space-3));
   right: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  box-shadow: var(--elevation-2);
   z-index: var(--z-sticky);
 }
 
 .set-tabs--open {
+  box-shadow: var(--elevation-3);
   z-index: var(--z-dropdown);
 }
 
+/* See-through at rest so the photo shows behind the strip; the tab under the
+   pointer and the pulled-out shelf go solid so a name reads. */
 .set-tab {
+  --set-tab-fill: var(--set-tab-bg, rgb(var(--v-theme-dark-surface)));
   display: flex;
   align-items: center;
-  height: var(--control-h-sm);
-  width: calc(var(--space-6) + var(--space-1));
-  padding: 0 0 0 var(--space-2);
+  justify-content: center;
+  height: calc(var(--space-5) + var(--space-2));
+  min-width: var(--space-5);
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
-  box-shadow: var(--elevation-2);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--set-tab-fill) 75%, transparent);
   cursor: pointer;
-  transition: transform var(--dur-1) var(--ease-standard);
+  transition:
+    transform var(--dur-1) var(--ease-standard),
+    background-color var(--dur-1) var(--ease-standard);
 }
 
-/* Shingled: each tab tucks a little under the one above. */
-.set-tab + .set-tab {
-  margin-top: calc(-1 * var(--space-1));
+.set-tab:first-child {
+  border-top-left-radius: var(--radius-sm);
+}
+
+.set-tab:last-child {
+  border-bottom-left-radius: var(--radius-sm);
+}
+
+.set-tab:hover,
+.set-tab:focus-visible,
+.set-tabs--open .set-tab {
+  background: var(--set-tab-fill);
 }
 
 .set-tab--ink-dark {
@@ -209,7 +229,7 @@ defineExpose({ open, pinned });
 }
 
 .set-tab--more {
-  background: rgb(var(--v-theme-dark-surface));
+  padding: 0 var(--space-1);
   color: rgb(var(--v-theme-on-dark-surface));
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
@@ -220,9 +240,7 @@ defineExpose({ open, pinned });
    opens. */
 .set-tabs:not(.set-tabs--open) .set-tab:hover {
   transform: translateX(calc(-1 * var(--space-1)));
-  box-shadow:
-    0 0 0 var(--focus-width) rgb(var(--v-theme-on-dark-surface)),
-    var(--elevation-2);
+  box-shadow: 0 0 0 var(--focus-width) rgb(var(--v-theme-on-dark-surface));
   position: relative;
 }
 
@@ -235,19 +253,13 @@ defineExpose({ open, pinned });
 }
 
 .set-tabs--open .set-tab {
-  width: auto;
-  min-width: var(--space-6);
-  height: var(--control-h);
-  gap: var(--space-3);
-  padding: 0 var(--space-3);
-  font-size: var(--text-sm);
+  justify-content: flex-start;
+  height: var(--control-h-sm);
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
   font-weight: var(--weight-medium);
   white-space: nowrap;
-  box-shadow: var(--elevation-3);
-}
-
-.set-tabs--open .set-tab + .set-tab {
-  margin-top: var(--space-1);
 }
 
 .set-tabs--open .set-tab:hover,
@@ -262,14 +274,15 @@ defineExpose({ open, pinned });
   opacity: var(--opacity-text-secondary);
 }
 
-/* The chevron marks the tab a click opens. */
+/* The chevron marks the tab a click opens. It keeps its room when hidden, so
+   the shelf does not change width under the pointer. */
 .set-tab__go {
-  display: none;
+  visibility: hidden;
 }
 
 .set-tab:hover .set-tab__go,
 .set-tab:focus-visible .set-tab__go {
-  display: inline-flex;
+  visibility: visible;
 }
 
 @media (prefers-reduced-motion: reduce) {
