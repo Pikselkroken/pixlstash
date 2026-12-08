@@ -5,7 +5,16 @@
        further down, and undo is the footer's Ctrl+Z. -->
   <div class="paint-toolbox">
     <div class="section-label section-label--on-dark paint-toolbox-head">
-      <span data-guide="edit-picture.mark-where">Mark where</span>
+      <span class="paint-toolbox-title">
+        <span data-guide="edit-picture.mark-where">Mark where</span>
+        <button type="button" class="paint-toolbox-help" aria-label="About marking where">
+          <Tooltip
+            text="Mark the part to change with these tools. Without a selection the whole picture changes."
+            activator="parent"
+          />
+          <v-icon size="14" aria-hidden="true">mdi-help-circle-outline</v-icon>
+        </button>
+      </span>
       <span v-if="current" class="paint-toolbox-current">{{
         current.label
       }}</span>
@@ -128,6 +137,21 @@ const sized = computed(() => SIZED_TOOLS.has(props.paint.tool.value));
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.paint-toolbox-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.paint-toolbox-help {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  cursor: help;
 }
 
 .paint-toolbox-current {

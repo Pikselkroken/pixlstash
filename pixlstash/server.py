@@ -110,6 +110,7 @@ from pixlstash.routes.character_sheets import (
 )
 from pixlstash.routes.characters import create_router as create_characters_router
 from pixlstash.routes.studio import create_router as create_studio_router
+from pixlstash.routes.skin_detail import create_router as create_skin_detail_router
 from pixlstash.routes.characters_faces import (
     create_router as create_characters_faces_router,
 )
@@ -939,6 +940,8 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
+            # The skin-detail preview's counts, which the lightbox reads off the response.
+            expose_headers=["X-Skin-Detail-Drawn", "X-Skin-Detail-Skipped"],
         )
         # Captures the originating tab's ``X-Client-Id`` header into
         # ``request.state.origin_client_id`` / ``origin_client_id_var`` so
@@ -2061,6 +2064,14 @@ class Server(
             create_resources_router(self),
             prefix=API_V1_PREFIX,
             include_in_schema=False,
+            dependencies=gate,
+        )
+        # Before the characters router: its GET /characters/{id}/{field} would otherwise take
+        # /characters/{id}/skin-detail as a field named skin-detail.
+        self.api.include_router(
+            create_skin_detail_router(self),
+            prefix=API_V1_PREFIX,
+            tags=["characters"],
             dependencies=gate,
         )
         self.api.include_router(

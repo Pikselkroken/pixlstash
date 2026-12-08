@@ -299,3 +299,32 @@ the first three go no further than the server log, which is why they are first.
 
 Both are MIT-licensed base classes, both run unsandboxed in the server process, and
 neither has any dependency isolation.
+
+## 11. Plugins that need the picture's database rows
+
+A plugin that needs facts from the library, such as the people on a picture and
+how each one is set up, sets `needs_picture_context = True` and declares the
+extra keyword in `run`:
+
+```python
+class MyPlugin(ImagePlugin):
+    needs_picture_context = True
+
+    def run(self, images, parameters=None, progress_callback=None,
+            error_callback=None, captions=None, picture_context=None):
+        ...
+```
+
+PixlStash calls such a plugin with `picture_context`, a list with one dict per
+image, in the same order as `images`. The dict is built before the call and
+holds plain data only. A plugin never opens the database itself.
+
+Plugins that leave `needs_picture_context` at its default `False` are called
+exactly as before, with no `picture_context` keyword, so the signature above
+does not need to change for them.
+
+The built-in "Skin detail" plugin
+(`pixlstash/image_plugins/built-in/skin_detail.py`) is the reference: its
+context carries each person's faces with their landmarks and each person's sets
+with their layers. Its own parameter is a JSON string, and its skipped faces go
+out through `report_error`.

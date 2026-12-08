@@ -74,6 +74,12 @@ class ImagePlugin(ABC):
             weights it downloads.
         supports_images: Whether the plugin handles still images via ``run``.
         supports_videos: Whether the plugin handles video files via ``run_video``.
+        needs_picture_context: Whether ``run`` takes a ``picture_context``
+            keyword. A plugin that sets this True is called with one context
+            dict per image, in the same order as ``images``, built by the
+            service: it carries whatever the picture's database rows say the
+            plugin needs, so the plugin itself never opens the database.
+            False (the default) leaves the call exactly as it was.
     """
 
     name: str = ""
@@ -86,6 +92,7 @@ class ImagePlugin(ABC):
     models: list[dict[str, str]] = []
     supports_images: bool = True
     supports_videos: bool = False
+    needs_picture_context: bool = False
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.

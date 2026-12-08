@@ -58,8 +58,11 @@
              changes. -->
         <template v-if="paint">
           <PaintToolbox :paint="paint" />
-          <div class="section-label section-label--on-dark edit-sec">
-            <span>{{ hasSelection ? "Refine selection" : "Where" }}</span>
+          <div
+            v-if="hasSelection || hasExtension || extending"
+            class="section-label section-label--on-dark edit-sec"
+          >
+            <span>{{ hasSelection ? "Refine selection" : "Extend" }}</span>
             <span v-if="hasSelection" class="edit-sec-end">
               <button
                 class="edit-sec-act"
@@ -161,11 +164,7 @@
               Zoom stays at fit while Extend is in hand.
             </p>
           </template>
-          <p v-else-if="!hasSelection" class="edit-note edit-note--lead">
-            Mark where with the tools above. Without a selection the whole
-            picture changes.
-          </p>
-          <template v-else>
+          <template v-else-if="hasSelection">
             <label
               v-for="row in refineRows"
               :key="row.key"
@@ -383,11 +382,6 @@
           <p v-for="(tip, index) in promptHelp.tips" :key="index">{{ tip }}</p>
         </div>
 
-        <label class="edit-check">
-          <input v-model="stack" type="checkbox" />
-          Stack with the original
-        </label>
-
         <slot name="quick-changes" />
 
         <template v-if="runHere">
@@ -494,18 +488,23 @@
         </AppButton>
         <!-- Run's Ctrl+Enter is handled by the lightbox, so it works wherever
              focus is while this tab is on screen. -->
-        <AppButton
-          on-dark
-          variant="ghost"
-          size="sm"
-          block
-          icon-left="cog-outline"
-          tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
-          :disabled="cropping || facePicking"
-          @click="onMoreOptions()"
-        >
-          More settings…
-        </AppButton>
+        <div class="edit-foot-row">
+          <label class="edit-check">
+            <input v-model="stack" type="checkbox" />
+            Stack with the original
+          </label>
+          <AppButton
+            on-dark
+            variant="ghost"
+            size="sm"
+            icon-left="cog-outline"
+            tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
+            :disabled="cropping || facePicking"
+            @click="onMoreOptions()"
+          >
+            More settings…
+          </AppButton>
+        </div>
         <!-- The selection's undo, which the floating toolbox used to hold. -->
         <button
           v-if="hasSelection"
@@ -664,7 +663,7 @@ const LAST_EXTEND_KEY_PREFIX = "pixlstash:editTabExtendWorkflow:";
  */
 const PROMPT_HELP = {
   masked: {
-    label: "What goes there?",
+    label: "Prompt",
     placeholder: "A red knitted scarf, soft window light",
     tips: [
       "Describe what should be there, not the change: “a red knitted scarf”, not “add a scarf”.",
@@ -674,7 +673,7 @@ const PROMPT_HELP = {
     ],
   },
   edit: {
-    label: "What should change?",
+    label: "Prompt",
     placeholder: "Make the sky stormy",
     tips: [
       "Say the change in plain words, one at a time: “make the sky stormy”, “turn the jacket red”.",
@@ -684,7 +683,7 @@ const PROMPT_HELP = {
     ],
   },
   extend: {
-    label: "What goes in the new area?",
+    label: "Prompt",
     placeholder: "The rest of the room, same light",
     tips: [
       "Describe what surrounds the picture, not the change: “the rest of the beach, the sea to the horizon”, not “make it wider”.",
@@ -1758,10 +1757,6 @@ defineExpose({ submit });
   margin-top: var(--space-2);
 }
 
-.edit-note--lead {
-  margin-top: 0;
-}
-
 /* Extend's margin box: Top above a drawing of the new canvas, Left and Right
    beside it, Bottom below. */
 .edit-extend {
@@ -2000,6 +1995,19 @@ defineExpose({ submit });
 
 .edit-foot .edit-note {
   margin: 0;
+}
+
+/* Stack with the original sits beside More settings…, under Run. */
+.edit-foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.edit-foot-row .edit-check {
+  margin-top: 0;
 }
 
 .edit-undo {

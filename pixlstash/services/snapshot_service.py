@@ -48,6 +48,118 @@ GFS_KEEP_OPPORTUNISTIC: int = 5
 # Minimum hours between opportunistic snapshots.
 OPPORTUNISTIC_MIN_HOURS: float = 1.0
 
+# The vault folder holding the skin-detail freckle maps (see services/skin_detail_service.py).
+SKIN_DETAIL_DIR = "skin_detail"
+
+
+def _link_or_copy(src: str, dest: str) -> None:
+    """Hard-link a map into a snapshot's copy. A map file is never rewritten, so every snapshot can share it at no
+    cost in space. A filesystem that cannot link (some removable drives) gets a real copy, which is logged."""
+    try:
+        os.link(src, dest)
+    except OSError as exc:
+        logger.info(
+            "SnapshotService: could not hard-link %s into the snapshot (%s); copying it",
+            src,
+            exc,
+        )
+        shutil.copy2(src, dest)
+
+
+def _copy_skin_detail_maps(vault_root: str, dest_rel: str) -> None:
+    """Copy the vault's skin-detail map folder to *dest_rel* beside a snapshot.
+
+    A vault with no freckle maps copies nothing. A failed copy removes its partial folder and raises, so a snapshot
+    is never recorded without the maps it was meant to carry.
+    """
+    src = resolve_path_within(vault_root, SKIN_DETAIL_DIR)
+    if not os.path.isdir(src):
+        return
+    dest = resolve_path_within(vault_root, dest_rel)
+    try:
+        shutil.copytree(src, dest, copy_function=_link_or_copy)
+    except OSError as exc:
+        shutil.rmtree(dest, ignore_errors=True)
+        logger.error(
+            "SnapshotService: could not copy the skin-detail maps %s to %s: %s",
+            src,
+            dest,
+            exc,
+            exc_info=True,
+        )
+        raise
+
+
+def _remove_snapshot_maps(vault_root: str, dest_rel: str) -> None:
+    """Remove a snapshot's copy of the skin-detail maps. A missing folder is fine; any other failure is logged."""
+    try:
+        dest = resolve_path_within(vault_root, dest_rel)
+    except ValueError as exc:
+        logger.error(
+            "SnapshotService: refused to remove skin-detail maps %r outside the vault: %s",
+            dest_rel,
+            exc,
+        )
+        return
+    if not os.path.isdir(dest):
+        return
+    try:
+        shutil.rmtree(dest)
+    except OSError as exc:
+        logger.warning(
+            "SnapshotService: could not remove the skin-detail maps %s: %s",
+            dest,
+            exc,
+        )
+
+
+def restore_skin_detail_maps(vault_root: str, manifest_relative_path: str) -> int:
+    """Copy back the freckle maps a snapshot carries that the live vault no longer has.
+
+    Each map file is named for its layer and never rewritten, so a file missing from the live folder is one deleted
+    after the snapshot, and the restored rows may name it again. Live files are never overwritten or removed: one
+    the restored database no longer names is left as an orphan, as an image file added after a snapshot is.
+
+    Returns:
+        The number of files copied back.
+    """
+    src = resolve_path_within(
+        vault_root, SnapshotService._skin_detail_relative_path(manifest_relative_path)
+    )
+    if not os.path.isdir(src):
+        return 0
+    live = resolve_path_within(vault_root, SKIN_DETAIL_DIR)
+    copied = 0
+    for folder, _dirs, files in os.walk(src):
+        for name in files:
+            source = os.path.join(folder, name)
+            try:
+                # Resolved, so a link left in the live folder cannot carry the copy outside it.
+                target = resolve_path_within(live, os.path.relpath(source, src))
+            except ValueError as exc:
+                logger.error(
+                    "SnapshotService: refused to restore the skin-detail map %s outside the vault: %s",
+                    source,
+                    exc,
+                )
+                continue
+            # lexists: a dangling link is still something live, never written through.
+            if os.path.lexists(target):
+                continue
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy2(source, target)
+                copied += 1
+            except OSError as exc:
+                logger.error(
+                    "SnapshotService: could not restore the skin-detail map %s to %s; "
+                    "the layer that uses it will fail to draw: %s",
+                    source,
+                    target,
+                    exc,
+                )
+    return copied
+
 
 class SnapshotService:
     """Creates and manages vault-wide SQLite snapshots (snapshots).
@@ -157,6 +269,27 @@ class SnapshotService:
             # stay lean). compact JSON - no indent - to keep it small.
             with open(abs_hashes, "w", encoding="utf-8") as _fh:
                 json.dump(picture_hashes, _fh, separators=(",", ":"))
+
+            # The skin-detail freckle maps are files, not rows, so the snapshot
+            # carries its own copy of them beside the database archive.
+            try:
+                _copy_skin_detail_maps(
+                    vault_root,
+                    self._skin_detail_relative_path(rel_manifest),
+                )
+            except OSError:
+                # No Snapshot row is recorded, so nothing would ever clean up the
+                # files already written: remove them before failing.
+                for orphan in (abs_snapshot, abs_manifest, abs_hashes):
+                    try:
+                        os.remove(orphan)
+                    except OSError as exc:
+                        logger.warning(
+                            "SnapshotService: could not remove %s of a failed snapshot: %s",
+                            orphan,
+                            exc,
+                        )
+                raise
 
             cp = Snapshot(
                 kind=kind,
@@ -288,6 +421,9 @@ class SnapshotService:
             )
             session.delete(cp)
             session.commit()
+            _remove_snapshot_maps(
+                vault_root, self._skin_detail_relative_path(cp.manifest_relative_path)
+            )
             for rel_path in rel_paths:
                 try:
                     path = resolve_path_within(vault_root, rel_path)
@@ -385,6 +521,22 @@ class SnapshotService:
         if manifest_relative_path.endswith(".manifest.json"):
             return manifest_relative_path[: -len(".manifest.json")] + ".hashes.json"
         return manifest_relative_path + ".hashes.json"
+
+    @staticmethod
+    def _skin_detail_relative_path(manifest_relative_path: str) -> str:
+        """Derive the skin-detail map folder of a snapshot from its manifest path.
+
+        ``<uuid>.manifest.json`` → ``<uuid>.skin_detail`` in the same dir.
+
+        Args:
+            manifest_relative_path: The snapshot's ``manifest_relative_path``.
+
+        Returns:
+            The relative path of the folder holding the copied freckle maps.
+        """
+        if manifest_relative_path.endswith(".manifest.json"):
+            return manifest_relative_path[: -len(".manifest.json")] + ".skin_detail"
+        return manifest_relative_path + ".skin_detail"
 
     def load_picture_hashes(self, snapshot_id: int) -> dict:
         """Load the per-picture ``{str(id): metadata_hash}`` sidecar.
@@ -694,6 +846,10 @@ class SnapshotService:
                 to_delete = rows[keep:]
                 for cp in to_delete:
                     vault_root = self._vault.image_root
+                    _remove_snapshot_maps(
+                        vault_root,
+                        self._skin_detail_relative_path(cp.manifest_relative_path),
+                    )
                     for rel_path in (
                         cp.relative_path,
                         cp.manifest_relative_path,

@@ -913,13 +913,15 @@ describe("the Edit tab with the Paint tools", () => {
     const rows = () => wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
-    expect(wrapper.text()).toContain("What should change?");
+    // One label, "Prompt", in every mode; the placeholder and the tips say what to write.
+    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
+    expect(wrapper.find("textarea").attributes("placeholder")).toBe("Make the sky stormy");
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
     expect(rows()).toEqual(["Fill, Inpaint"]);
     // The prompt box asks for what goes in the selection, and says how.
-    expect(wrapper.text()).toContain("What goes there?");
+    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toContain("scarf");
     paint.hasSelection.value = false;
     await flush();
@@ -1169,7 +1171,6 @@ describe("the Edit tab with Extend", () => {
     expect(checkedRow(wrapper)).toBe("Widen, Outpaint");
     expect(rows(wrapper)).toEqual(["Widen, Outpaint"]);
     // The prompt asks for the new area, and says how for an edit model.
-    expect(wrapper.text()).toContain("What goes in the new area?");
     expect(wrapper.find("textarea").attributes("placeholder")).toBe(
       "The rest of the room, same light",
     );

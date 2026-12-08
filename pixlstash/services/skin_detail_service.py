@@ -1,0 +1,640 @@
+"""Skin detail: the storage behind the routes, and the drawing the preview and the plugin share.
+
+The routes (``routes/skin_detail.py``) and the built-in plugin (``image_plugins/built-in/skin_detail.py``) both
+go through ``draw_people``. The plugin never opens the database: ``picture_context`` gathers what it needs (each
+person's faces with their landmarks, and each person's sets with their layers and map files) before it runs.
+
+The drawing rules, dial limits and strength ranges are the core's (``pixlstash/skin_detail``). This module only
+checks which person, set and layer a request names.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+import threading
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import numpy as np
+from sqlmodel import Session, select
+
+from pixlstash.db_models import Character, Face, Picture
+from pixlstash.db_models.skin_detail import (
+    SkinDetailLayer,
+    SkinDetailSet,
+    SkinDetailSetLayer,
+)
+from pixlstash.pixl_logging import get_logger
+from pixlstash.services import studio_db
+from pixlstash.skin_detail import apply as A
+from pixlstash.skin_detail import build as B
+from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.skin_detail.layers import (
+    FRECKLE_LIMITS,
+    MAX_BLEMISHES,
+    MAX_MOLES,
+    STRENGTH_LIMITS,
+)
+from pixlstash.utils import insightface_landmarks as IL
+from pixlstash.utils.image_processing.image_utils import ImageUtils
+
+logger = get_logger(__name__)
+
+# Under the vault: <image_root>/skin_detail/<character_id>/<uuid>.npz, one file per freckle layer.
+MAP_DIR = "skin_detail"
+# Not a core dial: how many blemishes a new blemish layer places when the request names no count.
+BLEMISH_COUNT_DEFAULT = 6
+# The size slider of one mole, mm: [min, max, default]. Moles judged natural were 1.7-4.0 mm across; the owner
+# asked for larger ones, and 8 mm draws cleanly.
+MOLE_D_MM = (1.7, 8.0, 2.5)
+LAYER_NAMES = {"freckles": "Freckles", "moles": "Moles", "blemishes": "Blemishes"}
+
+
+# Errors a face fit or a face measurement raises for a face it cannot use. The drawing skips such a face; a
+# route turns it into a 422 with the same plain sentence.
+FIT_ERRORS = (A.NoEdgesError, ValueError, np.linalg.LinAlgError)
+
+_landmark_lock = threading.Lock()
+_landmark_app = None
+
+
+def landmark_app():
+    """The CPU landmark model, built on first use and then reused by every request and every picture."""
+    global _landmark_app
+    with _landmark_lock:
+        if _landmark_app is None:
+            _landmark_app = IL.build_landmark_app()
+        return _landmark_app
+
+
+# ---- files -------------------------------------------------------------------------------------------------------
+
+
+def new_map_relpath(character_id: int) -> str:
+    return os.path.join(MAP_DIR, str(character_id), f"{uuid.uuid4().hex}.npz")
+
+
+def remove_map_file(image_root: str, relpath: Optional[str]) -> None:
+    """Delete one freckle map file. A file already gone is not an error; any other failure is logged."""
+    if not relpath:
+        return
+    try:
+        path = resolve_path_within(image_root, relpath)
+    except ValueError as exc:
+        logger.error(
+            "Skin detail: refused to delete map %r outside the vault: %s", relpath, exc
+        )
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        logger.info("Skin detail: map %s was already gone", path)
+    except OSError as exc:
+        logger.error(
+            "Skin detail: could not delete map %s: %s", path, exc, exc_info=True
+        )
+
+
+def remove_character_maps(image_root: str, character_id: int) -> None:
+    """Delete a person's whole map folder. Called after the person's rows are gone; a failure is logged, not raised,
+    because the person is already deleted and the remaining files are unreachable."""
+    try:
+        folder = resolve_path_within(image_root, MAP_DIR, str(character_id))
+    except ValueError as exc:
+        logger.error(
+            "Skin detail: refused to delete the map folder of character %r: %s",
+            character_id,
+            exc,
+        )
+        return
+    if not os.path.isdir(folder):
+        return
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        logger.error(
+            "Skin detail: could not delete the map folder %s of character %s: %s",
+            folder,
+            character_id,
+            exc,
+            exc_info=True,
+        )
+
+
+def copy_map_file(image_root: str, source_rel: str, character_id: int) -> str:
+    """Copy a freckle map to a new file of its own; returns the new vault-relative path."""
+    dest_rel = new_map_relpath(character_id)
+    dest = resolve_path_within(image_root, dest_rel)
+    source = resolve_path_within(image_root, source_rel)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    shutil.copyfile(source, dest)
+    return dest_rel
+
+
+# ---- views -------------------------------------------------------------------------------------------------------
+
+
+def iso(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
+def limits() -> dict[str, Any]:
+    """The dial and strength ranges as [min, max, default], straight from the core."""
+    return {
+        "strength": {k: list(v) for k, v in STRENGTH_LIMITS.items()},
+        "freckles": {k: list(v) for k, v in FRECKLE_LIMITS.items()},
+        "max_moles": MAX_MOLES,
+        "max_blemishes": MAX_BLEMISHES,
+        "blemish_count": [0, MAX_BLEMISHES, BLEMISH_COUNT_DEFAULT],
+        "moles_d_mm": list(MOLE_D_MM),
+    }
+
+
+def _part(u: float, v: float) -> str:
+    return SM.part_of(u, v)
+
+
+def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": row.id,
+        "character_id": row.character_id,
+        "name": row.name,
+        "kind": row.kind,
+        "set_ids": sorted(set_ids),
+        "created_at": iso(row.created_at),
+        "updated_at": iso(row.updated_at),
+    }
+    if row.kind == "freckles":
+        out["amount"] = layer["amount"]
+        out["nose"] = layer["nose"]
+    elif row.kind == "moles":
+        out["moles"] = [dict(m, part=_part(m["u"], m["v"])) for m in layer["moles"]]
+    else:
+        out["blemishes"] = [
+            dict(b, part=_part(b["u"], b["v"])) for b in layer["blemishes"]
+        ]
+        out["seed"] = layer.get("seed")
+    return out
+
+
+def set_view(row: SkinDetailSet, members: list[SkinDetailSetLayer]) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "character_id": row.character_id,
+        "name": row.name,
+        "colour": row.colour,
+        "layers": [{"layer_id": m.layer_id, "strength": m.strength} for m in members],
+        "created_at": iso(row.created_at),
+        "updated_at": iso(row.updated_at),
+    }
+
+
+def load_layer_json(row: SkinDetailLayer) -> dict:
+    return json.loads(row.layer_json)
+
+
+def person_snapshot(session: Session, character_id: int) -> dict[str, Any]:
+    """Every layer, set and membership of a person, as the GET route returns them."""
+    layers = session.exec(
+        select(SkinDetailLayer)
+        .where(SkinDetailLayer.character_id == character_id)
+        .order_by(SkinDetailLayer.id)
+    ).all()
+    sets = session.exec(
+        select(SkinDetailSet)
+        .where(SkinDetailSet.character_id == character_id)
+        .order_by(SkinDetailSet.id)
+    ).all()
+    members = _members_by_set(session, [s.id for s in sets])
+    set_ids_by_layer: dict[int, list[int]] = {}
+    for set_id, rows in members.items():
+        for m in rows:
+            set_ids_by_layer.setdefault(m.layer_id, []).append(set_id)
+    return {
+        "layers": [
+            layer_view(r, load_layer_json(r), set_ids_by_layer.get(r.id, []))
+            for r in layers
+        ],
+        "sets": [set_view(s, members.get(s.id, [])) for s in sets],
+    }
+
+
+def _members_by_set(session: Session, set_ids: list[int]) -> dict[int, list]:
+    if not set_ids:
+        return {}
+    rows = session.exec(
+        select(SkinDetailSetLayer)
+        .where(SkinDetailSetLayer.set_id.in_(set_ids))
+        .order_by(SkinDetailSetLayer.set_id, SkinDetailSetLayer.position)
+    ).all()
+    out: dict[int, list] = {}
+    for m in rows:
+        out.setdefault(m.set_id, []).append(m)
+    return out
+
+
+def members_of(session: Session, set_id: int) -> list[SkinDetailSetLayer]:
+    return _members_by_set(session, [set_id]).get(set_id, [])
+
+
+def person_moles(session: Session, character_id: int) -> list[dict]:
+    """Every mole of the person's mole layers: what a blemish placement keeps away from."""
+    return [
+        m
+        for row in session.exec(
+            select(SkinDetailLayer).where(
+                SkinDetailLayer.character_id == character_id,
+                SkinDetailLayer.kind == "moles",
+            )
+        ).all()
+        for m in load_layer_json(row)["moles"]
+    ]
+
+
+def set_ids_of_layer(session: Session, layer_id: int) -> list[int]:
+    return [
+        m.set_id
+        for m in session.exec(
+            select(SkinDetailSetLayer).where(SkinDetailSetLayer.layer_id == layer_id)
+        ).all()
+    ]
+
+
+# ---- the picture -------------------------------------------------------------------------------------------------
+
+
+def picture_bgr(server, picture_id: int) -> tuple[Picture, np.ndarray]:
+    """The picture row and its first frame as BGR. LookupError if there is no such picture or file; ValueError if
+    the file cannot be read."""
+
+    def fetch(session: Session):
+        return session.get(Picture, picture_id)
+
+    pic = studio_db.run_read(server.vault, fetch)
+    if pic is None:
+        raise LookupError("Picture not found")
+    path = ImageUtils.resolve_picture_path(server.vault.image_root, pic.file_path)
+    if not path or not os.path.isfile(path):
+        raise ValueError("The picture's file is missing on disk.")
+    bgr = ImageUtils.load_image_or_video_bgr(path)
+    if bgr is None:
+        raise ValueError("The picture's file could not be read.")
+    return pic, bgr
+
+
+def face_landmarks(bgr: np.ndarray, face_id: int, bbox) -> A.FaceLandmarks:
+    """InsightFace's points for the face in *bbox*. ValueError, in plain words, when none can be measured."""
+    if not bbox:
+        raise ValueError("This face has no box on the picture.")
+    lm = IL.face_landmarks(landmark_app(), bgr, bbox, ref=face_id)
+    if lm is None:
+        raise ValueError("No face was found in its box on the picture.")
+    return lm
+
+
+def fit(lm: A.FaceLandmarks) -> G.Face:
+    try:
+        return G.fit_face(lm.lm68, lm.lm106, None)
+    except FIT_ERRORS as exc:
+        raise ValueError(f"This face cannot be fitted: {exc}") from exc
+
+
+def person_face(session: Session, picture_id: int, character_id: int, face_id=None):
+    """The person's face on the picture: the one named, or the first of theirs. Returns the Face row."""
+    query = select(Face).where(
+        Face.picture_id == picture_id, Face.character_id == character_id
+    )
+    if face_id is not None:
+        query = query.where(Face.id == face_id)
+    faces = session.exec(query.order_by(Face.id)).all()
+    if not faces:
+        raise ValueError("This person has no face on this picture.")
+    return faces[0]
+
+
+def open_face(server, picture_id: int, character_id: int, face_id=None):
+    """(picture BGR, the person's Face row, its landmarks, its fitted face). Raises LookupError for a missing
+    picture and ValueError, in plain words, for anything the person cannot be drawn on."""
+    pic, bgr = picture_bgr(server, picture_id)
+
+    def fetch(session: Session):
+        face = person_face(session, picture_id, character_id, face_id)
+        return face.id, face.bbox
+
+    fid, bbox = studio_db.run_read(server.vault, fetch)
+    lm = face_landmarks(bgr, fid, bbox)
+    return bgr, fid, lm, fit(lm)
+
+
+def picture_to_map(face: G.Face, x: float, y: float) -> Optional[tuple[float, float]]:
+    """A picture point on the face's map, or None when it is off the face."""
+    p = G.map_point(face, (x, y))
+    return None if p is None else (float(p[0]), float(p[1]))
+
+
+def map_to_picture(
+    face: G.Face, shape, u: float, v: float
+) -> tuple[float, float] | None:
+    """A map point's place on the picture, or None when that point is not seen on this picture."""
+    x, y, _J, _vis = G.project([(u, v)], face, shape)[0]
+    if not (np.isfinite(x) and np.isfinite(y)):
+        return None
+    return float(x), float(y)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}{uuid.uuid4().hex[:8]}"
+
+
+# ---- the person's stacks, and drawing them -----------------------------------------------------------------------
+
+
+def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
+    """What the plugin needs for one picture, read from the database here and never by the plugin.
+
+    ``people`` has one entry per person who has a face on the picture: their name, their faces with landmarks (the
+    faces that cannot be measured are listed in ``unfitted`` instead), and every set in display order with each
+    layer's dict, strength and map file. A person with no set gets no faces measured and ``sets: []``, so a request
+    naming a set for them is refused rather than passed over. Map files are loaded only when a set is drawn.
+    """
+
+    def fetch(session: Session):
+        faces = session.exec(
+            select(Face).where(
+                Face.picture_id == picture_id, Face.character_id.is_not(None)
+            )
+        ).all()
+        cids = sorted({f.character_id for f in faces})
+        if not cids:
+            return None
+        sets = session.exec(
+            select(SkinDetailSet)
+            .where(SkinDetailSet.character_id.in_(cids))
+            .order_by(SkinDetailSet.id)
+        ).all()
+        members = _members_by_set(session, [s.id for s in sets])
+        layer_ids = {m.layer_id for rows in members.values() for m in rows}
+        layers = (
+            {
+                r.id: r
+                for r in session.exec(
+                    select(SkinDetailLayer).where(SkinDetailLayer.id.in_(layer_ids))
+                ).all()
+            }
+            if layer_ids
+            else {}
+        )
+        names = {
+            c.id: c.name
+            for c in session.exec(select(Character).where(Character.id.in_(cids))).all()
+        }
+        people: dict[str, Any] = {}
+        for cid in cids:
+            own_sets = [s for s in sets if s.character_id == cid]
+            people[str(cid)] = {
+                "name": names.get(cid, f"person {cid}"),
+                # Nothing to draw without a set, so no landmarks are worth measuring.
+                "faces": [(f.id, f.bbox) for f in faces if f.character_id == cid]
+                if own_sets
+                else [],
+                "sets": [
+                    {
+                        "set_id": s.id,
+                        "name": s.name,
+                        "colour": s.colour,
+                        "layers": [
+                            {
+                                "layer_id": m.layer_id,
+                                "kind": layers[m.layer_id].kind,
+                                "strength": m.strength,
+                                "layer": load_layer_json(layers[m.layer_id]),
+                                "map_file": layers[m.layer_id].map_file,
+                            }
+                            for m in members.get(s.id, [])
+                        ],
+                    }
+                    for s in own_sets
+                ],
+            }
+        return people
+
+    raw = studio_db.run_read(server.vault, fetch)
+    if not raw:
+        return {"picture_id": picture_id, "people": {}}
+    image_root = server.vault.image_root
+    people: dict[str, Any] = {}
+    for key, person in raw.items():
+        faces, unfitted = [], []
+        for face_id, bbox in person["faces"]:
+            try:
+                faces.append(face_landmarks(bgr, face_id, bbox))
+            except ValueError as exc:
+                logger.warning(
+                    "Skin detail: face %s of %s on picture %s not measured: %s",
+                    face_id,
+                    person["name"],
+                    picture_id,
+                    exc,
+                )
+                unfitted.append(str(exc))
+        sets = []
+        for s in person["sets"]:
+            layers = []
+            for lay in s["layers"]:
+                map_path = None
+                if lay["map_file"]:
+                    try:
+                        map_path = resolve_path_within(image_root, lay["map_file"])
+                    except ValueError as exc:
+                        # Left without a path, the layer is refused in plain words when it is drawn.
+                        logger.error(
+                            "Skin detail: layer %s's map %r is outside the vault: %s",
+                            lay["layer_id"],
+                            lay["map_file"],
+                            exc,
+                        )
+                layers.append(dict(lay, map_path=map_path))
+            sets.append(dict(s, layers=layers))
+        people[key] = {
+            "name": person["name"],
+            "faces": faces,
+            "unfitted": unfitted,
+            "sets": sets,
+        }
+    return {"picture_id": picture_id, "people": people}
+
+
+def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
+    """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
+
+    ``draft`` may hold ``amount`` and ``nose`` (freckles), ``moles`` as face-map points (moles) or ``count``
+    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would). ValueError for a setting the
+    layer's kind does not have, or one outside its limits."""
+    kind = layer["kind"]
+    allowed = {
+        "freckles": {"amount", "nose"},
+        "moles": {"moles"},
+        "blemishes": {"count"},
+    }
+    wrong = sorted(set(draft) - allowed[kind])
+    if wrong:
+        raise ValueError(f"A {kind} layer has no {', '.join(wrong)}.")
+    out = copy.deepcopy(layer)
+    for k in ("amount", "nose"):
+        if k in draft:
+            out[k] = float(draft[k])
+    if "moles" in draft:
+        out["moles"] = [
+            dict(
+                id=f"m{i + 1}", u=float(m["u"]), v=float(m["v"]), d_mm=float(m["d_mm"])
+            )
+            for i, m in enumerate(draft["moles"])
+        ]
+    if "count" in draft:
+        out["blemishes"] = B.place_blemishes(
+            int(layer["seed"]), int(draft["count"]), avoid
+        )
+    A.check_layer(out)
+    return out
+
+
+def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
+    """The stack a person's choice draws: the named set (or the first set) at its saved strengths, with the
+    named overrides and any layer's unsaved settings (``_drafted``). ValueError when the choice names a set or a
+    layer the person does not have."""
+    sets = person["sets"]
+    if choice is None:
+        if not sets:
+            return []
+        chosen, strengths = sets[0], {}
+    else:
+        wanted = choice.get("set_id")
+        chosen = next((s for s in sets if s["set_id"] == wanted), None)
+        if chosen is None:
+            raise ValueError(f"Set {wanted!r} is not one of this person's sets.")
+        strengths = choice.get("strengths") or {}
+    drafts = {} if choice is None else (choice.get("layers") or {})
+    by_id = {str(lay["layer_id"]): lay for lay in chosen["layers"]}
+    unknown = sorted((set(strengths) | set(drafts)) - set(by_id))
+    if unknown:
+        raise ValueError(
+            f"Layers {', '.join(unknown)} are not in set {chosen['set_id']}."
+        )
+    stack = []
+    for key, lay in by_id.items():
+        strength = strengths.get(key, lay["strength"])
+        A.check_strength(lay["kind"], strength)
+        maps = None
+        if lay["kind"] == "freckles":
+            if not lay["map_path"] or not lay["layer"].get("map"):
+                raise ValueError(f"The freckle layer {key} has no map file.")
+            try:
+                maps = A.load_maps(lay["map_path"], lay["layer"]["map"]["sha256"])
+            except FileNotFoundError as exc:
+                raise ValueError(
+                    f"The freckle map of layer {key} is missing from the vault."
+                ) from exc
+        layer = lay["layer"]
+        if key in drafts:
+            layer = _drafted(layer, drafts[key], choice.get("avoid") or [])
+        stack.append(A.StackEntry(layer=layer, strength=strength, maps=maps))
+    return stack
+
+
+def draw_people(
+    img_bgr: np.ndarray, people: dict[str, Any], spec: Optional[dict] = None
+) -> tuple[np.ndarray, int, list[str]]:
+    """The picture with each person's stack drawn on their faces.
+
+    Args:
+        img_bgr: BGR uint8 picture.
+        people: ``picture_context(...)["people"]``.
+        spec: None draws each person's first set at its saved strengths. A dict maps a character id (a string)
+            to ``{"set_id", "strengths": {layer_id: strength}, "layers": {layer_id: draft}, "avoid": [moles]}``
+            (``layers`` and ``avoid`` optional, see ``_drafted``), and draws only the people it names.
+
+    Returns:
+        (picture, faces drawn, plain-words messages for each face left as it was).
+
+    Raises:
+        ValueError: a set or layer that is not the person's, or a strength out of range.
+    """
+    out = img_bgr
+    drawn = 0
+    messages: list[str] = []
+    if spec is None:
+        chosen = {k: None for k in people}
+    else:
+        chosen = {k: v for k, v in spec.items() if k in people}
+    for key in sorted(chosen, key=int):
+        person = people[key]
+        stack = _stack(person, chosen[key])
+        for reason in person["unfitted"]:
+            messages.append(f"A face of {person['name']} was left as it was: {reason}")
+        if not stack or not person["faces"]:
+            continue
+        out, report = A.apply(out, person["faces"], stack)
+        drawn += len(report.drawn)
+        for skipped in report.skipped:
+            messages.append(
+                f"A face of {person['name']} was left as it was: {skipped['reason']}"
+            )
+    return out, drawn, messages
+
+
+def add_layer_row(
+    session: Session,
+    character_id: int,
+    name: str,
+    layer: dict,
+    map_file: Optional[str],
+    set_id: Optional[int],
+    strength: float,
+) -> SkinDetailLayer:
+    """Insert a layer and, when asked, add it to one of the person's sets. The caller checks the set first."""
+    now = datetime.now(timezone.utc)
+    row = SkinDetailLayer(
+        character_id=character_id,
+        name=name,
+        kind=layer["kind"],
+        layer_json=json.dumps(layer),
+        map_file=map_file,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(row)
+    session.flush()
+    if set_id is not None:
+        position = len(members_of(session, set_id))
+        session.add(
+            SkinDetailSetLayer(
+                set_id=set_id, layer_id=row.id, position=position, strength=strength
+            )
+        )
+    return row
+
+
+def new_freckle_map(image_root: str, character_id: int, seed: int):
+    """Make a new freckle layer's map from the stored numbers and a seed, and save its file under the vault.
+
+    CPU only, about a second: no picture and no image model. Returns (layer, map relpath). The caller writes the
+    layer row, and removes the file with ``remove_map_file`` when that write fails.
+    """
+    lab, ext, fields = B.freckle_maps(seed)
+    rel = new_map_relpath(character_id)
+    path = resolve_path_within(image_root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        fields["map"]["sha256"] = A.save_maps(path, lab, ext)
+        return A.new_layer("freckles", **fields), rel
+    except BaseException:
+        remove_map_file(image_root, rel)
+        raise

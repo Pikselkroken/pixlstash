@@ -34,7 +34,7 @@ KINDS = ("freckles", "moles", "blemishes")
 FRECKLE_RULE = dict(
     reference_strength=0.93,  # mean |dL*| on map skin the strength dial scales to
     map_amount=0.24,  # the saved map alone, as a share of a real freckled face's visible freckles
-    half_amount=0.67,  # the judged "half" face: the amount dial's upper limit
+    half_amount=0.67,  # the judged "half" face; twice its program share (amount 1.10) is the full face
     nose_default=0.3,
     map_thin=dict(mark_l=-2.5, blur=1.5, dilate=7, feather=2.0),
     wrap_blur=0.45,  # x map px per picture px, before wrapping, when the face is smaller than the map
@@ -142,7 +142,9 @@ STRENGTH_LIMITS = {
     "moles": (0.40, 0.65, 0.50),
     "blemishes": (0.0, 1.0, 1.0),
 }
-FRECKLE_LIMITS = {"amount": (0.0, 0.67, 0.24), "nose": (0.0, 1.0, 0.3)}
+# amount 1.10 draws every program freckle of the full face (face_marks caps there); the owner asked for more
+# than the judged half (0.67).
+FRECKLE_LIMITS = {"amount": (0.0, 1.10, 0.24), "nose": (0.0, 1.0, 0.3)}
 MAX_MOLES = 3
 MAX_BLEMISHES = 8
 

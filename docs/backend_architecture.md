@@ -670,6 +670,14 @@ Public guest scoring and shared-link endpoints.
 | DELETE | /api/v1/characters/{character_id}/faces                                       | characters      | Unassign faces from character                                 |
 | POST   | /api/v1/characters/{character_id}/sheets/rank                                 | characters      | Rank drawn character sheets                                   |
 | POST   | /api/v1/characters/{character_id}/sheets/use                                  | characters      | Use character sheets                                          |
+| GET    | /api/v1/characters/{character_id}/skin-detail                                 | characters      | A person's skin-detail layers and sets                        |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers                          | characters      | Make a layer                                                  |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Change a layer                                                |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Delete a layer                                                |
+| POST   | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy          | characters      | Copy a layer                                                  |
+| POST   | /api/v1/characters/{character_id}/skin-detail/sets                            | characters      | Make a set                                                    |
+| PATCH  | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Change a set                                                  |
+| DELETE | /api/v1/characters/{character_id}/skin-detail/sets/{set_id}                   | characters      | Delete a set                                                  |
 | PATCH  | /api/v1/characters/{id}                                                       | characters      | Update character                                              |
 | DELETE | /api/v1/characters/{id}                                                       | characters      | Delete character                                              |
 | GET    | /api/v1/characters/{id}                                                       | characters      | Get character by id                                           |
@@ -860,6 +868,8 @@ Public guest scoring and shared-link endpoints.
 | DELETE | /api/v1/pictures/{id}/tags/{tag_id}                                           | tags            | Remove picture tag                                            |
 | GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                            |
 | POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
@@ -1877,7 +1887,7 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-0.67) and `nose` (0-1) dials. `moles`: up to 3 moles, each
+  seeded program freckles for the `amount` (0-1.10; 1.10 draws every program freckle of the full face, and the judged half face is 0.67) and `nose` (0-1) dials. `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 8 records (faded / red / healed, each with a seed).
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
   layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
@@ -1895,6 +1905,57 @@ combined, 0 pixels different.
   face's 68 and 106 points. `BatchedFaceRunner` still skips the landmark models; `build_landmark_app` makes
   a separate CPU-only detector + landmark `FaceAnalysis` (a GPU one would need the VRAM budget's cap, §7). Measured on CPU: about 0.2 s a face for the landmarks and
   about 2 s a face for all three layers on a 1-2 MP picture.
+
+
+- **Storage** (`db_models/skin_detail.py`, migration 0160): `skin_detail_layer` (the core dict as
+  `layer_json`, and `map_file` for a freckle layer), `skin_detail_set` (name, colour) and
+  `skin_detail_set_layer` (a layer's position and strength in a set, PK `(set_id, layer_id)`). Every table
+  is library-scoped (`library_scope.py`). A layer can sit in several sets; a set's order is display order
+  only. Every foreign key between scoped tables gets the 0155 triggers, so a row cannot name another
+  library's parent.
+- **Map files** live under the vault: `skin_detail/<character_id>/<uuid>.npz`, one per freckle layer. Deleting
+  a layer deletes its file; copying a freckle layer copies the file, so no two layers share one. Deleting a
+  person removes `skin_detail/<character_id>/` (`routes/characters.py`, after the row delete). A snapshot
+  copies `skin_detail/` beside its database archive (`<uuid>.skin_detail`), and delete and GFS prune remove
+  that copy. The copy hard-links each map (a map file is never rewritten, so a link costs no space) and
+  copies only where the filesystem cannot link. A full restore copies back the maps the live folder no longer
+  has and never overwrites or removes a live one (`restore_skin_detail_maps`). Restoring one person does not
+  bring back their layers, sets or maps: a person's delete removes them, and only a full restore returns them.
+  A layer whose map is missing says so in plain words (`draw_people`, `_stack`).
+- **Routes** (`routes/skin_detail.py`, registry in `authz/registry.py`, table in `authz-coverage-matrix.md`):
+  reads of a person's skin detail are `character_scoped`; every write is `owner_only`, as the character writes
+  are; the preview and the face map are `picture_scoped` POSTs. The layer and set ids in a path are looked up
+  under the person in the path, so another person's id is a 404, and an id named in a body is a 422. The
+  router is included before the characters router, so `GET /characters/{id}/skin-detail` is not taken by
+  `/characters/{id}/{field}`. Mutations broadcast `characters_changed`.
+- **Limits** come from the core (`GET .../skin-detail` returns them as `limits`): strengths from
+  `STRENGTH_LIMITS`, the freckle dials from `FRECKLE_LIMITS`, moles and blemishes from `MAX_MOLES` and
+  `MAX_BLEMISHES`. A mole's size is checked in `apply.check_layer` against (0, 20] mm. The blemish count
+  default (6) is the only number the skin-detail service declares itself.
+- **A freckle map is made from numbers, not from a picture** (`build.freckle_maps`, research idea 139).
+  `POST .../layers` with `kind: "freckles"` and an optional `seed` makes the map on the CPU in about a
+  second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
+  model take part. The generator places Gaussian pigment dots and banded skin grain by a 12 x 12 placement
+  grid, colours them, and applies the high-pass and soft cap a model-made map had. Its numbers are
+  `data/skin_detail/freckle_program.json`, set once against a model-made map; the same seed gives the same
+  bytes. The port was checked byte-identical to the research generator for one seed. The
+  service saves the file first and removes it when the layer row does not save.
+- **The plugin** (`image_plugins/built-in/skin_detail.py`, "Skin detail") sets `needs_picture_context = True`.
+  `ImagePlugin.needs_picture_context` defaults to False, and only a plugin that sets it True is called with
+  the extra `picture_context=[...]` keyword (one dict per image, in order). Every other plugin's `run` is
+  called exactly as before. `image_plugins/service._picture_contexts` builds each context from the database:
+  `{picture_id, people: {"<character_id>": {name, faces: [FaceLandmarks], unfitted: [reason], sets: [{set_id,
+  name, colour, layers: [{layer_id, kind, strength, layer, map_path}]}]}}}`. The plugin reads no database.
+  Its one parameter `people` is the preview's JSON (`{"<character_id>": {"set_id", "strengths"}}`); empty
+  draws each person's first set at its saved strengths. Map files are loaded only for the sets drawn. A face
+  that cannot be measured or drawn is reported through `report_error` as "A face of <name> was left as it
+  was: <reason>", and the picture is returned unchanged when no person on it has a set.
+- **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin, plus a
+  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose} | {moles} | {count}}`,
+  applied by `_drafted` to a copy of the layer and checked by `check_layer`; a blemish count is placed with the
+  layer's seed away from the person's moles, as a save places it). It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
+  the CORS middleware, `expose_headers`).
+- **Landmarks** are measured once per server by `landmark_app()` (CPU, reused), not per request.
 
 ---
 
