@@ -406,7 +406,8 @@ export function useVirtualScroll(
     if (center && offScreen) {
       scrollWrapper.value.scrollTop = Math.max(
         0,
-        itemTop - (clientHeight - (itemBottom - itemTop)) / 2,
+        // A row taller than the viewport is shown from its top, not cut off.
+        itemTop - Math.max(0, clientHeight - (itemBottom - itemTop)) / 2,
       );
     } else if (itemTop < scrollTop) {
       scrollWrapper.value.scrollTop = itemTop;

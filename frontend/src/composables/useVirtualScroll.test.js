@@ -259,6 +259,17 @@ describe("useVirtualScroll render window (square mode)", () => {
     );
   });
 
+  it("shows a row taller than the viewport from its top when centring", () => {
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    vs.scrollWrapper.value.clientHeight = Math.floor(rowH / 2);
+    const idx = 30 * useGridStore().columns;
+
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(30 * rowH);
+  });
+
   it("still yields an empty window for an empty grid", () => {
     const vs = squareHarness(0);
     vs.visibleStart.value = 0;
