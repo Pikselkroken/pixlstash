@@ -49,7 +49,7 @@ function measure() {
   const keyWidth =
     key.offsetWidth + (label ? label.scrollWidth - label.clientWidth : 0);
   const gap = parseFloat(style.columnGap) || 0;
-  const bar = cssLengthPx(style, "--control-h-bar", 32);
+  const bar = cssLengthPx("--control-h-bar", 32);
   folded.value = keyWidth + props.verbs.length * (bar + gap) > room;
 }
 

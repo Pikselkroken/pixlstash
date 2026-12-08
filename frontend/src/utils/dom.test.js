@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 
 import { cssDurationMs, cssLengthPx } from "./dom.js";
 
@@ -19,20 +19,24 @@ describe("cssDurationMs", () => {
 
 describe("cssLengthPx", () => {
   afterEach(() => {
-    document.documentElement.style.fontSize = "";
+    vi.restoreAllMocks();
   });
 
-  it("resolves a rem token against the root font size", () => {
-    document.documentElement.style.fontSize = "12px";
-    expect(cssLengthPx(styleOf("2rem"), "--h")).toBe(24);
+  it("measures the token on a probe and leaves no probe behind", () => {
+    const widths = [];
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function () {
+        widths.push(this.style.width);
+        return { width: 28 };
+      },
+    );
+    const before = document.body.childElementCount;
+    expect(cssLengthPx("--control-h-bar", 32)).toBe(28);
+    expect(widths).toEqual(["var(--control-h-bar)"]);
+    expect(document.body.childElementCount).toBe(before);
   });
 
-  it("reads px as written", () => {
-    document.documentElement.style.fontSize = "12px";
-    expect(cssLengthPx(styleOf(" 32px"), "--h")).toBe(32);
-  });
-
-  it("falls back when the property is unset", () => {
-    expect(cssLengthPx(styleOf(""), "--h", 32)).toBe(32);
+  it("falls back when nothing is laid out", () => {
+    expect(cssLengthPx("--control-h-bar", 32)).toBe(32);
   });
 });

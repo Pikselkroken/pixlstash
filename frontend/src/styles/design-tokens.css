@@ -31,20 +31,23 @@
      icon nudges, not general layout.
 
      In rem, like the type ramp, so the Font size setting (the root font size:
-     75% / unset / 125%) shrinks the room around text along with the text.
-     The px in each comment is the size at Medium, the 16px root. The same
-     holds for the control heights and the bands that hold controls below.
+     82.5% / unset / 125%) shrinks the room around text along with the text.
+     Each step is rounded back onto the grid it sits on (4px; 2px for
+     --space-1), so Small and Large stay on whole, on-grid pixels rather than
+     6.6px gaps. The px in each comment is the size at Medium, the 16px root,
+     where the rounding changes nothing. The same holds for the control
+     heights and the bands that hold controls below.
      --------------------------------------------------------------------------- */
   --space-0: 0;
-  --space-1: 0.125rem; /* 2px - hairline inset, optical nudge only */
-  --space-2: 0.25rem;  /* 4px - tightest real gap: icon-to-label, chip padding */
-  --space-3: 0.5rem;   /* 8px - default control padding, small gap */
-  --space-4: 0.75rem;  /* 12px - comfortable gap inside a group */
-  --space-5: 1rem;     /* 16px - gap between groups, card padding */
-  --space-6: 1.5rem;   /* 24px - section spacing */
-  --space-7: 2rem;     /* 32px - major section / dialog padding */
-  --space-8: 3rem;     /* 48px - page-level rhythm */
-  --space-9: 4rem;     /* 64px - hero / empty-state breathing room */
+  --space-1: round(0.125rem, 2px); /* 2px - hairline inset, optical nudge only */
+  --space-2: round(0.25rem, 4px);  /* 4px - tightest real gap: icon-to-label, chip padding */
+  --space-3: round(0.5rem, 4px);   /* 8px - default control padding, small gap */
+  --space-4: round(0.75rem, 4px);  /* 12px - comfortable gap inside a group */
+  --space-5: round(1rem, 4px);     /* 16px - gap between groups, card padding */
+  --space-6: round(1.5rem, 4px);   /* 24px - section spacing */
+  --space-7: round(2rem, 4px);     /* 32px - major section / dialog padding */
+  --space-8: round(3rem, 4px);     /* 48px - page-level rhythm */
+  --space-9: round(4rem, 4px);     /* 64px - hero / empty-state breathing room */
 
   /* ---------------------------------------------------------------------------
      ROW WIDTHS - the three sizes that make list rows share a left edge. A row
@@ -91,14 +94,14 @@
      CONTROL HEIGHT - the two button dialects (buttons.md). A raised control
      (`AppButton`, and the fields beside it) is --control-h, compact
      --control-h-sm, which at Medium is also the WCAG 2.2 24px pointer floor
-     (at Small it is 18px: the person chose the denser layout). A flat bar
+     (at Small it is 20px: the person chose the denser layout). A flat bar
      control (`AppBarButton`: toolbar, selection bar, close) is --control-h-bar,
      2px inside the 36px toolbar band on either side. In rem, so they follow
      the Font size setting.
      --------------------------------------------------------------------------- */
-  --control-h: 1.75rem;     /* 28px */
-  --control-h-sm: 1.5rem;   /* 24px */
-  --control-h-bar: 2rem;    /* 32px */
+  --control-h: round(1.75rem, 4px);     /* 28px */
+  --control-h-sm: round(1.5rem, 4px);   /* 24px */
+  --control-h-bar: round(2rem, 4px);    /* 32px */
 
   /* ---------------------------------------------------------------------------
      KEYCAP - the keyboard-hint badge (`kbd`; visual-language.md, "The key-hint
@@ -108,7 +111,7 @@
      inside a pill or a 28px button, 4px too tight.
      --------------------------------------------------------------------------- */
   --kbd-pad: var(--space-1) var(--space-3);  /* 2px 8px - the default keycap */
-  --kbd-side-tight: 0.375rem; /* 6px */
+  --kbd-side-tight: round(0.375rem, 2px); /* 6px */
   --kbd-pad-tight: var(--space-1) var(--kbd-side-tight); /* inside a control: pills, bars */
   --kbd-pad-field: 0 var(--space-2);         /* the F inside the search field */
   --kbd-font-field: var(--font-ui);          /* ...set in the UI face, the one exception */
@@ -123,8 +126,8 @@
      above the label, for a picker whose icon draws the shape of the outcome.
      8 + 40 + 4 + 16 + 8 = 76, and the track adds --space-2 either side. The
      flat track is --control-h-bar: 4 + --control-h-sm + 4. */
-  --seg-stacked-h: 4.75rem; /* 76px */
-  --seg-media-h: 2.5rem;    /* 40px */
+  --seg-stacked-h: round(4.75rem, 4px); /* 76px */
+  --seg-media-h: round(2.5rem, 4px);    /* 40px */
 
   /* ---------------------------------------------------------------------------
      RADIUS - four steps and a pill. The audit found 14 distinct radii
@@ -307,14 +310,14 @@
      semibold, and use `primary`/`on-primary` (4.84:1). The dark theme's amber
      fails 4.5:1 behind small text, and the split holds on meaning anyway: accent
      is for the dot/glow only. See visual-language.md §13. */
-  --badge-size: 1rem;      /* 16px: min height / min-width of a count pill (on-grid; was an ad-hoc 15px) */
+  --badge-size: round(1rem, 4px);      /* 16px: min height / min-width of a count pill (on-grid; was an ad-hoc 15px) */
   --badge-size-dot: 8px;   /* the no-count activity dot (on-grid; was an ad-hoc 7px) */
 
   /* The design system's Tag xs height (`components/core/Tag.jsx`: xs 18px, sm
      --control-h-sm, md --control-h). It is the dense chip: the workflow card's
      rows, and the lightbox/filmstrip metadata the DS names. Named here rather
      than spelled in each component so the three chip heights stay three. */
-  --tag-h-xs: 1.125rem; /* 18px */
+  --tag-h-xs: round(1.125rem, 2px); /* 18px */
 
   /* The countdown drain hairline on a self-dismissing transient surface: the
      action receipt today, and the notice card is the obvious second consumer.
@@ -329,8 +332,8 @@
      two CONTEXTS in one container - its one consumer is the grid action pill's
      search|selection seam (merged-grid-action-pill.md §2). The two differ by
      height and air only, never by a second colour. */
-  --rule-h: 1.5rem;      /* 24px */
-  --rule-h-seam: 2rem;   /* 32px */
+  --rule-h: round(1.5rem, 4px);      /* 24px */
+  --rule-h-seam: round(2rem, 4px);   /* 32px */
 
   /* The leading status rail. A vertical stripe that carries a status hue beside
      a block that must NOT be tinted itself. Its first consumer is the
@@ -347,7 +350,7 @@
      + actions above the content area (selection bar, Trash restore/purge bar,
      lightbox top bar). One height so these bands align. Desktop chrome compresses
      it (see `--titlebar-h` and the desktop overrides in style.css). */
-  --bar-height: 3rem; /* 48px */
+  --bar-height: round(3rem, 4px); /* 48px */
 
   /* The right-hand stats rail's fixed column width. Not invented: it is already
      the de-facto constant in `.stats-sidebar` and in the shortcuts FAB's offset
@@ -370,7 +373,9 @@
      inspector's tab band all take it, so one bottom rule runs across the
      window at every font size. The bar buttons inside it are
      --control-h-bar. */
-  --toolbar-height: 2.25rem; /* 36px */
+  /* The bar button and 2px above and below it, so the two cannot round apart:
+     36px at Medium. */
+  --toolbar-height: calc(var(--control-h-bar) + 2 * var(--space-1));
 
   /* A workspace sidebar's frame (#2159): the header slot at the top (project
      scope, ComfyUI connection or model folder) and the footer band holding its
@@ -379,7 +384,7 @@
      the toolbar's run as one line across the window; a 40px slot under a
      36px toolbar put the sidebar's rule 4px low in every workspace. */
   --sidebar-slot-h: var(--toolbar-height);
-  --sidebar-band-h: 3.25rem; /* 52px */
+  --sidebar-band-h: round(3.25rem, 4px); /* 52px */
 
   /* Notice surface (see notice-surface.md §11). `--notice-max-w` matches the
      de-facto width already used by LockedDeleteNoticeDialog and

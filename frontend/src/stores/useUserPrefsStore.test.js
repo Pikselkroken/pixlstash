@@ -66,7 +66,7 @@ describe("font size", () => {
     const prefs = useUserPrefsStore();
     prefs.hydrateFontSize({ font_size: "small" });
     await Promise.resolve();
-    expect(document.documentElement.style.fontSize).toBe("75%");
+    expect(document.documentElement.style.fontSize).toBe("82.5%");
     await prefs.setFontSize("large");
     expect(patchUserConfig).toHaveBeenCalledWith({ font_size: "large" });
     expect(document.documentElement.style.fontSize).toBe("125%");

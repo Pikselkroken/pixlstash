@@ -80,25 +80,25 @@ export function cssDurationMs(style, name, fallback = 0) {
 }
 
 /**
- * A length custom property, in px.
+ * A length custom property, in px, as the browser resolves it.
  *
- * `getPropertyValue` gives a custom property as written, so a rem token
- * (`2rem`) reads 2 under a bare `parseFloat`. The spacing and control-height
- * tokens are in rem so they follow the Font size setting; this resolves them
- * against the root font size. Unset or unparseable gives `fallback`.
+ * The spacing and control-height tokens are rem snapped with `round()` so they
+ * follow the Font size setting, and `getPropertyValue` gives them as written
+ * (`round(2rem, 4px)`), which no `parseFloat` can read. So this measures a
+ * hidden probe sized by the token instead. No layout (jsdom), or an unset
+ * token, gives `fallback`.
  *
- * @param {CSSStyleDeclaration} style
  * @param {string} name - e.g. `--control-h-bar`.
  * @param {number} [fallback=0]
  * @returns {number}
  */
-export function cssLengthPx(style, name, fallback = 0) {
-  const value = style.getPropertyValue(name).trim();
-  const n = parseFloat(value);
-  if (Number.isNaN(n)) return fallback;
-  if (!value.endsWith("rem")) return n;
-  const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
-  return n * (root || 16);
+export function cssLengthPx(name, fallback = 0) {
+  const probe = document.createElement("div");
+  probe.style.cssText = `position:absolute;visibility:hidden;width:var(${name})`;
+  document.body.appendChild(probe);
+  const px = probe.getBoundingClientRect().width;
+  probe.remove();
+  return px > 0 ? px : fallback;
 }
 
 /**

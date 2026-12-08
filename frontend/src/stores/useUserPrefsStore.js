@@ -5,9 +5,11 @@ import { patchUserConfig } from "../api/config";
 import { useNoticeStore } from "./useNoticeStore";
 
 export const FONT_SIZES = ["small", "medium", "large"];
-// The root font size. Every type token is in rem, so all text follows it.
-// Medium clears it, which leaves the browser default the app always had.
-const ROOT_FONT_SIZE = { small: "75%", medium: "", large: "125%" };
+// The root font size. The type ramp, the spacing steps and the control
+// heights are in rem, so they all follow it. Medium clears it, which leaves
+// the browser default the app always had. Small was 75%, which read as too
+// small; 82.5% is 10% more.
+const ROOT_FONT_SIZE = { small: "82.5%", medium: "", large: "125%" };
 
 export const useUserPrefsStore = defineStore("userPrefs", () => {
   const dateFormat = ref("locale");

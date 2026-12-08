@@ -518,10 +518,12 @@ The dominant values in the codebase (4, 8) are already on-grid; the drift is the
 of 5, 7, 10, 11, 14, 18, 26, 30, 36, 78px. Snap those to the nearest token.
 
 **Spacing follows the Font size setting.** The steps are in rem, like the type ramp,
-so Small (75%) and Large (125%) scale the room around text along with the text. The
-control heights (`--control-h*`) and the bands that hold controls (`--toolbar-height`,
-`--bar-height`, `--sidebar-band-h`) scale the same way. The px below are the sizes at
-Medium. A raw px padding or a px band height does not scale, so it is drift here too.
+so Small (82.5%) and Large (125%) scale the room around text along with the text. The
+control heights (`--control-h*`) and the bands that hold controls (`--bar-height`,
+`--sidebar-band-h`) scale the same way. Each scaled size is snapped back onto the grid
+with `round(…, 4px)` (2px for `--space-1`, the keycap side and `--tag-h-xs`), so no size
+lands between pixels. `--toolbar-height` is the bar button plus 2px above and below, so
+the two cannot round apart. The px below are the sizes at Medium. A raw px padding or a px band height does not scale, so it is drift here too.
 The title bar is the one exception: the window controls fix its 40px, so it keeps its
 controls at their Medium sizes.
 
