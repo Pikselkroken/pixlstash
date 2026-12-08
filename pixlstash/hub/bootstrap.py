@@ -284,6 +284,7 @@ _USER_COLUMNS_TO_COPY = (
     "show_format",
     "show_resolution",
     "show_problem_icon",
+    "show_set_tabs",
     "show_stacks",
     "show_keyboard_hint",
     "grid_open_gesture",

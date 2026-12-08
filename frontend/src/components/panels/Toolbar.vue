@@ -319,7 +319,7 @@
 
             <div class="tbm-section">
               <span class="tbm-label">Overlays</span>
-              <div class="tbm-grid-3">
+              <div class="tbm-grid-2">
                 <button
                   v-for="ovl in gbOverlayOptions"
                   :key="ovl.key"
@@ -857,6 +857,13 @@ const gbShowProblemIconModel = computed({
   },
 });
 
+const gbShowSetTabsModel = computed({
+  get: () => gridStore.showSetTabs,
+  set: (v) => {
+    gridStore.showSetTabs = Boolean(v);
+  },
+});
+
 const gbOverlayOptions = computed(() => [
   {
     key: "faces",
@@ -894,6 +901,19 @@ const gbOverlayOptions = computed(() => [
       },
       set value(v) {
         gbShowProblemIconModel.value = v;
+      },
+    },
+  },
+  {
+    key: "sets",
+    label: "Sets",
+    icon: "mdi-bookmark-outline",
+    model: {
+      get value() {
+        return gbShowSetTabsModel.value;
+      },
+      set value(v) {
+        gbShowSetTabsModel.value = v;
       },
     },
   },

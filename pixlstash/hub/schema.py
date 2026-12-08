@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS user (
     show_format                 INTEGER,
     show_resolution             INTEGER,
     show_problem_icon           INTEGER,
+    show_set_tabs               INTEGER,
     show_stacks                 INTEGER,
     show_keyboard_hint          INTEGER,
     grid_open_gesture           TEXT,
@@ -2162,6 +2163,9 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     for column in ("grid_open_gesture", "viewer_wheel_action"):
         if column not in user_columns:
             conn.execute(f"ALTER TABLE user ADD COLUMN {column} TEXT")
+    # Set tabs on grid cards (#3320): NULL reads as the model default, on.
+    if "show_set_tabs" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN show_set_tabs INTEGER")
     # An export keeps the workflow (#2417): NULL reads as strip.
     if "keep_workflow_on_export" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN keep_workflow_on_export INTEGER")

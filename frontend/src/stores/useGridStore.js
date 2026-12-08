@@ -32,6 +32,8 @@ export const useGridStore = defineStore("grid", () => {
   const showFaceBboxes = ref(false);
   const showDetections = ref(false);
   const showProblemIcon = ref(true);
+  // A picture's sets as tabs on its card (#3320); View → Overlays → Sets.
+  const showSetTabs = ref(true);
   const showStacks = ref(true);
   const expandedStackCount = ref(0);
   const totalStackCount = ref(0);
@@ -81,6 +83,7 @@ export const useGridStore = defineStore("grid", () => {
     showFaceBboxes,
     showDetections,
     showProblemIcon,
+    showSetTabs,
     showStacks,
     expandedStackCount,
     totalStackCount,

@@ -1394,6 +1394,7 @@ defineExpose({
                 @update:lightbox-open="lightboxOpen = $event"
                 @open-duplicates="handleSelectDuplicates({})"
                 @face-clusters="faceClustersCharacter = $event"
+                @open-set="handleSelectSet({ id: $event.id, label: $event.name })"
                 @open-settings="openSettingsDialog"
                 @open-import="openImportDialog"
                 @local-import="handleLocalImport"

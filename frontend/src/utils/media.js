@@ -561,6 +561,8 @@ export function readInternalDragPayload(dataTransfer) {
  */
 export const PICTURE_DRAG_MIME = "application/x-pixlstash-pictures";
 export const FACE_DRAG_MIME = "application/x-pixlstash-faces";
+/** A picture set dragged from a sidebar row or a card's set tab (#3320). */
+export const SET_DRAG_MIME = "application/x-pixlstash-set";
 /**
  * Payload `type` to its marker. A kind absent from this map gets no marker, so
  * no drop target accepts it - an unmapped payload must fail closed rather than
@@ -570,6 +572,7 @@ export const FACE_DRAG_MIME = "application/x-pixlstash-faces";
 const DRAG_MARKERS = {
   "image-ids": PICTURE_DRAG_MIME,
   "face-bbox": FACE_DRAG_MIME,
+  "picture-set": SET_DRAG_MIME,
 };
 
 /**

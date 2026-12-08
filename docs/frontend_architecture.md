@@ -738,6 +738,23 @@ Drag-to-assign:
     `imageIds`.** A face payload carries `imageIds` too (the pictures the faces
     were found in), which is how face drags used to file themselves into sets.
     `readDraggedImageIds` returns nothing unless the payload is `image-ids`.
+- **A set can be dragged onto a picture (#3320).** A sidebar set row and a set
+  tab on a grid card both start a drag of kind `picture-set`
+  (`application/x-pixlstash-set`, `utils/setDrag.js`). The card under it shows a
+  ring in the set colour, a dashed tab and a tip, or refuses with "Already in
+  …" or "… is locked". The payload is unreadable during dragover, so the source
+  records the set in `activeSetDrag`. The drop goes through the same
+  `bulkAddPicturesToSet`, applied to the whole selection when the card is
+  selected (`composables/useGridSetTabs.js`). The photo container's dragover,
+  drop and dragleave try the set handlers first and fall through to the stack
+  reorder ones.
+- **Set tabs on the cards** (`components/widgets/SetTabs.vue`) read the grid
+  row's `set_ids` and draw the sets the sidebar lists, minus the sets being
+  viewed. View → Overlays → Sets (`gridStore.showSetTabs`, persisted as
+  `show_set_tabs`) turns them off. `bulkAddPicturesToSet` and
+  `removePictureFromSet` announce each change (`onSetMembershipChange`), and the
+  grid patches its rows' `set_ids` from that, because the server's echo of this
+  tab's own change is suppressed.
   A refused row shows the `.not-droppable` state (hatch + `mdi-cancel` glyph +
   `--opacity-disabled`, never colour alone), so rejection is visible during the
   drag instead of arriving as a toast afterwards.

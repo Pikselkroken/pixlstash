@@ -41,6 +41,7 @@ from pixlstash.scoring import (
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.service.filter_helpers import (
+    attach_picture_set_ids,
     collect_set_filter_ids,
     fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
@@ -195,6 +196,13 @@ class GridPicture(BaseModel):
     file_path: str | None = Field(
         None,
         description="Path relative to the image root (omitted when grid_lite=true).",
+    )
+    set_ids: list[int] | None = Field(
+        None,
+        description=(
+            "Ids of the picture sets the picture is in, with fields=grid. "
+            "Null for a resource-scoped token."
+        ),
     )
     # Not in the grid projection: returned only to a caller that names them in
     # `fields` (the stats rail's Properties for several pictures, #2161). Both
@@ -1952,6 +1960,8 @@ def register_routes(router, server):
         )
         _narrow_stack_fields(server, request, pictures)
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        if fields == "grid":
+            attach_picture_set_ids(server, request, pictures)
         return pictures
 
     @router.get(
@@ -2072,6 +2082,8 @@ def register_routes(router, server):
         )
         _narrow_stack_fields(server, request, pictures)
         narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        if fields == "grid":
+            attach_picture_set_ids(server, request, pictures)
         sql_count = int(stream_state.get("sql_count", 0))
         oneshot = bool(stream_state.get("oneshot", False))
         # `done` is decided purely on the pre-post-filter SQL row count. This
