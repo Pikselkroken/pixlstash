@@ -205,10 +205,11 @@ def register_routes(router, server):
         normalize_set_mode(params.get("set_mode"))
         for flag in ("descending", "shared_only", "apply_tag_filter"):
             is_truthy_flag(params.get(flag))
+        # The Inbox is the unassigned view, as the listing reads it.
         _face_cluster_ids(
             server,
             request,
-            params.get("character_id"),
+            "UNASSIGNED" if "inbox" in params else params.get("character_id"),
             params.get("face_cluster"),
             params.get("face_cluster_threshold"),
         )
