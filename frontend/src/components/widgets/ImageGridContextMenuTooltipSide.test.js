@@ -57,8 +57,18 @@ async function sideAt(x) {
 
 describe("ImageGridContextMenu tooltip side", () => {
   it("opens tips on the left while sub-menus open right and a tip fits", async () => {
-    expect(window.innerWidth).toBeGreaterThan(600 + 185 + 8);
+    expect(window.innerWidth).toBeGreaterThan(600 + 320 + 8);
     expect(await sideAt(600)).toEqual({ side: "start", flipped: false });
+  });
+
+  // The Set / Person / Project flyouts are 320px wide and flip on that width
+  // (#3342). With room for a 185px sub-menu but not 320, the host must flip
+  // too, or the flyout opens left over the tips this menu put there.
+  it("flips sub-menus when the right has room for 185px but not 320px", async () => {
+    expect(await sideAt(window.innerWidth - 8 - 250)).toEqual({
+      side: "top",
+      flipped: true,
+    });
   });
 
   it("opens tips above the row when there is no room on the left", async () => {

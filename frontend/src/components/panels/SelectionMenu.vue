@@ -834,7 +834,8 @@ watch(
     await nextTick();
     if (!selectionMenuPanelRef.value) return;
     const rect = selectionMenuPanelRef.value.getBoundingClientRect();
-    selectionPanelFlipped.value = rect.right + 185 > window.innerWidth - 8;
+    // Room for the widest sub-menu, the entity flyouts at --filter-menu-w.
+    selectionPanelFlipped.value = rect.right + 320 > window.innerWidth - 8;
   },
 );
 
