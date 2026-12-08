@@ -164,10 +164,16 @@ const baseRows = computed(() => {
   if (baseSort.value === "name") options.sort(byLabel);
   return options.map((option) => ({
     ...option,
-    lit:
-      !tpl.shown && !operations.shown && store.filters.checkpoint === option.id,
+    lit: !tpl.shown && store.filters.checkpoint === option.id,
   }));
 });
+
+// None lit while an operation's page is shown in place of the grid.
+const shownBaseRows = computed(() =>
+  operations.shown
+    ? baseRows.value.map((option) => ({ ...option, lit: false }))
+    : baseRows.value,
+);
 
 // One row per operation whose menu lists workflows; its count is how many
 // that menu lists. Picking one shows its page in place of the grid.
@@ -373,7 +379,7 @@ function pickFacet(key, id, event) {
         </span>
       </div>
       <button
-        v-for="option in baseRows"
+        v-for="option in shownBaseRows"
         :key="option.id"
         type="button"
         class="sidebar-list-item"
