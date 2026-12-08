@@ -80,6 +80,7 @@ export function useStackOrdering(
     clearSelection,
     getPendingRanges,
     setPendingRanges,
+    keepViewAnchored = async (change) => change(),
   },
 ) {
   const sortStore = useSortStore();
@@ -1126,6 +1127,54 @@ export function useStackOrdering(
     return Number.isFinite(value) ? value : null;
   }
 
+  /**
+   * Fold just-created stacks in the grid straight away.
+   *
+   * The refetch that follows reads the whole list before it shows anything,
+   * which takes a while on a large library. Folding here means the person
+   * sees the stack at once, and the refetch only confirms it (#3337).
+   * ponytail: the card shown is the first member in grid order. Under a sort
+   * that puts the cover elsewhere, the refetch moves it.
+   *
+   * @param {Array<Object>} stacks - `POST /stacks` responses.
+   */
+  async function foldNewStacksLocally(stacks) {
+    if (!loadFoldsStacks.value) return;
+    const placeById = new Map();
+    for (const stack of stacks) {
+      const memberIds = Array.isArray(stack?.picture_ids)
+        ? stack.picture_ids
+        : [];
+      if (stack?.id == null || memberIds.length < 2) continue;
+      memberIds.forEach((id, position) => {
+        placeById.set(getPictureId(id), {
+          stack_id: stack.id,
+          stack_position: position,
+          stack_count: memberIds.length,
+        });
+      });
+    }
+    if (!placeById.size) return;
+    try {
+      await keepViewAnchored(() => {
+        lastFetchedGridImages.value = (lastFetchedGridImages.value || []).map(
+          (img) => {
+            const place = placeById.get(getPictureId(img?.id));
+            return place ? { ...img, ...place } : img;
+          },
+        );
+        rebuildGridImagesFromLastFetch();
+      });
+    } catch (e) {
+      // The stacks exist on the server; the refetch after this shows them.
+      console.error(
+        "Stacks were created but could not be folded in the grid:",
+        stacks.map((stack) => stack?.id),
+        e,
+      );
+    }
+  }
+
   async function createStackFromSelection() {
     const ids = Array.isArray(selectedImageIds.value)
       ? selectedImageIds.value
@@ -1143,8 +1192,9 @@ export function useStackOrdering(
       return ia - ib;
     });
     try {
-      await createStack(sortedIds);
+      const stack = await createStack(sortedIds);
       clearSelection();
+      await foldNewStacksLocally([stack]);
       preserveScrollOnNextFetch.value = true;
       debouncedFetchAllGridImages();
     } catch (e) {
@@ -1375,8 +1425,9 @@ export function useStackOrdering(
     if (!groupsToStack.length) return;
 
     try {
+      const stacks = [];
       for (const memberIds of groupsToStack) {
-        await createStack(memberIds);
+        stacks.push(await createStack(memberIds));
       }
       if (skippedGroups.length) {
         // Partial outcome: the rest succeeded, so this is a warning, not an error.
@@ -1386,6 +1437,7 @@ export function useStackOrdering(
         );
       }
       clearSelection();
+      await foldNewStacksLocally(stacks);
       preserveScrollOnNextFetch.value = true;
       debouncedFetchAllGridImages();
     } catch (e) {

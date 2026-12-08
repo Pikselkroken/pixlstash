@@ -1556,6 +1556,10 @@ import { useGridFetch } from "../../composables/useGridFetch.js";
 import { useGridScoring } from "../../composables/useGridScoring.js";
 import { useGridKeyboardNav } from "../../composables/useGridKeyboardNav.js";
 import { debounce } from "../../utils/utils";
+import {
+  captureScrollAnchor,
+  resolveScrollAnchor,
+} from "../../utils/scrollAnchor";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSortStore } from "../../stores/useSortStore";
@@ -6885,6 +6889,7 @@ const {
     onGridFetchStart,
     onGridVisibleMetadataReady,
     onGridFetchDone,
+    gridItemTopOffset,
   },
 );
 // The sort/search wait cannot be aborted and is over in seconds, so it sits in
@@ -7049,6 +7054,7 @@ const {
     setPendingRanges: (v) => {
       pendingRanges = v;
     },
+    keepViewAnchored,
   },
 );
 
@@ -9103,6 +9109,37 @@ function gridItemTopOffset(index) {
   }
   const cols = Math.max(1, gridStore.columns || 1);
   return Math.floor(index / cols) * rowHeight.value;
+}
+
+/**
+ * Run a change to the grid list and keep the view on the same picture.
+ *
+ * Folding a new stack removes tiles, often above the view, and every later
+ * picture moves up. See `utils/scrollAnchor.js` for which picture is kept.
+ *
+ * @param {() => void} change - updates `allGridImages` synchronously.
+ */
+async function keepViewAnchored(change) {
+  const wrapper = scrollWrapper.value;
+  const anchor = wrapper
+    ? captureScrollAnchor(
+        allGridImages.value,
+        gridItemTopOffset,
+        wrapper.scrollTop,
+      )
+    : null;
+  change();
+  if (!anchor) return;
+  await nextTick();
+  const target = resolveScrollAnchor(
+    anchor,
+    allGridImages.value,
+    gridItemTopOffset,
+  );
+  if (target !== null && Math.abs(target - wrapper.scrollTop) > 1) {
+    wrapper.scrollTop = target;
+    updateVisibleThumbnails();
+  }
 }
 
 /**
