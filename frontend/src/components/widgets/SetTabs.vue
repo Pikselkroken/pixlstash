@@ -218,13 +218,19 @@ defineExpose({ open, pinned });
 
 /* The tab under the pointer nudges out with a ring: that is the one a click
    opens. */
-.set-tabs:not(.set-tabs--open) .set-tab:hover,
-.set-tab:focus-visible {
+.set-tabs:not(.set-tabs--open) .set-tab:hover {
   transform: translateX(calc(-1 * var(--space-1)));
   box-shadow:
     0 0 0 var(--focus-width) rgb(var(--v-theme-on-dark-surface)),
     var(--elevation-2);
-  outline: none;
+  position: relative;
+}
+
+/* Keyboard focus takes the app's one focus ring (visual-language.md §11). */
+.set-tab:focus-visible {
+  transform: translateX(calc(-1 * var(--space-1)));
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: var(--focus-offset);
   position: relative;
 }
 
