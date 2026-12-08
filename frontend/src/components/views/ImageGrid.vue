@@ -8974,6 +8974,9 @@ defineExpose({
   isImagesLoading: () => imagesLoading.value,
   isSearchResultsActive: () => searchResultsActive.value,
   isLightboxOpen: () => lightboxOpen.value,
+  // The title bar's Detach Lightbox and Attach (#3331).
+  detachLightbox: () => detachedLightbox.detach(),
+  attachLightboxToMain: () => detachedLightbox.attachToMain(),
   markLightboxDeferredRefresh,
   hasPendingGridImages,
   clearFaceSelection,
@@ -9002,9 +9005,6 @@ defineExpose({
   updateDescriptionForImage,
   handleLightboxChange,
   handleTagsApplied,
-  // The title bar's Detach Lightbox and Attach (#3331).
-  detachLightbox: () => detachedLightbox.detach(),
-  attachLightboxToMain: () => detachedLightbox.attachToMain(),
 });
 
 // The cards by id, for `cardsByIds`. Rating and favouriting replace a card
