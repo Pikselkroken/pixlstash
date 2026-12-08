@@ -1,4 +1,4 @@
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
 import {
   applyStackOrderToList,
   buildStackLeaderMap,
@@ -38,6 +38,7 @@ import {
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
 import { errorDetail } from "../utils/apiError";
+import { isReadOnly } from "../utils/apiClient";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
 
@@ -66,6 +67,7 @@ export function useStackOrdering(
     setStackReorderHoverSide,
     selectedImageIds,
     preserveScrollOnNextFetch,
+    dragSourceImageIds = ref(new Set()),
   },
   props,
   emit,
@@ -892,6 +894,89 @@ export function useStackOrdering(
     return { stackId, imageId: String(sourceId) };
   }
 
+  // ── Drop pictures onto a stack (#3324) ────────────────────────────────────
+  // The tile a drag would add its pictures to; drawn as a drop ring.
+  const stackAddHoverId = ref(null);
+  // Built once per grid change, not on every dragover event.
+  const gridImageById = computed(
+    () =>
+      new Map(
+        allGridImages.value
+          .filter((item) => item?.id != null)
+          .map((item) => [String(item.id), item]),
+      ),
+  );
+  // A drag cancelled over a tile ends without a dragleave in some browsers.
+  watch(dragSourceImageIds, (ids) => {
+    if (!ids?.size) stackAddHoverId.value = null;
+  });
+
+  /**
+   * The pictures a drag would add to `img`'s stack, or null when the drop is
+   * not an add: `img` is loose, every dragged picture is already in the stack
+   * (that is a reorder), or one of them is a member of another OPEN stack. The
+   * server stacks a picture's whole stack with it, so dragging one member out
+   * of an open stack would pull all its siblings along; a collapsed tile stands
+   * for its whole stack, so dragging one merges the two stacks, as Stack does.
+   *
+   * @param {Object} img - the tile under the pointer.
+   * @param {Array<string|number>} ids - the dragged pictures.
+   * @returns {Array<string>|null}
+   */
+  function getStackAddIds(img, ids) {
+    if (isReadOnly.value || img?.id == null) return null;
+    const stackId = getPictureStackId(img);
+    if (!stackId || !ids?.length) return null;
+    const byId = gridImageById.value;
+    const adding = [];
+    for (const id of ids) {
+      const source = byId.get(String(id));
+      // Not on screen: which stack it is in is unknown, and it may be one
+      // whose siblings the server would pull along. Refuse.
+      if (!source) return null;
+      const sourceStackId = getPictureStackId(source);
+      if (sourceStackId === stackId) continue;
+      if (sourceStackId && expandedStackIds.value.has(sourceStackId)) {
+        return null;
+      }
+      adding.push(String(id));
+    }
+    return adding.length ? adding : null;
+  }
+
+  function getDragIdsFromEvent(event) {
+    const payload = readInternalDragPayload(event?.dataTransfer);
+    if (payload?.type === "image-ids" && Array.isArray(payload.imageIds)) {
+      return payload.imageIds;
+    }
+    // During dragover the JSON body is protected; the grid's own drag says
+    // which pictures it carries.
+    return [...dragSourceImageIds.value];
+  }
+
+  async function addPicturesToStack(img, adding) {
+    try {
+      // The target leads, so the server keeps its stack when it merges.
+      await createStack([img.id, ...adding].map(Number));
+      const selected = new Set((selectedImageIds.value || []).map(String));
+      if (adding.some((id) => selected.has(id))) clearSelection();
+    } catch (err) {
+      console.error("Failed to add pictures to a stack", {
+        targetId: img.id,
+        pictureIds: adding,
+        err,
+      });
+      noticeStore.error(
+        isLockedRefusal(err) && lockedSetsSentence(lockedSets(err))
+          ? `Couldn't add to the stack: ${lockedSetsSentence(lockedSets(err))}`
+          : `Couldn't add to the stack. ${errorDetail(err) || err?.message || ""}`.trim(),
+        { key: "stack-add" },
+      );
+    }
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages();
+  }
+
   function handleStackReorderDragOver(img, event) {
     let drag = stackReorderDrag.value;
     if (!drag) {
@@ -901,9 +986,21 @@ export function useStackOrdering(
         stackReorderDrag.value = drag;
       }
     }
-    if (!drag || !img?.id) return;
+    if (!img?.id) return;
     const stackId = getPictureStackId(img);
-    if (!stackId || stackId !== drag.stackId) return;
+    if (!drag || !stackId || stackId !== drag.stackId) {
+      if (!getStackAddIds(img, getDragIdsFromEvent(event))) {
+        stackAddHoverId.value = null;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      stackAddHoverId.value = String(img.id);
+      if (event?.dataTransfer) {
+        event.dataTransfer.dropEffect = dropEffectFor(event.dataTransfer);
+      }
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     setStackReorderHoverId(img.id);
@@ -923,6 +1020,13 @@ export function useStackOrdering(
   }
 
   function handleStackReorderDragLeave(img, event) {
+    if (
+      img?.id != null &&
+      stackAddHoverId.value === String(img.id) &&
+      !event?.currentTarget?.contains?.(event?.relatedTarget)
+    ) {
+      stackAddHoverId.value = null;
+    }
     if (!stackReorderHoverId.value || !img?.id) return;
     if (String(img.id) !== stackReorderHoverId.value) return;
     const nextTarget = event?.relatedTarget;
@@ -1004,13 +1108,21 @@ export function useStackOrdering(
     const hoverSide = stackReorderHoverSide.value;
     setStackReorderHoverId(null);
     setStackReorderHoverSide(null);
+    stackAddHoverId.value = null;
     if (!drag) {
       const sourceId = getDragImageIdFromEvent(event);
       drag = buildStackReorderDragState(sourceId);
     }
-    if (!drag || !img?.id) return;
+    if (!img?.id) return;
     const stackId = getPictureStackId(img);
-    if (!stackId || stackId !== drag.stackId) return;
+    if (!drag || !stackId || stackId !== drag.stackId) {
+      const adding = getStackAddIds(img, getDragIdsFromEvent(event));
+      if (!adding) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void addPicturesToStack(img, adding);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const sourceId = String(drag.imageId);
@@ -1476,7 +1588,8 @@ export function useStackOrdering(
     emitStackStats,
     syncExpandAllStacksFromFetchedImages,
     collectExpandableStackIds,
-    // Stack reorder drag
+    // Stack reorder drag, and dropping pictures onto a stack
+    stackAddHoverId,
     handleStackReorderDragOver,
     handleStackReorderDragLeave,
     handleStackReorderDrop,

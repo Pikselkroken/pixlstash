@@ -586,6 +586,8 @@
             {
               'image-card-stack-expanded': isStackExpandedForImage(img),
               'image-card-stack-reorder-target': isStackReorderTarget(img),
+              'image-card-stack-add-target':
+                img.id != null && stackAddHoverId === String(img.id),
               'image-card-stack-reorder-left': isStackReorderTargetSide(
                 img,
                 'left',
@@ -6629,6 +6631,7 @@ const {
   dragOverlayVisible,
   dragOverlayMessage,
   isDragSourceImage,
+  dragSourceImageIds,
   stackReorderDrag,
   stackReorderHoverId,
   stackReorderHoverSide,
@@ -6858,6 +6861,7 @@ const {
   prefetchStackMembers,
   emitStackStats,
   syncExpandAllStacksFromFetchedImages,
+  stackAddHoverId,
   handleStackReorderDragOver,
   handleStackReorderDragLeave,
   handleStackReorderDrop,
@@ -6886,6 +6890,7 @@ const {
     setStackReorderHoverSide,
     selectedImageIds,
     preserveScrollOnNextFetch,
+    dragSourceImageIds,
   },
   props,
   emit,

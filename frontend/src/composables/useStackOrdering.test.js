@@ -15,14 +15,14 @@ vi.mock("../api/stacks", () => ({
 }));
 
 import { useStackOrdering } from "./useStackOrdering.js";
-import { listStackPictures } from "../api/stacks";
+import { createStack, listStackPictures, setStackOrder } from "../api/stacks";
 import { useSortStore } from "../stores/useSortStore";
 import {
   resetShareDragForTests,
   runShareDrag,
 } from "../utils/shareDrag.js";
 
-function makeStack(images, fetched = images) {
+function makeStack(images, fetched = images, extraDeps = {}) {
   const deps = {
     allGridImages: ref(images),
     lastFetchedGridImages: ref(fetched),
@@ -38,6 +38,7 @@ function makeStack(images, fetched = images) {
     setStackReorderHoverSide: vi.fn(),
     selectedImageIds: ref([]),
     preserveScrollOnNextFetch: ref(false),
+    ...extraDeps,
   };
   const callbacks = new Proxy({}, { get: () => vi.fn(() => []) });
   const stack = useStackOrdering(deps, {}, vi.fn(), callbacks);
@@ -212,5 +213,98 @@ describe("useStackOrdering: reorder dragover asks for an allowed effect", () => 
 
     expect(event.preventDefault).toHaveBeenCalled();
     expect(dataTransfer.dropEffect).toBe("move");
+  });
+});
+
+describe("useStackOrdering: dropping pictures onto a stack (#3324)", () => {
+  // Stack 7 is open (makeStack); stack 9 is collapsed behind its tile 20.
+  const grid = () => [
+    member(1, 0, { stackCount: 2 }),
+    member(2, 1),
+    { id: 20, stack_id: 9, stack_position: 0, stackCount: 3 },
+    { id: 30 },
+    { id: 31 },
+  ];
+  const drag = (ids, { protectedBody = false } = {}) => {
+    const json = JSON.stringify({ type: "image-ids", imageIds: ids });
+    const dataTransfer = {
+      types: ["application/json"],
+      files: [],
+      effectAllowed: "move",
+      dropEffect: "",
+      getData: (type) =>
+        type === "application/json" && !protectedBody ? json : "",
+    };
+    return {
+      dataTransfer,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+  };
+
+  beforeEach(() => {
+    createStack.mockReset();
+    createStack.mockResolvedValue({});
+  });
+
+  it("adds a loose picture to the open stack it is dropped on", () => {
+    const stack = makeStack(grid());
+    const event = drag([30]);
+    stack.handleStackReorderDrop(member(2, 1), event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    // The target leads, so the server keeps the target's stack.
+    expect(createStack).toHaveBeenCalledWith([2, 30]);
+  });
+
+  it("adds a dragged selection to a collapsed stack's tile", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(grid()[2], drag([30, 31]));
+    expect(createStack).toHaveBeenCalledWith([20, 30, 31]);
+  });
+
+  it("leaves out the dragged pictures that are already in the stack", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(member(1, 0), drag([2, 30]));
+    expect(createStack).toHaveBeenCalledWith([1, 30]);
+  });
+
+  it("refuses one member of another open stack, which would pull its siblings along", () => {
+    const stack = makeStack(grid());
+    const event = drag([2]);
+    stack.handleStackReorderDrop(grid()[2], event);
+    expect(createStack).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when dropped on a loose picture", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop({ id: 31 }, drag([30]));
+    expect(createStack).not.toHaveBeenCalled();
+  });
+
+  it("still reorders a member dropped within its own open stack", () => {
+    setStackOrder.mockClear();
+    const stack = makeStack([member(1, 0), member(2, 1, { stackCount: 2 })]);
+    stack.handleStackReorderDrop(member(1, 0), drag([2]));
+    expect(createStack).not.toHaveBeenCalled();
+    expect(setStackOrder).toHaveBeenCalledWith("7", [2, 1]);
+  });
+
+  it("refuses a picture it cannot see, whose stack is unknown", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(member(1, 0), drag([30, 999]));
+    expect(createStack).not.toHaveBeenCalled();
+  });
+
+  it("rings the target during dragover from the grid's own drag", () => {
+    const dragSourceImageIds = ref(new Set(["30"]));
+    const stack = makeStack(grid(), grid(), { dragSourceImageIds });
+    const event = drag([30], { protectedBody: true });
+    stack.handleStackReorderDragOver(grid()[2], event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(stack.stackAddHoverId.value).toBe("20");
+
+    stack.handleStackReorderDragOver({ id: 31 }, drag([30], { protectedBody: true }));
+    expect(stack.stackAddHoverId.value).toBe(null);
   });
 });
