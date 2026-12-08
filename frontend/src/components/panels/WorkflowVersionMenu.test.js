@@ -96,6 +96,12 @@ const row = (wrapper, number) => wrapper.find(`[data-version="${number}"]`);
 const text = (el) => el.text().replace(/\s+/g, " ");
 const meta = (wrapper, number) => row(wrapper, number).find(".ctx-meta").text();
 const name = (wrapper, number) => row(wrapper, number).attributes("aria-label");
+// The words come from the browser's locale, so they are built the same way.
+const day = (iso) =>
+  new Date(iso).toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+  });
 
 async function openMenu(wrapper) {
   await chip(wrapper).trigger("click");
@@ -109,8 +115,8 @@ describe("versionDay", () => {
 
   it("says today for today, and day and month for this year", () => {
     expect(versionDay("2026-10-05T09:00:00+00:00", now)).toBe("today");
-    expect(versionDay("2026-10-02T12:00:00+00:00", now)).toMatch(
-      /^(2 Oct|Oct 2)$/,
+    expect(versionDay("2026-10-02T12:00:00+00:00", now)).toBe(
+      day("2026-10-02T12:00:00+00:00"),
     );
   });
 
@@ -137,7 +143,7 @@ describe("versionDay", () => {
 describe("the chip", () => {
   it("says the version and its day, and that it opens a menu", () => {
     const wrapper = mountMenu();
-    expect(text(chip(wrapper))).toMatch(/^Version 3 · (2 Oct|Oct 2)$/);
+    expect(text(chip(wrapper))).toBe(`Version 3 · ${day(ROWS[0].created_at)}`);
     expect(chip(wrapper).attributes("aria-haspopup")).toBe("menu");
     expect(chip(wrapper).attributes("aria-expanded")).toBe("false");
     // The chip says what the menu is for.
@@ -175,10 +181,14 @@ describe("the rows", () => {
       "1",
     ]);
     expect(row(wrapper, 3).find(".ctx-label-text").text()).toBe("Version 3");
-    expect(meta(wrapper, 3)).toMatch(/^(2 Oct|Oct 2) · models changed$/);
-    expect(meta(wrapper, 2)).toMatch(/^(28 Sep|Sep 28) · LoRAs edited$/);
+    expect(meta(wrapper, 3)).toBe(
+      `${day(ROWS[0].created_at)} · models changed`,
+    );
+    expect(meta(wrapper, 2)).toBe(`${day(ROWS[1].created_at)} · LoRAs edited`);
     // Said whole: the two spans alone would be read run together.
-    expect(name(wrapper, 3)).toMatch(/^Version 3, (2 Oct|Oct 2), models changed$/);
+    expect(name(wrapper, 3)).toBe(
+      `Version 3, ${day(ROWS[0].created_at)}, models changed`,
+    );
   });
 
   it("print a reason they have never heard of exactly as the server sent it", async () => {
@@ -196,8 +206,8 @@ describe("the rows", () => {
   it("are the number and the day alone for a version with no reason", async () => {
     const wrapper = mountMenu();
     await openMenu(wrapper);
-    expect(meta(wrapper, 1)).toMatch(/^(20 Sep|Sep 20)$/);
-    expect(name(wrapper, 1)).toMatch(/^Version 1, (20 Sep|Sep 20)$/);
+    expect(meta(wrapper, 1)).toBe(day(ROWS[2].created_at));
+    expect(name(wrapper, 1)).toBe(`Version 1, ${day(ROWS[2].created_at)}`);
   });
 
   it("say which version is current to a screen reader, not by the check alone", async () => {
