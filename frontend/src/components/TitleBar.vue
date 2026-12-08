@@ -516,6 +516,13 @@ const close = () => desktop?.windowClose?.();
      change those.
      The switch's track is --control-h-bar, with --space-2 above and below. */
   height: 40px;
+  /* The strip's height is fixed by the window controls, so the Font size
+     setting cannot grow it. Its controls keep their Medium sizes here (only
+     their text follows the setting), or at Large the 40px track would not fit
+     the 40px strip. */
+  --control-h-bar: 32px;
+  --control-h-sm: 24px;
+  --space-2: 4px;
   flex-shrink: 0;
   box-sizing: border-box;
   /* Positioned + the `--z-titlebar` rung so the title bar (and its drag region

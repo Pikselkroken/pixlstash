@@ -537,8 +537,9 @@ const accessibleName = computed(() =>
 .wf-card {
   --wf-meta-h: 142px;
   /* Row 1 is always two lines tall, a one-line name included, so the rows
-     below it line up across every card. Two 18px lines of --text-sm. */
-  --wf-name-h: 36px;
+     below it line up across every card. Two 18px lines of --text-sm, in
+     rem so they follow the Font size setting with the text. */
+  --wf-name-h: 2.25rem;
   /* Row 2's marks, a step up from the shared --entity-thumb (24px) so the
      models a card is made of stand out on it. Local, like --wf-meta-h. 32
      so a release's centred glyph clears its version and role pills (#1951). */

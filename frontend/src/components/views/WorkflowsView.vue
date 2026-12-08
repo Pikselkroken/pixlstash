@@ -2269,8 +2269,8 @@ onBeforeUnmount(() => {
 }
 
 /* The retired workflow shelf's box recipe, carried over so the screen that
-   replaced it sits at the same height beside the model shelf: a fixed 36
-   with the hairline INSIDE it and no vertical padding. `--bar-height` is 48
+   replaced it sits at the same height beside the model shelf:
+   `--toolbar-height` with the hairline INSIDE it and no vertical padding. `--bar-height` is 48
    and would not. `container-name` carries the names the shared chrome's own
    `@container` rules are written against — the class attribute alone does
    nothing, they are container names and not classes. */
@@ -2288,7 +2288,7 @@ onBeforeUnmount(() => {
   z-index: var(--z-sticky);
   box-sizing: border-box;
   flex: none;
-  height: 36px;
+  height: var(--toolbar-height);
   padding: 0 var(--space-3) 0 var(--space-5);
   background: rgb(var(--v-theme-toolbar));
   border-bottom: 1px solid rgb(var(--v-theme-divider));

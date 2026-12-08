@@ -17,6 +17,7 @@ import { VIcon, VMenu } from "vuetify/components";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
+import { cssLengthPx } from "../../utils/dom.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { withRef } from "../../utils/withRef.js";
 
@@ -48,10 +49,7 @@ function measure() {
   const keyWidth =
     key.offsetWidth + (label ? label.scrollWidth - label.clientWidth : 0);
   const gap = parseFloat(style.columnGap) || 0;
-  const bar =
-    parseFloat(
-      getComputedStyle(band).getPropertyValue("--control-h-bar"),
-    ) || 32;
+  const bar = cssLengthPx(style, "--control-h-bar", 32);
   folded.value = keyWidth + props.verbs.length * (bar + gap) > room;
 }
 

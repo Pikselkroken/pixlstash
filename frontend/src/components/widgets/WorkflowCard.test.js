@@ -143,13 +143,18 @@ function mountCard(card, props = {}) {
   });
 }
 
-/** Token name → px, from the shipped token sheet and the card's local ones. */
+/**
+ * Token name → px, from the shipped token sheet and the card's local ones.
+ * A rem token is read at Medium, the 16px root.
+ */
 function tokens() {
   const values = {};
   const sources =
     read("../../styles/design-tokens.css") + read("./WorkflowCard.vue");
-  for (const [, name, px] of sources.matchAll(/(--[\w-]+):\s*(\d+)px;/g)) {
-    values[name] = Number(px);
+  for (const [, name, n, unit] of sources.matchAll(
+    /(--[\w-]+):\s*(\d*\.?\d+)(px|rem);/g,
+  )) {
+    values[name] = unit === "rem" ? Number(n) * 16 : Number(n);
   }
   return values;
 }

@@ -3054,18 +3054,19 @@ defineExpose({ windowedGroups, tierLabel });
   gap: var(--space-3);
   /* The shell's top band. The GRID toolbar (`.selection-bar-overlay` in
      Toolbar.vue) is the point of truth for the band's box recipe, and this
-     bar copies it exactly: `height: 36px` + `box-sizing: border-box` (the
-     1px bottom border sits INSIDE the 36) + zero vertical padding, with
+     bar copies it exactly: `height: var(--toolbar-height)` (36px at Medium) +
+     `box-sizing: border-box` (the 1px bottom border sits INSIDE it) + zero
+     vertical padding, with
      `align-items: center` doing the vertical work. The previous recipe here
      (`min-height: 36px` + `var(--space-2)` vertical padding, content-box)
      rendered 41px once the 32px app-wide tail buttons landed - the bars
      visibly stepped. Guardrail: Toolbar.test.js asserts both bars carry the
      same recipe. This is NOT `--bar-height` (48px): that token is the design
      manual's target for the band, and unifying the shipped 34/36/40/48/56
-     onto it (or tokenising the shipped 36) is the open, UI/UX-gated
+     onto it is the open, UI/UX-gated
      reconciliation item in visual-language.md §5 - a bar that jumped there
      alone would just be drift in the other direction. */
-  height: 36px;
+  height: var(--toolbar-height);
   box-sizing: border-box;
   /* Split inset, each side anchored to what it must align WITH. RIGHT is
      --space-3, the grid bar's inset: the app-wide tail ([sep][Undo][Global])

@@ -80,6 +80,28 @@ export function cssDurationMs(style, name, fallback = 0) {
 }
 
 /**
+ * A length custom property, in px.
+ *
+ * `getPropertyValue` gives a custom property as written, so a rem token
+ * (`2rem`) reads 2 under a bare `parseFloat`. The spacing and control-height
+ * tokens are in rem so they follow the Font size setting; this resolves them
+ * against the root font size. Unset or unparseable gives `fallback`.
+ *
+ * @param {CSSStyleDeclaration} style
+ * @param {string} name - e.g. `--control-h-bar`.
+ * @param {number} [fallback=0]
+ * @returns {number}
+ */
+export function cssLengthPx(style, name, fallback = 0) {
+  const value = style.getPropertyValue(name).trim();
+  const n = parseFloat(value);
+  if (Number.isNaN(n)) return fallback;
+  if (!value.endsWith("rem")) return n;
+  const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return n * (root || 16);
+}
+
+/**
  * The entity pickers' width (`--filter-menu-w`), in px (#3342).
  *
  * The Set / Person / Project flyouts take it, and the menus that host them

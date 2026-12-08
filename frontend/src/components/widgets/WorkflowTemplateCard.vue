@@ -189,7 +189,7 @@ const accessibleName = computed(() =>
    the same border, radius, selection overlay, top-anchored cover crop and
    two-line name. Only what a template card shows is carried over. */
 .wf-card {
-  --wf-name-h: 36px;
+  --wf-name-h: 2.25rem; /* 36px at Medium: two lines of --text-sm */
 
   position: relative;
   display: flex;

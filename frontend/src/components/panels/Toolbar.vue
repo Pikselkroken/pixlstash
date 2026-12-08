@@ -943,9 +943,9 @@ const gbCollapseAllStacksDisabled = computed(
   background: rgba(var(--v-theme-toolbar), 0.95);
   padding: 0 var(--space-3);
   margin: 0;
-  height: 36px;
-  /* 1px divider along the bottom. box-sizing:border-box keeps the bar at 36px
-     (the border sits inside), so this doesn't grow the toolbar.
+  height: var(--toolbar-height);
+  /* 1px divider along the bottom. box-sizing:border-box keeps the bar at
+     --toolbar-height (the border sits inside), so this doesn't grow the toolbar.
      POINT OF TRUTH for the shell band's box recipe: `.dq-toolbar`
      (DuplicateQueue.vue) copies `height`/`box-sizing`/zero vertical padding
      from here so the two bars never step (guardrail in Toolbar.test.js).
