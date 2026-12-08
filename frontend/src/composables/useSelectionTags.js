@@ -258,13 +258,17 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
         const tagId = typeof t === "string" ? null : t.id;
         if (!name) continue;
         if (!freq.has(name)) {
-          // The summary did not list it: it was added since. Counted here
-          // from the pictures read one by one.
-          if (summary) continue;
-          freq.set(name, { count: 0, locked: 0, tagsByImageId: new Map() });
+          // Not in the summary (added between the two reads): counted here
+          // from the pictures read one by one, so it can still be removed.
+          freq.set(name, {
+            count: 0,
+            locked: 0,
+            fromRows: true,
+            tagsByImageId: new Map(),
+          });
         }
         const entry = freq.get(name);
-        if (!summary) entry.count++;
+        if (!summary || entry.fromRows) entry.count++;
         entry.tagsByImageId.set(Number(img.id), tagId);
       }
     }

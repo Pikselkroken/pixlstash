@@ -1077,6 +1077,24 @@ describe("the selection's tag reads", () => {
     fetchTagSummary.mockReset();
   });
 
+  it("keep a tag the summary missed, counted from the pictures read", async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => i + 1);
+    bulkFetchTags.mockResolvedValue(
+      ids.slice(0, 100).map((id) => ({
+        id,
+        tags: id <= 3 ? [{ id: id + 1e6, tag: "fresh" }] : [],
+      })),
+    );
+    fetchTagSummary.mockReset().mockResolvedValue({ total: 150, tags: [] });
+    const tags = useSelectionTags(() => ids);
+    await tags.fetchSelectedImageTags();
+    expect(tags.tagsOnSome.value.map((t) => [t.name, t.count])).toEqual([
+      ["fresh", 3],
+    ]);
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+    fetchTagSummary.mockReset();
+  });
+
   it("do not read the summary under the cap", async () => {
     fetchTagSummary.mockReset();
     bulkFetchTags.mockResolvedValue([{ id: 1, tags: [] }]);
