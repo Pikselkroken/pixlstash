@@ -32,6 +32,7 @@ import {
   requireShareCopyPaths,
 } from './fileClipboard';
 import {
+  changesOrigin,
   comfyuiOpenTarget,
   isAllowedNavigation,
   isBackendOrigin,
@@ -167,6 +168,8 @@ app.setPath(
 const manager = new BackendManager();
 let serverProcess: ServerProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
+// The detached Lightbox windows (#3331) the main window opened.
+const lightboxWindows = new Set<BrowserWindow>();
 let tray: Tray | null = null;
 // The URL currently loaded in the window, so we can jump straight back to the
 // running backend when reopening from the tray (no full re-boot needed).
@@ -428,11 +431,25 @@ function createMainWindow(): void {
   // A child window inherits the parent's webPreferences (preload included), so
   // its navigation must be governed too: validating only the URL it opened with
   // would let it navigate off-origin one hop later, bridge and all.
-  mainWindow.webContents.on('did-create-window', (child) => {
+  mainWindow.webContents.on('did-create-window', (child, { frameName }) => {
+    if (frameName === 'pixlstash-lightbox') {
+      lightboxWindows.add(child);
+      child.on('closed', () => lightboxWindows.delete(child));
+    }
     child.webContents.setWindowOpenHandler(openHandler);
     child.webContents.on('will-navigate', guardNavigation);
     child.webContents.on('will-redirect', guardNavigation);
     child.webContents.on('will-frame-navigate', guardFrameNavigation);
+  });
+  // A backend restart (a new port) or a setup page moves the main window to
+  // another origin. A Lightbox window left on the old one has its own channel
+  // and storage, so it could neither follow nor attach, and it would sit on a
+  // dead backend. It goes, as it does when the main window closes. A reload on
+  // the same origin keeps it: the reloaded main window finds it again.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    if (!changesOrigin(mainWindow?.webContents.getURL() ?? '', details.url)) return;
+    for (const win of lightboxWindows) win.close();
   });
 }
 

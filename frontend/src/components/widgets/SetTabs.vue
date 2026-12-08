@@ -15,6 +15,7 @@
     @touchstart.stop
     @keydown.enter.stop
     @keydown.space.stop
+    @keydown.esc="closeFromKeyboard"
   >
     <button
       v-for="set in shownSets"
@@ -77,7 +78,7 @@
 // a touch screen reaches the hidden sets. Dragging a tab drags the set, not the
 // picture (utils/setDrag.js).
 
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import { ICON_CARDS } from "../../utils/setAppearance.js";
 import {
   MAX_SET_TABS,
@@ -147,11 +148,26 @@ function onOutsidePointer(event) {
   if (root.value && !root.value.contains(event.target)) close();
 }
 
-function pinOpen() {
+// `+N` is not drawn while the shelf is open, so pinning removes the button that
+// has focus. Focus goes to the first set it was hiding, which takes its place,
+// and Escape gives it back to `+N`. Without this a keyboard user lands on the
+// page body.
+async function pinOpen() {
   clearTimeout(openTimer);
   open.value = true;
   pinned.value = true;
   document.addEventListener("pointerdown", onOutsidePointer, true);
+  await nextTick();
+  const tabs = root.value?.querySelectorAll('[data-testid="set-tab"]');
+  tabs?.[MAX_SET_TABS - 1]?.focus();
+}
+
+async function closeFromKeyboard(event) {
+  if (!open.value) return;
+  event.stopPropagation();
+  close();
+  await nextTick();
+  root.value?.querySelector('[data-testid="set-tab-more"]')?.focus();
 }
 
 onBeforeUnmount(close);

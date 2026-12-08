@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { join, resolve, sep } from 'node:path';
 import {
+  changesOrigin,
   comfyuiOpenTarget,
   isAllowedNavigation,
   isBackendOrigin,
@@ -797,5 +798,17 @@ describe('comfyuiOpenTarget — the Open in ComfyUI channel opens only a workflo
     ]) {
       assert.equal(comfyuiOpenTarget(bad), null, String(bad));
     }
+  });
+});
+
+describe('changesOrigin — when the Lightbox window must go', () => {
+  it('is true for a backend restarted on a new port, or a setup page', () => {
+    assert.equal(changesOrigin(BACKEND, 'http://127.0.0.1:8724/'), true);
+    assert.equal(changesOrigin(BACKEND, pathToFileURL(join(RENDERER_DIR, 'setup.html')).href), true);
+  });
+
+  it('is false for a reload or a route on the same backend, and before any load', () => {
+    assert.equal(changesOrigin(BACKEND, 'http://127.0.0.1:8723/pictures?overlay=5'), false);
+    assert.equal(changesOrigin('', BACKEND), false);
   });
 });

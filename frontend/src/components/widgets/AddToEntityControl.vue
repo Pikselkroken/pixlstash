@@ -46,7 +46,7 @@
       <div
         ref="menuRef"
         class="ate-menu ctx-menu"
-        :style="menuStyle"
+        :style="[menuStyle, { maxWidth: flyoutMaxWidth }]"
         :class="{
           open: menuOpen,
           flyout,
@@ -525,6 +525,8 @@ const lastUsedItem = ref(null); // { id, name }
 const picturesWithFaces = ref(new Set());
 
 const flyoutFlipped = ref(false);
+// The flyout's width cap when neither side has room for all of it, else null.
+const flyoutMaxWidth = ref(null);
 const flyoutClickedOpen = ref(false);
 
 /**
@@ -907,11 +909,15 @@ function toggleMenu() {
 }
 
 /**
- * Which side a flyout opens on, measured off the trigger.
+ * Which side a flyout opens on, and how wide it may be there, measured off the
+ * trigger.
  *
- * The width is the menu's own, measured: it is always mounted (only `.open`
- * toggles), so `offsetWidth` is its laid-out `--filter-menu-w` even while
- * hidden. 8px is the same keep-off distance `sizeMenu` uses. It used to live in
+ * It opens to the right when the full `--filter-menu-w` fits there, and
+ * otherwise on whichever side has more room. When even that side is too narrow
+ * (a narrow window with the menu near the middle) the width is capped to the
+ * room on that side, so the menu never hangs off the edge. The width is the
+ * token's, not `offsetWidth`, which would read back the cap set last time.
+ * 8px is the same keep-off distance `sizeMenu` uses. It used to live in
  * `onFlyoutMouseenter` alone, so a flyout opened from the KEYBOARD near the
  * right edge kept the last measurement - `false` on the first open - and
  * painted off-screen with nothing to clamp it.
@@ -926,8 +932,12 @@ function measureFlyoutSide() {
   if (props.placement !== "right") return;
   const rect = rootRef.value?.getBoundingClientRect();
   if (!rect) return;
-  const width = menuRef.value?.offsetWidth || entityMenuWidth();
-  flyoutFlipped.value = rect.right + width > window.innerWidth - 8;
+  const width = entityMenuWidth();
+  const right = window.innerWidth - MENU_MARGIN_PX - rect.right;
+  const left = rect.left - MENU_MARGIN_PX;
+  flyoutFlipped.value = width > right && left > right;
+  const room = Math.floor(flyoutFlipped.value ? left : right);
+  flyoutMaxWidth.value = width > room ? `${Math.max(0, room)}px` : null;
 }
 
 function openMenu() {

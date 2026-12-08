@@ -883,6 +883,18 @@ watch(
   },
   { immediate: true },
 );
+// The other way round: leaving the linked page from the sidebar changes the
+// link too, or a reload, a copied link or Back would open the page that was
+// left. Another operation takes the link over; a place, a facet or Templates
+// drops it.
+watch(
+  () => operations.shown,
+  (shown) => {
+    const { operation, ...query } = route.query ?? {};
+    if (!operation || shown === operation) return;
+    router.replace({ query: shown ? { ...query, operation: shown } : query });
+  },
+);
 if (templates.shown) templates.fetchTemplates();
 watch(
   () => templates.addRequest,

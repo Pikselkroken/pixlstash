@@ -158,3 +158,49 @@ describe("Lightbox rating and heart survive stepping away and back", () => {
     expect(rail(wrapper).props("card").favourite).toBe(true);
   });
 });
+
+// A save the server refused is put back by the grid through `restoreRating`,
+// usually after the reader has moved on (#3353).
+describe("Lightbox rating and heart the server refused", () => {
+  it("are put back on a stack member the reader has left", async () => {
+    const wrapper = await openOn(
+      2,
+      [{ id: 1, tags: [] }, { ...MEMBERS[0] }, { id: 9, tags: [] }],
+      { initialExpandedStackIds: [5] },
+    );
+    await selectInStrip(wrapper, 3);
+    await press("4");
+    await press("h");
+    const [, score, previous] = wrapper.emitted("apply-score").at(-1);
+    expect([score, previous]).toEqual([4, undefined]);
+
+    await selectInStrip(wrapper, 4);
+    wrapper.vm.restoreRating(3, "score", 4, previous);
+    wrapper.vm.restoreRating(3, "favourite", true, false);
+    await selectInStrip(wrapper, 3);
+
+    expect(rail(wrapper).props("card").id).toBe(3);
+    expect(rail(wrapper).props("score")).toBeFalsy();
+    expect(rail(wrapper).props("card").favourite).toBe(false);
+  });
+
+  it("are put back on the picture on screen, but not over a newer change", async () => {
+    const wrapper = await openOn(1, [
+      { id: 1, tags: [] },
+      { id: 2, tags: [] },
+    ]);
+    await press("3");
+    await press("5");
+    // The 3 failed after the 5 was given: the 5 stays.
+    wrapper.vm.restoreRating(1, "score", 3, undefined);
+    await flush();
+    expect(rail(wrapper).props("score")).toBe(5);
+    // The 5 failed: it goes back to the 3 it replaced.
+    wrapper.vm.restoreRating(1, "score", 5, 3);
+    await flush();
+    expect(rail(wrapper).props("score")).toBe(3);
+    await selectInStrip(wrapper, 2);
+    await selectInStrip(wrapper, 1);
+    expect(rail(wrapper).props("score")).toBe(3);
+  });
+});

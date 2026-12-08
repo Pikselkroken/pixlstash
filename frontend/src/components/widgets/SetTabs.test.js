@@ -75,6 +75,29 @@ describe("SetTabs", () => {
     expect(wrapper.findAll('[data-testid="set-tab"]')).toHaveLength(5);
   });
 
+  it("+N hands focus to the first hidden set, and Escape gives it back", async () => {
+    const wrapper = mountTabs({ sets: SETS });
+    const more = wrapper.get('[data-testid="set-tab-more"]');
+    more.element.focus();
+    await more.trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Open set Set 4",
+    );
+
+    const outer = vi.fn();
+    document.body.addEventListener("keydown", outer);
+    await wrapper.get('[data-testid="set-tabs"]').trigger("keydown", {
+      key: "Escape",
+    });
+    await wrapper.vm.$nextTick();
+    document.body.removeEventListener("keydown", outer);
+    expect(wrapper.vm.open).toBe(false);
+    expect(document.activeElement?.dataset.testid).toBe("set-tab-more");
+    // The grid's own Escape (clear the selection) is not set off as well.
+    expect(outer).not.toHaveBeenCalled();
+  });
+
   it("dragging a tab drags its set", async () => {
     const wrapper = mountTabs({ sets: SETS.slice(0, 1) });
     const data = new Map();

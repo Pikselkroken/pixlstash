@@ -3149,8 +3149,9 @@ function setScore(n) {
   }
   // Score is label/curation data: a locked picture can't be re-scored.
   if (isCurrentLocked.value) return;
-  image.value.score = toggleScore(image.value.score, n);
-  emit("apply-score", image.value, image.value.score);
+  const previous = image.value.score;
+  image.value.score = toggleScore(previous, n);
+  emit("apply-score", image.value, image.value.score, previous);
 }
 
 // The owner's heart is not label data, so a locked picture can still take one.
@@ -3200,6 +3201,41 @@ watch(
     if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
   },
 );
+
+/**
+ * Put back a rating or heart the server refused, wherever this Lightbox holds
+ * the picture: on screen, in the frozen snapshot, in a stack's members. Only
+ * where it still shows the refused value, so a later change the reader made
+ * on top is kept. The grid calls this once the save has failed, which is
+ * often after the reader has moved on to another picture.
+ *
+ * @param {number|string} id - the picture.
+ * @param {"score"|"favourite"} field
+ * @param {*} refused - the value the save tried to store.
+ * @param {*} previous - the value to put back.
+ */
+function restoreRating(id, field, refused, previous) {
+  const key = String(id);
+  const restore = (item) =>
+    String(item?.id) === key && item[field] === refused
+      ? { ...item, [field]: previous }
+      : item;
+  if (String(image.value?.id) === key && image.value[field] === refused) {
+    image.value[field] = previous;
+  }
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(restore);
+  const nextMembers = new Map();
+  for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+    nextMembers.set(
+      stackId,
+      Array.isArray(entry?.images)
+        ? { ...entry, images: entry.images.map(restore) }
+        : entry,
+    );
+  }
+  lightboxExpandedStackMembers.value = nextMembers;
+}
 
 function showPrevImage() {
   return navigateLightboxImage(-1);
@@ -6800,6 +6836,7 @@ defineExpose({
   showSegmentation: () => {
     showDetections.value = true;
   },
+  restoreRating,
 });
 </script>
 <style scoped src="./Lightbox.css"></style>
