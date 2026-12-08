@@ -130,7 +130,10 @@ export function useDetachedLightbox({
   function follow({ location, href }) {
     const id = location?.query?.overlay;
     if (id == null) return;
-    if (location.path !== route.path || !sameView(location.query, route.query)) {
+    if (
+      location.path !== route.path ||
+      !sameView(location.query, route.query)
+    ) {
       // Another view: its grid is the filmstrip, so load the window on it.
       window.location.replace(href);
       return;
@@ -149,8 +152,15 @@ export function useDetachedLightbox({
     if (message.type === "here" && message.id != null) {
       const ids = selectedImageIds.value || [];
       if (ids.length === 1 && String(ids[0]) === String(message.id)) return;
+      // The selection the reveal made (a stack member selects its cover),
+      // read back: it is assigned synchronously. Only a reveal that selected
+      // something is recorded, so a picture not in this grid swallows nothing.
+      const before = selectedImageIds.value;
       selectAndRevealPicture({ id: message.id });
-      selectedByCursor = (selectedImageIds.value || [])[0] ?? null;
+      selectedByCursor =
+        selectedImageIds.value !== before
+          ? ((selectedImageIds.value || [])[0] ?? null)
+          : null;
     } else if (message.type === "attach" && message.state?.id != null) {
       openLightbox({ id: message.state.id });
       void restore(message.state);
