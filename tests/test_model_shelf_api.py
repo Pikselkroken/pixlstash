@@ -116,6 +116,8 @@ _SHELF_ROUTES = (
     ("POST", "/api/v1/models/base-model-lookup"),
     ("GET", "/api/v1/favourites"),
     ("PUT", "/api/v1/favourites"),
+    ("GET", "/api/v1/workflow-operations"),
+    ("PUT", "/api/v1/workflow-operations/{operation}"),
     ("GET", "/api/v1/models/workflow-sets"),
     ("POST", "/api/v1/models/workflow-sets"),
     ("PATCH", "/api/v1/models/workflow-sets/{set_id}"),
@@ -274,6 +276,8 @@ def _seed_hub(server) -> dict[str, int]:
         conn.execute("DELETE FROM model_hidden")
         # Favourites are keyed by hash and set key, which every test reuses.
         conn.execute("DELETE FROM favourite")
+        # So is each operation's workflow menu.
+        conn.execute("DELETE FROM workflow_operation_choice")
         conn.execute("DELETE FROM model")
         conn.execute("DELETE FROM model_folder")
         conn.execute("DELETE FROM adapter_stack")
@@ -740,6 +744,7 @@ def _shelf_paths() -> list[str]:
         f"{API}/adapters/{ADAPTER_WITH_BASE}",
         f"{API}/checkpoints",
         f"{API}/favourites",
+        f"{API}/workflow-operations",
         f"{API}/model-stacks/proposals",
         f"{API}/models/base-models",
     ]
@@ -1808,6 +1813,71 @@ def test_a_share_token_cannot_write_a_favourite(shelf_env):
     assert shelf_env.owner.get(f"{API}/favourites").json()["model"] == []
     r = shelf_env.owner.put(f"{API}/favourites", json=body)
     assert r.json()["model"] == [ADAPTER_NO_BASE]
+
+
+def test_an_operation_menu_is_stored_in_order_and_replaced_whole(shelf_env):
+    """Each operation keeps its own menu: the owner's ids in their order,
+    repeats dropped, the built-ins switched off and the default. A write
+    replaces that operation's menu and leaves the others alone."""
+    owner = shelf_env.owner
+    before = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert before["outpaint"] == {"listed": [], "off": [], "default_id": None}
+
+    body = {
+        "listed": ["manual:b", "auto:a", "manual:b"],
+        "off": ["manual:built"],
+        "default_id": "auto:a",
+    }
+    r = owner.put(f"{API}/workflow-operations/inpaint", json=body)
+    assert r.status_code == 200, r.text
+    inpaint = r.json()["operations"]["inpaint"]
+    assert inpaint == {
+        "listed": ["manual:b", "auto:a"],
+        "off": ["manual:built"],
+        "default_id": "auto:a",
+    }
+    assert r.json()["operations"]["outpaint"] == before["outpaint"]
+
+    r = owner.put(f"{API}/workflow-operations/inpaint", json={"listed": ["auto:a"]})
+    assert r.json()["operations"]["inpaint"] == {
+        "listed": ["auto:a"],
+        "off": [],
+        "default_id": None,
+    }
+    again = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert again["inpaint"]["listed"] == ["auto:a"]
+
+
+def test_an_operation_menu_refuses_an_unknown_operation_and_bad_ids(shelf_env):
+    owner = shelf_env.owner
+    assert owner.put(f"{API}/workflow-operations/upscale", json={}).status_code == 422
+    for body in ({"listed": [""]}, {"listed": ["x"] * 501}, {"extra": 1}):
+        r = owner.put(f"{API}/workflow-operations/object_sheet", json=body)
+        assert r.status_code == 422, (r.status_code, r.text)
+    menu = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert menu["object_sheet"]["listed"] == []
+
+
+def test_a_share_token_cannot_choose_an_operation_menu(shelf_env):
+    """The PUT's negative direction, with the owner's write as the control."""
+    scoped = mint_read_token(
+        shelf_env.owner,
+        "operations character token",
+        resource_type="character",
+        resource_id=shelf_env.character_id,
+    )
+    unscoped = mint_read_token(shelf_env.owner, "operations global token")
+    body = {"listed": ["manual:mine"]}
+    for token in (scoped, unscoped):
+        client = bearer_client(shelf_env.server, token)
+        assert client.get(f"{API}/pictures").status_code == 200
+        r = client.put(f"{API}/workflow-operations/character_sheet", json=body)
+        assert r.status_code == 403, r.text
+    owner = shelf_env.owner
+    menu = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert menu["character_sheet"]["listed"] == []
+    r = owner.put(f"{API}/workflow-operations/character_sheet", json=body)
+    assert r.json()["operations"]["character_sheet"]["listed"] == ["manual:mine"]
 
 
 def test_a_model_hide_with_no_library_writes_nothing(shelf_env):

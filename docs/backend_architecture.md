@@ -988,6 +988,8 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/training/presets/check                                                |                 | Check pixlstash.dev for newer training recipes                |
 | POST   | /api/v1/training/resolve                                                      |                 | Preview what a training run would use                         |
 | GET    | /api/v1/training/sample-prompts                                               |                 | Default sample prompts for a training run                     |
+| GET    | /api/v1/workflow-operations                                                   | workflows       | Which workflows each operation lists                          |
+| PUT    | /api/v1/workflow-operations/{operation}                                       | workflows       | Choose which workflows an operation lists                     |
 | GET    | /api/v1/workflows                                                             | workflows       | The Workflows grid                                            |
 | POST   | /api/v1/workflows/run                                                         | workflows       | Run a workflow                                                |
 | POST   | /api/v1/workflows/run/opening                                                 | workflows       | Hold a run for ComfyUI to open                                |
@@ -2989,6 +2991,20 @@ the shipped implementation was run over the same libraries and lands on the same
 order of magnitude as the probe those documents were written from, and that all
 six of the hash spec's §Node identity invariants hold on real graphs drawn at
 random rather than only on fixtures.
+
+#### Each operation's workflow menu
+
+`workflow_operation_choice` holds, per operation (`character_sheet`,
+`object_sheet`, `inpaint`, `outpaint`), which workflows its menu lists:
+`listed` (the owner's own, in menu order) and `off` (PixlStash's own they
+switched off), both JSON arrays of workflow ids, and `default_id`. No row
+means the default: PixlStash's own workflows that fit. It is a v2 hub table
+like the rest of the workflow library, read and written by
+`routes/workflow_operations.py` (`GET /workflow-operations`,
+`PUT /workflow-operations/{operation}`, both `owner_only`). Nothing resolves
+an id: one that names nothing today is kept, and the client drops it from the
+menu. Which workflows fit an operation is the client's rule
+(integration §2.3c).
 
 #### Workflows and recipes: the two layers, and the cards beneath them
 

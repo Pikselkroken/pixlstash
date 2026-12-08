@@ -628,6 +628,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # scoped to. The owner's own view of their shelf and workflows: that tier.
     ("GET", "/api/v1/favourites"): RoutePolicy(_OWNER),
     ("PUT", "/api/v1/favourites"): RoutePolicy(_OWNER),
+    # Which workflows each operation's menu lists: hub rows keyed by workflow
+    # ids, which no share token is ever scoped to. The favourites' tier.
+    ("GET", "/api/v1/workflow-operations"): RoutePolicy(_OWNER),
+    ("PUT", "/api/v1/workflow-operations/{operation}"): RoutePolicy(_OWNER),
     # The owner's verdicts on a set and on its members (workflow-set-verdicts
     # spec). Hub rows keyed by a combination of `model.id`s, which no share
     # token is ever scoped to, and the owner's own judgement about the

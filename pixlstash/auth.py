@@ -386,6 +386,7 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/users/me/shared-resource-ids",
         "/api/v1/users/me/token",
         "/api/v1/workflows",
+        "/api/v1/workflow-operations",
         # The looks the owner's pictures were made with (v1.12 F6): their
         # prompts verbatim, across a whole stack. `/api/v1/recipes/` is in the
         # prefix belt below and refuses this today, but a prefix is the

@@ -14,6 +14,21 @@ vi.mock("../../api/workflows", () => ({
   preflightWorkflowRun: (...a) => preflightWorkflowRun(...a),
   runWorkflowCard: (...a) => runWorkflowCard(...a),
 }));
+// The Inpaint and Outpaint menus as the owner ticked them on their pages:
+// every inpaint and outpaint workflow these tests use, unless a test says.
+const TICKED = ["i2", "fill", "fill2", "out", "out2"];
+const listOperationChoices = vi.fn();
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: (...a) => listOperationChoices(...a),
+}));
+function tick(inpaint, outpaint = inpaint) {
+  listOperationChoices.mockResolvedValue({
+    operations: {
+      inpaint: { listed: inpaint, off: [], default_id: null },
+      outpaint: { listed: outpaint, off: [], default_id: null },
+    },
+  });
+}
 vi.mock("../../api/pictures", () => ({
   getPictureMetadata: vi.fn(async () => ({ stack_id: null })),
   pictureThumbnailUrl: (id) => `/thumb/${id}`,
@@ -98,6 +113,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   push.mockReset();
   listWorkflowCards.mockReset().mockResolvedValue({ cards: CARDS });
+  tick(TICKED);
   preflightWorkflowRun.mockReset().mockResolvedValue({ ok: true, groups: [] });
   runWorkflowCard
     .mockReset()
@@ -867,6 +883,22 @@ function fakePaint(steps = []) {
 
 const RECT = { tool: "rect", mode: "new", box: [0, 0, 0.5, 1] };
 const INPAINT = { id: "fill", name: "Fill", type: "inpaint", type_label: "Inpaint" };
+
+describe("the Edit tab's Inpaint and Outpaint workflows", () => {
+  it("lists only the ticked ones, and ends with a row that opens their page", async () => {
+    const other = { id: "fill2", name: "Patch", type: "inpaint", type_label: "Inpaint" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT, other] });
+    tick(["fill2"], []);
+    const wrapper = await mountPanel();
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Relight, Image to Image", "Patch, Inpaint"]);
+    await wrapper.find(".edit-choose").trigger("click");
+    expect(push).toHaveBeenCalledWith({
+      name: "workflows",
+      query: { operation: "inpaint" },
+    });
+  });
+});
 
 describe("the Edit tab with the Paint tools", () => {
   it("wears Esc on Clear only while no tool is in hand", async () => {

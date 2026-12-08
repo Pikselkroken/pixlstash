@@ -74,8 +74,11 @@ function mountDialog(character, kind = "character") {
 
 const cancelButton = (wrapper) => wrapper.find('[data-testid="csd-cancel"]');
 
-const closeButton = (wrapper) =>
-  wrapper.find('[aria-label="Close"], .app-dialog__actions button');
+// By name first: the header also holds the Choose workflows button.
+const closeButton = (wrapper) => {
+  const named = wrapper.find('[aria-label="Close"]');
+  return named.exists() ? named : wrapper.findAll(".app-dialog__actions button").at(-1);
+};
 
 // The closed draws are kept in a store: one per test, so none carries over.
 beforeEach(() => setActivePinia(createPinia()));

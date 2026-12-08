@@ -1709,6 +1709,28 @@ or re-address a linked current connection, since its key would be left
 without a connection or bound to the old address; switching to another listed
 address passes.
 
+### 2.3c Each operation's workflow menu
+
+Character sheet, Object sheet, Inpaint and Outpaint each list workflows in a
+menu. The owner chooses what each lists on the operation's page in the
+Workflows screen.
+
+- `GET /workflow-operations` answers `{operations: {<id>: {listed, off,
+  default_id}}}` for the four ids: `character_sheet`, `object_sheet`,
+  `inpaint`, `outpaint`. An operation never chosen for has empty lists.
+- `PUT /workflow-operations/{operation}` replaces one operation's choice and
+  answers every operation's. Ids are kept in order, with repeats dropped. An
+  id that names no workflow today is kept, as a favourite's key is. An
+  unknown operation, an empty id or more than 500 ids is a 422.
+- `listed` is the owner's own workflows, in menu order. `off` is PixlStash's
+  own workflows they switched off: those are listed unless switched off.
+  `default_id` is the one the menu starts on.
+- **Which workflows fit is the client's rule** (`utils/workflowOperations.js`),
+  the one the dialogs apply. The server stores the choice and checks nothing.
+  The menu is PixlStash's own that fit (by name, less `off`), then `listed`
+  that still fit, with the default moved to the front.
+- Both routes are `owner_only`, per hub (workflow ids are per hub).
+
 ### 2.4 The `/libraries` contract
 
 Six routes, and the split between them is a locality split rather than a

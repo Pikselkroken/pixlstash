@@ -679,6 +679,21 @@ CREATE TABLE IF NOT EXISTS favourite (
 )
 """
 
+# Which workflows each operation's menu lists (Character sheet, Inpaint, ...):
+# see ``routes/workflow_operations.py``. Per hub, because workflow ids are. No
+# row means the default: PixlStash's own workflows that fit, nothing else.
+# ``listed`` and ``off`` are JSON arrays of workflow ids; ``listed`` is in the
+# owner's menu order.
+_V2_WORKFLOW_OPERATION_CHOICE = """
+CREATE TABLE IF NOT EXISTS workflow_operation_choice (
+    operation    TEXT PRIMARY KEY,
+    listed       TEXT NOT NULL,
+    off          TEXT NOT NULL,
+    default_id   TEXT,
+    changed_at   TEXT NOT NULL
+)
+"""
+
 _V2_MODEL_SHELF_INDEXES = (
     # The scanner's hot path: "which files does this model have, and where".
     "CREATE INDEX IF NOT EXISTS ix_model_file_model ON model_file(model_id)",
@@ -1962,6 +1977,8 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_LAYOUT,
     _V2_WORKFLOW_THUMBNAIL,
     _V2_SHELF_IDENTITY,
+    # Each operation's workflow menu.
+    _V2_WORKFLOW_OPERATION_CHOICE,
     # VRAM orchestration, in v2 for the same reason as every table above.
     _V2_WORKFLOW_VRAM_PEAK,
     _V2_WORKFLOW_VRAM_POLICY,

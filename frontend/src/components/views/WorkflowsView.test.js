@@ -136,6 +136,7 @@ import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useOperationStore } from "../../stores/useOperationStore";
 
@@ -532,6 +533,32 @@ describe("the empty state", () => {
     // Everything the folder brought in: the library, Imported from it.
     expect(useFilterStore().importedFromFilter).toBe("/srv/incoming");
     expect(push).toHaveBeenCalledWith({ name: "all-pictures" });
+  });
+});
+
+// ── An operation's page ───────────────────────────────────────────────────
+describe("an operation's page", () => {
+  it("opens from ?operation=, and taking the link away goes back to the grid", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint" };
+    const wrapper = mountView();
+    await flush();
+    expect(operations.shown).toBe("inpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
+
+    route.query = {};
+    await flush();
+    expect(operations.shown).toBe(null);
+    expect(wrapper.find(".owp").exists()).toBe(false);
+  });
+
+  it("keeps a page picked in the sidebar, which has no link", async () => {
+    const operations = useWorkflowOperationsStore();
+    operations.shown = "outpaint";
+    const wrapper = mountView();
+    await flush();
+    expect(operations.shown).toBe("outpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
   });
 });
 
