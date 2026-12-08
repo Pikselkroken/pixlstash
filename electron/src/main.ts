@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
 import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
-import { restoredWindowSize, secondDisplayBounds } from './windowState';
+import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
@@ -291,11 +291,12 @@ function saveWindowState(win: BrowserWindow): void {
 
 /**
  * The detached Lightbox window (#3331): frameless like the main window (it
- * draws the same title bar), on the display the main window is not on.
+ * draws the same title bar), filling the display the main window is not on,
+ * or the main window's own display when there is only one.
  */
 function lightboxWindowOptions(): Electron.BrowserWindowConstructorOptions {
   const bounds = mainWindow
-    ? secondDisplayBounds(
+    ? lightboxWindowBounds(
         screen.getAllDisplays(),
         screen.getDisplayMatching(mainWindow.getBounds()).id,
       )
