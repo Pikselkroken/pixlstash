@@ -6338,6 +6338,10 @@ def test_the_face_detailers_are_listed_as_detailers(
     (builtin / "Odd declaration.json").write_text(
         json.dumps({**bare, "pixlstash_workflow_type": "txt2img"}), encoding="utf-8"
     )
+    (builtin / "List declaration.json").write_text(
+        json.dumps({**bare, "pixlstash_workflow_type": ["detailer"]}),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
     monkeypatch.setattr(
         comfyui_module,
@@ -6354,6 +6358,8 @@ def test_the_face_detailers_are_listed_as_detailers(
         assert cards[name]["type_label"] == "Face Detailer", name
     assert cards["Undeclared detailer"]["type"] == "inpaint"
     assert cards["Odd declaration"]["type"] == "inpaint"
+    # An unhashable value is ignored too, not a graph that will not reduce.
+    assert cards["List declaration"]["type"] == "inpaint"
 
 
 def test_a_bad_declaration_still_lists_the_built_in(

@@ -1433,7 +1433,8 @@ _DECLARABLE_TYPES = frozenset({DETAILER})
 def declared_workflow_type(graph: object) -> Optional[str]:
     """The type *graph* (a parsed file) declares, or ``None``."""
     value = graph.get(DECLARED_TYPE_KEY) if isinstance(graph, dict) else None
-    return value if value in _DECLARABLE_TYPES else None
+    # A string first: a list or a dict is unhashable and would raise.
+    return value if isinstance(value, str) and value in _DECLARABLE_TYPES else None
 
 
 # Where an edit model takes the picture it is to keep: Flux's
