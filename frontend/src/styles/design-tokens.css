@@ -352,7 +352,9 @@
      than a lone toolbar panel (the old filter panel was 376px) because two sit
      side by side: 320 + 280 keeps the pair near 610px with Score open. The
      checklists, with their long rows, take the menu's own 320; the tag field,
-     whose rows carry a group, a count and long chips, takes 400. */
+     whose rows carry a group, a count and long chips, takes 400. The set,
+     person and project pickers (AddToEntityControl) take 320 too, flyout or
+     drop-down: a checklist of long names, like the filter checklists. */
   --filter-menu-w: 320px;
   --filter-submenu-w: 280px;
   --filter-tag-menu-w: 400px;
