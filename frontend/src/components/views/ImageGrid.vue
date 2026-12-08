@@ -6581,7 +6581,16 @@ watch(
         // The route has already moved - this is catching up with it, not the
         // reader closing the lightbox - so it must not act on a `?from=` of its
         // own accord.
+        //
+        // It does still go back to the picture the reader walked to (#3321):
+        // re-clicking the view already showing closes the lightbox this way.
+        // The lookup waits for the end of this flush. When the navigation
+        // really changed the view, the view-change watcher has reset the grid
+        // by then, so the reveal finds nothing - including Back/forward, where
+        // the store writes land in the same flush as this watcher.
+        const lastShown = lightboxRef.value?.currentPicture?.() ?? null;
         closeLightbox(false);
+        void nextTick(() => selectAndRevealPicture(lastShown));
       }
     }
   },

@@ -300,4 +300,32 @@ describe("re-clicking the view already showing", () => {
     expect(wrapper.vm.allGridImages).toEqual([]);
     expect(wrapper.vm.selectedImageIds).toEqual([]);
   });
+
+  it("selects the picture it ended on when the route closes the lightbox", async () => {
+    Object.assign(routeQuery, { overlay: "812" });
+    const wrapper = await settledGrid();
+    wrapper.vm.lightboxOpen = true;
+    shown = { id: 3, stack_id: null };
+    delete routeQuery.overlay;
+    await flushPromises();
+    expect(wrapper.vm.lightboxOpen).toBe(false);
+    expect(wrapper.vm.selectedImageIds).toEqual([3]);
+    expect(wrapper.vm.cursorIdx).toBe(2);
+  });
+
+  it("reveals nothing when the same flush also changes the view", async () => {
+    // Back/forward: the route moves first, and the store writes it causes land
+    // in the same flush as the overlay watcher, which runs before the view
+    // reset. The old rows must not be revealed into the new view.
+    Object.assign(routeQuery, { overlay: "812" });
+    const wrapper = await settledGrid();
+    wrapper.vm.lightboxOpen = true;
+    shown = { id: 3, stack_id: null };
+    delete routeQuery.overlay;
+    useSelectionStore().selectedSetIds = [5];
+    await flushPromises();
+    expect(wrapper.vm.lightboxOpen).toBe(false);
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
+    expect(wrapper.vm.cursorIdx).not.toBe(2);
+  });
 });
