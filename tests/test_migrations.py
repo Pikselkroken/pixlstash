@@ -2459,7 +2459,10 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
-_COLUMNS_ADDED_AFTER_0156 = {("reference_folder", "mount_points")}
+_COLUMNS_ADDED_AFTER_0156 = {
+    ("reference_folder", "mount_points"),
+    ("user", "show_set_tabs"),
+}
 
 
 def _schema_and_rows(conn, known=None):
