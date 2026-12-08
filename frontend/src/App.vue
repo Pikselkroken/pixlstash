@@ -21,6 +21,7 @@ import { useFilterStore } from "./stores/useFilterStore";
 import { useGridStore } from "./stores/useGridStore";
 import { useSidebarStore } from "./stores/useSidebarStore";
 import { useWorkflowTemplatesStore } from "./stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "./stores/useWorkflowOperationsStore";
 import { useStudioStore } from "./stores/useStudioStore";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useTrainingStore } from "./stores/useTrainingStore";
@@ -134,6 +135,9 @@ const GuideView = defineAsyncComponent(
 const StudioView = defineAsyncComponent(
   () => import("./components/views/StudioView.vue"),
 );
+const OperationInspector = defineAsyncComponent(
+  () => import("./components/panels/OperationInspector.vue"),
+);
 const TemplateInspector = defineAsyncComponent(
   () => import("./components/panels/TemplateInspector.vue"),
 );
@@ -169,6 +173,7 @@ const filterStore = useFilterStore();
 const gridStore = useGridStore();
 const sidebarStore = useSidebarStore();
 const workflowTemplatesStore = useWorkflowTemplatesStore();
+const workflowOperationsStore = useWorkflowOperationsStore();
 const studioStore = useStudioStore();
 const trainingStore = useTrainingStore();
 const userPrefsStore = useUserPrefsStore();
@@ -1422,8 +1427,12 @@ defineExpose({
         <!-- The Studio draws its inspector inside its own lightboxes. -->
         <template v-else-if="isStudioView || isGuideView"></template>
         <template v-else>
+        <!-- An operation's page has its own too: what its menu lists. -->
         <TemplateInspector
           v-if="isWorkflowsView && workflowTemplatesStore.shown"
+        />
+        <OperationInspector
+          v-else-if="isWorkflowsView && workflowOperationsStore.shown"
         />
         <WorkflowTab v-else-if="isWorkflowsView" />
         <ModelsRail v-else-if="isModelsView" />

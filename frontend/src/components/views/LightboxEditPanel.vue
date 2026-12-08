@@ -333,6 +333,20 @@
                 </button>
               </div>
               <div class="ctx-sep" role="separator"></div>
+              <!-- Opens the operation's page in Workflows, where the owner
+                   chooses which Inpaint or Outpaint workflows are listed. -->
+              <button
+                class="ctx-item edit-choose"
+                type="button"
+                role="menuitem"
+                @click="operations.openPage(router, chooseOperation)"
+              >
+                <v-icon size="16" aria-hidden="true">mdi-playlist-edit</v-icon>
+                <span class="ctx-label-text"
+                  >Choose {{ chooseOperation === "outpaint" ? "Outpaint" : "Inpaint" }}
+                  workflows…</span
+                >
+              </button>
               <p class="edit-menu-note">
                 Upscalers are not listed here. Use More settings… for those.
               </p>
@@ -580,6 +594,7 @@ import { pictureThumbnailUrl } from "../../api/pictures";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { errorMessage } from "../../utils/apiError";
 import {
   MISSING_MODELS,
@@ -623,11 +638,14 @@ const props = defineProps({
 
 const emit = defineEmits(["show-picture", "more-options", "running"]);
 const router = useRouter();
+const operations = useWorkflowOperationsStore();
+/** The operation the menu's last row opens: Outpaint while extending. */
+const chooseOperation = computed(() =>
+  extending.value ? "outpaint" : "inpaint",
+);
 
-/** The card types this tab lists, as `workflow_type` spells them. */
-const EDIT_TYPES = new Set(["img2img", "inpaint", "outpaint"]);
 /**
- * The ones whose graph reads a mask (`workflow_type` says so by its nodes).
+ * The edit card types whose graph reads a mask (`workflow_type` says so by its nodes).
  * Not outpaint: it makes its own mask from the padding it adds.
  */
 const MASK_TYPES = new Set(["inpaint"]);
@@ -1063,8 +1081,23 @@ async function loadCards({ cached = true } = {}) {
     // The Workflows grid's own list: one card per workflow, and no
     // one-offs. Every variant and every pulled experiment made the picker too
     // long to be any use.
-    const { cards: all } = await listWorkflowCards();
-    const edits = all.filter((card) => EDIT_TYPES.has(card.type));
+    const [{ cards: all }] = await Promise.all([
+      listWorkflowCards(),
+      operations.load(),
+    ]);
+    // Image to Image as before. Inpaint and Outpaint only what their
+    // operations' menus list (their pages in Workflows): each type keeps the
+    // places it has in the grid's order, filled in its menu's order.
+    const menus = {
+      inpaint: operations.menu("inpaint", all),
+      outpaint: operations.menu("outpaint", all),
+    };
+    const ticked = new Set(
+      [...menus.inpaint, ...menus.outpaint].map((card) => card.id),
+    );
+    const edits = all
+      .filter((card) => card.type === "img2img" || ticked.has(card.id))
+      .map((card) => menus[card.type]?.shift() || card);
     const landed = tasksStore.downloadsLanded;
     const runs = await Promise.all(
       edits.map((card) => wouldRun(card, { cached })),

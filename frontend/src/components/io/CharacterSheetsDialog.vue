@@ -19,6 +19,15 @@
         :disabled="!step.workflowOptions.length"
         :options="step.workflowOptions"
       />
+      <!-- Opens the operation's page in Workflows, where the owner chooses
+           what the select lists. -->
+      <AppBarButton
+        v-if="step"
+        icon="playlist-edit"
+        :tooltip="step.chooseLabel"
+        data-testid="csd-choose-workflows"
+        @click="chooseWorkflows"
+      />
     </template>
 
     <!-- The new-person wizard's first step: the New person dialog's fields. -->
@@ -145,6 +154,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 
+import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppSelect from "../widgets/AppSelect.vue";
@@ -158,6 +168,8 @@ import { createCharacter, deleteCharacter, patchCharacter } from "../../api/char
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { listProjects } from "../../api/projects";
 import { errorMessage } from "../../utils/apiError";
+import { useRouter } from "vue-router";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -303,6 +315,21 @@ const held = computed(
 function savedFor() {
   const entry = sheetDraws.get(savedKey.value);
   return entry?.name === name.value ? entry.snapshot : null;
+}
+
+const router = useRouter();
+const operations = useWorkflowOperationsStore();
+
+/** Close the dialog, its draw kept as Close keeps it, and open the page that
+ * chooses which workflows the select lists. */
+function chooseWorkflows() {
+  if (held.value) {
+    noticeStore.info("Wait for the sheets to finish, then choose workflows.");
+    return;
+  }
+  const operation = step.value.sheetOperation;
+  close();
+  void operations.openPage(router, operation);
 }
 
 function close() {

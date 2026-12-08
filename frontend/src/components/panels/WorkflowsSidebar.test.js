@@ -23,6 +23,11 @@ vi.mock("../../api/comfyui", () => ({
   addTemplates: (...args) => addTemplates(...args),
 }));
 
+const listOperationChoices = vi.fn();
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: (...args) => listOperationChoices(...args),
+}));
+
 import WorkflowsSidebar from "./WorkflowsSidebar.vue";
 import ModelMark from "../widgets/ModelMark.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
@@ -30,6 +35,7 @@ import { useFilterStore } from "../../stores/useFilterStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useWorkflowsStore, RECENT_DAYS } from "../../stores/useWorkflowsStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { sessionContext } from "../../utils/apiClient";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -150,6 +156,44 @@ beforeEach(() => {
   listTemplates.mockReset();
   listTemplates.mockResolvedValue(listing(["a", "b"]));
   addTemplates.mockReset();
+  listOperationChoices.mockReset();
+  listOperationChoices.mockResolvedValue({
+    operations: {
+      inpaint: { listed: ["auto:mine"], off: ["auto:shipped-off"], default_id: null },
+    },
+  });
+});
+
+describe("operations", () => {
+  it("counts what each menu lists, and shows an operation's page in place of the grid", async () => {
+    listWorkflowCards.mockResolvedValue({
+      cards: [
+        ...CARDS,
+        card({ id: "auto:shipped", name: "Fill", type: "inpaint", built_in: true }),
+        card({ id: "auto:shipped-off", name: "Fill 2", type: "inpaint", built_in: true }),
+        card({ id: "auto:mine", name: "Mine", type: "inpaint" }),
+        card({ id: "auto:unticked", name: "Other", type: "inpaint" }),
+      ],
+      one_offs: 0,
+      hidden: 0,
+    });
+    const { wrapper } = await mountSidebar();
+    const operations = useWorkflowOperationsStore();
+    expect(listOperationChoices).toHaveBeenCalled();
+    const inpaint = row(wrapper, "Inpaint");
+    // PixlStash's own less the one switched off, and the one ticked.
+    expect(inpaint.find(".sidebar-list-count").text()).toBe("2");
+    expect(row(wrapper, "Outpaint").find(".sidebar-list-count").text()).toBe("0");
+
+    await inpaint.trigger("click");
+    expect(operations.shown).toBe("inpaint");
+    expect(inpaint.classes()).toContain("active");
+    expect(row(wrapper, "All workflows").classes()).not.toContain("active");
+
+    await row(wrapper, "All workflows").trigger("click");
+    expect(operations.shown).toBe(null);
+    expect(row(wrapper, "All workflows").classes()).toContain("active");
+  });
 });
 
 describe("frame", () => {

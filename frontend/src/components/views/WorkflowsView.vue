@@ -290,6 +290,14 @@
       @open-settings="(section) => emit('open-settings', section)"
     />
 
+    <!-- An operation's page (the sidebar's Operations): which workflows its
+         menu lists. -->
+    <OperationWorkflowsPanel
+      v-else-if="onOperation"
+      :key="onOperation"
+      :operation="onOperation"
+    />
+
     <template v-else>
       <p v-if="store.error" class="wfv-error" role="alert">{{ store.error }}</p>
 
@@ -638,6 +646,7 @@ import { errorMessage } from "../../utils/apiError";
 import { saveJsonAs } from "../../utils/downloadFile";
 import { isInternalImageDrag, isWorkflowFile } from "../../utils/media";
 import { outputNoun } from "../../utils/workflowCard";
+import { operationById } from "../../utils/workflowOperations";
 import FilterStrip from "../panels/FilterStrip.vue";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import TbOverflowMenu from "../panels/TbOverflowMenu.vue";
@@ -646,6 +655,8 @@ import WorkflowRecipesTab from "../panels/WorkflowRecipesTab.vue";
 import WorkflowSelectionBar from "../panels/WorkflowSelectionBar.vue";
 import WorkflowTemplateFilterMenu from "../panels/WorkflowTemplateFilterMenu.vue";
 import WorkflowTemplatesPanel from "../panels/WorkflowTemplatesPanel.vue";
+import OperationWorkflowsPanel from "../panels/OperationWorkflowsPanel.vue";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import ActionReceipt from "../widgets/ActionReceipt.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -758,6 +769,12 @@ const sortOptions = SORT_KEYS.map((key) => ({
 // The left sidebar chooses it (`shown`); this view only reads it.
 const templates = useWorkflowTemplatesStore();
 const onTemplates = computed(() => templates.shown);
+// An operation's page shows in place of the grid, chosen in the sidebar or
+// by a dialog's "Choose workflows for …" (`?operation=`).
+const operations = useWorkflowOperationsStore();
+const onOperation = computed(() =>
+  onTemplates.value ? null : operations.shown,
+);
 const templateSortOptions = TEMPLATE_SORT_KEYS.map((key) => ({
   id: key,
   label: TEMPLATE_SORT_LABELS[key].label,
@@ -844,7 +861,19 @@ function setSearchName(name) {
 watch(
   () => route.query?.workflow || route.query?.topology,
   (linked) => {
-    if (linked) templates.shown = false;
+    if (linked) {
+      templates.shown = false;
+      operations.shown = null;
+    }
+  },
+  { immediate: true },
+);
+watch(
+  () => route.query?.operation,
+  (operation) => {
+    if (!operationById(operation)) return;
+    templates.shown = false;
+    operations.shown = operation;
   },
   { immediate: true },
 );

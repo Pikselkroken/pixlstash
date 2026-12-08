@@ -74,6 +74,7 @@ import { useImportFoldersStore } from "./useImportFoldersStore";
 import { useInboxStore } from "./useInboxStore";
 import { useWorkflowsStore } from "./useWorkflowsStore";
 import { useWorkflowTemplatesStore } from "./useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "./useWorkflowOperationsStore";
 import { useRunDialogStore } from "./useRunDialogStore";
 import { useFilterStore } from "./useFilterStore";
 import { useFavouritesStore } from "./useFavouritesStore";
@@ -246,6 +247,25 @@ const STORES = [
       !s.loaded &&
       s.comfyuiUrl === "" &&
       s.selectedKeys.length === 0,
+  },
+  {
+    // Which workflows each operation's menu lists: owner-only hub rows, so
+    // none of it survives a credential change.
+    name: "useWorkflowOperationsStore",
+    use: useWorkflowOperationsStore,
+    seed: (s) => {
+      s.choices = {
+        ...s.choices,
+        inpaint: { listed: ["manual:a"], off: [], default_id: "manual:a" },
+      };
+      s.loaded = true;
+      s.shown = "inpaint";
+    },
+    isEmpty: (s) =>
+      s.choices.inpaint.listed.length === 0 &&
+      s.choices.inpaint.default_id === null &&
+      !s.loaded &&
+      s.shown === null,
   },
   {
     // Filter form state otherwise, but it also carries the owner's ComfyUI
