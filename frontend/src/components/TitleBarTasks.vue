@@ -12,20 +12,23 @@
     <template #activator="{ props: menuProps }">
       <AppBarButton
         v-bind="menuProps"
-        class="ttp-pill"
-        :icon="compact ? 'format-list-checks' : ''"
+        :class="[
+          'ttp-pill',
+          {
+            'ttp-pill--busy': tasksStore.hasActiveTasks,
+            'ttp-pill--pulse': pulse,
+          },
+        ]"
+        icon="format-list-checks"
+        :icon-size="18"
         :tooltip="compact ? 'Tasks' : ''"
         chevron
         :open="open"
         :aria-label="label"
         aria-haspopup="dialog"
         data-testid="titlebar-tasks"
+        @animationend="pulse = false"
       >
-        <span
-          v-if="tasksStore.hasActiveTasks"
-          class="ttp-dot"
-          aria-hidden="true"
-        ></span>
         {{ text }}
       </AppBarButton>
     </template>
@@ -75,6 +78,20 @@ watch(
   },
 );
 
+// The glyph's one-shot landing pulse, replayed each time the count changes:
+// a task started or finished. Off for one frame so a change that lands mid-
+// pulse starts it again.
+const pulse = ref(false);
+watch(
+  () => tasksStore.activeCount,
+  () => {
+    pulse.value = false;
+    requestAnimationFrame(() => {
+      pulse.value = true;
+    });
+  },
+);
+
 const text = computed(() => {
   const n = tasksStore.activeCount;
   if (props.compact) return n ? String(n) : "";
@@ -90,13 +107,37 @@ const label = computed(() => {
 </script>
 
 <style scoped>
-/* The attention dot: amber, because running work is what it points at. */
-.ttp-dot {
-  width: var(--badge-size-dot);
-  height: var(--badge-size-dot);
-  flex-shrink: 0;
-  border-radius: var(--radius-pill);
-  background: rgb(var(--v-theme-accent));
+/* Running work turns the glyph amber, the attention colour (visual-language
+   §12). It stays still while tasks run, which can be hours; it pulses once
+   when the count changes, the landing pulse (§10, gridNewPulse). */
+.ttp-pill--busy :deep(.v-icon) {
+  color: rgb(var(--v-theme-accent));
+}
+
+.ttp-pill--pulse :deep(.v-icon) {
+  animation: ttp-glyph-land 2.2s ease-out;
+}
+
+@keyframes ttp-glyph-land {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ttp-pill--pulse :deep(.v-icon) {
+    animation: none;
+  }
 }
 
 .ttp-panel {

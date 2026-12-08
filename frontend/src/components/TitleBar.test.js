@@ -559,17 +559,25 @@ describe("the library picker", () => {
 });
 
 describe("the tasks pill", () => {
-  it("counts what is running, with the amber dot only while something is", async () => {
+  it("counts what is running, with an amber glyph only while something is", async () => {
     const wrapper = await mountBar("/");
     const pill = wrapper.find('[data-testid="titlebar-tasks"]');
     expect(pill.text()).toContain("Tasks");
-    expect(pill.find(".ttp-dot").exists()).toBe(false);
+    expect(pill.text()).toContain("mdi-format-list-checks");
+    expect(pill.classes()).not.toContain("ttp-pill--busy");
+    expect(pill.classes()).not.toContain("ttp-pill--pulse");
 
     tasks.activeCount = 3;
     tasks.hasActiveTasks = true;
     await flushPromises();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await flushPromises();
     expect(pill.text()).toContain("3 tasks");
-    expect(pill.find(".ttp-dot").exists()).toBe(true);
+    expect(pill.classes()).toContain("ttp-pill--busy");
+    // The count changed, so the glyph pulses once.
+    expect(pill.classes()).toContain("ttp-pill--pulse");
+    await pill.trigger("animationend");
+    expect(pill.classes()).not.toContain("ttp-pill--pulse");
     expect(pill.attributes("aria-label")).toBe(
       "3 active tasks. Open the task list",
     );

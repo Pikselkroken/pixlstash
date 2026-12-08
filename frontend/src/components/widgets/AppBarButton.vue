@@ -76,8 +76,9 @@ import Tooltip from "./Tooltip.vue";
 const props = defineProps({
   // An mdi glyph, with or without the `mdi-` prefix.
   icon: { type: String, default: "" },
-  // Only for the one stated exception: the dialog close button stays 20px
-  // beside an 18px title. Everything else takes the component's size.
+  // Only for the stated exceptions: the dialog close button stays 20px beside
+  // an 18px title, and the title bar's icon-only buttons take its labelled
+  // 18px (buttons.md). Everything else takes the component's size.
   iconSize: { type: [Number, String], default: 0 },
   // boxed (a strip) | round (the selection pill)
   shape: { type: String, default: "boxed" },
