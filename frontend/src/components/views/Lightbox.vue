@@ -5023,6 +5023,7 @@ const paintActive = computed(
 // ── Detail face: pick a face, then the Run popup on the face detailer ─────
 const facePick = useFacePick({
   pictureId: computed(() => image.value?.id ?? null),
+  pictureUrl: fullImageSrc,
   runDialogStore,
 });
 const detailFaceBlocked = computed(
