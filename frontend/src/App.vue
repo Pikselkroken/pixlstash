@@ -1449,7 +1449,6 @@ defineExpose({
             (id, text) => gridContainer?.updateDescriptionForImage(id, text)
           "
           @lightbox-change="(change) => gridContainer?.handleLightboxChange(change)"
-          @tags-applied="(change) => gridContainer?.handleTagsApplied(change)"
         />
         </template>
         <!-- Lightbox teleports here: it lies over the centre column and

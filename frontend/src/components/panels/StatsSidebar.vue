@@ -113,7 +113,6 @@ const emit = defineEmits([
   "toggle-favourite",
   "update-description",
   "lightbox-change",
-  "tags-applied",
 ]);
 
 // ─── The selection (#2161) ────────────────────────────────────────────────────
@@ -1445,14 +1444,12 @@ function handleResolutionBarClick(label) {
       @toggle-favourite="emit('toggle-favourite', [oneId])"
       @update-description="(id, text) => emit('update-description', id, text)"
       @lightbox-change="emit('lightbox-change', $event)"
-      @tags-applied="emit('tags-applied', $event)"
       @refresh="refreshOne"
     />
     <RailPictures
       v-else-if="railMode === 'many' && !covered"
       :ids="selectedIds"
       :cards="pictures"
-      @tags-applied="emit('tags-applied', $event)"
     />
     <template v-else-if="railMode === 'none'">
     <div v-if="loading && !stats" class="stats-loading">

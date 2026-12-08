@@ -44,7 +44,6 @@ function makeNav({
   moveStackMember = undefined,
   getOpenStackPlace = () => ({ position: 1, count: 3 }),
   scrapheap = false,
-  onPasteResult = vi.fn(),
 } = {}) {
   const selectedImageIds = ref(["a", "b"]);
   const deleteSelected = vi.fn();
@@ -91,7 +90,6 @@ function makeNav({
     applyScoresForSelection,
     setScore,
     toggleFavourite,
-    onPasteResult,
     ...(moveStackMember ? { moveStackMember, getOpenStackPlace } : {}),
   };
 
@@ -118,7 +116,6 @@ function makeNav({
     clearSearchQuery,
     focusCursor,
     toggleFavourite,
-    onPasteResult,
     setScore,
   };
 }
@@ -718,9 +715,8 @@ describe("useGridKeyboardNav - star keys and Ctrl+V (#2139)", () => {
     expect(applyScoresForSelection).toHaveBeenCalledWith(["a", "b"], 3);
   });
 
-  it("Ctrl+V pastes the copied tags on the selection and refreshes the grid", async () => {
-    const onPasteResult = vi.fn();
-    const { handleKeyDown } = makeNav({ onPasteResult });
+  it("Ctrl+V pastes the copied tags on the selection", async () => {
+    const { handleKeyDown } = makeNav();
     const result = { pictureIds: ["a"], failed: 0 };
     const paste = vi
       .spyOn(useTagClipboardStore(), "pasteClipboard")
@@ -733,7 +729,6 @@ describe("useGridKeyboardNav - star keys and Ctrl+V (#2139)", () => {
 
     expect(event.preventDefault).toHaveBeenCalled();
     expect(paste).toHaveBeenCalledWith(["a", "b"]);
-    expect(onPasteResult).toHaveBeenCalledWith(result);
   });
 
   it("Ctrl+Shift+V and Ctrl+V with nothing selected are left to the browser", () => {
