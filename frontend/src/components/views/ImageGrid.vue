@@ -2039,19 +2039,6 @@ async function fetchTaggerPlugins() {
   }
 }
 
-function handleTagsApplied(payload) {
-  // A reset only marks pictures for the background tagger; the grid shows
-  // nothing of that until the tagger's own tags_changed event lands, so the
-  // reload that blanked the grid buys nothing here (#1162).
-  if (payload?.action === "reset") return;
-  debouncedFetchAllGridImages({ force: true });
-}
-
-/** Refresh the grid after Ctrl+V pasted copied tags onto the selection (#2139). */
-function handlePasteResult() {
-  handleTagsApplied({ action: "add" });
-}
-
 async function handleAutoTag({ model } = {}) {
   const ids = selectedPictureIds();
   if (!ids.length || !props.backendUrl) return;
@@ -2808,7 +2795,15 @@ watch(
     // Only refresh the grid when a tag filter is active - without a filter,
     // tagging doesn't change anything visible in the grid (thumbnails and sort
     // order are unaffected), so refreshing just hammers the DB for no benefit.
+    // The hidden-tag filter counts: a hidden tag added takes the picture out.
+    // This is the only grid refresh for a rail tag edit or a Ctrl+V paste
+    // (#3332); a smart-score change arrives as its own picture event.
     if (
+      !(
+        userPrefsStore.applyTagFilter &&
+        userPrefsStore.hiddenTags &&
+        userPrefsStore.hiddenTags.length
+      ) &&
       !(filterStore.tagFilter && filterStore.tagFilter.length) &&
       !(
         filterStore.tagRejectedFilter && filterStore.tagRejectedFilter.length
@@ -7236,7 +7231,6 @@ const gridKeyboard = useGridKeyboardNav(
     toggleFavourite,
     moveStackMember,
     getOpenStackPlace,
-    onPasteResult: handlePasteResult,
   },
 );
 const { onGlobalKeyPress, handleKeyDown, escapeClearsFilters } = gridKeyboard;
@@ -9004,7 +8998,6 @@ defineExpose({
   toggleFavourite,
   updateDescriptionForImage,
   handleLightboxChange,
-  handleTagsApplied,
 });
 
 // The cards by id, for `cardsByIds`. Rating and favouriting replace a card

@@ -48,6 +48,7 @@ vi.mock("../../api/tagGroups", () => ({
   })),
 }));
 
+import RailTags from "./RailTags.vue";
 import StatsSidebar from "./StatsSidebar.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
@@ -1130,7 +1131,8 @@ describe("adding a tag to several", () => {
     input.trigger("keydown", { key: "Enter" });
     await flush();
     expect(addPictureTag).toHaveBeenCalledTimes(3);
-    expect(wrapper.emitted("tags-applied")).toEqual([
+    // The tag panel reports one add; the grid no longer listens (#3332).
+    expect(wrapper.findComponent(RailTags).emitted("tags-applied")).toEqual([
       [{ tag: "rain", pictureIds: [7, 8, 9], action: "add" }],
     ]);
     // The field empties for the next tag.
