@@ -7543,7 +7543,12 @@ function selectAndRevealPicture(picture) {
   selectedImageIds.value = [card.id];
   lastSelectedImageId.value = card.id;
   cursorIdx.value = idx;
-  void nextTick(() => scrollCursorIntoView(idx));
+  void nextTick(() => {
+    scrollCursorIntoView(idx, { center: true });
+    // Move the render window and its thumbnail fetch now, rather than after
+    // the scroll handler's debounce shows a screenful of blank tiles.
+    recalculateVisibleRange();
+  });
 }
 
 // ============================================================
