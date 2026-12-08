@@ -6,7 +6,6 @@ import {
   nearestSizeLevelForColumns,
 } from "../utils/thumbnailSizes";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
-import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { useGuideStore } from "../stores/useGuideStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
@@ -74,7 +73,6 @@ export function useAppConfig({
   onTelemetryConsentRequired,
 } = {}) {
   const userPrefsStore = useUserPrefsStore();
-  const tagClipboardStore = useTagClipboardStore();
   const guideStore = useGuideStore();
   const gridStore = useGridStore();
   const sortStore = useSortStore();
@@ -233,7 +231,7 @@ export function useAppConfig({
         userPrefsStore.hiddenTags = newHiddenTags;
       }
       userPrefsStore.applyTagFilter = Boolean(cfg.apply_tag_filter);
-      tagClipboardStore.hydrate(cfg);
+      userPrefsStore.hydrateFontSize(cfg);
       guideStore.hydrate(cfg);
       const rawPt = cfg.smart_score_penalised_tags;
       if (rawPt && typeof rawPt === "object" && !Array.isArray(rawPt)) {

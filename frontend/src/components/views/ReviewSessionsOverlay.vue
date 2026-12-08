@@ -826,7 +826,7 @@ onUnmounted(() => {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 }
 .rs-keys-title {
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: var(--weight-bold);
   margin-bottom: var(--space-4);
 }

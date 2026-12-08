@@ -203,7 +203,7 @@ onUnmounted(() => {
   left: 24%;
   transform: translateX(-50%);
   animation: rs-cheer 1.6s ease-out forwards;
-  font-size: 26px;
+  font-size: 1.625rem;
   font-weight: 800;
   white-space: nowrap;
   color: rgb(var(--v-theme-on-dark-surface));

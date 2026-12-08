@@ -1836,12 +1836,14 @@ CREATE TABLE IF NOT EXISTS user_vram_preference (
 )
 """
 
-# The owner's tag chip size (#2139); see ``services/tag_preferences.py``.
-# No row means the default size.
-_V2_USER_TAG_PREFERENCE = """
-CREATE TABLE IF NOT EXISTS user_tag_preference (
+# The owner's font size; see ``services/display_preferences.py``. No row
+# means the default size. It replaced ``user_tag_preference`` (the tag chip
+# size of #2139), which a hub opened by v2.0 still holds. Nothing reads that
+# table now; it is not worth a migration to drop.
+_V2_USER_DISPLAY_PREFERENCE = """
+CREATE TABLE IF NOT EXISTS user_display_preference (
     user_id    INTEGER PRIMARY KEY,
-    chip_size  TEXT
+    font_size  TEXT
 )
 """
 
@@ -1965,8 +1967,8 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_VRAM_POLICY,
     _V2_USER_VRAM_PREFERENCE,
     _V2_WORKFLOW_RUN_LOG,
-    # Tag chip size (#2139).
-    _V2_USER_TAG_PREFERENCE,
+    # Font size.
+    _V2_USER_DISPLAY_PREFERENCE,
     *_V2_WORKFLOW_INDEXES,
 )
 
