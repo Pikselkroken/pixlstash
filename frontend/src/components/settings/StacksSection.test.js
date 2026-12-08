@@ -69,4 +69,21 @@ describe("StacksSection", () => {
     await flushPromises();
     expect(labels(w)[0]).toBe("Star rating");
   });
+
+  it("disables the date direction while a save runs", async () => {
+    let finishSave;
+    patchUserConfig.mockReturnValueOnce(new Promise((r) => (finishSave = r)));
+    const w = mountSection();
+    await flushPromises();
+    const dateButtons = () => w.findAll(".sc-date button");
+    expect(dateButtons().every((b) => !b.attributes("disabled"))).toBe(true);
+    await w.find('[aria-label="Move Star rating up"]').trigger("click");
+    expect(dateButtons().length).toBe(2);
+    expect(dateButtons().every((b) => b.attributes("disabled") !== undefined)).toBe(
+      true,
+    );
+    finishSave({});
+    await flushPromises();
+    expect(dateButtons().every((b) => !b.attributes("disabled"))).toBe(true);
+  });
 });

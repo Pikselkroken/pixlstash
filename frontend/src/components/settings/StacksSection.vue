@@ -42,7 +42,7 @@
           v-if="signalKey(signal) === 'date'"
           class="sc-date"
           :model-value="signal"
-          :options="DATE_OPTIONS"
+          :options="dateOptions"
           aria-label="Date direction"
           orientation="horizontal"
           @update:model-value="(dir) => replace(idx, dir)"
@@ -110,6 +110,11 @@ const dragOver = ref(null);
 // started before a save does not overwrite it.
 let saveCount = 0;
 
+// Disabled while a save runs, like the move buttons and drag.
+const dateOptions = computed(() =>
+  DATE_OPTIONS.map((o) => ({ ...o, disabled: saving.value })),
+);
+
 const isDefault = computed(
   () => order.value.join() === DEFAULT_ORDER.join(),
 );
@@ -164,7 +169,7 @@ function move(idx, step) {
 }
 
 function replace(idx, signal) {
-  if (order.value[idx] === signal) return;
+  if (saving.value || order.value[idx] === signal) return;
   const next = [...order.value];
   next[idx] = signal;
   save(next);
