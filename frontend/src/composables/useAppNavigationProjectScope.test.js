@@ -32,6 +32,8 @@ vi.mock("vue-router", async () => {
 });
 
 import { useAppNavigation } from "./useAppNavigation";
+import { useSelectionStore } from "../stores/useSelectionStore";
+import { useWsStore } from "../stores/useWsStore";
 
 function mountNav() {
   let api = null;
@@ -95,6 +97,55 @@ describe("the Not in a project scope in the URL", () => {
       name: "project",
       params: { id: "4" },
     });
+    wrapper.unmount();
+  });
+});
+
+// #3321: re-clicking the view already showing no longer refetches the grid,
+// so it must not drop the "new pictures" and "re-sorted" pills either - that
+// would lose the pill and never bring the pictures in.
+describe("the pills on a sidebar click", () => {
+  const ANY = { mode: "global", projectId: null };
+
+  it("survive a re-click on the view already showing", async () => {
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([11]);
+    ws.addSortChangedExternalIds([12]);
+
+    await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
+
+    expect(ws.pendingExternalImportIds).toEqual([11]);
+    expect(ws.sortChangedExternalIds).toEqual([12]);
+    wrapper.unmount();
+  });
+
+  it("are cleared when the click goes somewhere else", async () => {
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([11]);
+    ws.addSortChangedExternalIds([12]);
+
+    await api.handleSelectCharacter({ id: 7, ids: [7], projectContext: ANY });
+
+    expect(ws.pendingExternalImportIds).toEqual([]);
+    expect(ws.sortChangedExternalIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("are cleared when leaving a set for All Pictures", async () => {
+    const { wrapper, api } = mountNav();
+    await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
+    useSelectionStore().selectedSetIds = [3];
+    useSelectionStore().selectedSet = 3;
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([11]);
+
+    await api.handleSelectCharacter({ id: "ALL", projectContext: ANY });
+
+    expect(ws.pendingExternalImportIds).toEqual([]);
     wrapper.unmount();
   });
 });

@@ -7574,7 +7574,12 @@ watch(
   [
     () => selectionStore.selectedCharacter,
     () => selectionStore.selectedSet,
-    () => selectionStore.selectedSetIds,
+    // By value (#3321). Every sidebar navigation writes a fresh array, so by
+    // reference a re-click on the view already showing - All Pictures, the
+    // same set - looked like a view change and reset and refetched the whole
+    // grid, dropping the reader at the top. Order is kept: overlap and
+    // difference views tell [1,2] from [2,1].
+    () => (selectionStore.selectedSetIds || []).join(","),
     // The folder facet, by value. A sidebar folder click also writes a fresh
     // `selectedSetIds`, which is what used to set this off; a route that only
     // changes the facet (the Inbox, or its period) writes nothing else.
@@ -7598,6 +7603,9 @@ watch(
     () => sortStore.selectedDescending,
     () => sortStore.selectedSimilarityCharacter,
     () => sortStore.stackThreshold,
+    // The people of a multi-person view, by value. The fetch reads them, and
+    // only the fresh `selectedSetIds` above used to make their change refetch.
+    () => (selectionStore.selectedCharacterIds || []).join(","),
   ],
   (next, prev) => {
     // Dropping the armed searches has to happen HERE, before the refetch below,

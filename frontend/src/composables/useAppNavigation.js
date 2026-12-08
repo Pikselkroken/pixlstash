@@ -87,7 +87,6 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     // Times a sidebar click through to the DOM update it causes (nextTick),
     // i.e. click-to-visible-response for the app's most common navigation.
     markStart("pixlstash:interaction-navigate");
-    selectionStore.selectedFolderFilter = null;
     const {
       id: charId,
       label,
@@ -95,6 +94,21 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
       projectIds,
       projectContext,
     } = SelectionPayload(payload);
+    // Re-clicking the view already showing is not a navigation (#3321). The
+    // grid keys its view by value and no longer refetches for it, so clearing
+    // the "new pictures" / "re-sorted" pills here would drop them with nothing
+    // to bring their pictures in. Worked out before any store write below.
+    const sameView =
+      charId != null &&
+      charId === selectionStore.selectedCharacter &&
+      ids.join(",") === (selectionStore.selectedCharacterIds || []).join(",") &&
+      selectionStore.selectedSet == null &&
+      !(selectionStore.selectedSetIds || []).length &&
+      !selectionStore.selectedFolderFilter &&
+      (!projectContext ||
+        (projectContext.mode === projectStore.projectViewMode &&
+          projectContext.projectId === projectStore.selectedProjectId));
+    selectionStore.selectedFolderFilter = null;
     projectStore.characterProjectIds = projectIds;
     if (projectContext) {
       projectStore.projectViewMode = projectContext.mode;
@@ -136,8 +150,10 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     if (charId === SCRAPHEAP_PICTURES_ID) {
       filterStore.favouriteOnlyFilter = false;
     }
-    wsStore.clearPendingExternalImportIds();
-    wsStore.clearSortChangedExternalIds();
+    if (!sameView) {
+      wsStore.clearPendingExternalImportIds();
+      wsStore.clearSortChangedExternalIds();
+    }
     selectionStore.selectedSet = null;
     selectionStore.selectedSetIds = [];
     await nextTick();
