@@ -80,6 +80,23 @@ export function cssDurationMs(style, name, fallback = 0) {
 }
 
 /**
+ * The entity pickers' width (`--filter-menu-w`), in px (#3342).
+ *
+ * The Set / Person / Project flyouts take it, and the menus that host them
+ * flip their sub-menus on it, so all of them read it here rather than repeat
+ * the number. 320 is the token's value, for when no stylesheet is loaded
+ * (jsdom).
+ *
+ * @returns {number}
+ */
+export function entityMenuWidth() {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(
+    "--filter-menu-w",
+  );
+  return parseFloat(value) || 320;
+}
+
+/**
  * Focus the first match of *selector* once Vue has re-rendered.
  *
  * @param {string} selector

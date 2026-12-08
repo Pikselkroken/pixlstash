@@ -294,6 +294,7 @@ import { errorDetail } from "../../utils/apiError";
 import { API_BASE_URL } from "../../utils/apiClient";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
+import { entityMenuWidth } from "../../utils/dom.js";
 const props = defineProps({
   // 'set' | 'project' | 'character' | 'face'.
   //
@@ -596,7 +597,7 @@ function sizeMenu() {
     // scrolling ancestor is not the window.
     const anchor = rootRef.value?.getBoundingClientRect();
     if (!anchor) return;
-    const width = el.getBoundingClientRect().width || 320;
+    const width = el.getBoundingClientRect().width || entityMenuWidth();
     const left = Math.max(
       MENU_MARGIN_PX,
       Math.min(anchor.left, window.innerWidth - width - MENU_MARGIN_PX),
@@ -925,7 +926,7 @@ function measureFlyoutSide() {
   if (props.placement !== "right") return;
   const rect = rootRef.value?.getBoundingClientRect();
   if (!rect) return;
-  const width = menuRef.value?.offsetWidth || 320;
+  const width = menuRef.value?.offsetWidth || entityMenuWidth();
   flyoutFlipped.value = rect.right + width > window.innerWidth - 8;
 }
 

@@ -928,6 +928,7 @@ import { ROTATE_CCW, ROTATE_CW, rotateMenuLabel } from "../../utils/rotate";
 import { isVideo } from "../../utils/media";
 import { serverIsOnThisMachine } from "../../utils/serverLocation";
 import { vSubmenuFit } from "../../utils/submenuFit";
+import { entityMenuWidth } from "../../utils/dom.js";
 import { useSnapshotsStore } from "../../stores/useSnapshotsStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
@@ -1282,7 +1283,8 @@ async function clampPosition() {
   // Flip submenus leftward when there is not enough room to the right for the
   // widest one: the Set / Person / Project flyouts at --filter-menu-w (320px),
   // which flip on that width themselves (#3342).
-  submenusFlip.value = newX + rect.width + 320 > window.innerWidth - 8;
+  submenusFlip.value =
+    newX + rect.width + entityMenuWidth() > window.innerWidth - 8;
   // Row tips open on the left, away from right-opening sub-menus, when a
   // widest tip fits there. Otherwise above the row: a sub-menu starts level
   // with its row's top, so a tip above covers neither. The right side never
