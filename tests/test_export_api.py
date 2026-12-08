@@ -657,6 +657,12 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         loose = _upload_picture(client, "Reference1.png")
         resp = client.post("/stacks", json={"picture_ids": [cover, member]})
         assert resp.status_code == 200, resp.text
+        # A new stack sorts by the default cover order (#3318), which picks
+        # either of these by size and date; Make cover pins the one this test
+        # names, as a person choosing the cover would.
+        stack_id = resp.json()["id"]
+        resp = client.patch(f"/stacks/{stack_id}/members/{cover}", json={"position": 0})
+        assert resp.status_code == 200, resp.text
         # The grid sends a collapsed stack as its cover's id alone.
         selection = [("id", cover)]
         whole = [("include_stack_members", "true")]
