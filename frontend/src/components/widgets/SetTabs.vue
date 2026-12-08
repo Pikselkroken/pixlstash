@@ -221,7 +221,9 @@ defineExpose({ open, pinned });
   color: rgb(var(--v-theme-on-dark-surface));
 }
 
+/* The stand-in opacity is its only fade: it keeps the solid fill. */
 .set-tab--slot {
+  background: var(--set-tab-fill);
   opacity: var(--opacity-stand-in);
   outline: var(--space-1) dashed rgb(var(--v-theme-on-dark-surface));
   outline-offset: calc(-1 * var(--space-1));
