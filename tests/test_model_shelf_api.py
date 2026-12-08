@@ -10425,6 +10425,40 @@ def test_the_spawn_helper_reads_the_openers_exit_status(tmp_path):
         assert host_open.open_in_file_manager(str(tmp_path)) is False
 
 
+def test_show_in_file_manager_selects_the_file_where_the_os_can(tmp_path):
+    """Explorer and Finder get the file to select; Linux gets its folder.
+
+    Explorer's status is not read (it exits 1 on success), Finder's is.
+    """
+    from unittest import mock
+
+    from pixlstash.utils import host_open
+
+    picture = tmp_path / "a, b.png"
+    picture.write_bytes(b"x")
+    assert host_open.show_in_file_manager(str(tmp_path / "gone.png")) is False
+    with (
+        mock.patch.object(host_open.subprocess, "Popen") as popen,
+        mock.patch.object(host_open.sys, "platform", "win32"),
+    ):
+        assert host_open.show_in_file_manager(str(picture)) is True
+    # Quoted as one argument whatever it holds: Explorer splits on commas too.
+    popen.assert_called_once_with(f'explorer /select,"{os.path.normpath(picture)}"')
+
+    with mock.patch.object(host_open.subprocess, "run") as run:
+        run.return_value = SimpleNamespace(returncode=1)
+        with mock.patch.object(host_open.sys, "platform", "darwin"):
+            assert host_open.show_in_file_manager(str(picture)) is False
+            run.return_value = SimpleNamespace(returncode=0)
+            assert host_open.show_in_file_manager(str(picture)) is True
+        run.assert_called_with(["open", "-R", str(picture)], check=False)
+
+        run.reset_mock()
+        with mock.patch.object(host_open.sys, "platform", "linux"):
+            assert host_open.show_in_file_manager(str(picture)) is True
+        run.assert_called_once_with(["xdg-open", str(tmp_path)], check=False)
+
+
 # ---------------------------------------------------------------------------
 # The folder tree's `Open in file manager`: the same spawn, for a directory
 # ---------------------------------------------------------------------------

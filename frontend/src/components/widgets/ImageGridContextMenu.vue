@@ -62,6 +62,19 @@
           @update:open="openGroup = $event ? 'open-with' : null"
           @pick="onAction('open-with', $event)"
         />
+        <button
+          v-if="showShowInFolder"
+          class="ctx-item"
+          role="menuitem"
+          @click="onAction('show-in-folder', contextImage.id)"
+        >
+          <Tooltip
+            text="Open the folder this file is in, on the machine running PixlStash"
+            activator="parent"
+          />
+          <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
+          Show in folder
+        </button>
         <!-- The slot form, so the reason span below keeps `aria-describedby`:
              a parent-activated tip would overwrite it. -->
         <Tooltip
@@ -799,6 +812,19 @@
         @update:open="openGroup = $event ? 'open-with' : null"
         @pick="onAction('open-with', $event)"
       />
+      <button
+        v-if="showShowInFolder && selectedImageIds.length === 1"
+        class="ctx-item"
+        role="menuitem"
+        @click="onAction('show-in-folder', contextImage.id)"
+      >
+        <Tooltip
+          text="Open the folder this file is in, on the machine running PixlStash"
+          activator="parent"
+        />
+        <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
+        Show in folder
+      </button>
       <!-- Mirrored in SelectionMenu.vue. Absent rather than disabled with one
            library: there is nowhere to move to and nothing to explain. -->
       <div
@@ -1020,6 +1046,7 @@ const emit = defineEmits([
   "rotate-left",
   "rotate-right",
   "open-with",
+  "show-in-folder",
 ]);
 
 const menuRef = ref(null);
@@ -1490,6 +1517,13 @@ const showOpenWith = computed(
     !isScrapheapView.value &&
     !isVideo(props.contextImage) &&
     serverIsOnThisMachine(),
+);
+
+// Show in folder opens a file manager on the server's machine, so the same
+// rule as Open with, minus the edit-only exclusions: a video has a folder too.
+const showShowInFolder = computed(
+  () =>
+    !!props.contextImage?.id && !isReadOnly.value && serverIsOnThisMachine(),
 );
 
 // Share image, Open with and Move to library are one group with one rule
