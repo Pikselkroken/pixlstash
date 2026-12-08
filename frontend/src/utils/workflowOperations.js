@@ -155,6 +155,9 @@ export const OPERATIONS = [
   },
 ];
 
+/** Where the operation pages keep what each workflow's check answered. */
+export const FIT_CACHE_KEY = "pixlstash:operationFits:v1";
+
 /** @returns {?Object} the operation with this id. */
 export function operationById(id) {
   return OPERATIONS.find((op) => op.id === id) || null;

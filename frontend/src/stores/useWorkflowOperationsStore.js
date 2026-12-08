@@ -1,4 +1,4 @@
-import { onScopeDispose, ref } from "vue";
+import { onScopeDispose, ref, toRaw } from "vue";
 import { defineStore } from "pinia";
 
 import {
@@ -7,7 +7,12 @@ import {
 } from "../api/workflowOperations";
 import { onSessionReset } from "../utils/apiClient";
 import { errorMessage } from "../utils/apiError";
-import { OPERATIONS, operationMenu, operationById } from "../utils/workflowOperations";
+import {
+  FIT_CACHE_KEY,
+  OPERATIONS,
+  operationMenu,
+  operationById,
+} from "../utils/workflowOperations";
 import { useNoticeStore } from "./useNoticeStore";
 
 const EMPTY = Object.freeze({ listed: [], off: [], default_id: null });
@@ -44,6 +49,11 @@ export const useWorkflowOperationsStore = defineStore("workflowOperations", () =
   const loaded = ref(false);
   const shown = ref(pageInAddress());
   let reading = null;
+  // Bumped by a session reset, so a read started before it is not taken.
+  let epoch = 0;
+  // Operations with a save on the wire, each with the choice it sent: a read
+  // that lands meanwhile keeps what the owner just did, not an older answer.
+  const saving = new Map();
 
   /**
    * Read the choices: each dialog that shows a menu reads them as it opens,
@@ -52,18 +62,29 @@ export const useWorkflowOperationsStore = defineStore("workflowOperations", () =
    */
   function load() {
     if (!reading) {
+      const mine = epoch;
       reading = listOperationChoices()
         .then(({ operations }) => {
-          choices.value = { ...choices.value, ...operations };
+          if (mine !== epoch) return;
+          const answer = Object.fromEntries(
+            Object.entries(operations).filter(([id]) => !saving.has(id)),
+          );
+          choices.value = { ...choices.value, ...answer };
           loaded.value = true;
         })
         .catch((err) => {
-          // The menus fall back to PixlStash's own workflows; the next
-          // open reads again.
-          console.warn(
-            "[workflows] could not read the operation menus; each lists PixlStash's own workflows",
-            err,
-          );
+          // The menus fall back to what was last read (PixlStash's own
+          // workflows at first); the next open reads again.
+          console.warn("[workflows] could not read the operation menus", err);
+          if (mine !== epoch) return;
+          useNoticeStore().push({
+            level: "warning",
+            key: "workflow-operation-menus",
+            text: errorMessage(
+              err,
+              "Could not read which workflows each menu lists, so your own may be missing from it.",
+            ),
+          });
         })
         .finally(() => {
           reading = null;
@@ -91,22 +112,25 @@ export const useWorkflowOperationsStore = defineStore("workflowOperations", () =
     const before = choiceOf(id);
     const next = { ...before, ...changes };
     choices.value = { ...choices.value, [id]: next };
+    saving.set(id, next);
     try {
       const { operations } = await setOperationChoice(id, next);
       // A later save may be out already: only take the answer for this one
       // while it is still the newest.
-      if (choices.value[id] === next) {
+      if (toRaw(choices.value[id]) === next) {
         choices.value = { ...choices.value, [id]: operations[id] || next };
       }
     } catch (err) {
       console.warn(`[workflows] could not save the ${id} menu`, err);
-      if (choices.value[id] === next) {
+      if (toRaw(choices.value[id]) === next) {
         choices.value = { ...choices.value, [id]: before };
       }
       useNoticeStore().push({
         level: "error",
         text: errorMessage(err, "Could not save which workflows this lists."),
       });
+    } finally {
+      if (saving.get(id) === next) saving.delete(id);
     }
   }
 
@@ -117,6 +141,14 @@ export const useWorkflowOperationsStore = defineStore("workflowOperations", () =
   }
 
   function reset() {
+    epoch += 1;
+    saving.clear();
+    // What each workflow's check answered can name model files.
+    try {
+      localStorage.removeItem(FIT_CACHE_KEY);
+    } catch (err) {
+      console.warn("[workflows] the remembered fits could not be cleared", err);
+    }
     choices.value = Object.fromEntries(OPERATIONS.map((op) => [op.id, EMPTY]));
     loaded.value = false;
     shown.value = null;

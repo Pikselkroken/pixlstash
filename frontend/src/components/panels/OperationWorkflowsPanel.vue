@@ -194,6 +194,7 @@ import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsSt
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { errorMessage } from "../../utils/apiError";
 import {
+  FIT_CACHE_KEY,
   fitFromPreflight,
   operationById,
   sheetFit,
@@ -257,7 +258,6 @@ const others = computed(() => {
 // Whether it runs is a pre-flight, one workflow at a time, remembered until
 // the workflow changes: a new version or a change is a new key.
 
-const CACHE_KEY = "pixlstash:operationFits:v1";
 const fits = ref({});
 const checkingId = ref(null);
 const checking = ref(false);
@@ -269,7 +269,7 @@ function cacheKey(card) {
 
 function readCache() {
   try {
-    return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") || {};
+    return JSON.parse(localStorage.getItem(FIT_CACHE_KEY) || "{}") || {};
   } catch (err) {
     console.warn("[workflows] the remembered fits could not be read; checking again", err);
     return {};
@@ -283,7 +283,7 @@ function writeCache(entries) {
     Object.entries(entries).filter(([key]) => ids.has(key.split("|")[1])),
   );
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(kept));
+    localStorage.setItem(FIT_CACHE_KEY, JSON.stringify(kept));
   } catch (err) {
     console.warn("[workflows] the fits could not be remembered; they are checked again next time", err);
   }
@@ -414,12 +414,21 @@ function setListed(id, on) {
   void operations.save(props.operation, changes);
 }
 
-/** Move the listed row at *index* by *delta*; the menu follows. */
+/**
+ * Move the listed row at *index* by *delta*; the menu follows. A ticked
+ * workflow the page does not show (hidden, or gone for now) keeps its tick
+ * and its place: only the shown rows trade places.
+ */
 function move(index, delta) {
-  const ids = listed.value.map((card) => card.id);
+  const shown = listed.value.map((card) => card.id);
   const to = index + delta;
-  if (to < 0 || to >= ids.length) return;
-  ids.splice(to, 0, ...ids.splice(index, 1));
+  if (to < 0 || to >= shown.length) return;
+  shown.splice(to, 0, ...shown.splice(index, 1));
+  const visible = new Set(shown);
+  let next = 0;
+  const ids = choice.value.listed.map((id) =>
+    visible.has(id) ? shown[next++] : id,
+  );
   void operations.save(props.operation, { listed: ids });
 }
 
