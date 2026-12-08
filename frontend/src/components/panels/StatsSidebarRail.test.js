@@ -824,6 +824,42 @@ describe("a step to another picture", () => {
     expect(said).toEqual([]);
   });
 
+  // #3341: the next picture's details and tags are cleared while they are
+  // read; a column that shrank meanwhile would pull the scroll to the top.
+  it("keeps the rail's height until the next picture's details and tags land", async () => {
+    // Tall while a picture is settled, short while its tags are read: a hold
+    // measured after the column emptied would be the short height.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function height() {
+        return this.textContent.includes("Reading tags") ? 300 : 900;
+      },
+    );
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    const railHeight = () =>
+      wrapper.find(".rail-picture").element.style.minHeight;
+    expect(railHeight()).toBe("");
+
+    let landDetails;
+    getPictureMetadata.mockImplementationOnce(
+      () => new Promise((resolve) => (landDetails = resolve)),
+    );
+    let landTags;
+    bulkFetchTags.mockImplementationOnce(
+      () => new Promise((resolve) => (landTags = resolve)),
+    );
+    await select(wrapper, [8]);
+    expect(railHeight()).toBe("900px");
+
+    landDetails(DETAILS[8]);
+    await flush();
+    expect(railHeight()).toBe("900px");
+
+    landTags([]);
+    await flush();
+    expect(railHeight()).toBe("");
+  });
+
   it("aborts the picture's reads when the rail goes instead", async () => {
     for (const read of reads()) {
       read
