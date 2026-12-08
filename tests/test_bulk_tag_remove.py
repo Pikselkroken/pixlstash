@@ -6,7 +6,6 @@ In-memory DB. The API, undo and authz sides are in ``test_operation_log.py`` and
 
 from datetime import datetime, timezone
 
-import pixlstash.db_models  # noqa: F401  (register all models for create_all)
 from pixlstash.db_models import Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.services.bulk_tag_remove_service import (
