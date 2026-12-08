@@ -319,9 +319,10 @@ function lightboxWindowOptions(): Electron.BrowserWindowConstructorOptions {
 
 /**
  * The main window's smallest size. The title bar folds Tasks and the Guide to
- * glyphs below 1280px (TitleBar.vue, NARROW_QUERY); this is that folded bar's
- * width with a Lightbox open, plus a margin, so the window controls never
- * leave the screen. Change the two together.
+ * glyphs below 1280px (TitleBar.vue, NARROW_QUERY). With a Lightbox open the
+ * folded switch and end group take 744px, which leaves the library picker
+ * 280px of the ~200px it needs, so the window controls never leave the
+ * screen. Change the two together.
  */
 const MAIN_WINDOW_MIN = { width: 1024, height: 600 };
 

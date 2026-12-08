@@ -28,9 +28,15 @@ test('the title bar fits from the minimum window width up', async ({
     const folded = width <= 1280
     await expect(guide).toHaveText(folded ? '' : 'Guide')
     await expect(detach).toHaveText(folded ? '' : 'Detach Lightbox')
-    await expect(page.getByTestId('titlebar-tasks')).toContainText(
-      folded ? /^\s*$/ : /Tasks/,
-    )
+    // Folded, they are the square icon-only button, as the Settings cog is.
+    for (const button of [guide, detach]) {
+      if (folded) await expect(button).toHaveClass(/bar-btn--icon/)
+      else await expect(button).not.toHaveClass(/bar-btn--icon/)
+    }
+    // "Tasks" or "N tasks" labelled; folded, a glyph and at most the count.
+    const tasks = page.getByTestId('titlebar-tasks')
+    if (folded) await expect(tasks).not.toContainText(/task/i)
+    else await expect(tasks).toContainText(/task/i)
     const m = await page.evaluate(() => {
       const rect = (sel) => document.querySelector(sel).getBoundingClientRect()
       const bar = document.querySelector('.titlebar')

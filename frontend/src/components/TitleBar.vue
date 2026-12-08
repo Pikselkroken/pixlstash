@@ -60,10 +60,10 @@ const isMac = /mac/i.test(
 
 // A narrow window: Tasks, the Guide and the Lightbox's buttons fold to their
 // glyphs, so the window controls stay on screen. Measured on the e2e fixture,
-// the labelled end group with a Lightbox open is 526px and folded 352px, the
-// switch 398px and the start column needs ~200px. Electron's minimum width
-// (MAIN_WINDOW_MIN in electron/src/main.ts) is the folded bar plus a margin;
-// change the two together. The wordmark yields at NARROW_WORDMARK_PX.
+// the labelled end group with a Lightbox open is 526px and folded 346px, the
+// switch 398px, and the start column needs ~200px without the wordmark. At
+// Electron's minimum width (MAIN_WINDOW_MIN in electron/src/main.ts, 1024) the
+// start column gets 280px; change the two together. The wordmark yields at NARROW_WORDMARK_PX.
 const NARROW_QUERY = "(max-width: 1280px)";
 const narrowMql =
   typeof window !== "undefined" ? (window.matchMedia?.(NARROW_QUERY) ?? null) : null;
@@ -73,8 +73,6 @@ function onNarrowChange(event) {
 }
 narrowMql?.addEventListener?.("change", onNarrowChange);
 onBeforeUnmount(() => narrowMql?.removeEventListener?.("change", onNarrowChange));
-// AppBarButton reads "icon only" from its slot once, so a fold remounts it.
-const foldKey = computed(() => (narrow.value ? "icon" : "label"));
 
 const route = useRoute();
 const modelShelfStore = useModelShelfStore();
@@ -379,7 +377,6 @@ const close = () => desktop?.windowClose?.();
         data-testid="titlebar-detached"
       >
         <AppBarButton
-          :key="foldKey"
           class="bar-split-toggle"
           icon="monitor-multiple"
           :tooltip="
@@ -403,7 +400,6 @@ const close = () => desktop?.windowClose?.();
       </div>
       <AppBarButton
         v-else-if="lightboxOpen"
-        :key="foldKey"
         icon="open-in-new"
         tooltip="Move the Lightbox to a window of its own, for a second display"
         data-testid="titlebar-detach"
@@ -458,7 +454,6 @@ const close = () => desktop?.windowClose?.();
         custom
       >
         <AppBarButton
-          :key="foldKey"
           icon="book-open-variant"
           tooltip="What PixlStash can do (F1)"
           :active="currentWorkspace === 'guide'"
