@@ -50,6 +50,7 @@ function makeStack(
   return Object.assign(stack, {
     grid: deps.allGridImages,
     lastFetchedGridImages: deps.lastFetchedGridImages,
+    selection: deps.selectedImageIds,
   });
 }
 
@@ -259,5 +260,51 @@ describe("useStackOrdering: folds a rebuild as the load did", () => {
       stack.lastFetchedGridImages.value.filter((row) => row.id !== 5);
     stack.rebuildGridImagesFromLastFetch();
     expect(ids(stack)).toEqual([1, 3]);
+  });
+});
+
+// Switching the selection in a large library took seconds (#3336): every
+// computed reading the selection walked the whole grid to find a few cards.
+// The selection computeds now look cards up in an index that only rebuilds
+// with the grid, so a click reads no other card.
+describe("useStackOrdering: a selection change does not walk the grid", () => {
+  function countingGrid(n) {
+    const reads = { id: 0 };
+    const cards = Array.from({ length: n }, (_, i) => {
+      const id = i + 1;
+      return {
+        get id() {
+          reads.id += 1;
+          return id;
+        },
+        stack_id: id <= 2 ? 7 : null,
+      };
+    });
+    return { cards, reads };
+  }
+
+  it("reads no card ids when the selection moves", () => {
+    const { cards, reads } = countingGrid(500);
+    const stack = makeStack(cards);
+    stack.selection.value = [1];
+    expect(stack.selectedStackId.value).toBe("7");
+    expect(stack.selectedMultipleStackIds.value).toEqual(["7"]);
+
+    reads.id = 0;
+    stack.selection.value = [2];
+    expect(stack.selectedStackId.value).toBe("7");
+    stack.selection.value = [1, 300];
+    expect(stack.selectedStackId.value).toBeNull();
+    expect(stack.selectedMultipleStackIds.value).toEqual(["7"]);
+    expect(reads.id).toBe(0);
+  });
+
+  it("still sees a card the grid gains", () => {
+    const { cards } = countingGrid(3);
+    const stack = makeStack(cards);
+    stack.selection.value = [9];
+    expect(stack.selectedStackId.value).toBeNull();
+    stack.grid.value = [...stack.grid.value, { id: 9, stack_id: 8 }];
+    expect(stack.selectedStackId.value).toBe("8");
   });
 });

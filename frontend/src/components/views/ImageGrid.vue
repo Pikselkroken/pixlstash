@@ -1302,7 +1302,7 @@
           :available-plugins="availablePlugins"
           :tagger-plugins="taggerPlugins"
           :captioner-plugins="captionerPlugins"
-          :all-grid-images="allGridImages"
+          :selected-pictures="selectedPictures"
           :selected-character="String(selectionStore.selectedCharacter)"
               :impossible-sources="filterStore.impossibleSources"
           :clearing-impossible="clearingImpossibleTags"
@@ -5263,12 +5263,7 @@ const selectedMediaSupport = computed(() => {
     return { hasImages: false, hasVideos: false };
   }
 
-  const images = Array.isArray(allGridImages.value) ? allGridImages.value : [];
-  const imageById = new Map(
-    images
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
+  const imageById = gridCardById.value;
 
   let hasImages = false;
   let hasVideos = false;
@@ -5291,15 +5286,11 @@ const selectedMediaSupport = computed(() => {
 // The selection's picture records, in selection order, for the gates that need
 // to look at the files rather than only count them.
 function selectedPictureRecords() {
-  const ids = Array.isArray(selectedImageIds.value) ? selectedImageIds.value : [];
-  if (!ids.length) return [];
-  const byId = new Map(
-    (Array.isArray(allGridImages.value) ? allGridImages.value : [])
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
-  return ids.map((id) => byId.get(String(id))).filter(Boolean);
+  return cardsByIds(selectedImageIds.value);
 }
+
+// The same records, cached, for the selection bar's Favourite label.
+const selectedPictures = computed(() => selectedPictureRecords());
 
 // Why the context menu's rotate items are greyed, or null while at least one
 // selected picture can be rotated in place.
@@ -5468,12 +5459,7 @@ const partialStackGroupingReason = computed(() => {
     .filter((id) => Number.isFinite(id) && id > 0);
   if (!ids.length) return null;
   const idSet = new Set(ids);
-  const images = allGridImages.value || [];
-  const byId = new Map(
-    images
-      .filter((img) => img && img.id != null)
-      .map((img) => [String(img.id), img]),
-  );
+  const byId = gridCardById.value;
 
   // Which stacks does the selection touch? (Members share stack_id even when
   // expanded - only the collapsed leader tile carries a >1 stack_count, so we
@@ -5491,11 +5477,9 @@ const partialStackGroupingReason = computed(() => {
     if (!expandedStackIds.value.has(stackId)) continue;
     // An expanded stack is whole-stack only when every rendered member is
     // selected.
-    const memberIds = images
-      .filter(
-        (img) => img && img.id != null && getPictureStackId(img) === stackId,
-      )
-      .map((img) => Number(img.id));
+    const memberIds = (gridCardsByStackId.value.get(stackId) || []).map(
+      (img) => Number(img.id),
+    );
     const allSelected =
       memberIds.length > 0 && memberIds.every((mid) => idSet.has(mid));
     if (!allSelected) return PARTIAL_STACK_GROUPING_MESSAGE;
@@ -5537,12 +5521,43 @@ const selectionLockReason = computed(() => {
 // Both computations are pure and live in `utils/keepCoverOnly.js`, where they
 // are unit-tested without a mounted grid; the whole-stack locked refusal in
 // particular is a rule that has to hold, not a rule that has to render.
-const keepCoverOnlyStacks = computed(() =>
-  selectedKeepCoverOnlyStacks({
+// The grid's cards grouped by stack id, in grid order. Like gridCardById it
+// rebuilds only when the grid does, so the selection computeds below can find a
+// stack's members without walking every card on each click (#3336).
+const gridCardsByStackId = computed(() => {
+  const byStack = new Map();
+  for (const img of allGridImages.value || []) {
+    if (img?.id == null) continue;
+    const stackId = getPictureStackId(img);
+    if (!stackId) continue;
+    const held = byStack.get(stackId);
+    if (held) held.push(img);
+    else byStack.set(stackId, [img]);
+  }
+  return byStack;
+});
+
+// The helper only reads the selected cards and their stacks' members, so it is
+// handed just those rather than the whole grid. Each stack's members go in
+// first, so they keep their grid order.
+const keepCoverOnlyStacks = computed(() => {
+  const selected = selectedPictures.value;
+  const images = new Set();
+  const seenStacks = new Set();
+  for (const img of selected) {
+    const stackId = getPictureStackId(img);
+    if (!stackId || seenStacks.has(stackId)) continue;
+    seenStacks.add(stackId);
+    for (const member of gridCardsByStackId.value.get(stackId) || []) {
+      images.add(member);
+    }
+  }
+  for (const img of selected) images.add(img);
+  return selectedKeepCoverOnlyStacks({
     selectedIds: selectedImageIds.value,
-    images: allGridImages.value,
-  }),
-);
+    images: [...images],
+  });
+});
 
 const keepCoverOnlyStackCount = computed(
   () => keepCoverOnlyStacks.value.length,
@@ -5565,9 +5580,7 @@ const stackEdit = computed(() => {
   const stackId = selectedStackId.value;
   if (!stackId) return { kind: "stacks", stacks: stackIds.length };
   const ids = selectedImageIds.value;
-  const first = allGridImages.value.find(
-    (img) => img?.id != null && String(img.id) === String(ids[0]),
-  );
+  const first = gridCardById.value.get(String(ids[0]));
   if (!expandedStackIds.value.has(stackId)) {
     return { kind: "collapsed", count: getStackBadgeCount(first) };
   }
@@ -5613,15 +5626,10 @@ function moveLightboxStackMember(where) {
 
 const selectedExpandedCount = computed(() => {
   const selectedSet = new Set(selectedPictureIds());
-  const visibleIds = new Set(
-    allGridImages.value
-      .map((img) => Number(img?.id))
-      .filter((id) => Number.isFinite(id) && id > 0),
-  );
   const isFullVisibleSelection =
-    visibleIds.size > 0 &&
-    selectedSet.size === visibleIds.size &&
-    [...visibleIds].every((id) => selectedSet.has(id));
+    gridPictureIdCount.value > 0 &&
+    selectedSet.size === gridPictureIdCount.value &&
+    [...selectedSet].every((id) => gridCardById.value.has(String(id)));
 
   const isTopCategorySelection = [
     String(ALL_PICTURES_ID),
@@ -5663,9 +5671,9 @@ const selectedExpandedCount = computed(() => {
 
   const seenStacks = new Set();
   let total = 0;
-  for (const img of allGridImages.value) {
-    if (!img || !img.id) continue;
-    if (!selectedSet.has(Number(img.id))) continue;
+  for (const id of selectedSet) {
+    const img = gridCardById.value.get(String(id));
+    if (!img) continue;
     const stackId = getPictureStackId(img);
     const stackCount = Number(img.stack_count ?? img.stackCount ?? 0);
     if (stackId != null && stackCount > 1) {
@@ -5677,6 +5685,15 @@ const selectedExpandedCount = computed(() => {
     total += 1;
   }
   return total;
+});
+// How many distinct picture ids the grid holds, cached with the grid.
+const gridPictureIdCount = computed(() => {
+  let count = 0;
+  for (const id of gridCardById.value.keys()) {
+    const n = Number(id);
+    if (Number.isFinite(n) && n > 0) count += 1;
+  }
+  return count;
 });
 const showScrapheapBar = computed(() => {
   return isScrapheapView.value;
@@ -8560,8 +8577,9 @@ function handleImageCardClick(img, idx, event) {
   const isShift = event.shiftKey;
   let newSelection;
   const allGrid = allGridImages.value;
+  // Only a shift-click reads the anchor; a plain click skips the grid walk.
   const anchorIndex =
-    lastSelectedImageId.value != null
+    isShift && lastSelectedImageId.value != null
       ? allGrid.findIndex(
           (item) =>
             getPictureId(item?.id) === getPictureId(lastSelectedImageId.value),
