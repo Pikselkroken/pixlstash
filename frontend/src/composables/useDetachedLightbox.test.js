@@ -21,14 +21,21 @@ class QuietChannel {
 const COVER = 30;
 const MEMBER = 31;
 
-function mountMain() {
+function mountMain({ answered = true, picture = null } = {}) {
   const selectedImageIds = ref([]);
   const openOnDisplay = vi.fn();
   const deps = {
     route: { path: "/", query: {} },
     router: { resolve: () => ({ href: "/?window=lightbox" }), push: vi.fn() },
-    lightboxOpen: ref(false),
-    lightboxRef: ref(null),
+    lightboxOpen: ref(Boolean(picture)),
+    lightboxRef: ref(
+      picture
+        ? {
+            currentPicture: () => picture,
+            handoffState: () => ({ tab: "info" }),
+          }
+        : null,
+    ),
     selectedImageIds,
     sidebarStore: { lightboxRailOpen: true },
     noticeStore: { error: vi.fn() },
@@ -59,7 +66,7 @@ function mountMain() {
   });
   const fromDisplay2 = (message) =>
     store.receive({ ...message, pair: store.pairId });
-  fromDisplay2({ type: "here", id: 10 });
+  if (answered) fromDisplay2({ type: "here", id: 10 });
   return { wrapper, api, store, selectedImageIds, openOnDisplay, fromDisplay2 };
 }
 
@@ -118,5 +125,21 @@ describe("the shared cursor, main window", () => {
     selectedImageIds.value = [20];
     await nextTick();
     expect(openOnDisplay).toHaveBeenLastCalledWith("20");
+  });
+
+  it("detaching a stack member leaves display 2 on the member", async () => {
+    vi.spyOn(window, "open").mockReturnValue({ closed: false });
+    const { api, store, selectedImageIds, openOnDisplay, fromDisplay2 } =
+      mountMain({ answered: false, picture: { id: MEMBER } });
+    api.detach();
+    await nextTick();
+    // The grid selects the stack's cover; the new window has not answered.
+    expect(selectedImageIds.value).toEqual([COVER]);
+    expect(store.detached).toBe(true);
+    // It answers on the member, and nothing sends the cover after it.
+    fromDisplay2({ type: "here", id: MEMBER });
+    await nextTick();
+    expect(store.shownId).toBe(MEMBER);
+    expect(openOnDisplay).not.toHaveBeenCalled();
   });
 });
