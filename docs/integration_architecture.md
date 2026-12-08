@@ -423,7 +423,8 @@ number as its stack badge.
 - **`set_ids` rides the same `fields=grid` projection (#3320)** and is also
   listing-only. The SPA keeps it current from its own membership calls
   (`onSetMembershipChange`), not from the per-card metadata refresh. A
-  resource-scoped token never receives it.
+  resource-scoped token reads it as `null`. An undo of a membership change does
+  not update it until the next fetch.
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved

@@ -13,6 +13,8 @@
     @dblclick.stop
     @contextmenu.stop
     @touchstart.stop
+    @keydown.enter.stop
+    @keydown.space.stop
   >
     <button
       v-for="set in shownSets"
@@ -200,7 +202,7 @@ defineExpose({ open, pinned });
 }
 
 .set-tab--slot {
-  opacity: 0.55;
+  opacity: var(--opacity-stand-in);
   outline: var(--space-1) dashed rgb(var(--v-theme-on-dark-surface));
   outline-offset: calc(-1 * var(--space-1));
   cursor: default;

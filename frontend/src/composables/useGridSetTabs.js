@@ -116,7 +116,12 @@ export function useGridSetTabs({
     return true;
   }
 
-  async function handleSetDrop(img, event) {
+  /**
+   * drop on a card. Synchronous on purpose: the template chains it with `||`
+   * to the stack reorder drop, and an async function's Promise is always
+   * truthy, which would swallow every reorder.
+   */
+  function handleSetDrop(img, event) {
     if (!isSetDrag(event?.dataTransfer)) return false;
     event.preventDefault();
     event.stopPropagation();
@@ -128,6 +133,11 @@ export function useGridSetTabs({
     const ids = targets
       .filter((t) => !(t.set_ids || []).map(Number).includes(Number(drag.id)))
       .map((t) => Number(t.id));
+    void addDroppedPictures(drag, ids);
+    return true;
+  }
+
+  async function addDroppedPictures(drag, ids) {
     try {
       // The same bulk add the sidebar's picture drop uses: one undoable
       // operation, members already in the set skipped. The cards' tabs update
@@ -145,7 +155,6 @@ export function useGridSetTabs({
         { key: "set-tab-drop" },
       );
     }
-    return true;
   }
 
   watch(activeSetDrag, (drag) => {

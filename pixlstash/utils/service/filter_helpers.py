@@ -716,9 +716,10 @@ def attach_picture_set_ids(server, request, payloads: Iterable[dict]) -> None:
     The grid draws a tab per set on each card (#3320). One query covers a
     whole page of rows.
 
-    A resource-scoped token gets no ``set_ids`` key at all: a picture's other
-    sets are objects outside its grant, and their ids are facts it may not
-    learn (§16.6). The owner and unscoped tokens see every set.
+    A resource-scoped token gets nothing: a picture's other sets are objects
+    outside its grant, and their ids are facts it may not learn (§16.6). The
+    key stays absent, which the routes' ``GridPicture`` model serialises as
+    ``null``. The owner and unscoped tokens see every set.
 
     Args:
         server: The server instance, used to run the membership read.

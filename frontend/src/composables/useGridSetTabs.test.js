@@ -1,0 +1,128 @@
+// The grid's side of set tabs (#3320): which tabs a card draws, and a set
+// dropped on a card.
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import { effectScope, ref } from "vue";
+
+vi.mock("../api/pictureSets.js", () => ({
+  bulkAddPicturesToSet: vi.fn(async () => ({ added: 1 })),
+}));
+
+import { bulkAddPicturesToSet } from "../api/pictureSets.js";
+import { useEntityListsStore } from "../stores/useEntityListsStore";
+import {
+  endSetDrag,
+  notifySetMembershipChange,
+  startSetDrag,
+} from "../utils/setDrag.js";
+import { useGridSetTabs } from "./useGridSetTabs.js";
+
+function dataTransfer() {
+  const data = new Map();
+  return {
+    effectAllowed: "all",
+    dropEffect: "none",
+    setData: (k, v) => data.set(k, v),
+    getData: (k) => data.get(k) ?? "",
+    get types() {
+      return [...data.keys()];
+    },
+  };
+}
+
+function setup({ selected = [] } = {}) {
+  setActivePinia(createPinia());
+  const entityLists = useEntityListsStore();
+  entityLists.$patch((state) => {
+    state.lists.sets = [
+      { id: 1, name: "Favourites", set_color: "#e53935" },
+      { id: 2, name: "Portfolio", set_color: "#039be5" },
+    ];
+  });
+  const images = ref([
+    { id: 10, set_ids: [1] },
+    { id: 11, set_ids: [] },
+    { id: 12, set_ids: [] },
+  ]);
+  const scope = effectScope();
+  const api = scope.run(() =>
+    useGridSetTabs({
+      allGridImages: images,
+      lastFetchedGridImages: images,
+      selectedImageIds: ref(selected),
+      viewedSetIds: ref([]),
+      isReadOnly: ref(false),
+      openSet: vi.fn(),
+    }),
+  );
+  return { api, images, scope };
+}
+
+function event(dt) {
+  return {
+    dataTransfer: dt,
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+  };
+}
+
+beforeEach(() => {
+  endSetDrag();
+  bulkAddPicturesToSet.mockClear();
+});
+
+describe("useGridSetTabs", () => {
+  it("hands a drop that is not a set on to the stack reorder", () => {
+    const { api } = setup();
+    // `false`, not a Promise: the template chains this with `||`.
+    expect(api.handleSetDrop({ id: 11 }, event(dataTransfer()))).toBe(false);
+    expect(api.handleSetDragOver({ id: 11 }, event(dataTransfer()))).toBe(false);
+  });
+
+  it("adds the dropped-on picture to the dragged set", async () => {
+    const { api, images } = setup();
+    const dt = dataTransfer();
+    startSetDrag({ dataTransfer: dt }, { id: 1, name: "Favourites" });
+    const over = event(dt);
+    api.handleSetDragOver(images.value[1], over);
+    expect(over.preventDefault).toHaveBeenCalled();
+    expect(api.setDropFor(images.value[1]).label).toBe("Add to Favourites");
+    expect(api.handleSetDrop(images.value[1], event(dt))).toBe(true);
+    expect(bulkAddPicturesToSet).toHaveBeenCalledWith(1, [11]);
+  });
+
+  it("refuses a picture already in the set and sends nothing", () => {
+    const { api, images } = setup();
+    const dt = dataTransfer();
+    startSetDrag({ dataTransfer: dt }, { id: 1, name: "Favourites" });
+    const over = event(dt);
+    api.handleSetDragOver(images.value[0], over);
+    expect(over.preventDefault).not.toHaveBeenCalled();
+    expect(api.setDropFor(images.value[0]).label).toBe("Already in Favourites");
+    api.handleSetDrop(images.value[0], event(dt));
+    expect(bulkAddPicturesToSet).not.toHaveBeenCalled();
+  });
+
+  it("a drop on a selected card adds the selection, minus members", () => {
+    const { api, images } = setup({ selected: [10, 11, 12] });
+    const dt = dataTransfer();
+    startSetDrag({ dataTransfer: dt }, { id: 1, name: "Favourites" });
+    api.handleSetDragOver(images.value[2], event(dt));
+    expect(api.setDropFor(images.value[2]).label).toBe(
+      "Add 2 selected to Favourites",
+    );
+    api.handleSetDrop(images.value[2], event(dt));
+    expect(bulkAddPicturesToSet).toHaveBeenCalledWith(1, [11, 12]);
+  });
+
+  it("patches the cards' set_ids from a membership change", () => {
+    const { api, images, scope } = setup();
+    notifySetMembershipChange(2, [10, 11], true);
+    expect(images.value[0].set_ids).toEqual([1, 2]);
+    expect(api.cardSetTabs(images.value[1]).map((s) => s.id)).toEqual([2]);
+    notifySetMembershipChange(1, [10], false);
+    expect(images.value[0].set_ids).toEqual([2]);
+    scope.stop();
+  });
+});

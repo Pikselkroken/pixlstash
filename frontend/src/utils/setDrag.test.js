@@ -34,7 +34,8 @@ describe("setTabInk", () => {
     expect(setTabInk("#039be5")).toBe("dark"); // Light Blue
     expect(setTabInk("#8e24aa")).toBe("light"); // Purple
     expect(setTabInk("#b71c1c")).toBe("light"); // Dark Red
-    // Red sits just over the line: dark ink reads 4.1:1 on it, light 3.4:1.
+    // Red sits just over the line: against the dark theme's two inks
+    // (dark-surface, on-dark-surface) dark reads about 4.1:1, light 3.4:1.
     expect(setTabInk("#e53935")).toBe("dark");
   });
 

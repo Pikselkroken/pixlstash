@@ -201,7 +201,7 @@ class GridPicture(BaseModel):
         None,
         description=(
             "Ids of the picture sets the picture is in, with fields=grid. "
-            "Omitted for a resource-scoped token."
+            "Null for a resource-scoped token."
         ),
     )
     # Not in the grid projection: returned only to a caller that names them in
