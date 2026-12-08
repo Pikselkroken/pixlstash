@@ -1,57 +1,46 @@
-"""Building a character's freckle map from one freckle-prompt redraw, and placing seeded blemishes.
+"""Making a character's freckle map from stored numbers and a seed, and placing seeded blemishes.
 
-``freckle_maps`` is idea 120's ``store88.build`` with idea 113's hairline extension and idea 112's scale:
+``freckle_maps`` runs on the CPU and needs no picture and no image model (research idea 139). Every pixel of the
+map comes from the numbers in ``data/skin_detail/freckle_program.json`` and the layer's seed:
 
-1. Both pictures are unwrapped onto the standard face map through one fit, made from the original's landmarks.
-2. The master minus the original, as high-passed CIELAB (idea 26), masked to skin, coverage and sharpness.
-3. The skin the front view did not see is filled by patch synthesis (49), line-safe (53) and steered per side of
-   the face to a freckle count (54, gain 0.70).
-4. The per-freckle colour cap (55) is applied, and the map is scaled so its mean |dL*| on skin is 0.934 (112).
-5. The map is grown past the mesh to the hairline and under the chin (113).
+1. Dots: Gaussian pigment spots, placed at random by a smooth density (a 12 x 12 placement grid over the face
+   map times slow noise). Each dot's blur and darkening come from a joint log-normal, its elongation from a
+   log-normal, its angle at random. Faint dots are kept: they are the fine speckle between the freckles.
+2. Grain: noise in five octave bands, each with its own strength, varied slowly over the face and by the grid.
+3. Colour: dots are brown (0.19 chroma per unit of darkening at 45 deg); grain gets its own colour slopes and a
+   little independent colour noise.
+4. The same high-pass and soft cap a model-made map had, so the map is zero-mean with the dots' faint light halo.
+5. A weight: the skin mask inside the face mesh, and past it a fade to the hairline that skips the features.
+
+Drawing scales the map to the layer's strength (layers.map_scale), as it does every freckle map.
 
 ``place_blemishes`` puts blemish records on map skin, away from the eyes, lips, nostrils and the mole circles.
-
-Every number that changes the stored pixels is a constant here: the fill is seeded with FILL_SEED, the
-hairline with EXT_SEED. The seed given to ``freckle_maps`` only sets the nose and face freckle seeds.
 """
 
 from __future__ import annotations
 
+import json
+import os
+from functools import lru_cache
+
 import cv2
 import numpy as np
-from scipy.ndimage import gaussian_filter
 
 from . import geometry as G
 from . import skin_map as SM
-from .colour import bgr_to_lab, edge_sigma
 from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, MAX_BLEMISHES
 
-# ---- the build's constants (they set the stored map's pixels) --------------------------------------------------
+# ---- the map's constants (they set the stored map's pixels) ----------------------------------------------------
 
 SIGMA = 8.0  # map px, the high-pass scale (idea 26)
-LAB_CLIP = 25.0  # soft cap per L*, a* and b* unit of the difference
-CHROMA_PER_L = (
-    0.19  # the colour cap: at most this much chroma per unit of darkening (idea 55)
-)
-REFERENCE_DL = 0.934  # the map's mean |dL*| on skin after scaling (idea 112)
-KNOWN = 0.9  # the seen area's mask threshold (idea 49)
-PATCH = 40  # fill patch, map px (idea 49)
-STEP = 24  # fill patch grid step
-TOP_K = 40  # candidate sources per patch
-GAIN = 0.70  # the steered fill's freckle target as a share of the seen part's rate (idea 54)
-FILL_SEED = 49
-FILL_STRETCH = 1.3  # sources must lie in skin this squarely seen (idea 49)
-SHARP_STRETCH = 2.0  # the master's mask, the same limit detail.make_layer uses
-EXT_SEED = 113
-EXT_KNOWN = 0.95
-MARK_L = -2.5  # a freckle is a spot darker than this after a 1.5 px blur (mapstats)
-MARK_MIN_AREA = 6
-MARK_BLUR = 1.5
-PAD_CONTEXT = 6  # px of context counted around a patch (fill54)
-LINE_SIGMA = 2.5  # ridge scale for line-like detail (lines.py)
-# (ridge, min length, min elongation): the line-safe fill's faint lines, and the source refusal's strong lines
-FAINT_LINE = dict(ridge=0.5, min_len=12, min_elong=2.5)
-STRONG_LINE = dict(ridge=1.0, min_len=20, min_elong=3.0)
+LAB_CLIP = 25.0  # soft cap per L*, a* and b* unit
+DOT_TINT = (
+    -0.19 * np.cos(np.radians(45.0)),
+    -0.19 * np.sin(np.radians(45.0)),
+)  # (da*, db*) per dL* (idea 85)
+EXT_KNOWN = 0.95  # inside the mesh where the skin mask is at least this, the weight is the skin mask
+BANDS = (0.7, 1.4, 2.8, 5.6, 11.2)  # grain octaves, map px
+PROGRAM_FILE = os.path.join(G.DATA_DIR, "freckle_program.json")
 
 # Blemish placement: where a blemish may sit (zones, round-robin), its size and the clearances.
 BLEMISH_ZONES = ("left", "right", "chin", "forehead")
@@ -66,222 +55,14 @@ _N = G.EXT_N
 _PAD = G.PAD
 
 
-# ---- lines (idea 53): a dependency-free port of skimage's Hessian ----------------------------------------------
+@lru_cache(maxsize=1)
+def program():
+    """The generator's stored numbers."""
+    with open(PROGRAM_FILE, encoding="utf-8") as fh:
+        return json.load(fh)
 
 
-def _line_map(lum, sigma=LINE_SIGMA):
-    """Scale-normalised ridge strength, as lines.line_map: Gaussian smoothing, then the Hessian by np.gradient."""
-    g = gaussian_filter(
-        lum.astype(np.float32), sigma=sigma, mode="constant", cval=0.0, truncate=4.0
-    )
-    gy, gx = np.gradient(g)
-    hrr, hrc = np.gradient(gy, axis=0), np.gradient(gy, axis=1)
-    hcc = np.gradient(gx, axis=1)
-    m = np.empty(lum.shape + (2, 2), np.float32)
-    m[..., 0, 0], m[..., 0, 1], m[..., 1, 0], m[..., 1, 1] = hrr, hrc, hrc, hcc
-    eig = np.linalg.eigvalsh(m)[..., ::-1]
-    l1, l2 = eig[..., 0], eig[..., 1]
-    r = np.where(l1 > 0, l1 - np.abs(l2), 0)
-    return (np.clip(r, 0, None) * sigma**2).astype(np.float32)
-
-
-def _line_mask(
-    lum,
-    region,
-    ridge=STRONG_LINE["ridge"],
-    min_len=STRONG_LINE["min_len"],
-    min_elong=STRONG_LINE["min_elong"],
-):
-    """Pixels of long, thin line components inside region (lines.components + line_mask)."""
-    r = _line_map(lum)
-    n, lbl, st, _ = cv2.connectedComponentsWithStats(
-        ((r > ridge) & region).astype(np.uint8), connectivity=8
-    )
-    keep = np.zeros(lum.shape, bool)
-    for i in range(1, n):
-        if st[i, cv2.CC_STAT_AREA] < 8:
-            continue
-        ys, xs = np.where(lbl == i)
-        ev = np.sort(np.linalg.eigvalsh(np.cov(np.vstack([xs, ys]))))
-        length = 4 * np.sqrt(max(ev[1], 0))
-        elong = np.sqrt(ev[1] / max(ev[0], 0.25))
-        if length >= min_len and elong >= min_elong:
-            keep[ys, xs] = True
-    return keep
-
-
-# ---- unwrapping a picture onto the face map --------------------------------------------------------------------
-
-
-def _unwrap(img, face):
-    """Picture (float32, HxW or HxWxC) -> the standard face map, and where a front-facing triangle filled it."""
-    out = np.zeros((G.MAP, G.MAP) + img.shape[2:], np.float32)
-    cover = np.zeros((G.MAP, G.MAP), np.float32)
-    ok = G.front_facing(face)
-    for t, vis in zip(G.TRIS, ok):
-        if vis:
-            G._warp_tri(img, out, cover, face.pts[t], G.UV_PX[t])
-    return out, cover
-
-
-def _sharp_mask(face, limit=SHARP_STRETCH):
-    """1 where the picture saw the map sharply: map area per picture area at most limit x the median (detail.py)."""
-
-    def area(p):
-        a, b, c = p[G.TRIS[:, 0]], p[G.TRIS[:, 1]], p[G.TRIS[:, 2]]
-        return np.abs(
-            (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1])
-            - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
-        )
-
-    ratio = area(G.UV_PX) / np.maximum(area(face.pts[:468]), 1e-6)
-    ok = ratio <= limit * np.median(ratio)
-    m = np.zeros((G.MAP, G.MAP), np.uint8)
-    for t, keep in zip(G.TRIS, ok):
-        if keep:
-            cv2.fillConvexPoly(m, G.UV_PX[t].astype(np.int32), 1)
-    m = cv2.erode(m, np.ones((9, 9), np.uint8))
-    return cv2.GaussianBlur(m.astype(np.float32), (0, 0), 4)
-
-
-def _hp(x, cover):
-    """x minus its masked Gaussian low-pass (layers3._hp)."""
-    w = cv2.GaussianBlur(cover, (0, 0), SIGMA)
-    lp = (
-        cv2.GaussianBlur(x * cover[..., None], (0, 0), SIGMA)
-        / np.maximum(w, 1e-3)[..., None]
-    )
-    return x - lp
-
-
-def _cap_chroma(d, k=CHROMA_PER_L):
-    """Shorten each pixel's (da*, db*) to at most k |dL*|, keeping its direction (layers3.cap_chroma)."""
-    c = np.hypot(d[..., 1], d[..., 2])
-    f = np.minimum(1.0, k * np.abs(d[..., 0]) / np.maximum(c, 1e-6))
-    return np.concatenate([d[..., :1], d[..., 1:] * f[..., None]], -1).astype(
-        np.float32
-    )
-
-
-def _lab_layer(master, orig, fit_m, fit_o):
-    """The master's CIELAB difference on the map, soft-capped, and its mask (layers3.make 'lab')."""
-    mm, cm = _unwrap(bgr_to_lab(master), fit_m)
-    om, co = _unwrap(bgr_to_lab(orig), fit_o)
-    cover = (cm > 0.99) & (co > 0.99)
-    cover = cv2.erode(cover.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(
-        np.float32
-    )
-    mask = SM.skin_mask() * cover * _sharp_mask(fit_m)
-    d = _hp(mm, cover) - _hp(om, cover)
-    d = LAB_CLIP * np.tanh(d / LAB_CLIP)
-    return (d * mask[..., None]).astype(np.float32), mask.astype(np.float32)
-
-
-# ---- the fill (49, 53, 54) -------------------------------------------------------------------------------------
-
-
-def _mark_count(lab, region):
-    """Freckles in region: connected spots darker than MARK_L after a blur, at least MARK_MIN_AREA px (mapstats)."""
-    lb = cv2.GaussianBlur(lab[..., 0], (0, 0), MARK_BLUR)
-    n, _, st, _ = cv2.connectedComponentsWithStats(
-        ((lb < MARK_L) & region).astype(np.uint8), connectivity=8
-    )
-    return sum(1 for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= MARK_MIN_AREA)
-
-
-def _window_marks(out, raw, skin, todo, y, x, need, sy, sx):
-    """Freckles the candidate source (sy, sx) would put whole into this patch (fill54.window_marks)."""
-    y0, x0 = max(y - PAD_CONTEXT, 0), max(x - PAD_CONTEXT, 0)
-    y1, x1 = min(y + PATCH + PAD_CONTEXT, G.MAP), min(x + PATCH + PAD_CONTEXT, G.MAP)
-    L = out[y0:y1, x0:x1, 0].copy()
-    nw = np.zeros(L.shape, bool)
-    nw[y - y0 : y - y0 + PATCH, x - x0 : x - x0 + PATCH] = need
-    L[nw] = raw[sy : sy + PATCH, sx : sx + PATCH, 0][need]
-    sk = skin[y0:y1, x0:x1]
-    lb = cv2.GaussianBlur(L * sk, (0, 0), MARK_BLUR)
-    on = (lb < MARK_L) & (sk > 0.5) & todo[y0:y1, x0:x1]
-    n, _, st, cen = cv2.connectedComponentsWithStats(
-        on.astype(np.uint8), connectivity=8
-    )
-    c = 0
-    for i in range(1, n):
-        cy, cx = int(round(cen[i, 1])), int(round(cen[i, 0]))
-        if st[i, cv2.CC_STAT_AREA] >= MARK_MIN_AREA and nw[cy, cx]:
-            c += 1
-    return c
-
-
-def _source_corners(seen, face):
-    """Top-left corners of PATCH windows lying wholly in skin the picture saw squarely (fill.eligible_sources)."""
-    good = (seen & (_sharp_mask(face, limit=FILL_STRETCH) > 0.95)).astype(np.uint8)
-    inside = cv2.erode(
-        good,
-        np.ones((PATCH, PATCH), np.uint8),
-        anchor=(0, 0),
-        borderType=cv2.BORDER_CONSTANT,
-        borderValue=0,
-    )
-    return np.where(inside[: G.MAP - PATCH + 1, : G.MAP - PATCH + 1] > 0)
-
-
-def _fill(raw, known, target, src_ys, src_xs, per_px, skin, match_w, match_src):
-    """Fill raw where target & ~known from the best-matching source patches, steered to the freckle count per side
-    of the face (store88.synthesize). Returns the filled raw map."""
-    rng = np.random.default_rng(FILL_SEED)
-    out = raw.copy()
-    have = known.copy()
-    todo = target & ~known
-    srcimg = np.where(known[..., None], match_src, 0).astype(np.float32)
-    dist = cv2.distanceTransform((~known).astype(np.uint8), cv2.DIST_L2, 5)
-    cells = sorted(
-        (float(dist[y + PATCH // 2, x + PATCH // 2]), y, x)
-        for y in range(0, G.MAP - PATCH + 1, STEP)
-        for x in range(0, G.MAP - PATCH + 1, STEP)
-        if todo[y : y + PATCH, x : x + PATCH].any()
-    )
-    area, placed = {0: 0.0, 1: 0.0}, {0: 0.0, 1: 0.0}
-    mid_x = float(G.UV_PX[1][0])  # the nose tip: map x left of it is her right
-    for _, y, x in cells:
-        sl = (slice(y, y + PATCH), slice(x, x + PATCH))
-        need = todo[sl] & ~have[sl]
-        if not need.any():
-            continue
-        side = int(x + PATCH / 2 >= mid_x)
-        km = have[sl].astype(np.float32)
-        if km.sum() >= 0.05 * PATCH * PATCH:
-            kw = km * np.where(known[sl], match_w[sl], 1.0)
-            if kw.sum() < 0.05 * PATCH * PATCH:
-                kw = km
-            tmpl = np.where(known[sl][..., None], match_src[sl], out[sl]).astype(
-                np.float32
-            )
-            cost = cv2.matchTemplate(
-                srcimg,
-                tmpl,
-                cv2.TM_SQDIFF,
-                mask=np.repeat(kw[..., None], raw.shape[2], 2),
-            )
-            cand = np.argsort(cost[src_ys, src_xs])[:TOP_K]
-        else:
-            cand = rng.choice(len(src_ys), TOP_K, replace=False)
-        counts = np.array(
-            [
-                _window_marks(out, raw, skin, todo, y, x, need, src_ys[k], src_xs[k])
-                for k in cand
-            ]
-        )
-        want = per_px * (area[side] + need.sum()) - placed[side]
-        gap = np.abs(counts - want)
-        pick = rng.choice(cand[gap == gap.min()])
-        sy, sx = int(src_ys[pick]), int(src_xs[pick])
-        out[sl][need] = raw[sy : sy + PATCH, sx : sx + PATCH][need]
-        have[sl] |= need
-        area[side] += need.sum()
-        placed[side] += float(counts[list(cand).index(pick)])
-    return out
-
-
-# ---- growing the map to the hairline (113) ---------------------------------------------------------------------
+# ---- the padded canvas -----------------------------------------------------------------------------------------
 
 
 def _pad(x):
@@ -291,7 +72,7 @@ def _pad(x):
 
 
 def _extension_masks():
-    """(old hull, extended hull, features, fade) on the padded map (extend113.masks)."""
+    """(extended hull, features, fade) on the padded map (idea 113)."""
     old = np.zeros((_N, _N), np.uint8)
     cv2.fillPoly(old, [(G.UV_PX[G.OVAL] + _PAD).astype(np.int32)], 1)
     ext = np.zeros((_N, _N), np.uint8)
@@ -306,132 +87,127 @@ def _extension_masks():
         f = np.zeros_like(feat)
         cv2.fillPoly(f, [(G.UV_PX[loop] + _PAD).astype(np.int32)], 1)
         feat |= cv2.dilate(f, np.ones((SM.FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
-    return old > 0, ext > 0, feat > 0, fade
+    return ext > 0, feat > 0, fade
 
 
-def _extension_fill(raw, known, target, src_ys, src_xs, seed):
-    """Patch fill on the padded canvas from the best-matching source windows (extend113.synthesize)."""
-    rng = np.random.default_rng(seed)
-    out = raw.copy()
-    have = known.copy()
-    todo = target & ~known
-    srcimg = np.where(known[..., None], raw, 0).astype(np.float32)
-    dist = cv2.distanceTransform((~known).astype(np.uint8), cv2.DIST_L2, 5)
-    cells = sorted(
-        (float(dist[y + PATCH // 2, x + PATCH // 2]), y, x)
-        for y in range(0, _N - PATCH + 1, STEP)
-        for x in range(0, _N - PATCH + 1, STEP)
-        if todo[y : y + PATCH, x : x + PATCH].any()
+@lru_cache(maxsize=1)
+def _weight():
+    """The skin mask inside the mesh; past it the fade to the hairline, with the features cut out."""
+    ext, feat, fade = _extension_masks()
+    skin = _pad(SM.skin_mask())
+    soft_feat = cv2.GaussianBlur((~feat).astype(np.float32), (0, 0), 6)
+    w = np.where(skin > EXT_KNOWN, skin, soft_feat * fade * (ext & ~feat))
+    w = w.astype(np.float32)
+    w.flags.writeable = False
+    return w
+
+
+def _hp(x, cover):
+    """x minus its masked Gaussian low-pass."""
+    w = cv2.GaussianBlur(cover, (0, 0), SIGMA)
+    lp = (
+        cv2.GaussianBlur(x * cover[..., None], (0, 0), SIGMA)
+        / np.maximum(w, 1e-3)[..., None]
     )
-    for _, y, x in cells:
-        sl = (slice(y, y + PATCH), slice(x, x + PATCH))
-        need = todo[sl] & ~have[sl]
-        if not need.any():
-            continue
-        km = have[sl].astype(np.float32)
-        if km.sum() >= 0.05 * PATCH * PATCH:
-            cost = cv2.matchTemplate(
-                srcimg,
-                out[sl].astype(np.float32),
-                cv2.TM_SQDIFF,
-                mask=np.repeat(km[..., None], raw.shape[2], 2),
-            )
-            pick = rng.choice(np.argsort(cost[src_ys, src_xs])[:TOP_K])
-        else:
-            pick = rng.integers(len(src_ys))
-        sy, sx = int(src_ys[pick]), int(src_xs[pick])
-        out[sl][need] = raw[sy : sy + PATCH, sx : sx + PATCH][need]
-        have[sl] |= need
+    return x - lp
+
+
+# ---- the generator (idea 139) ----------------------------------------------------------------------------------
+
+
+def _smooth_noise(rng, sigma):
+    n = cv2.GaussianBlur(
+        rng.standard_normal((_N, _N)).astype(np.float32), (0, 0), sigma
+    )
+    return n / (n.std() + 1e-9)
+
+
+def _band_noise(rng, s):
+    """Unit-RMS noise in one octave: G(s/2) - G(s) of white noise (the finest band: white minus G(0.7))."""
+    w = rng.standard_normal((_N, _N)).astype(np.float32)
+    lo = cv2.GaussianBlur(w, (0, 0), s)
+    hi = cv2.GaussianBlur(w, (0, 0), s / 2) if s > BANDS[0] else w
+    b = hi - lo
+    return b / (b.std() + 1e-9)
+
+
+def _grid(P, key):
+    """The k x k placement factors, smoothly upsampled to the face map and edge-extended over the padding."""
+    g = np.asarray(P["grid"][key], np.float32)
+    up = np.clip(cv2.resize(g, (G.MAP, G.MAP), interpolation=cv2.INTER_CUBIC), 0, None)
+    return cv2.copyMakeBorder(up, _PAD, _PAD, _PAD, _PAD, cv2.BORDER_REPLICATE)
+
+
+def _stamp(out, x, y, sig, asp, ang, dep):
+    a, b = sig * np.sqrt(asp), sig / np.sqrt(asp)
+    R = int(np.ceil(3.2 * a)) + 1
+    x0, y0 = int(x) - R, int(y) - R
+    if x0 < 0 or y0 < 0 or x0 + 2 * R + 1 > _N or y0 + 2 * R + 1 > _N:
+        return
+    yy, xx = np.mgrid[y0 : y0 + 2 * R + 1, x0 : x0 + 2 * R + 1].astype(np.float32)
+    dx, dy = xx - x, yy - y
+    u = dx * np.cos(ang) + dy * np.sin(ang)
+    v = -dx * np.sin(ang) + dy * np.cos(ang)
+    out[y0 : y0 + 2 * R + 1, x0 : x0 + 2 * R + 1] -= dep * np.exp(
+        -0.5 * ((u / a) ** 2 + (v / b) ** 2)
+    )
+
+
+def _dots(rng, P, w):
+    """The dots' dL* on the padded canvas."""
+    f = _grid(P, "dots")
+    # float64, as the research density was: the sampling below must see the same probabilities, bit for bit
+    dens = np.exp(P["patch"] * _smooth_noise(rng, 60)).astype(np.float64) * f * w
+    n = rng.poisson(P["dots_per_10k"] * (float((w * f).sum()) / 1e4))
+    p = (dens / dens.sum()).ravel()
+    ys, xs = np.divmod(rng.choice(p.size, n, p=p), _N)
+    c = P["rho"] * P["sd_lsig"] * P["sd_ldep"]
+    cov = np.array([[P["sd_lsig"] ** 2, c], [c, P["sd_ldep"] ** 2]])
+    z = rng.multivariate_normal([P["mu_lsig"], P["mu_ldep"]], cov, n)
+    sig = np.clip(np.exp(z[:, 0]), 0.5, 8.0)
+    dep = np.clip(np.exp(z[:, 1]), 0.0, 30.0)
+    asp = np.clip(np.exp(np.abs(rng.normal(0, P["sd_lasp"], n))), 1.0, 3.0)
+    ang = rng.uniform(0, np.pi, n)
+    out = np.zeros((_N, _N), np.float32)
+    jx, jy = rng.uniform(-0.5, 0.5, n), rng.uniform(-0.5, 0.5, n)
+    for x, y, s, a, t, d in zip(xs + jx, ys + jy, sig, asp, ang, dep):
+        _stamp(out, x, y, s, a, t, d)
     return out
 
 
-def _grow(lab):
-    """The map on the padded canvas, grown to the hairline and under the chin (extend113.build)."""
-    _, ext, feat, fade = _extension_masks()
-    skin_old = _pad(SM.skin_mask())
-    known = skin_old > EXT_KNOWN
-    raw = _pad(lab)
-    raw = np.where(
-        known[..., None], raw / np.maximum(skin_old, 1e-3)[..., None], 0
-    ).astype(np.float32)
-    strong = _line_mask(raw[..., 0], known)
-    strong = cv2.dilate(strong.astype(np.uint8), np.ones((5, 5), np.uint8))
-    hit = cv2.dilate(strong, np.ones((PATCH, PATCH), np.uint8), anchor=(0, 0))
-    inside = cv2.erode(
-        known.astype(np.uint8),
-        np.ones((PATCH, PATCH), np.uint8),
-        anchor=(0, 0),
-        borderType=cv2.BORDER_CONSTANT,
-        borderValue=0,
-    )
-    ys, xs = np.where(
-        (inside[: _N - PATCH + 1, : _N - PATCH + 1] > 0)
-        & (hit[: _N - PATCH + 1, : _N - PATCH + 1] == 0)
-    )
-    target = ext & ~feat
-    filled = _extension_fill(raw, known, target, ys, xs, EXT_SEED)
-    soft_feat = cv2.GaussianBlur((~feat).astype(np.float32), (0, 0), 6)
-    w = np.where(known, skin_old, soft_feat * fade * target)
-    return np.where(known[..., None], _pad(lab), filled * w[..., None]).astype(
+def _grain(rng, P):
+    g = sum(r * _band_noise(rng, s) for s, r in zip(BANDS, P["band_rms"]))
+    return (g * np.exp(P["mod"] * _smooth_noise(rng, 40)) * _grid(P, "grain")).astype(
         np.float32
     )
+
+
+def generate(P, seed):
+    """The extended map (EXT_N x EXT_N x 3 CIELAB difference, float32) for the numbers P and a seed."""
+    w = _weight()
+    rng = np.random.default_rng(seed)
+    dl_dots = _dots(rng, P, w)
+    dl_grain = _grain(rng, P)
+    chroma = [P["chroma_rms"] * _band_noise(rng, BANDS[0]) for _ in range(2)]
+    lab = np.stack(
+        [
+            dl_dots + dl_grain,
+            DOT_TINT[0] * dl_dots + P["grain_tint"][0] * dl_grain + chroma[0],
+            DOT_TINT[1] * dl_dots + P["grain_tint"][1] * dl_grain + chroma[1],
+        ],
+        -1,
+    ).astype(np.float32)
+    d = _hp(lab, (w > 1e-3).astype(np.float32))
+    d = LAB_CLIP * np.tanh(d / LAB_CLIP)
+    return (d * w[..., None]).astype(np.float32)
 
 
 # ---- the public builder ----------------------------------------------------------------------------------------
 
 
 def _half_precision(a):
-    """The stored precision: float16, read back as float32 (the item keeps float16 and is read again)."""
+    """The stored precision: float16, read back as float32."""
     return a.astype(np.float16).astype(np.float32)
-
-
-def _build(master, orig, fit_m, fit_o):
-    """The map (1024², CIELAB, float32 of float16 values), its grown version and the master's blur in map px."""
-    lab, mk = _lab_layer(master, orig, fit_m, fit_o)
-    skin = SM.skin_mask()
-    known = mk > KNOWN
-    raw = np.where(known[..., None], lab / np.maximum(mk, 1e-3)[..., None], 0).astype(
-        np.float32
-    )
-    target = skin > 0.02
-    ys, xs = _source_corners(known, fit_m)
-    faint = _line_mask(raw[..., 0], known, **FAINT_LINE)
-    faint = cv2.dilate(faint.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-    strong = cv2.dilate(
-        _line_mask(raw[..., 0], known & (skin > 0.5)).astype(np.uint8),
-        np.ones((5, 5), np.uint8),
-    )
-    hit = cv2.dilate(strong, np.ones((PATCH, PATCH), np.uint8), anchor=(0, 0))
-    keep = hit[ys, xs] == 0
-    seen_skin = known & (skin > 0.5)
-    per_px = _mark_count(lab, seen_skin) / seen_skin.sum() * GAIN
-    filled = _fill(
-        raw,
-        known,
-        target,
-        ys[keep],
-        xs[keep],
-        per_px,
-        skin,
-        (~faint).astype(np.float32),
-        np.where(faint[..., None], 0, raw).astype(np.float32),
-    )
-    lab_f = np.where(known[..., None], lab, filled * skin[..., None]).astype(np.float32)
-    lab0 = _half_precision(_cap_chroma(lab_f))
-
-    # idea 112: scale all three channels by one factor so the map's mean |dL*| on skin is REFERENCE_DL
-    mean_dl = float(np.abs(lab0[..., 0][skin > 0.5]).mean())
-    if not mean_dl > 0:
-        raise ValueError(
-            "the redraw changed no skin, so there is no freckle map to build"
-        )
-    k = REFERENCE_DL / mean_dl
-    lab_s = _half_precision(lab0 * k)
-    ext = _half_precision(_grow(lab_s))
-
-    s_m, _ = edge_sigma(master, G.face_region(fit_m, master.shape))
-    blur = float(s_m * G.MAP_H / float(np.linalg.norm(fit_m.pts[10] - fit_m.pts[152])))
-    return lab_s, ext, round(blur, 3)
 
 
 def _seeds(seed):
@@ -440,15 +216,11 @@ def _seeds(seed):
     return {k: int(v) for k, v in zip(("nose", "face", "face_thin", "map_thin"), vals)}
 
 
-def freckle_maps(original_bgr, master_bgr, faces, seed):
-    """Build a freckle layer's maps from a master redraw of the original picture.
+def freckle_maps(seed):
+    """Make a freckle layer's maps from the stored numbers and a seed. CPU only; no picture, no model.
 
     Args:
-        original_bgr: BGR uint8 picture the person is in.
-        master_bgr: the freckle-prompt redraw of that picture, the same size (see master.redraw_face).
-        faces: FaceLandmarks of the face in the original. The face is fitted once, from its landmarks, and
-            both pictures are unwrapped through that fit.
-        seed: the layer's seed; the nose and face freckle seeds derive from it.
+        seed: the layer's seed, a whole number 0 or more. The same seed gives the same map, byte for byte.
 
     Returns:
         (lab, ext, fields). lab is (1024, 1024, 3) and ext is (EXT_N, EXT_N, 3), float32 of float16 values.
@@ -456,22 +228,18 @@ def freckle_maps(original_bgr, master_bgr, faces, seed):
         which fills it after apply.save_maps writes the file).
 
     Raises:
-        ValueError: when the pictures differ in size, the landmarks are malformed or the face has no edge to
-            measure its blur on.
+        ValueError: when the seed is not a whole number, 0 or more.
     """
-    if original_bgr.shape != master_bgr.shape:
-        raise ValueError(
-            f"the redraw is {master_bgr.shape[:2]} px but the picture is {original_bgr.shape[:2]} px"
-        )
     if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
         raise ValueError("seed must be a whole number, 0 or more")
-    face = G.fit_face(faces.lm68, faces.lm106)
-    lab, ext, blur = _build(master_bgr, original_bgr, face, face)
+    P = program()
+    ext = _half_precision(generate(P, seed))
+    lab = ext[_PAD : _PAD + G.MAP, _PAD : _PAD + G.MAP].copy()
     fields = dict(
         amount=FRECKLE_LIMITS["amount"][2],
         nose=FRECKLE_LIMITS["nose"][2],
         seeds=_seeds(seed),
-        map=dict(master_blur_map_px=blur),
+        map=dict(master_blur_map_px=float(P["layer_blur_map_px"])),
     )
     return lab, ext, fields
 

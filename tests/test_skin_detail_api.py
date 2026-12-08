@@ -1,16 +1,14 @@
-"""The skin-detail routes: a person's layers and sets, the freckle build job, previews and the face map.
+"""The skin-detail routes: a person's layers and sets, previews and the face map.
 
-The face landmarks are the synthetic canonical face from ``test_skin_detail`` (InsightFace is not loaded), and the
-freckle build replaces the ComfyUI redraw and the map builder's functions with fakes, so no GPU or ComfyUI is
-needed. The fakes are set on the real modules: the service imports them from the package, which holds the real
-modules once anything (``test_skin_detail_build``, say) has imported them.
+The face landmarks are the synthetic canonical face from ``test_skin_detail`` (InsightFace is not loaded). The
+freckle map maker and the blemish placement are replaced by fakes, set on the real module, so each test reads its
+own fixed records; ``test_skin_detail_build`` tests the real ones.
 """
 
 import gc
 import json
 import os
 import tempfile
-import time
 from types import SimpleNamespace
 
 import cv2
@@ -25,8 +23,6 @@ from pixlstash.server import Server
 from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
-from pixlstash.skin_detail import master as M
-from pixlstash.skin_detail.master import MasterError
 from tests.test_skin_detail import _freckle_maps, _landmarks, _picture
 from tests.utils import API_PREFIX, bearer_client, mint_read_token
 
@@ -34,16 +30,11 @@ BOX = [60.0, 40.0, 360.0, 380.0]
 
 
 def _fakes():
-    """Fake functions standing in for the ComfyUI redraw and the map builder, keyed by (module, name)."""
-
-    def redraw_face(server, picture_id, bbox, character_id, seed, progress=None):
-        if progress is not None:
-            progress("Redrawing the face")
-        return np.zeros((420, 420, 3), np.uint8)
+    """Fake functions standing in for the map maker and the blemish placement, keyed by (module, name)."""
 
     lab, ext = _freckle_maps()
 
-    def freckle_maps(original, master_img, faces, seed):
+    def freckle_maps(seed):
         fields = dict(
             amount=0.24,
             nose=0.3,
@@ -66,7 +57,6 @@ def _fakes():
         ]
 
     return {
-        (M, "redraw_face"): redraw_face,
         (B, "freckle_maps"): freckle_maps,
         (B, "place_blemishes"): place_blemishes,
     }
@@ -165,27 +155,13 @@ def _make_moles(env, cid, picture_id, points=((250, 200),), d_px=8.0):
     return r.json()
 
 
-def _wait_build(env, cid, build_id, timeout_s=10.0):
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        r = env.client.get(_url(cid, f"/builds/{build_id}"))
-        assert r.status_code == 200, r.text
-        body = r.json()
-        if body["status"] != "running":
-            return body
-        time.sleep(0.05)
-    raise AssertionError("the freckle build did not finish")
-
-
-def _freckle(env, cid, picture_id, set_id=None):
-    body = {"kind": "freckles", "picture_id": picture_id}
+def _freckle(env, cid, set_id=None):
+    body = {"kind": "freckles"}
     if set_id is not None:
         body["set_id"] = set_id
     r = env.client.post(_url(cid, "/layers"), json=body)
-    assert r.status_code == 202, r.text
-    done = _wait_build(env, cid, r.json()["build_id"])
-    assert done["status"] == "done", done
-    return done["layer_id"]
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
 
 
 def _map_file(env, layer_id):
@@ -310,9 +286,9 @@ def test_strength_is_checked_against_the_kind_range(env):
     assert r.json()["layers"] == [{"layer_id": moles["id"], "strength": 0.5}]
 
 
-def test_a_freckle_build_runs_in_the_background_and_makes_a_layer(env):
+def test_a_freckle_layer_is_made_at_once_from_no_picture_and_filed_in_its_set(env):
     set_row = _make_set(env, env.Alder, "Freckled")
-    lid = _freckle(env, env.Alder, env.picture, set_id=set_row["id"])
+    lid = _freckle(env, env.Alder, set_id=set_row["id"])
     rel = _map_file(env, lid)
     assert rel and os.path.isfile(os.path.join(env.image_root, rel))
     assert rel.startswith(os.path.join("skin_detail", str(env.Alder)))
@@ -321,34 +297,36 @@ def test_a_freckle_build_runs_in_the_background_and_makes_a_layer(env):
     assert freckle["kind"] == "freckles" and freckle["set_ids"] == [set_row["id"]]
 
 
-def test_a_failed_freckle_build_says_why_in_plain_words(env, monkeypatch):
-    state_error = "ComfyUI is not reachable at the configured address."
+def _map_files(env, cid):
+    folder = os.path.join(env.image_root, "skin_detail", str(cid))
+    return set(os.listdir(folder)) if os.path.isdir(folder) else set()
 
-    def unreachable(*args, **kwargs):
-        raise MasterError(state_error)
 
-    monkeypatch.setattr(M, "redraw_face", unreachable)
+def test_a_freckle_layer_that_cannot_be_saved_leaves_no_map_file(env):
+    # The map is written before the row; a set of another person refuses the row, and the file must go too.
+    other = _make_set(env, env.Birch, "Not Alder's")
+    before = _map_files(env, env.Alder)
     r = env.client.post(
-        _url(env.Alder, "/layers"), json={"kind": "freckles", "picture_id": env.picture}
+        _url(env.Alder, "/layers"), json={"kind": "freckles", "set_id": other["id"]}
     )
-    assert r.status_code == 202, r.text
-    done = _wait_build(env, env.Alder, r.json()["build_id"])
-    assert done["status"] == "failed"
-    assert done["message"] == state_error
-    assert "layer_id" not in done
+    assert r.status_code == 404, r.text
+    assert _map_files(env, env.Alder) == before
 
 
-def test_a_build_is_only_readable_for_its_own_person(env):
-    r = env.client.post(
-        _url(env.Alder, "/layers"), json={"kind": "freckles", "picture_id": env.picture}
-    )
-    build_id = r.json()["build_id"]
-    _wait_build(env, env.Alder, build_id)
-    assert env.client.get(_url(env.Birch, f"/builds/{build_id}")).status_code == 404
+def test_a_freckle_map_that_cannot_be_made_says_why_in_plain_words(env, monkeypatch):
+    def refuse(seed):
+        raise ValueError("seed must be a whole number, 0 or more")
+
+    monkeypatch.setattr(B, "freckle_maps", refuse)
+    before = _map_files(env, env.Alder)
+    r = env.client.post(_url(env.Alder, "/layers"), json={"kind": "freckles"})
+    assert r.status_code == 422, r.text
+    assert "seed must be a whole number" in r.text
+    assert _map_files(env, env.Alder) == before
 
 
 def test_copying_a_freckle_layer_copies_its_file(env):
-    lid = _freckle(env, env.Birch, env.picture)
+    lid = _freckle(env, env.Birch)
     src = _map_file(env, lid)
     r = env.client.post(_url(env.Birch, f"/layers/{lid}/copy"), json={"name": "Copy"})
     assert r.status_code == 201, r.text
@@ -360,7 +338,7 @@ def test_copying_a_freckle_layer_copies_its_file(env):
 
 
 def test_copy_into_a_set_moves_its_reference_at_the_same_strength(env):
-    lid = _freckle(env, env.Birch, env.picture)
+    lid = _freckle(env, env.Birch)
     mine = _make_set(env, env.Birch, "Swap")
     env.client.patch(
         _url(env.Birch, f"/sets/{mine['id']}"),
@@ -376,7 +354,7 @@ def test_copy_into_a_set_moves_its_reference_at_the_same_strength(env):
 
 
 def test_deleting_a_layer_deletes_its_map_file(env):
-    lid = _freckle(env, env.Birch, env.picture)
+    lid = _freckle(env, env.Birch)
     rel = _map_file(env, lid)
     path = os.path.join(env.image_root, rel)
     assert os.path.isfile(path)
@@ -423,7 +401,7 @@ def test_a_character_delete_removes_its_map_folder(env):
         return c.id
 
     doomed = env.server.vault.db.run_task(make)
-    lid = _freckle(env, doomed, env.picture)
+    lid = _freckle(env, doomed)
     folder = os.path.join(env.image_root, "skin_detail", str(doomed))
     assert os.path.isdir(folder)
     r = env.client.delete(f"{API_PREFIX}/characters/{doomed}")

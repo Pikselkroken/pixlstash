@@ -20,7 +20,6 @@ vi.mock("../../api/skinDetail.js", () => ({
   copySkinLayer: vi.fn(),
   deleteSkinLayer: vi.fn(),
   patchSkinLayer: vi.fn(),
-  getSkinBuild: vi.fn(),
   previewSkinDetail: vi.fn(),
   faceMapForPicture: vi.fn(),
 }));
@@ -216,11 +215,10 @@ describe("SkinDetailSection", () => {
     await settle();
     expect(wrapper.emitted("run-plugin")).toBeUndefined();
   });
-  // The server files the new freckle layer in the set the build started from,
-  // so switching person or set during the build cannot misfile it.
-  it("a freckle build names its set when it starts and saves no set itself", async () => {
-    skinApi.createSkinLayer.mockResolvedValue({ build_id: "b1" });
-    skinApi.getSkinBuild.mockResolvedValue({ status: "done", layer_id: 11 });
+  // A freckle layer needs no picture: the server makes the map and files the
+  // layer in the set named in the same request.
+  it("a new freckle layer names its set, sends no picture and saves no set itself", async () => {
+    skinApi.createSkinLayer.mockResolvedValue({ ...LAYERS[0], id: 11 });
     const wrapper = mountSection();
     await settle();
     await wrapper.get('[data-testid="skin-detail-add-layer"]').trigger("click");
@@ -229,7 +227,6 @@ describe("SkinDetailSection", () => {
     await settle();
     expect(skinApi.createSkinLayer).toHaveBeenCalledWith(3, {
       kind: "freckles",
-      picture_id: 42,
       set_id: 1,
     });
     expect(skinApi.patchSkinSet).not.toHaveBeenCalled();

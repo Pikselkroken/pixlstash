@@ -2577,10 +2577,6 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/v1/characters/{character_id}/skin-detail"): RoutePolicy(
         _CHAR, id_param="character_id"
     ),
-    (
-        "GET",
-        "/api/v1/characters/{character_id}/skin-detail/builds/{build_id}",
-    ): RoutePolicy(_CHAR, id_param="character_id"),
     ("POST", "/api/v1/characters/{character_id}/skin-detail/sets"): RoutePolicy(
         _OWNER,
         justification="Make a skin-detail set; POST blocked for READ tokens; owner only",
@@ -2601,7 +2597,7 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("POST", "/api/v1/characters/{character_id}/skin-detail/layers"): RoutePolicy(
         _OWNER,
-        justification="Make a skin-detail layer or start a freckle build; POST blocked for READ tokens; owner only",
+        justification="Make a skin-detail layer; POST blocked for READ tokens; owner only",
     ),
     (
         "PATCH",

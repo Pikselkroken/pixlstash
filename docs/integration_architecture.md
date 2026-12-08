@@ -2311,8 +2311,7 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | POST | `/characters/{character_id}/skin-detail/sets` | 201 Set. Body `{name, colour?, copy_of?: set id}` |
 | PATCH | `/characters/{character_id}/skin-detail/sets/{set_id}` | Set. Body `{name?, colour?, layers?: [{layer_id, strength}]}`; `layers` replaces the list |
 | DELETE | `/characters/{character_id}/skin-detail/sets/{set_id}?delete_layers=true\|false` | `{deleted_set, deleted_layers: [ids]}`; `true` also deletes layers used by no other set |
-| POST | `/characters/{character_id}/skin-detail/layers` | Moles or blemishes: 201 Layer. Freckles: 202 `{build_id}`. Optional `set_id` adds the layer to that set at the kind's default strength |
-| GET | `/characters/{character_id}/skin-detail/builds/{build_id}` | `{status: running\|done\|failed, layer_id?, message?, progress?}` |
+| POST | `/characters/{character_id}/skin-detail/layers` | 201 Layer. Freckles and blemishes take an optional `seed`; a freckle map is made on the server from stored numbers in about a second, with no picture. Optional `set_id` adds the layer to that set at the kind's default strength |
 | PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, moles?, count?, reshuffle?}` |
 | POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
@@ -2325,14 +2324,7 @@ person's layer or set is a 404 in a path and a 422 in a body.
 **Mutations** of any of these broadcast `characters_changed`, so other tabs
 re-read the person's skin detail.
 
-**Errors** are `{detail: "a plain sentence"}`. A failed freckle build reports
-through its status object, with the reason the redraw gave, for example that
-ComfyUI cannot be reached.
-
-**Freckle build.** The redraw can take minutes, so it runs on a thread of its
-own with one build at a time per server. A second build while one runs is a
-409. The client polls the status object about once a second. A build of
-another person is a 404.
+**Errors** are `{detail: "a plain sentence"}`.
 
 **The preview's people map** uses the same keys as the plugin's `people`
 parameter, so a preview and a saved "Apply" draw the same pixels. A person with

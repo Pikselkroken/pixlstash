@@ -767,16 +767,15 @@ and the declarations themselves are pinned by
 
 ### skin_detail.py (added 2026-12-07 — skin detail: a person's layers and sets)
 
-The reads of a person's skin detail are character-scoped, so a share token for that person can read them. Every write is owner only, like the character writes beside them. The preview and the face map read a picture and are picture-scoped; they are POST only because they carry a body, so the READ-token middleware refuses them to share tokens by method. A layer or set id is always looked up under the person in the path: another person's id is a 404, or a 422 when it is named in a body. The freckle build is a POST that returns 202 and runs on its own thread, not on the TaskRunner queue, so a ComfyUI wait does not hold other work.
+The reads of a person's skin detail are character-scoped, so a share token for that person can read them. Every write is owner only, like the character writes beside them. The preview and the face map read a picture and are picture-scoped; they are POST only because they carry a body, so the READ-token middleware refuses them to share tokens by method. A layer or set id is always looked up under the person in the path: another person's id is a 404, or a 422 when it is named in a body.
 
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
 | GET | `/api/v1/characters/{character_id}/skin-detail` | character_scoped | id=character_id | The person's layers, sets and the dial limits. Reads rows only; no map file is read |
-| GET | `/api/v1/characters/{character_id}/skin-detail/builds/{build_id}` | character_scoped | id=character_id | The status of one freckle build for this person. A build of another person is a 404 |
 | POST | `/api/v1/characters/{character_id}/skin-detail/sets` | owner_only |  | Makes a set, optionally copying another of the person's sets; POST blocked for READ tokens |
 | PATCH | `/api/v1/characters/{character_id}/skin-detail/sets/{set_id}` | owner_only |  | Changes a set's name, colour or layer list; every layer must be this person's (422 otherwise); PATCH blocked for READ tokens |
 | DELETE | `/api/v1/characters/{character_id}/skin-detail/sets/{set_id}` | owner_only |  | Deletes a set; with `delete_layers=true` also the layers used by no other set, and their map files; DELETE blocked for READ tokens |
-| POST | `/api/v1/characters/{character_id}/skin-detail/layers` | owner_only |  | Makes a mole or blemish layer, or starts a freckle build (202). A picture point is fitted to this person's face on the picture; POST blocked for READ tokens |
+| POST | `/api/v1/characters/{character_id}/skin-detail/layers` | owner_only |  | Makes a freckle, mole or blemish layer; a freckle layer's map is made on the CPU from stored numbers and a seed and saved under the vault. A picture point is fitted to this person's face on the picture; POST blocked for READ tokens |
 | PATCH | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Changes a layer's name, dials, moles or blemishes; a layer of another person is a 404; PATCH blocked for READ tokens |
 | POST | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | owner_only |  | Copies a layer, with its own map file for a freckle layer, and optionally moves a set's reference to the copy; POST blocked for READ tokens |
 | DELETE | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Deletes a layer, its set memberships and its map file; DELETE blocked for READ tokens |

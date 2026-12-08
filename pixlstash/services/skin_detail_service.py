@@ -30,6 +30,7 @@ from pixlstash.db_models.skin_detail import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
+from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.utils.path_utils import resolve_path_within
@@ -52,10 +53,6 @@ BLEMISH_COUNT_DEFAULT = 6
 # widen the range without judging new sizes first.
 MOLE_D_MM = (1.7, 4.0, 2.5)
 LAYER_NAMES = {"freckles": "Freckles", "moles": "Moles", "blemishes": "Blemishes"}
-
-
-class BuildRefused(ValueError):
-    """A freckle build that finished too late to save: the person or the set it was for is gone."""
 
 
 # Errors a face fit or a face measurement raises for a face it cannot use. The drawing skips such a face; a
@@ -584,61 +581,19 @@ def add_layer_row(
     return row
 
 
-def build_freckle_layer(
-    server,
-    character_id: int,
-    picture_id: int,
-    face_id: Optional[int],
-    seed: int,
-    set_id: Optional[int],
-    progress=None,
-) -> int:
-    """Redraw the picture with the freckle prompt, build the freckle map, save it and make the layer.
+def new_freckle_map(image_root: str, character_id: int, seed: int):
+    """Make a new freckle layer's map from the stored numbers and a seed, and save its file under the vault.
 
-    Long: a ComfyUI redraw. Runs on the build's own thread, never on a request or the TaskRunner queue. Returns the
-    new layer id. Raises ValueError (or the master's MasterError) with a plain sentence when it cannot be done.
+    CPU only, about a second: no picture and no image model. Returns (layer, map relpath). The caller writes the
+    layer row, and removes the file with ``remove_map_file`` when that write fails.
     """
-    # Lazy: the redraw and the map builder pull in the ComfyUI client and the mesh data, and only a freckle build
-    # needs them.
-    from pixlstash.skin_detail import build as B
-    from pixlstash.skin_detail import master as M
-
-    bgr, fid, lm, _face = open_face(server, picture_id, character_id, face_id)
-    bbox = lm.bbox
-    master = M.redraw_face(
-        server, picture_id, bbox, character_id, seed, progress=progress
-    )
-    lab, ext, fields = B.freckle_maps(bgr, master, lm, seed)
+    lab, ext, fields = B.freckle_maps(seed)
     rel = new_map_relpath(character_id)
-    path = resolve_path_within(server.vault.image_root, rel)
+    path = resolve_path_within(image_root, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
-        sha = A.save_maps(path, lab, ext)
-        fields["map"]["sha256"] = sha
-        layer = A.new_layer("freckles", **fields)
-        if progress is not None:
-            progress("Saving the layer")
-
-        def write(session: Session):
-            if session.get(Character, character_id) is None:
-                raise BuildRefused("The person was deleted while the map was built.")
-            if set_id is not None:
-                set_row = session.get(SkinDetailSet, set_id)
-                if set_row is None or set_row.character_id != character_id:
-                    raise BuildRefused("The set was deleted while the map was built.")
-            row = add_layer_row(
-                session,
-                character_id,
-                LAYER_NAMES["freckles"],
-                layer,
-                rel,
-                set_id,
-                A.default_strength("freckles"),
-            )
-            session.commit()
-            return row.id
-
-        return studio_db.run_write(server.vault, write)
+        fields["map"]["sha256"] = A.save_maps(path, lab, ext)
+        return A.new_layer("freckles", **fields), rel
     except BaseException:
-        remove_map_file(server.vault.image_root, rel)
+        remove_map_file(image_root, rel)
         raise

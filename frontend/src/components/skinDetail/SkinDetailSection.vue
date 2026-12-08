@@ -137,11 +137,6 @@
           </button>
         </div>
 
-        <p v-if="buildState" class="skin-detail__note" :role="buildState.status === 'failed' ? 'alert' : 'status'">
-          <template v-if="buildState.status === 'failed'">{{ buildState.message }}</template>
-          <template v-else>{{ buildState.message || "Mapping the freckles from this face…" }}</template>
-        </p>
-
         <div class="skin-detail__toolbar">
           <v-menu location="bottom start" :offset="4">
             <template #activator="{ props: menuProps }">
@@ -161,9 +156,9 @@
                 <span class="ctx-icon" aria-hidden="true"></span>
                 <span class="ctx-label-text">Moles: circle them on this picture</span>
               </button>
-              <button type="button" class="ctx-item" role="menuitem" :disabled="buildBusy" @click="startFreckles">
+              <button type="button" class="ctx-item" role="menuitem" @click="startFreckles">
                 <span class="ctx-icon" aria-hidden="true"></span>
-                <span class="ctx-label-text">Freckles: map from this face</span>
+                <span class="ctx-label-text">Freckles: a new map</span>
               </button>
               <button type="button" class="ctx-item" role="menuitem" @click="startBlemishes">
                 <span class="ctx-icon" aria-hidden="true"></span>
@@ -277,12 +272,11 @@ import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailSetDialog from "./SkinDetailSetDialog.vue";
 import { useConfirm } from "../../composables/useConfirm.js";
-import { pollSkinBuild, useSkinDetail } from "../../composables/useSkinDetail.js";
+import { useSkinDetail } from "../../composables/useSkinDetail.js";
 import { listPictureFaces, pictureMediaUrl } from "../../api/pictures.js";
 import { getCharacterName } from "../../api/characters.js";
 import {
   copySkinLayer,
-  createSkinLayer,
   getSkinDetail,
   previewSkinDetail,
 } from "../../api/skinDetail.js";
@@ -336,8 +330,6 @@ const pictureSrc = computed(() =>
   props.picture?.id ? pictureMediaUrl(props.picture.id, props.picture.format || "jpg") : "",
 );
 const saving = ref(false);
-const buildBusy = ref(false);
-const buildState = ref(null);
 const editor = ref(null);
 const setDialog = ref({ open: false, mode: "new", set: null, copy: false });
 const deleteDialog = ref({ open: false, set: null, plan: { surviving: [], onlyHere: [] } });
@@ -678,44 +670,11 @@ async function startBlemishes() {
   return ok;
 }
 
-/**
- * Freckles are built from this face: a 202 with a build id, polled until the
- * map is done or fails. The server adds the new layer to the set the build was
- * started from, so switching person or set while it runs changes nothing.
- */
 async function startFreckles() {
-  if (buildBusy.value || !props.picture?.id || !person.value) return;
-  const set = selectedSet.value;
-  buildBusy.value = true;
-  buildState.value = { status: "running", message: "Mapping the freckles from this face…" };
-  try {
-    const answer = await createSkinLayer(personId.value, {
-      kind: "freckles",
-      picture_id: props.picture.id,
-      set_id: set.id,
-    });
-    const buildId = answer?.build_id;
-    if (buildId == null) throw new Error("The server did not start a freckle build.");
-    const final = await pollSkinBuild(personId.value, buildId, {
-      onProgress: (s) => {
-        buildState.value = { status: "running", message: s.progress || "Mapping the freckles from this face…" };
-      },
-    });
-    if (final.status === "done" && final.layer_id != null) {
-      buildState.value = null;
-    } else {
-      buildState.value = {
-        status: "failed",
-        message: final.message || "The freckle map could not be built.",
-      };
-    }
-  } catch (e) {
-    console.error("Couldn't build the freckle map", e);
-    buildState.value = { status: "failed", message: errorMessage(e, "The freckle map could not be built.") };
-  } finally {
-    buildBusy.value = false;
-    await skin.load();
-  }
+  // The server makes the map from stored numbers in about a second and files the layer in the set.
+  return runSave(async () => {
+    await skin.addLayer({ kind: "freckles", set_id: selectedSet.value.id });
+  });
 }
 
 // ---- set dialogs and delete ------------------------------------------------

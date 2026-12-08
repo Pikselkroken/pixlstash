@@ -63,26 +63,14 @@ export async function deleteSkinSet(characterId, setId, { deleteLayers = false }
 }
 
 /**
- * Create a layer (route 5). Freckles answer 202 with a build id, not a layer;
- * use `pollSkinBuild` for that kind.
+ * Create a layer (route 5). A freckle layer's map is made on the server from
+ * stored numbers, so it needs no picture.
  * @param {number|string} characterId
  * @param {Object} body - `kind` plus the kind's fields, optional `set_id`/`name`.
- * @returns {Promise<Object>} a Layer (201) or `{build_id}` (202).
+ * @returns {Promise<Object>} the new Layer (201).
  */
 export async function createSkinLayer(characterId, body) {
   return unwrap(apiClient.post(skinUrl(characterId, "/layers"), body));
-}
-
-/**
- * Read a freckle build (route 6).
- * @param {number|string} characterId
- * @param {number|string} buildId
- * @returns {Promise<{status: "running"|"done"|"failed", layer_id?: number, message?: string, progress?: string}>}
- */
-export async function getSkinBuild(characterId, buildId) {
-  return unwrap(
-    apiClient.get(skinUrl(characterId, `/builds/${encodeURIComponent(buildId)}`)),
-  );
 }
 
 /**

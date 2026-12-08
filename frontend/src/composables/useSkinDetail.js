@@ -12,7 +12,6 @@ import {
   copySkinLayer,
   deleteSkinLayer,
   deleteSkinSet,
-  getSkinBuild,
   getSkinDetail,
   patchSkinLayer,
   patchSkinSet,
@@ -20,29 +19,6 @@ import {
 
 /** Window event the websocket handler dispatches on `characters_changed`. */
 export const SKIN_DETAIL_CHANGED_EVENT = "pixlstash:characters-changed";
-
-/**
- * Poll a freckle build until it is done or failed. Resolves with the final
- * state; rejects only if a read fails. `onProgress` gets each running state.
- * @param {number|string} characterId
- * @param {number|string} buildId
- * @param {{intervalMs?: number, onProgress?: Function, signal?: AbortSignal}} [options]
- * @returns {Promise<{status: string, layer_id?: number, message?: string}>}
- */
-export async function pollSkinBuild(
-  characterId,
-  buildId,
-  { intervalMs = 1000, onProgress, signal } = {},
-) {
-  for (;;) {
-    const state = await getSkinBuild(characterId, buildId);
-    if (state.status === "done" || state.status === "failed") return state;
-    if (signal?.aborted) return { status: "running" };
-    if (onProgress) onProgress(state);
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-    if (signal?.aborted) return { status: "running" };
-  }
-}
 
 /**
  * @param {import("vue").Ref<number|null>} characterIdRef

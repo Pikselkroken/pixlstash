@@ -671,7 +671,6 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/characters/{character_id}/sheets/rank                                 | characters      | Rank drawn character sheets                                   |
 | POST   | /api/v1/characters/{character_id}/sheets/use                                  | characters      | Use character sheets                                          |
 | GET    | /api/v1/characters/{character_id}/skin-detail                                 | characters      | A person's skin-detail layers and sets                        |
-| GET    | /api/v1/characters/{character_id}/skin-detail/builds/{build_id}               | characters      | The status of a freckle map build                             |
 | POST   | /api/v1/characters/{character_id}/skin-detail/layers                          | characters      | Make a layer                                                  |
 | PATCH  | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Change a layer                                                |
 | DELETE | /api/v1/characters/{character_id}/skin-detail/layers/{layer_id}               | characters      | Delete a layer                                                |
@@ -1933,15 +1932,14 @@ combined, 0 pixels different.
   `STRENGTH_LIMITS`, the freckle dials from `FRECKLE_LIMITS`, moles and blemishes from `MAX_MOLES` and
   `MAX_BLEMISHES`. A mole's size is checked in `apply.check_layer` against (0, 20] mm. The blemish count
   default (6) is the only number the skin-detail service declares itself.
-- **Freckle builds run on their own thread, not on the TaskRunner.** `POST .../layers` with
-  `kind: "freckles"` returns 202 with `build_id`. A worker thread redraws the picture through ComfyUI
-  (`skin_detail.master.redraw_face`), builds the map (`skin_detail.build.freckle_maps`), saves the file and
-  inserts the layer. The reason is that a ComfyUI wait can take minutes, and the TaskRunner's GPU queue is
-  shared with the taggers and scorers, so a build there would hold their work. One build runs at a time
-  per server (a second is a 409). The status dict is `{status: running|done|failed, layer_id?, message?,
-  progress?}`; a failure carries the plain sentence the master gave, and `failed` is also set when the
-  thread ends without a result. The build checks that the person and the set still exist before it writes,
-  and removes its file if it does not save.
+- **A freckle map is made from numbers, not from a picture** (`build.freckle_maps`, research idea 139).
+  `POST .../layers` with `kind: "freckles"` and an optional `seed` makes the map on the CPU in about a
+  second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
+  model take part. The generator places Gaussian pigment dots and banded skin grain by a 12 x 12 placement
+  grid, colours them, and applies the high-pass and soft cap a model-made map had. Its numbers are
+  `data/skin_detail/freckle_program.json`, set once against a model-made map; the same seed gives the same
+  bytes. The port was checked byte-identical to the research generator for one seed. The
+  service saves the file first and removes it when the layer row does not save.
 - **The plugin** (`image_plugins/built-in/skin_detail.py`, "Skin detail") sets `needs_picture_context = True`.
   `ImagePlugin.needs_picture_context` defaults to False, and only a plugin that sets it True is called with
   the extra `picture_context=[...]` keyword (one dict per image, in order). Every other plugin's `run` is

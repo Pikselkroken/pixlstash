@@ -1,4 +1,4 @@
-"""The skin-detail routes: a person's layers and sets, the freckle build, and the picture previews.
+"""The skin-detail routes: a person's layers and sets, and the picture previews.
 
 Owner only for every write, like the character routes they sit beside. The reads of a person's skin detail are
 character-scoped, so a share token for that person can read them. The preview and the face map read a picture and
@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import json
 import secrets
-import threading
-import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
@@ -24,7 +22,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlmodel import Session, select
 
-from pixlstash.db_models import Character, Picture
+from pixlstash.db_models import Character
 from pixlstash.db_models.skin_detail import (
     SkinDetailLayer,
     SkinDetailSet,
@@ -35,6 +33,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services import skin_detail_service as S
 from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
+from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.layers import MAX_BLEMISHES, MAX_MOLES
 
@@ -78,7 +77,7 @@ class SetPatch(BaseModel):
 
 class LayerCreate(BaseModel):
     """A new layer. Moles take either picture points (``x``, ``y``, ``d_px`` with ``picture_id``) or face-map
-    points (``u``, ``v``, ``d_mm``); freckles need ``picture_id``; blemishes take ``count`` and ``seed``."""
+    points (``u``, ``v``, ``d_mm``); freckles and blemishes take an optional ``seed``, blemishes also ``count``."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -199,17 +198,6 @@ class SkinDetailOut(_Answer):
     sets: list[SetOut]
 
 
-class BuildStartedOut(_Answer):
-    build_id: str
-
-
-class BuildOut(_Answer):
-    status: str
-    layer_id: Optional[int] = None
-    message: Optional[str] = None
-    progress: Optional[str] = None
-
-
 class DeleteSetOut(_Answer):
     deleted_set: int
     deleted_layers: list[int]
@@ -319,69 +307,12 @@ def _mole_records(
 
 def create_router(server) -> APIRouter:
     router = APIRouter()
-    # Freckle builds run one at a time, each on its own thread, and report through this dict. It lives on the
-    # router, so each server has its own.
-    builds: dict[str, dict[str, Any]] = {}
-    build_lock = threading.Lock()
 
     def _changed(request: Request) -> None:
         server.vault.notify(
             EventType.CHANGED_CHARACTERS,
             {"origin_client_id": getattr(request.state, "origin_client_id", None)},
         )
-
-    def _run_build(
-        bid: str,
-        character_id: int,
-        picture_id: int,
-        face_id: Optional[int],
-        set_id: Optional[int],
-        seed: int,
-    ) -> None:
-        # Lazy: the redraw module loads the ComfyUI client, and only a freckle build needs it.
-        from pixlstash.skin_detail.master import MasterError
-
-        state = builds[bid]
-
-        def progress(message: str) -> None:
-            state["progress"] = str(message)
-
-        try:
-            layer_id = S.build_freckle_layer(
-                server, character_id, picture_id, face_id, seed, set_id, progress
-            )
-            state.update(status="done", layer_id=layer_id, progress="")
-            server.vault.notify(
-                EventType.CHANGED_CHARACTERS, {"origin_client_id": None}
-            )
-        except (MasterError, ValueError) as exc:
-            logger.warning(
-                "Skin detail: freckle build %s for person %s on picture %s failed: %s",
-                bid,
-                character_id,
-                picture_id,
-                exc,
-            )
-            state.update(status="failed", message=str(exc))
-        except Exception as exc:  # noqa: BLE001 - the build must end in a status
-            logger.error(
-                "Skin detail: freckle build %s for person %s on picture %s crashed: %s",
-                bid,
-                character_id,
-                picture_id,
-                exc,
-                exc_info=True,
-            )
-            state.update(
-                status="failed",
-                message=f"The freckle map could not be built ({type(exc).__name__}: {exc}).",
-            )
-        finally:
-            if state["status"] == "running":
-                state.update(
-                    status="failed",
-                    message="The freckle map build stopped without a result.",
-                )
 
     @router.get(
         "/characters/{character_id}/skin-detail",
@@ -395,24 +326,6 @@ def create_router(server) -> APIRouter:
 
         snapshot = studio_db.run_read(server.vault, read)
         return {"limits": S.limits(), **snapshot}
-
-    @router.get(
-        "/characters/{character_id}/skin-detail/builds/{build_id}",
-        summary="The status of a freckle map build",
-        responses=_answers(BuildOut),
-    )
-    def get_build(character_id: int, build_id: str):
-        with build_lock:
-            state = builds.get(build_id)
-            if state is None or state["character_id"] != character_id:
-                raise _not_found("Build not found")
-            out = {
-                k: v
-                for k, v in state.items()
-                if k in ("status", "layer_id", "message", "progress")
-                and v not in (None, "")
-            }
-        return out
 
     @router.post(
         "/characters/{character_id}/skin-detail/sets",
@@ -563,17 +476,18 @@ def create_router(server) -> APIRouter:
         "/characters/{character_id}/skin-detail/layers",
         status_code=201,
         summary="Make a layer",
-        responses={
-            201: {"model": LayerOut},
-            202: {"model": BuildStartedOut, "description": "A freckle build started."},
-        },
+        responses=_answers(LayerOut, 201),
     )
     def create_layer(character_id: int, body: LayerCreate, request: Request):
-        if body.kind == "freckles":
-            return _start_freckle_build(character_id, body, request)
         name = body.name or S.LAYER_NAMES[body.kind]
+        rel = None
         try:
-            if body.kind == "moles":
+            if body.kind == "freckles":
+                seed = body.seed if body.seed is not None else _random_seed()
+                layer, rel = S.new_freckle_map(
+                    server.vault.image_root, character_id, seed
+                )
+            elif body.kind == "moles":
                 records = _mole_records(
                     server,
                     character_id,
@@ -594,7 +508,7 @@ def create_router(server) -> APIRouter:
                 )
                 layer = A.new_layer(
                     "blemishes",
-                    blemishes=_place_blemishes(seed, count, avoid),
+                    blemishes=B.place_blemishes(seed, count, avoid),
                     seed=seed,
                 )
         except ValueError as exc:
@@ -609,7 +523,7 @@ def create_router(server) -> APIRouter:
                 character_id,
                 name,
                 layer,
-                None,
+                rel,
                 body.set_id,
                 A.default_strength(body.kind),
             )
@@ -619,57 +533,13 @@ def create_router(server) -> APIRouter:
             session.commit()
             return view
 
-        view = studio_db.run_write(server.vault, write)
+        try:
+            view = studio_db.run_write(server.vault, write)
+        except BaseException:
+            S.remove_map_file(server.vault.image_root, rel)
+            raise
         _changed(request)
         return JSONResponse(status_code=201, content=view)
-
-    def _start_freckle_build(character_id: int, body: LayerCreate, request: Request):
-        if body.picture_id is None:
-            raise HTTPException(
-                status_code=422, detail="A freckle layer is made from a picture."
-            )
-
-        def check(session: Session):
-            _require_character(session, character_id)
-            if body.set_id is not None:
-                _own_set(session, character_id, body.set_id)
-            if session.get(Picture, body.picture_id) is None:
-                raise _not_found("Picture not found")
-            try:
-                S.person_face(session, body.picture_id, character_id, body.face_id)
-            except ValueError as exc:
-                raise _unprocessable(exc) from exc
-
-        studio_db.run_read(server.vault, check)
-
-        with build_lock:
-            if any(b["status"] == "running" for b in builds.values()):
-                raise HTTPException(
-                    status_code=409,
-                    detail="A freckle map is already being built. Wait for it to finish.",
-                )
-            bid = str(uuid.uuid4())
-            builds[bid] = {
-                "character_id": character_id,
-                "status": "running",
-                "layer_id": None,
-                "message": None,
-                "progress": "",
-            }
-        threading.Thread(
-            target=_run_build,
-            args=(
-                bid,
-                character_id,
-                body.picture_id,
-                body.face_id,
-                body.set_id,
-                _random_seed(),
-            ),
-            name=f"skin-detail-build-{bid[:8]}",
-            daemon=True,
-        ).start()
-        return JSONResponse(status_code=202, content={"build_id": bid})
 
     @router.patch(
         "/characters/{character_id}/skin-detail/layers/{layer_id}",
@@ -732,7 +602,7 @@ def create_router(server) -> APIRouter:
                         if body.count is not None
                         else len(layer["blemishes"])
                     )
-                    layer["blemishes"] = _place_blemishes(seed, count, avoid)
+                    layer["blemishes"] = B.place_blemishes(seed, count, avoid)
                     layer["seed"] = seed
                 A.check_layer(layer)
             except ValueError as exc:
@@ -947,11 +817,3 @@ def create_router(server) -> APIRouter:
         }
 
     return router
-
-
-def _place_blemishes(seed: int, count: int, avoid: Optional[list]) -> list[dict]:
-    """Blemish records for a seed and count, kept away from the person's moles. Lazy: the placement lives in the
-    freckle build module, which only this path needs."""
-    from pixlstash.skin_detail import build as B
-
-    return B.place_blemishes(seed, count, avoid or [])
