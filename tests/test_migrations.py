@@ -2459,10 +2459,7 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
-_COLUMNS_ADDED_AFTER_0156 = {
-    ("reference_folder", "mount_points"),
-    ("user", "show_set_tabs"),
-}
+_COLUMNS_ADDED_AFTER_0156 = {("reference_folder", "mount_points")}
 
 
 def _schema_and_rows(conn, known=None):
@@ -2522,6 +2519,11 @@ def _schema_and_rows(conn, known=None):
             for t in tables
         },
     }
+
+
+# Set tabs on grid cards (#3320). Added on a line of its own so branches that
+# add columns in parallel do not all edit the set literal above.
+_COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
