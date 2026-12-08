@@ -416,6 +416,13 @@ class TestFontSize:
         assert response.json()["updated"] is True
         assert client.get(f"{API}/users/me/config").json()["font_size"] == "large"
 
+    def test_the_same_size_again_is_not_an_update(self, server):
+        client = _owner(server)
+        client.patch(f"{API}/users/me/config", json={"font_size": "large"})
+        response = client.patch(f"{API}/users/me/config", json={"font_size": "large"})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is False
+
     def test_an_unknown_size_is_refused(self, server):
         client = _owner(server)
         response = client.patch(f"{API}/users/me/config", json={"font_size": "huge"})

@@ -802,7 +802,11 @@ def create_router(server) -> APIRouter:
             # After the commit, so the ping goes out with consent persisted
             # and the cohort classification above already on disk.
             server.send_telemetry_ping_after_opt_in()
-        if font_size is not None:
+        # Written only when it differs, so an unchanged size is not an update.
+        font_size_changed = font_size is not None and font_size != (
+            display_preferences.read(server.hub, user_id)
+        )
+        if font_size_changed:
             display_preferences.write(server.hub, user_id, font_size)
         # Keep the process-local owner cache coherent with its new hub home.
         # Background work (notably smart scoring) has no request from which to
@@ -896,7 +900,7 @@ def create_router(server) -> APIRouter:
                     server.hub, user_id, auto_exclusive
                 )
                 updated = True
-        updated = updated or font_size is not None
+        updated = updated or font_size_changed
         elapsed = time.time() - start_time
         logger.debug(
             f"[TIMING] PATCH /users/me/config completed in {elapsed:.3f} seconds"
