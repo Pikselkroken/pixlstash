@@ -127,13 +127,23 @@ describe("the main window", () => {
     );
   });
 
-  it("forgets the window when it goes", () => {
+  it("forgets the window when it goes, and docks again", () => {
     const store = useLightboxWindowStore();
     store.connect();
     store.receive(mine(store, { type: "here", id: 5 }));
     store.receive(mine(store, { type: "gone" }));
     expect(store.live).toBe(false);
     expect(store.shownId).toBe(null);
+    expect(store.detached).toBe(false);
+  });
+
+  it("stays detached while the window reloads onto another view", () => {
+    const store = useLightboxWindowStore();
+    store.connect();
+    store.receive(mine(store, { type: "here", id: 5 }));
+    store.receive(mine(store, { type: "gone", reload: true }));
+    expect(store.live).toBe(false);
+    expect(store.detached).toBe(true);
   });
 });
 
@@ -222,6 +232,23 @@ describe("the detached window", () => {
     expect(channels[0].posted.every((m) => m.pair === "p1")).toBe(true);
     window.dispatchEvent(new Event("pagehide"));
     expect(sent(channels[0]).at(-1)).toEqual({ type: "gone" });
+  });
+
+  it("says a reload onto another view is not a close", () => {
+    const replace = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({
+      ...window.location,
+      search: "?overlay=7&window=lightbox&pair=p1",
+      replace,
+    });
+    const store = useLightboxWindowStore();
+    store.connect();
+    store.reloadTo("/set/4?overlay=9&window=lightbox&pair=p1");
+    expect(replace).toHaveBeenCalledWith(
+      "/set/4?overlay=9&window=lightbox&pair=p1",
+    );
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sent(channels[0]).at(-1)).toEqual({ type: "gone", reload: true });
   });
 });
 

@@ -15,7 +15,7 @@ import { defineStore } from "pinia";
  * |-----------|----------|---------------------------------------------------|
  * | `ping`    | main     | is a detached window up? It answers with `here`   |
  * | `here`    | detached | it shows picture `id`: the shared cursor          |
- * | `gone`    | detached | it closed                                         |
+ * | `gone`    | detached | it closed: dock again (`reload`: it comes back)   |
  * | `show`    | main     | show `location` (a route with `?overlay=`)        |
  * | `handoff` | main     | the tab and any edit in progress, after Detach    |
  * | `attach`  | either   | from main: dock again. From detached: the state   |
@@ -90,9 +90,9 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     ? params.get("pair") || ""
     : mainPairId();
   /**
-   * Main window: pictures open on display 2. Kept until Attach, for this
-   * session only: a window that went away with the app must not come back
-   * the next day on an ordinary open.
+   * Main window: pictures open on display 2. Kept until Attach or the window
+   * closes, for this session only: a window that went away with the app must
+   * not come back the next day on an ordinary open.
    */
   const detached = ref(false);
   /** Main window: a detached window is up and has answered. */
@@ -111,6 +111,8 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
   let attachOnAnswer = false;
   // Detached: what it shows, to answer a `ping` with.
   let announcedId = null;
+  // Detached: it is loading another view, so its `gone` is not a close.
+  let reloading = false;
 
   function post(message) {
     if (!channel) return;
@@ -160,6 +162,8 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
           pendingHandoff = null;
         }
       } else if (message.type === "gone") {
+        // Closing the Lightbox window docks it again; a reload answers `here`.
+        if (!message.reload) setDetached(false);
         pendingHandoff = null;
         live.value = false;
         shownId.value = null;
@@ -195,7 +199,9 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     channel = new BroadcastChannel(CHANNEL_NAME);
     channel.onmessage = (event) => receive(event.data);
     if (isLightboxWindow.value) {
-      window.addEventListener("pagehide", () => post({ type: "gone" }));
+      window.addEventListener("pagehide", () =>
+        post(reloading ? { type: "gone", reload: true } : { type: "gone" }),
+      );
     } else {
       post({ type: "ping" });
     }
@@ -276,6 +282,12 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     post({ type: "attach", state });
   }
 
+  /** Detached window: load `href` (another view), staying detached. */
+  function reloadTo(href) {
+    reloading = true;
+    window.location.replace(href);
+  }
+
   /** Detached window: send a navigation (a Recipe link) to the main window. */
   function sendNavigate(to) {
     post({ type: "navigate", to });
@@ -302,6 +314,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     sendAttach,
     sendGridAction,
     sendNavigate,
+    reloadTo,
     // For tests: what a message from the other window does.
     receive,
   };
