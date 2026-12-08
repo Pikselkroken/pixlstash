@@ -76,7 +76,7 @@ const WHEEL_ACTION_OPTIONS = [
 ];
 
 // Font size: the root font size, set by the store. Every type token is in
-// rem, so all text scales with it: 75%, as today, or 125%.
+// rem, so all text scales with it: 82.5%, as today, or 125%.
 const FONT_SIZE_OPTIONS = [
   { id: "small", label: "Small" },
   { id: "medium", label: "Medium" },

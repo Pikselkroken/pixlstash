@@ -1375,7 +1375,7 @@ describe("the browse toolbar", () => {
       "utf8",
     );
     expect(source).toMatch(/\.wfv-search \{[^}]*flex: 0 1 260px;[^}]*min-width: 96px;/);
-    expect(source).toMatch(/\.wfv-toolbar \{[^}]*height: 36px;/);
+    expect(source).toMatch(/\.wfv-toolbar \{[^}]*height: var\(--toolbar-height\);/);
   });
 });
 
