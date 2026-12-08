@@ -230,8 +230,8 @@
           aria-keyshortcuts="F"
           @click.stop="toggleFullscreen"
         />
-        <!-- Narrow windows have no rail, so the rating comes back here as a
-             menu. -->
+        <!-- Windows of 720px or less have no rail, so the rating comes back
+             here as a menu. -->
         <v-menu
           v-if="image && railDropped"
           v-model="starMenuOpen"
@@ -1039,7 +1039,7 @@
             @tags-applied="onTagsApplied"
             @lightbox-change="(payload) => emit('lightbox-change', payload)"
           >
-            <template v-if="!isMobile" #faces-footer>
+            <template v-if="!railDropped" #faces-footer>
               <AppButton
                 size="sm"
                 on-dark
