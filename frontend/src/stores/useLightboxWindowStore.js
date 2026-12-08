@@ -23,6 +23,12 @@ import { defineStore } from "pinia";
  * | `grid`    | detached | run a grid action in the main window              |
  * | `navigate`| detached | go to route `to` (a Recipe link): it belongs here |
  *
+ * Every message carries `pair`, the id that binds one main window to the
+ * Lightbox window it opened (`?pair=` on that window's URL). A second tab of
+ * the app has its own, so it neither reacts to nor drives the other's window.
+ * The main window keeps its id in sessionStorage: one per tab, and it lasts
+ * through a reload, so a reloaded main window finds its window again.
+ *
  * The store owns the channel, the preference and whether a detached window
  * answered. What a message does to the grid or the Lightbox is the grid's, via
  * `setHandler`.
@@ -30,6 +36,25 @@ import { defineStore } from "pinia";
 
 export const LIGHTBOX_WINDOW_NAME = "pixlstash-lightbox";
 const CHANNEL_NAME = "pixlstash:lightbox-window";
+const PAIR_KEY = "pixlstash:lightboxPair";
+
+/** This main window's pair id: kept for the tab's life, reloads included. */
+function mainPairId() {
+  try {
+    let id = window.sessionStorage?.getItem(PAIR_KEY);
+    if (!id) {
+      id = Math.random().toString(36).slice(2);
+      window.sessionStorage?.setItem(PAIR_KEY, id);
+    }
+    return id;
+  } catch (err) {
+    console.warn(
+      `[lightbox-window] could not keep ${PAIR_KEY}; a reload will not find the Lightbox window`,
+      err,
+    );
+    return Math.random().toString(36).slice(2);
+  }
+}
 
 /** Whether a route's query marks the detached Lightbox window. */
 export function isLightboxWindowQuery(query) {
@@ -59,6 +84,11 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
       Object.fromEntries(new URLSearchParams(window.location.search)),
     ),
   );
+  const params = new URLSearchParams(window.location.search);
+  /** Binds this window to its partner; see the header. */
+  const pairId = isLightboxWindow.value
+    ? params.get("pair") || ""
+    : mainPairId();
   /**
    * Main window: pictures open on display 2. Kept until Attach, for this
    * session only: a window that went away with the app must not come back
@@ -77,13 +107,15 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
   let pendingHandoff = null;
   // Main: an Attach that arrived while no grid was mounted to take it.
   let pendingAttach = null;
+  // Main: Attach pressed before the new window answered; it is sent then.
+  let attachOnAnswer = false;
   // Detached: what it shows, to answer a `ping` with.
   let announcedId = null;
 
   function post(message) {
     if (!channel) return;
     try {
-      channel.postMessage(message);
+      channel.postMessage({ ...message, pair: pairId });
     } catch (err) {
       console.error(
         "[lightbox-window] could not post",
@@ -99,9 +131,10 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
   }
 
   function receive(message) {
-    if (!message?.type) return;
+    if (!message?.type || message.pair !== pairId) return;
     if (isLightboxWindow.value) {
-      if (message.type === "ping" && announcedId != null) {
+      if (message.type === "ping") {
+        // Even before a picture is up: the main window must learn it is here.
         post({ type: "here", id: announcedId });
         return;
       }
@@ -110,6 +143,13 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
         return;
       }
     } else {
+      if (message.type === "here" && attachOnAnswer) {
+        // Attach was pressed while this window was still loading.
+        attachOnAnswer = false;
+        pendingHandoff = null;
+        post({ type: "attach" });
+        return;
+      }
       if (message.type === "here") {
         // A main window reloaded while detached learns it from the answer.
         setDetached(true);
@@ -120,6 +160,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
           pendingHandoff = null;
         }
       } else if (message.type === "gone") {
+        pendingHandoff = null;
         live.value = false;
         shownId.value = null;
       } else if (message.type === "attach") {
@@ -179,6 +220,9 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
    * @returns {boolean} false when the browser refused the window.
    */
   function show(location, href) {
+    // A plain open hands nothing over: only Detach does, after this.
+    pendingHandoff = null;
+    attachOnAnswer = false;
     if (live.value) {
       shownId.value = location?.query?.overlay ?? null;
       post({ type: "show", location, href });
@@ -190,11 +234,8 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
 
   /** Main window: move the open Lightbox to display 2 with its `state`. */
   function detach(location, href, state) {
+    if (!show(location, href)) return false;
     pendingHandoff = state;
-    if (!show(location, href)) {
-      pendingHandoff = null;
-      return false;
-    }
     setDetached(true);
     if (live.value && pendingHandoff) {
       post({ type: "handoff", state: pendingHandoff });
@@ -218,6 +259,9 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
       post({ type: "attach" });
       return;
     }
+    // A window opened but not yet answered is docked as soon as it does.
+    attachOnAnswer = Boolean(popup && !popup.closed);
+    pendingHandoff = null;
     setDetached(false);
   }
 
@@ -244,6 +288,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
 
   return {
     isLightboxWindow,
+    pairId,
     detached,
     live,
     shownId,

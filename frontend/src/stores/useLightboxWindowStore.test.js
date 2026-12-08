@@ -17,8 +17,15 @@ class FakeChannel {
   }
 }
 
+/** A message from this store's own partner window. */
+const mine = (store, message) => ({ ...message, pair: store.pairId });
+/** What a channel posted, without the pair id every message carries. */
+const sent = (channel) =>
+  channel.posted.map(({ pair: _pair, ...rest }) => rest);
+
 beforeEach(() => {
   channels = [];
+  window.sessionStorage.clear();
   vi.stubGlobal("BroadcastChannel", FakeChannel);
   window.localStorage.clear();
   window.history.replaceState(null, "", "/");
@@ -38,18 +45,22 @@ describe("the main window", () => {
     const open = vi.spyOn(window, "open").mockReturnValue({ closed: false });
     const store = useLightboxWindowStore();
     store.connect();
-    expect(channels[0].posted).toEqual([{ type: "ping" }]);
+    expect(sent(channels[0])).toEqual([{ type: "ping" }]);
 
     expect(store.detach(LOCATION, HREF, { tab: "edit" })).toBe(true);
-    expect(open).toHaveBeenCalledWith(HREF, "pixlstash-lightbox", expect.any(String));
+    expect(open).toHaveBeenCalledWith(
+      HREF,
+      "pixlstash-lightbox",
+      expect.any(String),
+    );
     expect(store.detached).toBe(true);
     // For this session only: nothing is kept for the next start.
     expect(window.localStorage.length).toBe(0);
 
-    store.receive({ type: "here", id: 12 });
+    store.receive(mine(store, { type: "here", id: 12 }));
     expect(store.live).toBe(true);
     expect(store.shownId).toBe(12);
-    expect(channels[0].posted.at(-1)).toEqual({
+    expect(sent(channels[0]).at(-1)).toEqual({
       type: "handoff",
       state: { tab: "edit" },
     });
@@ -67,10 +78,10 @@ describe("the main window", () => {
     const open = vi.spyOn(window, "open");
     const store = useLightboxWindowStore();
     store.connect();
-    store.receive({ type: "here", id: 5 });
+    store.receive(mine(store, { type: "here", id: 5 }));
     expect(store.show(LOCATION, HREF)).toBe(true);
     expect(open).not.toHaveBeenCalled();
-    expect(channels[0].posted.at(-1)).toEqual({
+    expect(sent(channels[0]).at(-1)).toEqual({
       type: "show",
       location: LOCATION,
       href: HREF,
@@ -82,7 +93,7 @@ describe("the main window", () => {
     const store = useLightboxWindowStore();
     store.connect();
     expect(store.detached).toBe(false);
-    store.receive({ type: "here", id: 5 });
+    store.receive(mine(store, { type: "here", id: 5 }));
     expect(store.detached).toBe(true);
   });
 
@@ -90,41 +101,94 @@ describe("the main window", () => {
     const store = useLightboxWindowStore();
     store.connect();
     store.focus();
-    expect(channels[0].posted).toEqual([{ type: "ping" }]);
-    store.receive({ type: "here", id: 5 });
+    expect(sent(channels[0])).toEqual([{ type: "ping" }]);
+    store.receive(mine(store, { type: "here", id: 5 }));
     store.focus();
-    expect(channels[0].posted.at(-1)).toEqual({ type: "focus" });
+    expect(sent(channels[0]).at(-1)).toEqual({ type: "focus" });
   });
 
   it("docks again on an Attach from the other window, and keeps it for a grid that is not up", () => {
     const store = useLightboxWindowStore();
     store.connect();
-    store.receive({ type: "here", id: 5 });
-    store.receive({ type: "attach", state: { id: 5, tab: "recipe" } });
+    store.receive(mine(store, { type: "here", id: 5 }));
+    store.receive(
+      mine(store, { type: "attach", state: { id: 5, tab: "recipe" } }),
+    );
     expect(store.detached).toBe(false);
     expect(store.live).toBe(false);
 
     const handler = vi.fn();
     store.setHandler(handler);
-    expect(handler).toHaveBeenCalledWith({
-      type: "attach",
-      state: { id: 5, tab: "recipe" },
-    });
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "attach",
+        state: { id: 5, tab: "recipe" },
+      }),
+    );
   });
 
   it("forgets the window when it goes", () => {
     const store = useLightboxWindowStore();
     store.connect();
-    store.receive({ type: "here", id: 5 });
-    store.receive({ type: "gone" });
+    store.receive(mine(store, { type: "here", id: 5 }));
+    store.receive(mine(store, { type: "gone" }));
     expect(store.live).toBe(false);
     expect(store.shownId).toBe(null);
   });
 });
 
+describe("review fixes", () => {
+  it("ignores another tab's Lightbox window", () => {
+    const store = useLightboxWindowStore();
+    store.connect();
+    const handler = vi.fn();
+    store.setHandler(handler);
+    store.receive({ type: "here", id: 5, pair: "someone-else" });
+    store.receive({ type: "attach", state: { id: 5 }, pair: "someone-else" });
+    expect(store.live).toBe(false);
+    expect(store.detached).toBe(false);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("keeps its pair id through a reload of the tab", () => {
+    const first = useLightboxWindowStore().pairId;
+    setActivePinia(createPinia());
+    expect(useLightboxWindowStore().pairId).toBe(first);
+    expect(first).toBeTruthy();
+  });
+
+  it("docks a window that answers after Attach was pressed", () => {
+    vi.spyOn(window, "open").mockReturnValue({ closed: false });
+    const store = useLightboxWindowStore();
+    store.connect();
+    store.detach(LOCATION, HREF, { tab: "edit" });
+    store.attach();
+    expect(store.detached).toBe(false);
+    store.receive(mine(store, { type: "here", id: 12 }));
+    expect(store.detached).toBe(false);
+    expect(sent(channels[0]).at(-1)).toEqual({ type: "attach" });
+    expect(sent(channels[0]).some((m) => m.type === "handoff")).toBe(false);
+  });
+
+  it("hands over nothing to a window opened by a plain show", () => {
+    vi.spyOn(window, "open").mockReturnValue({ closed: false });
+    const store = useLightboxWindowStore();
+    store.connect();
+    store.detach(LOCATION, HREF, { tab: "edit" });
+    store.receive(mine(store, { type: "gone" }));
+    store.show(LOCATION, HREF);
+    store.receive(mine(store, { type: "here", id: 12 }));
+    expect(sent(channels[0]).some((m) => m.type === "handoff")).toBe(false);
+  });
+});
+
 describe("the detached window", () => {
   beforeEach(() => {
-    window.history.replaceState(null, "", "/?overlay=7&window=lightbox");
+    window.history.replaceState(
+      null,
+      "",
+      "/?overlay=7&window=lightbox&pair=p1",
+    );
   });
 
   it("knows it is the Lightbox window", () => {
@@ -137,7 +201,7 @@ describe("the detached window", () => {
     const store = useLightboxWindowStore();
     store.connect();
     store.sendNavigate("/workflows?workflow=4");
-    expect(channels[0].posted).toEqual([
+    expect(sent(channels[0])).toEqual([
       { type: "navigate", to: "/workflows?workflow=4" },
     ]);
   });
@@ -145,26 +209,35 @@ describe("the detached window", () => {
   it("answers a ping with the picture it shows, and says when it goes", () => {
     const store = useLightboxWindowStore();
     store.connect();
-    expect(channels[0].posted).toEqual([]);
+    expect(store.pairId).toBe("p1");
+    // Before a picture is up it still answers, so the main window knows.
+    store.receive(mine(store, { type: "ping" }));
     store.announce(7);
-    store.receive({ type: "ping" });
-    expect(channels[0].posted).toEqual([
+    store.receive(mine(store, { type: "ping" }));
+    expect(sent(channels[0])).toEqual([
+      { type: "here", id: null },
       { type: "here", id: 7 },
       { type: "here", id: 7 },
     ]);
+    expect(channels[0].posted.every((m) => m.pair === "p1")).toBe(true);
     window.dispatchEvent(new Event("pagehide"));
-    expect(channels[0].posted.at(-1)).toEqual({ type: "gone" });
+    expect(sent(channels[0]).at(-1)).toEqual({ type: "gone" });
   });
 });
 
 describe("whether the main window moved to another view", () => {
   it("ignores the lightbox's own keys", () => {
-    expect(viewQuery({ overlay: "1", from: "/x", window: "lightbox", q: "a" })).toEqual({
+    expect(
+      viewQuery({ overlay: "1", from: "/x", window: "lightbox", q: "a" }),
+    ).toEqual({
       q: "a",
     });
-    expect(sameView({ overlay: "1", q: "a" }, { overlay: "2", window: "lightbox", q: "a" })).toBe(
-      true,
-    );
+    expect(
+      sameView(
+        { overlay: "1", q: "a" },
+        { overlay: "2", window: "lightbox", q: "a" },
+      ),
+    ).toBe(true);
   });
 
   it("sees a changed or added filter", () => {

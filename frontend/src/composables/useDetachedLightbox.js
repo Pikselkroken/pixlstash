@@ -2,7 +2,7 @@ import { nextTick, onMounted, onUnmounted, watch } from "vue";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 
 // Query keys about the lightbox rather than the view under it.
-const LIGHTBOX_ONLY_QUERY = ["overlay", "from", "window"];
+const LIGHTBOX_ONLY_QUERY = ["overlay", "from", "window", "pair"];
 
 /** A route query without its lightbox keys: the view the grid shows. */
 export function viewQuery(query) {
@@ -60,7 +60,7 @@ export function useDetachedLightbox({
     };
     const href = router.resolve({
       ...location,
-      query: { ...location.query, window: "lightbox" },
+      query: { ...location.query, window: "lightbox", pair: store.pairId },
     }).href;
     return { location, href };
   }
