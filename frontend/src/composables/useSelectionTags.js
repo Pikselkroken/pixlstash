@@ -283,6 +283,7 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
         name,
         count: v.count,
         locked: v.locked,
+        fromRows: Boolean(v.fromRows),
         tagsByImageId: v.tagsByImageId,
       }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
@@ -296,6 +297,7 @@ export function useSelectionTags(selectedIds, { onApplied = () => {} } = {}) {
         name,
         count: v.count,
         locked: v.locked,
+        fromRows: Boolean(v.fromRows),
         tagsByImageId: v.tagsByImageId,
       }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));

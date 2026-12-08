@@ -951,7 +951,14 @@ const isDragSource = (from, name) =>
  * once first, not once per tag.
  */
 async function removeAndReject(...tags) {
-  if (!(await confirmTagRemoval(tags))) return;
+  // A tag the summary missed is counted only from the pictures read one by
+  // one, but the removal reaches the whole selection: ask about all of it.
+  const asked = tags.map((t) =>
+    t.fromRows && tagDataCapped.value
+      ? { ...t, count: totalWithTagData.value }
+      : t,
+  );
+  if (!(await confirmTagRemoval(asked))) return;
   const batchId = newOperationBatchId();
   for (const t of tags) await removeTagFromAll(t, { batchId });
 }

@@ -1148,6 +1148,25 @@ describe("a large selection's tags (#3323)", () => {
     ).toBe("true");
   });
 
+  it("asks about the whole selection for a tag the summary missed", async () => {
+    // The first 100 carry it but the summary does not list it, so its own
+    // count (100) understates a removal that reaches all 600.
+    fetchTagSummary.mockResolvedValue({
+      total: 600,
+      tags: [{ tag: "night", count: 550, locked: 0 }],
+    });
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const wrapper = await mountTags(ids);
+      await chip(wrapper, "output").find(".rail-chip__x").trigger("click");
+      await flush();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(bulkRemoveTag).not.toHaveBeenCalled();
+    } finally {
+      ask.mockRestore();
+    }
+  });
+
   it("asks once before removing, and removes nothing on cancel", async () => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     try {
