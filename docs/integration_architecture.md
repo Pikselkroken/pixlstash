@@ -2456,7 +2456,7 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
+2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. A full restore replaces it once its drain has closed every socket, not when it starts, so a tab that reconnects in between reloads once, when the drain closes it. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
 3. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
 4. The server pushes JSON events as state changes occur.
 5. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).

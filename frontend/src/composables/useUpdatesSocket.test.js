@@ -488,6 +488,8 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       receive({ type: "connected", epoch: "test-epoch-b" });
 
       expect(reload).not.toHaveBeenCalled();
+      // The library changed under it, so even a failed request reloads it.
+      expect(markFullRestoreSocketClosed).toHaveBeenCalledTimes(1);
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

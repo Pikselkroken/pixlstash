@@ -887,6 +887,7 @@ class Server(
         # service needs a handle on it as well as on the hub. Re-pointed when
         # the active library changes.
         self.auth.vault_db = self.vault.db
+        self.auth.on_restore_drained = self._roll_updates_epoch
 
         # A full restore swaps the database file underneath the running server,
         # which invalidates the token cache and every in-memory session. Give

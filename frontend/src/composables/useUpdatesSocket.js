@@ -388,8 +388,11 @@ export function useUpdatesSocket({
           // A library switch or a full restore happened while the socket was
           // down, so every id this tab holds may be gone. The tab's own full
           // restore is left to its request, which reloads the tab once it
-          // settles.
-          if (isFullRestoreRequestInFlight()) return;
+          // settles, a failure with an answer included.
+          if (isFullRestoreRequestInFlight()) {
+            markFullRestoreSocketClosed();
+            return;
+          }
           disconnectUpdatesSocket();
           window.location.reload();
         } else {
