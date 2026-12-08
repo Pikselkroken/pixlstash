@@ -8079,7 +8079,10 @@ Outpaint. A row's count is how many its menu lists. Picking one sets
 `useWorkflowOperationsStore().shown`, and `WorkflowsView` shows
 `OperationWorkflowsPanel` in place of the grid, with `OperationInspector` in
 the rail. Places, facets and Templates clear it. `?operation=<id>` opens a
-page; the store reads it from the address when it is made, before App's
+page, and taking the query away while the screen is open (the title bar's
+Workflows) goes back to the grid; a page picked in the sidebar has no query
+and stays across visits, as Templates does. The store reads the query from
+the address when it is made, before App's
 first render, because setting it after left the Workflow tab drawn beside the
 page's inspector.
 

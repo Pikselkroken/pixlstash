@@ -868,12 +868,18 @@ watch(
   },
   { immediate: true },
 );
+// A link names a page; taking the link away (the title bar's Workflows from
+// `?operation=`) goes back to the grid. A page picked in the sidebar has no
+// link and stays across visits, as Templates does.
 watch(
   () => route.query?.operation,
-  (operation) => {
-    if (!operationById(operation)) return;
-    templates.shown = false;
-    operations.shown = operation;
+  (operation, was) => {
+    if (operationById(operation)) {
+      templates.shown = false;
+      operations.shown = operation;
+    } else if (operationById(was)) {
+      operations.shown = null;
+    }
   },
   { immediate: true },
 );
