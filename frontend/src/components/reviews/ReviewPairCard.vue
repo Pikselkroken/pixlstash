@@ -221,7 +221,7 @@ function openZoom(id, ext) {
   gap: var(--space-1);
 }
 .rs-pair-banner-title {
-  font-size: 0.9375rem;
+  font-size: 15px;
   font-weight: var(--weight-semibold);
 }
 .rs-pair-banner-sub {

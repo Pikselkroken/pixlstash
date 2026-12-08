@@ -976,7 +976,7 @@ defineExpose({ handleKey });
   color: rgb(var(--v-theme-dark-surface-success));
 }
 .rs-state-big {
-  font-size: 1.0625rem;
+  font-size: 17px;
   font-weight: var(--weight-semibold);
 }
 .rs-state-sub {
@@ -1092,7 +1092,7 @@ defineExpose({ handleKey });
 }
 .rs-confirm-btn kbd {
   font-family: var(--font-mono, monospace);
-  font-size: 0.625rem;
+  font-size: 10px;
   padding: var(--kbd-pad-tight);
   border-radius: var(--radius-sm);
   border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.3);
