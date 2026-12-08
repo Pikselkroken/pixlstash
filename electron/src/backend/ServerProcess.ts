@@ -233,10 +233,15 @@ const SERVER_LOG_MAX_BYTES = 10 * 1024 * 1024;
  * one) and starts a new file, so the two take at most about twice `maxBytes`.
  * The size it opens with counts, so a file left large by earlier launches is
  * rolled over too.
+ *
+ * Once the file cannot be written (a full disk, a log that cannot be opened)
+ * it drops the output and never emits 'error'. The backend's output is piped
+ * here, and an unhandled 'error' would throw in the main process.
  */
 export class RotatingLogFile extends Writable {
   private file: WriteStream;
   private size: number;
+  private failed = false;
 
   constructor(
     private readonly path: string,
@@ -244,17 +249,35 @@ export class RotatingLogFile extends Writable {
   ) {
     super();
     this.size = statSync(path, { throwIfNoEntry: false })?.size ?? 0;
-    this.file = createWriteStream(path, { flags: 'a' });
+    this.file = this.open();
   }
 
   _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
+    // ponytail: dropped until the next backend start opens the log again; reopen here if a freed disk should resume it.
+    if (this.failed) return done();
     if (this.size >= this.maxBytes) this.rollOver();
     this.size += chunk.length;
-    this.file.write(chunk, done);
+    this.file.write(chunk, () => done()); // a failed write is reported by open()'s listener
   }
 
   _final(done: (error?: Error | null) => void): void {
-    this.file.end(done);
+    if (this.failed) return done();
+    this.file.end(() => done());
+  }
+
+  private open(): WriteStream {
+    const file = createWriteStream(this.path, { flags: 'a' });
+    file.on('error', (e) => {
+      if (this.failed) return;
+      if (file !== this.file) {
+        // The rolled-over file lost its last writes; the current one still works.
+        console.warn(`[backend] server log ${this.path}.1 lost its last output: ${e.message}`);
+        return;
+      }
+      this.failed = true;
+      console.error(`[backend] cannot write the server log, dropping its output: ${e.message}`);
+    });
+    return file;
   }
 
   private rollOver(): void {
@@ -271,7 +294,7 @@ export class RotatingLogFile extends Writable {
       return;
     }
     this.file.end();
-    this.file = createWriteStream(this.path, { flags: 'a' });
+    this.file = this.open();
     this.size = 0;
   }
 }
@@ -567,6 +590,10 @@ export class ServerProcess {
         );
       }
     } finally {
+      // Output still in the pipes after the exit would be a write after end,
+      // an unhandled 'error' in the main process. It is dropped instead.
+      child?.stdout?.unpipe();
+      child?.stderr?.unpipe();
       stream?.end();
     }
   }

@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -7,6 +16,21 @@ import { RotatingLogFile } from '../src/backend/ServerProcess';
 
 function end(log: RotatingLogFile): Promise<void> {
   return new Promise((resolve) => log.end(resolve));
+}
+
+/**
+ * Writes to a log that cannot be written, ends it, and returns the errors the
+ * log itself emitted. An 'error' from the file underneath with no listener is
+ * an uncaught exception, which in the desktop app takes down the main process.
+ */
+async function writeToBrokenLog(log: RotatingLogFile): Promise<Error[]> {
+  const errors: Error[] = [];
+  log.on('error', (e) => errors.push(e));
+  for (let i = 0; i < 5; i++) log.write('z'.repeat(100));
+  await new Promise((resolve) => setTimeout(resolve, 50)); // let the file fail
+  log.write('after the failure\n');
+  await end(log);
+  return errors;
 }
 
 /**
@@ -51,5 +75,17 @@ describe('the server log stays bounded', () => {
     await end(log);
 
     assert.match(readFileSync(path, 'utf8'), /^a{100}\n=== could not roll over this log, .+ ===\nb{100}$/);
+  });
+
+  it('drops the output, rather than throwing, when the disk is full', { skip: !existsSync('/dev/full') }, async () => {
+    // Linux's /dev/full fails every write with ENOSPC, as a full disk does.
+    const errors = await writeToBrokenLog(new RotatingLogFile('/dev/full', 1_000_000));
+    assert.deepEqual(errors, []);
+  });
+
+  it('drops the output, rather than throwing, when the log cannot be opened', async () => {
+    mkdirSync(path); // a folder where the log file should be
+    const errors = await writeToBrokenLog(new RotatingLogFile(path, 1_000_000)); // under the cap: no rollover
+    assert.deepEqual(errors, []);
   });
 });
