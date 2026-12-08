@@ -379,6 +379,7 @@ const close = () => desktop?.windowClose?.();
         <AppBarButton
           class="bar-split-toggle"
           icon="monitor-multiple"
+          :icon-size="18"
           :tooltip="
             lightboxWindow.live
               ? 'Bring the Lightbox window to the front'
@@ -401,6 +402,7 @@ const close = () => desktop?.windowClose?.();
       <AppBarButton
         v-else-if="lightboxOpen"
         icon="open-in-new"
+        :icon-size="18"
         tooltip="Move the Lightbox to a window of its own, for a second display"
         data-testid="titlebar-detach"
         @click="emit('detach-lightbox')"
@@ -429,6 +431,7 @@ const close = () => desktop?.windowClose?.();
         >
         <AppBarButton
           icon="close"
+          :icon-size="18"
           aria-label="Dismiss update alert"
           :tooltip="`Dismiss v${latestVersion} update alert`"
           @click.prevent="dismissUpdateAlert"
@@ -455,6 +458,7 @@ const close = () => desktop?.windowClose?.();
       >
         <AppBarButton
           icon="book-open-variant"
+          :icon-size="18"
           tooltip="What PixlStash can do (F1)"
           :active="currentWorkspace === 'guide'"
           :aria-current="currentWorkspace === 'guide' ? 'page' : undefined"
@@ -467,6 +471,7 @@ const close = () => desktop?.windowClose?.();
         v-if="!slim"
         class="titlebar-settings"
         icon="cog-outline"
+        :icon-size="18"
         tooltip="Settings"
         @click="emit('open-settings')"
       />

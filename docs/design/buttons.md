@@ -1147,6 +1147,18 @@ glyph renders as drawn.
 Every other size lands the stroke on a fraction and the browser softens the
 edge. 22px is the fallback if 24 reads too large; it is at least on the ramp.
 
+#### Carve-out: the title bar takes one glyph size (approved 2026-12-08)
+
+The title bar is one short row of bar buttons, most of them labelled: the
+library picker, Tasks, Guide. Beside their 18px glyphs, Settings' 24px cog
+read as a bigger, different kind of icon (the owner's report, a follow-up to
+#3357 and #3360). So **in the title bar, every bar button's glyph is 18px,**
+the labelled size. Settings, the update alert's dismiss, and every button that
+folds to its glyph in a narrow window (Tasks, Guide, the Lightbox's) pass
+`iconSize` 18. Rule three still holds everywhere else: a toolbar has
+its icon-only buttons in groups of their own, so they do not sit glyph to
+glyph with a labelled one.
+
 #### Nothing gets taller
 
 The band is 36px, the button 32px, so a 24px glyph has 4px inside the button
