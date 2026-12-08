@@ -18,7 +18,7 @@
           :sets="p.sets"
           :current-id="p.setId"
           choice-only
-          @choose="(set) => (p.setId = set.id)"
+          @choose="(set) => chooseSet(p, set)"
         />
         <ul class="skin-finish__rows">
           <li v-for="layer in membersOf(p)" :key="layer.id" class="skin-finish__row">
@@ -32,7 +32,7 @@
               :max="rangeOf(layer.kind).max"
               step="0.01"
               :value="p.drafts[layer.id] ?? layer.strength"
-              :aria-label="`Strength of ${layer.name} for this run`"
+              :aria-label="`Visibility of ${layer.name} for this run`"
               :aria-valuetext="fmt(p.drafts[layer.id] ?? layer.strength)"
               :data-testid="`skin-finish-strength-${layer.id}`"
               @input="setDraft(p, layer.id, Number($event.target.value))"
@@ -178,6 +178,13 @@ async function loadPeople(ids) {
   } finally {
     if (seq === peopleSeq) loading.value = false;
   }
+}
+
+/** Another set for a person: the strengths changed for this run were the old set's, so they go. */
+function chooseSet(p, set) {
+  if (p.setId === set.id) return;
+  p.setId = set.id;
+  p.drafts = {};
 }
 
 watch(() => props.pictureIds.join(","), () => loadPeople(props.pictureIds), { immediate: true });

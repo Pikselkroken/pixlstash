@@ -1,13 +1,8 @@
 <template>
-  <!-- Layer editor (design D v2, section 2): a drill-in that replaces the set's
-       layer list. The breadcrumb keeps the set in view. Moles are placed on the
-       open picture; freckles and blemishes are sliders and a count. -->
+  <!-- A layer's own sliders, open under its row in the set. Moles are placed on
+       the open picture; freckles and blemishes are sliders and a count. Every
+       change is drawn on the picture's preview before it is saved. -->
   <div class="skin-layer" data-testid="skin-layer-editor">
-    <nav class="skin-layer__crumbs" aria-label="Where this layer is">
-      <span>{{ setName }}</span>
-      <span aria-hidden="true">›</span>
-      <span class="skin-layer__crumb-current" aria-current="page">{{ title }}</span>
-    </nav>
 
     <div v-if="otherSets.length" class="skin-layer__shared" role="note">
       <v-icon size="16" aria-hidden="true">mdi-link-variant</v-icon>
@@ -54,7 +49,7 @@
           />
         </svg>
       </div>
-      <p class="skin-layer__hint">Click her face to add a mole. Up to {{ maxMoles }}.</p>
+      <p class="skin-layer__hint">Click the face to add a mole. Up to {{ maxMoles }}.</p>
       <button
         type="button"
         class="skin-layer__copy"
@@ -154,23 +149,6 @@
       </button>
     </template>
 
-    <label class="skin-layer__field">
-      <span>Darkness</span>
-      <input
-        v-model.number="strengthDraft"
-        type="range"
-        :min="range.min"
-        :max="range.max"
-        step="0.01"
-        data-testid="skin-layer-strength"
-      />
-      <output>{{ fmt(strengthDraft) }}</output>
-    </label>
-    <p class="skin-layer__hint">
-      Darkness belongs to the layer ({{ fmt(range.min) }}–{{ fmt(range.max) }}). Each mole
-      keeps its own place and size on her face map.
-    </p>
-
     <p v-if="error" class="skin-layer__error" role="alert">{{ error }}</p>
 
     <footer class="skin-layer__footer">
@@ -191,18 +169,19 @@ import { computed, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
 import { faceMapForPicture } from "../../api/skinDetail.js";
-import { kindLabel, strengthRange } from "../../utils/skinDetail.js";
+import { errorMessage } from "../../utils/apiError.js";
 
 /**
- * @prop layer - the Layer being edited, or null for a new one.
+ * @prop layer - the Layer being edited (a just-added one included).
  * @prop kind - "moles" | "freckles" | "blemishes".
  * @prop pictureSrc - the picture's own URL (from the api layer), for moles.
- * @prop strength - the layer's strength in this set now.
- * @emits save({ body, strength }) - `body` is the layer request for the kind.
+ * @emits draft(settings) - on every slider or mole change, the unsaved settings for the preview:
+ *   `{amount, nose}`, `{moles: [{u, v, d_mm}]}` or `{count}`.
+ * @emits save({ body }) - `body` is the layer request for the kind.
  * @emits copy, reshuffle, cancel
  */
 const props = defineProps({
-  layer: { type: Object, default: null },
+  layer: { type: Object, required: true },
   kind: { type: String, required: true },
   characterId: { type: Number, required: true },
   pictureId: { type: [Number, String], default: null },
@@ -210,10 +189,9 @@ const props = defineProps({
   setName: { type: String, default: "" },
   otherSets: { type: Array, default: () => [] },
   limits: { type: Object, required: true },
-  strength: { type: Number, default: null },
   saving: { type: Boolean, default: false },
 });
-const emit = defineEmits(["save", "copy", "reshuffle", "cancel"]);
+const emit = defineEmits(["draft", "save", "copy", "reshuffle", "cancel"]);
 
 const imgRef = ref(null);
 const natural = ref({ w: 0, h: 0 });
@@ -225,16 +203,11 @@ const amount = ref(props.layer?.amount ?? props.limits.freckles?.amount?.[2] ?? 
 const nose = ref(props.layer?.nose ?? props.limits.freckles?.nose?.[2] ?? 0);
 const count = ref(props.limits.blemish_count?.[2] ?? 6);
 const maxMoles = computed(() => props.limits.max_moles ?? 3);
-const range = computed(() => strengthRange(props.limits, props.kind) ?? { min: 0, max: 1, default: 1 });
-const strengthDraft = ref(props.strength ?? range.value.default);
 const sizeRange = computed(() => {
   const r = props.limits.moles_d_mm;
   return Array.isArray(r) && r.length >= 2 ? { min: r[0], max: r[1] } : null;
 });
 const selectedMole = computed(() => moles.value[selected.value] ?? null);
-const title = computed(() =>
-  props.layer?.name ?? `${kindLabel(props.kind)} · new`,
-);
 const otherNames = computed(() => props.otherSets.map((s) => s.name).join(" and "));
 
 function fmt(v) {
@@ -266,15 +239,24 @@ watch(
   () => refreshRings(),
 );
 
+/** The unsaved settings the preview draws. */
+function settings() {
+  if (props.kind === "moles") return { moles: moles.value.map(({ u, v, d_mm }) => ({ u, v, d_mm })) };
+  if (props.kind === "freckles") return { amount: Number(amount.value), nose: Number(nose.value) };
+  return { count: Number(count.value) };
+}
+
 watch(
-  () => props.strength,
-  (value) => {
-    if (value != null) strengthDraft.value = value;
-  },
+  () => JSON.stringify(settings()),
+  () => emit("draft", settings()),
 );
+
+// Only the newest asking may set the rings: a slider drag sends several.
+let ringsSeq = 0;
 
 /** Ask the server where the moles sit on the picture, for the rings. */
 async function refreshRings() {
+  const seq = (ringsSeq += 1);
   if (!props.pictureId || !moles.value.length || !natural.value.w) {
     rings.value = [];
     return;
@@ -284,8 +266,10 @@ async function refreshRings() {
       character_id: props.characterId,
       to_picture: moles.value.map((m) => ({ u: m.u, v: m.v, d_mm: m.d_mm })),
     });
+    if (seq !== ringsSeq) return;
     rings.value = (answer.to_picture ?? []).map((p) => ({ x: p.x, y: p.y, d: p.d_px }));
   } catch (e) {
+    if (seq !== ringsSeq) return;
     console.error("Couldn't place the mole rings on the picture", e);
     error.value = "The moles could not be placed on this picture.";
     rings.value = [];
@@ -335,8 +319,7 @@ async function addMoleAt(x, y) {
     await refreshRings();
   } catch (e) {
     console.error("Couldn't add a mole on this face", e);
-    error.value =
-      e?.response?.data?.detail || "That spot is not on a face that can be mapped.";
+    error.value = errorMessage(e, "That spot is not on a face that can be mapped.");
   }
 }
 
@@ -348,21 +331,11 @@ function removeMole(index) {
 
 function save() {
   error.value = "";
-  const strength = Number(strengthDraft.value);
-  if (props.kind === "moles") {
-    if (!moles.value.length) {
-      error.value = "Add at least one mole, or cancel.";
-      return;
-    }
-    emit("save", {
-      strength,
-      body: { moles: moles.value.map(({ u, v, d_mm }) => ({ u, v, d_mm })) },
-    });
-  } else if (props.kind === "freckles") {
-    emit("save", { strength, body: { amount: Number(amount.value), nose: Number(nose.value) } });
-  } else {
-    emit("save", { strength, body: { count: Number(count.value) } });
+  if (props.kind === "moles" && !moles.value.length) {
+    error.value = "Add at least one mole, or cancel.";
+    return;
   }
+  emit("save", { body: settings() });
 }
 </script>
 
@@ -372,19 +345,6 @@ function save() {
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-3);
-}
-
-.skin-layer__crumbs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
-  opacity: var(--opacity-text-secondary);
-}
-
-.skin-layer__crumb-current {
-  font-weight: var(--weight-semibold);
-  opacity: 1;
 }
 
 .skin-layer__shared {

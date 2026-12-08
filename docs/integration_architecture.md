@@ -2315,7 +2315,7 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, moles?, count?, reshuffle?}` |
 | POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
-| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?}}}`. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?}}}`. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?}` (freckles), `{moles: [{u, v, d_mm}]}` or `{count}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
 | POST | `/pictures/{picture_id}/skin-detail/face-map` | `{face_id, bbox, to_picture: [{x, y, d_px}], to_map: [{u, v, d_mm, part}]}`. Body `{character_id, face_id?, to_picture?: [{u, v, d_mm}], to_map?: [{x, y, d_px}]}` (picture pixels) |
 
 A layer or set id is always looked up under the person in the path. Another

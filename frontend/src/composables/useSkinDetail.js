@@ -33,13 +33,15 @@ export function useSkinDetail(characterIdRef) {
 
   async function load() {
     const id = characterIdRef.value;
+    // Taken first, so a reading of the person before is dropped when it lands.
+    const seq = (requestSeq += 1);
     if (id == null) {
       limits.value = null;
       layers.value = [];
       sets.value = [];
+      loading.value = false;
       return;
     }
-    const seq = (requestSeq += 1);
     loading.value = true;
     try {
       const data = await getSkinDetail(id);

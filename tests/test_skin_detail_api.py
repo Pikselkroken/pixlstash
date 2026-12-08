@@ -445,6 +445,117 @@ def test_a_preview_names_a_set_the_person_does_not_have(env):
     assert r.status_code == 422, r.text
 
 
+def _preview(env, cid, choice):
+    return env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview",
+        json={"people": {str(cid): choice}},
+    )
+
+
+def test_a_preview_draws_a_layers_unsaved_settings_and_saves_none(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Drafts")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": layer["id"], "strength": 0.6}]},
+    )
+    lid = str(layer["id"])
+    saved = _preview(env, env.Alder, {"set_id": mine["id"]})
+    m = layer["moles"][0]
+    big = {"u": m["u"], "v": m["v"], "d_mm": 8.0}
+    drafted = _preview(
+        env, env.Alder, {"set_id": mine["id"], "layers": {lid: {"moles": [big]}}}
+    )
+    assert saved.status_code == 200 and drafted.status_code == 200, drafted.text
+    assert drafted.content != saved.content
+    after = next(
+        x
+        for x in env.client.get(_url(env.Alder)).json()["layers"]
+        if x["id"] == layer["id"]
+    )
+    assert after["moles"] == layer["moles"]
+    # A setting the kind does not have, a size past the core's limit and a layer outside the set are refused.
+    for drafts in (
+        {lid: {"amount": 0.5}},
+        {lid: {"moles": [dict(big, d_mm=25.0)]}},
+        {"999999": {"moles": [big]}},
+    ):
+        r = _preview(env, env.Alder, {"set_id": mine["id"], "layers": drafts})
+        assert r.status_code == 422, (drafts, r.text)
+
+
+def test_an_empty_mole_layer_is_made_for_its_editor_and_previews(env):
+    # Add layer opens a new mole layer's editor at once, so the layer starts with no moles and no picture.
+    mine = _make_set(env, env.Alder, "Empty moles")
+    r = env.client.post(
+        _url(env.Alder, "/layers"),
+        json={"kind": "moles", "moles": [], "set_id": mine["id"]},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["moles"] == [] and r.json()["set_ids"] == [mine["id"]]
+    assert _preview(env, env.Alder, {"set_id": mine["id"]}).status_code == 200
+
+
+def test_a_previewed_blemish_count_is_placed_as_a_save_places_it(env, monkeypatch):
+    moles = _make_moles(env, env.Alder, env.picture)["moles"]
+    r = env.client.post(
+        _url(env.Alder, "/layers"), json={"kind": "blemishes", "count": 2, "seed": 41}
+    )
+    assert r.status_code == 201, r.text
+    blem = r.json()
+    mine = _make_set(env, env.Alder, "Blemish drafts")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": blem["id"], "strength": 1.0}]},
+    )
+    seen = []
+    real = B.place_blemishes
+
+    def place(seed, count, avoid):
+        seen.append((seed, count, avoid))
+        return real(seed, count, avoid)
+
+    monkeypatch.setattr(B, "place_blemishes", place)
+    r = _preview(
+        env,
+        env.Alder,
+        {"set_id": mine["id"], "layers": {str(blem["id"]): {"count": 5}}},
+    )
+    assert r.status_code == 200, r.text
+    seed, count, avoid = seen[-1]
+    assert (seed, count) == (41, 5)
+    assert {(m["u"], m["v"]) for m in moles} <= {(m["u"], m["v"]) for m in avoid}
+
+
+def test_unusable_mole_numbers_names_and_colours_are_refused_in_plain_words(env):
+    r = env.client.post(
+        _url(env.Alder, "/layers"),
+        json={
+            "kind": "moles",
+            "picture_id": env.picture,
+            "moles": [{"x": None, "y": 200, "d_px": 8}],
+        },
+    )
+    assert r.status_code == 422, r.text
+    assert "not usable" in r.text
+    r = env.client.post(
+        _url(env.Alder, "/sets"), json={"name": "Big", "colour": 10**30}
+    )
+    assert r.status_code == 422, r.text
+    mine = _make_set(env, env.Alder, "Named")
+    r = env.client.patch(_url(env.Alder, f"/sets/{mine['id']}"), json={"name": "   "})
+    assert r.status_code == 422, r.text
+    layer = _make_moles(env, env.Alder, env.picture)
+    r = env.client.patch(_url(env.Alder, f"/layers/{layer['id']}"), json={"name": "  "})
+    assert r.status_code == 422, r.text
+    # In range, they still save.
+    r = env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"), json={"name": " Renamed ", "colour": 7}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "Renamed" and r.json()["colour"] == 7
+
+
 def test_the_face_map_round_trips_a_point(env):
     r = env.client.post(
         f"{API_PREFIX}/pictures/{env.picture}/skin-detail/face-map",
@@ -535,6 +646,22 @@ def test_a_full_restore_brings_back_maps_deleted_after_the_snapshot(tmp_path):
     assert (live / "newer.npz").read_bytes() == b"made after"
     # A snapshot taken before any map existed restores nothing.
     assert restore_skin_detail_maps(str(root), "snapshots/none.manifest.json") == 0
+
+
+def test_a_restore_never_writes_through_a_link_in_the_live_folder(tmp_path):
+    from pixlstash.services.snapshot_service import restore_skin_detail_maps
+
+    root = tmp_path / "vault"
+    kept = root / "snapshots" / "u.skin_detail" / "3"
+    kept.mkdir(parents=True)
+    (kept / "gone.npz").write_bytes(b"old map")
+    live = root / "skin_detail" / "3"
+    live.mkdir(parents=True)
+    outside = tmp_path / "outside.npz"
+    (live / "gone.npz").symlink_to(outside)  # dangling, and pointing out of the vault
+
+    assert restore_skin_detail_maps(str(root), "snapshots/u.manifest.json") == 0
+    assert not outside.exists()
 
 
 def test_a_new_blemish_layer_keeps_away_from_the_persons_moles(env, monkeypatch):

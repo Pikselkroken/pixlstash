@@ -594,7 +594,7 @@
               ></div>
               <!-- A skin detail set drawn over the picture, not saved (Edit tab). -->
               <img
-                v-if="skinPreview"
+                v-if="skinPreview && sidebarTab === 'edit'"
                 class="skin-detail-preview"
                 :src="skinPreview.url"
                 alt=""

@@ -43,7 +43,7 @@ import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
 // the mole range here is 0.3 to 0.7, not the 0.4 to 0.65 default.
 const LIMITS = {
   strength: { freckles: [0, 1, 1], moles: [0.3, 0.7, 0.45], blemishes: [0, 1, 1] },
-  freckles: { amount: [0, 0.67, 0.24], nose: [0, 1, 0.3] },
+  freckles: { amount: [0, 1.1, 0.24], nose: [0, 1, 0.3] },
   max_moles: 3,
   max_blemishes: 8,
   blemish_count: [0, 8, 6],
@@ -232,27 +232,110 @@ describe("SkinDetailSection", () => {
     expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
   });
 
-  // A new layer whose strength save fails is kept: the retry saves that layer
-  // again rather than making a second one.
-  it("retrying a new layer after its set save failed does not make it twice", async () => {
-    skinApi.createSkinLayer.mockResolvedValue({ ...LAYERS[0], id: 12 });
-    skinApi.patchSkinSet.mockRejectedValueOnce(new Error("offline"));
-    skinApi.patchSkinLayer.mockResolvedValue({ ...LAYERS[0], id: 12 });
+  // A layer added from the menu opens its own sliders at once, inside its row;
+  // Cancel takes the just-added layer back.
+  it("an added layer opens its sliders in its row, and Cancel takes it back", async () => {
+    const FRESH = { id: 11, character_id: 3, name: "Freckles", kind: "freckles", set_ids: [1], amount: 0.24, nose: 0.3 };
+    const withFresh = {
+      limits: LIMITS,
+      layers: [...LAYERS, FRESH],
+      sets: [{ ...SETS[0], layers: [...SETS[0].layers, { layer_id: 11, strength: 1 }] }, SETS[1]],
+    };
+    skinApi.createSkinLayer.mockImplementation(async () => {
+      skinApi.getSkinDetail.mockResolvedValue(withFresh);
+      return FRESH;
+    });
+    skinApi.deleteSkinLayer.mockResolvedValue(undefined);
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-add-layer"]').trigger("click");
+    await wrapper.findAll("button.ctx-item").find((b) => b.text().startsWith("Freckles")).trigger("click");
+    await settle();
+    const rows = wrapper.findAll('[data-testid="skin-detail-layer"]');
+    const fresh = rows.find((r) => r.find(".skin-detail__name").text() === "Freckles");
+    expect(fresh.find('[data-testid="skin-layer-editor"]').exists()).toBe(true);
+    expect(fresh.find('[data-testid="skin-layer-amount"]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-testid="skin-layer-editor"]')).toHaveLength(1);
+
+    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("cancel");
+    await settle();
+    expect(skinApi.deleteSkinLayer).toHaveBeenCalledWith(3, 11);
+    expect(wrapper.find('[data-testid="skin-layer-editor"]').exists()).toBe(false);
+  });
+
+  // Edit is a button on the layer's own line, not an item in its menu.
+  it("Edit sits on the layer's line and opens and closes its sliders", async () => {
+    const wrapper = mountSection();
+    await settle();
+    const edit = wrapper.get('[data-testid="skin-detail-edit-8"]');
+    expect(edit.element.closest(".skin-detail__head")).toBeTruthy();
+    const rowItems = wrapper.findAll('[data-testid="skin-detail-layer"] .ctx-item');
+    expect(rowItems.length).toBeGreaterThan(0);
+    expect(rowItems.some((b) => b.text().startsWith("Edit"))).toBe(false);
+    await edit.trigger("click");
+    await settle();
+    expect(edit.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.find('[data-testid="skin-layer-count"]').exists()).toBe(true);
+    await edit.trigger("click");
+    await settle();
+    expect(wrapper.find('[data-testid="skin-layer-editor"]').exists()).toBe(false);
+    expect(skinApi.deleteSkinLayer).not.toHaveBeenCalled();
+  });
+
+  // Moving a slider inside a layer is drawn on the preview before it is saved.
+  it("the open layer's sliders are previewed before they are saved", async () => {
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-edit-8"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-testid="skin-layer-count"]').setValue(3);
+    await new Promise((r) => setTimeout(r, 200));
+    await settle();
+    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, layers: { 8: { count: 3 } } },
+    });
+    expect(skinApi.patchSkinLayer).not.toHaveBeenCalled();
+  });
+
+  // Saving a layer keeps the set's order, and another row's unsaved strength stays unsaved.
+  it("saving a layer keeps the set's order and the other rows' drafts", async () => {
+    skinApi.patchSkinLayer.mockResolvedValue(LAYERS[0]);
     skinApi.patchSkinSet.mockResolvedValue(SETS[0]);
     const wrapper = mountSection();
     await settle();
-    wrapper.vm.$.setupState.startNewLayer("moles");
+    const other = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    other.element.value = "0.3";
+    await other.trigger("input");
+    const mine = wrapper.get('[data-testid="skin-detail-strength-7"]');
+    mine.element.value = "0.6";
+    await mine.trigger("input");
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
     await settle();
-    const save = { body: { moles: [] }, strength: 0.5 };
-    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("save", save);
+    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("save", { body: { moles: [] } });
     await settle();
-    expect(skinApi.createSkinLayer).toHaveBeenCalledTimes(1);
-    expect(skinApi.createSkinLayer.mock.calls[0][1].set_id).toBe(1);
-    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("save", save);
-    await settle();
-    expect(skinApi.createSkinLayer).toHaveBeenCalledTimes(1);
-    expect(skinApi.patchSkinLayer).toHaveBeenCalledWith(3, 12, { moles: [] });
+    expect(skinApi.patchSkinLayer).toHaveBeenCalledWith(3, 7, { moles: [] });
+    expect(skinApi.patchSkinSet).toHaveBeenCalledWith(3, 1, {
+      layers: [
+        { layer_id: 7, strength: 0.6 },
+        { layer_id: 8, strength: 0.8 },
+      ],
+    });
+    expect(wrapper.vm.drafts).toEqual({ 8: 0.3 });
   });
+
+  // The person picker answers in text; choosing the second person shows that person.
+  it("choosing another person shows that person's sets", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 5 }]);
+    charactersApi.getCharacterName.mockImplementation(async (id) => ({ name: id === 5 ? "The Cartographer" : "The Botanist" }));
+    const wrapper = mountSection();
+    await settle();
+    const select = wrapper.get('[data-testid="skin-detail-person"] select');
+    await select.setValue("5");
+    await settle();
+    expect(wrapper.find('[data-testid="skin-detail-band"]').exists()).toBe(true);
+    expect(skinApi.getSkinDetail).toHaveBeenLastCalledWith(5);
+  });
+
   // A reading of the people that fails after the picture has moved on must not
   // wipe the newer picture's people.
   it("a stale failed reading of the people leaves the newer picture's people", async () => {

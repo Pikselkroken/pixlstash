@@ -10,7 +10,7 @@ import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
 
 const LIMITS = {
   strength: { freckles: [0, 1, 1], moles: [0.4, 0.65, 0.5], blemishes: [0, 1, 1] },
-  freckles: { amount: [0, 0.67, 0.24], nose: [0, 1, 0.3] },
+  freckles: { amount: [0, 1.1, 0.24], nose: [0, 1, 0.3] },
   max_moles: 3,
   max_blemishes: 8,
   blemish_count: [0, 8, 6],
@@ -28,10 +28,26 @@ describe("SkinDetailLayerEditor", () => {
       blemishes: [{ id: "a" }, { id: "b" }, { id: "c" }],
     };
     const wrapper = mount(SkinDetailLayerEditor, {
-      props: { layer, kind: "blemishes", characterId: 3, limits: LIMITS, strength: 1 },
+      props: { layer, kind: "blemishes", characterId: 3, limits: LIMITS },
     });
     expect(wrapper.get('[data-testid="skin-layer-count"]').element.value).toBe("3");
     await wrapper.get('[data-testid="skin-layer-save"]').trigger("click");
     expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 3 });
+  });
+
+  // Each slider move is reported for the preview, with the kind's settings only; the
+  // layer's visibility is its row's slider, not the editor's.
+  it("reports each freckle slider move as a draft, and has no visibility slider of its own", async () => {
+    const layer = { id: 9, name: "Freckles", kind: "freckles", set_ids: [1], amount: 0.24, nose: 0.3 };
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: { layer, kind: "freckles", characterId: 3, limits: LIMITS },
+    });
+    expect(wrapper.emitted("draft")).toBeUndefined();
+    const amount = wrapper.get('[data-testid="skin-layer-amount"]');
+    expect(amount.attributes("max")).toBe("1.1");
+    await amount.setValue(0.9);
+    expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ amount: 0.9, nose: 0.3 });
+    expect(wrapper.find('[data-testid="skin-layer-strength"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Darkness");
   });
 });

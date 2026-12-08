@@ -72,10 +72,10 @@ def _copy_skin_detail_maps(vault_root: str, dest_rel: str) -> None:
     A vault with no freckle maps copies nothing. A failed copy removes its partial folder and raises, so a snapshot
     is never recorded without the maps it was meant to carry.
     """
-    src = os.path.join(vault_root, SKIN_DETAIL_DIR)
+    src = resolve_path_within(vault_root, SKIN_DETAIL_DIR)
     if not os.path.isdir(src):
         return
-    dest = os.path.join(vault_root, dest_rel)
+    dest = resolve_path_within(vault_root, dest_rel)
     try:
         shutil.copytree(src, dest, copy_function=_link_or_copy)
     except OSError as exc:
@@ -92,7 +92,15 @@ def _copy_skin_detail_maps(vault_root: str, dest_rel: str) -> None:
 
 def _remove_snapshot_maps(vault_root: str, dest_rel: str) -> None:
     """Remove a snapshot's copy of the skin-detail maps. A missing folder is fine; any other failure is logged."""
-    dest = os.path.join(vault_root, dest_rel)
+    try:
+        dest = resolve_path_within(vault_root, dest_rel)
+    except ValueError as exc:
+        logger.error(
+            "SnapshotService: refused to remove skin-detail maps %r outside the vault: %s",
+            dest_rel,
+            exc,
+        )
+        return
     if not os.path.isdir(dest):
         return
     try:
@@ -115,18 +123,28 @@ def restore_skin_detail_maps(vault_root: str, manifest_relative_path: str) -> in
     Returns:
         The number of files copied back.
     """
-    src = os.path.join(
+    src = resolve_path_within(
         vault_root, SnapshotService._skin_detail_relative_path(manifest_relative_path)
     )
     if not os.path.isdir(src):
         return 0
-    live = os.path.join(vault_root, SKIN_DETAIL_DIR)
+    live = resolve_path_within(vault_root, SKIN_DETAIL_DIR)
     copied = 0
     for folder, _dirs, files in os.walk(src):
         for name in files:
             source = os.path.join(folder, name)
-            target = os.path.join(live, os.path.relpath(source, src))
-            if os.path.exists(target):
+            try:
+                # Resolved, so a link left in the live folder cannot carry the copy outside it.
+                target = resolve_path_within(live, os.path.relpath(source, src))
+            except ValueError as exc:
+                logger.error(
+                    "SnapshotService: refused to restore the skin-detail map %s outside the vault: %s",
+                    source,
+                    exc,
+                )
+                continue
+            # lexists: a dangling link is still something live, never written through.
+            if os.path.lexists(target):
                 continue
             try:
                 os.makedirs(os.path.dirname(target), exist_ok=True)

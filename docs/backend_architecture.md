@@ -1887,7 +1887,7 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-0.67) and `nose` (0-1) dials. `moles`: up to 3 moles, each
+  seeded program freckles for the `amount` (0-1.10; 1.10 draws every program freckle of the full face, and the judged half face is 0.67) and `nose` (0-1) dials. `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 8 records (faded / red / healed, each with a seed).
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
   layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
@@ -1950,8 +1950,10 @@ combined, 0 pixels different.
   draws each person's first set at its saved strengths. Map files are loaded only for the sets drawn. A face
   that cannot be measured or drawn is reported through `report_error` as "A face of <name> was left as it
   was: <reason>", and the picture is returned unchanged when no person on it has a set.
-- **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin,
-  saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
+- **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin, plus a
+  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose} | {moles} | {count}}`,
+  applied by `_drafted` to a copy of the layer and checked by `check_layer`; a blemish count is placed with the
+  layer's seed away from the person's moles, as a save places it). It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
   the CORS middleware, `expose_headers`).
 - **Landmarks** are measured once per server by `landmark_app()` (CPU, reused), not per request.
 

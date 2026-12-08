@@ -14,12 +14,12 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 import cv2
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character
@@ -40,24 +40,32 @@ from pixlstash.skin_detail.layers import MAX_BLEMISHES, MAX_MOLES
 logger = get_logger(__name__)
 
 KINDS = Literal["freckles", "moles", "blemishes"]
-# A set's colour is an index into the frontend's palette, which cycles like projects'.
+# A set's colour is an index into the frontend's palette, which cycles like projects'. The cap only keeps the
+# number inside what the database stores.
 COLOUR_MIN = 0
+COLOUR_MAX = 10_000
+
+
+def _stripped_name(value: str) -> str:
+    """A set or layer name without its outer spaces; a name of spaces only is refused."""
+    value = value.strip()
+    if not value:
+        raise ValueError("The name cannot be empty.")
+    return value
+
+
+# Every set and layer name: 1-200 characters once its outer spaces are gone.
+Name = Annotated[
+    str, Field(min_length=1, max_length=200), AfterValidator(_stripped_name)
+]
 
 
 class SetCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    name: str = Field(min_length=1, max_length=200)
-    colour: Optional[int] = Field(default=None, ge=COLOUR_MIN)
+    name: Name
+    colour: Optional[int] = Field(default=None, ge=COLOUR_MIN, le=COLOUR_MAX)
     copy_of: Optional[int] = None
-
-    @field_validator("name")
-    @classmethod
-    def _named(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("The set needs a name.")
-        return value
 
 
 class LayerRef(BaseModel):
@@ -70,8 +78,8 @@ class LayerRef(BaseModel):
 class SetPatch(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
-    colour: Optional[int] = Field(default=None, ge=COLOUR_MIN)
+    name: Optional[Name] = None
+    colour: Optional[int] = Field(default=None, ge=COLOUR_MIN, le=COLOUR_MAX)
     layers: Optional[list[LayerRef]] = None
 
 
@@ -82,7 +90,7 @@ class LayerCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     kind: KINDS
-    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    name: Optional[Name] = None
     set_id: Optional[int] = None
     picture_id: Optional[int] = None
     face_id: Optional[int] = None
@@ -94,7 +102,7 @@ class LayerCreate(BaseModel):
 class LayerPatch(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    name: Optional[Name] = None
     amount: Optional[float] = None
     nose: Optional[float] = None
     moles: Optional[list[dict[str, Any]]] = Field(default=None, max_length=MAX_MOLES)
@@ -107,21 +115,8 @@ class LayerPatch(BaseModel):
 class LayerCopy(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    name: Optional[Name] = None
     replace_in_set: Optional[int] = None
-
-
-class PersonChoice(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    set_id: int
-    strengths: dict[str, float] = Field(default_factory=dict)
-
-
-class PreviewBody(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    people: dict[str, PersonChoice] = Field(default_factory=dict)
 
 
 class MapPoint(BaseModel):
@@ -132,6 +127,32 @@ class MapPoint(BaseModel):
     u: float
     v: float
     d_mm: float = Field(gt=0, le=20)
+
+
+class LayerDraft(BaseModel):
+    """Unsaved settings of one layer, for a preview while the layer is edited. Each field is checked against the
+    layer's kind and limits as a saved one would be."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    amount: Optional[float] = None
+    nose: Optional[float] = None
+    moles: Optional[list[MapPoint]] = Field(default=None, max_length=MAX_MOLES)
+    count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
+
+
+class PersonChoice(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    set_id: int
+    strengths: dict[str, float] = Field(default_factory=dict)
+    layers: dict[str, LayerDraft] = Field(default_factory=dict)
+
+
+class PreviewBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    people: dict[str, PersonChoice] = Field(default_factory=dict)
 
 
 class PicturePoint(BaseModel):
@@ -288,7 +309,13 @@ def _mole_records(
     except ValueError as exc:
         raise _unprocessable(exc) from exc
     for m in moles:
-        uv = S.picture_to_map(face, float(m["x"]), float(m["y"]))
+        try:
+            x, y, d_px = float(m["x"]), float(m["y"]), float(m["d_px"])
+        except (TypeError, ValueError) as exc:
+            raise _unprocessable(
+                ValueError(f"A mole's numbers are not usable: {exc}")
+            ) from exc
+        uv = S.picture_to_map(face, x, y)
         if uv is None:
             raise HTTPException(
                 status_code=422,
@@ -299,7 +326,7 @@ def _mole_records(
                 id=S.new_id("m"),
                 u=uv[0],
                 v=uv[1],
-                d_mm=float(m["d_px"]) / face.px_per_mm,
+                d_mm=d_px / face.px_per_mm,
             )
         )
     return out
@@ -747,10 +774,24 @@ def create_router(server) -> APIRouter:
         except ValueError as exc:
             raise _unprocessable(exc) from exc
         people = S.picture_context(server, picture_id, bgr)["people"]
-        spec = {
-            key: {"set_id": choice.set_id, "strengths": choice.strengths}
-            for key, choice in body.people.items()
-        }
+        spec = {}
+        for key, choice in body.people.items():
+            spec[key] = {
+                "set_id": choice.set_id,
+                "strengths": choice.strengths,
+                "layers": {
+                    lid: draft.model_dump(exclude_none=True)
+                    for lid, draft in choice.layers.items()
+                },
+            }
+            # A blemish count is placed as a save would place it: away from the person's moles.
+            if key in people and any(
+                d.count is not None for d in choice.layers.values()
+            ):
+                spec[key]["avoid"] = studio_db.run_read(
+                    server.vault,
+                    lambda session, cid=int(key): S.person_moles(session, cid),
+                )
         try:
             out, drawn, messages = S.draw_people(bgr, people, spec)
         except ValueError as exc:

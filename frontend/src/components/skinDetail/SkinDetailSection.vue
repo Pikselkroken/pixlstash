@@ -1,8 +1,8 @@
 <template>
   <!-- The Edit tab's Skin detail section (design D v2): a person, then one of
-       her sets, then that set's layers with a strength each. Preview and Apply
+       their sets, then that set's layers with a visibility each. Preview and Apply
        use the chosen set for this picture only. -->
-  <div class="skin-detail" data-testid="skin-detail">
+  <div ref="root" class="skin-detail" data-testid="skin-detail">
     <div class="section-label section-label--on-dark">
       <span>Skin detail</span>
     </div>
@@ -13,13 +13,15 @@
     </p>
 
     <template v-else-if="person">
+      <!-- A native select answers in text; person ids are numbers. -->
       <AppSelect
         v-if="people.length > 1"
-        v-model="personId"
+        :model-value="personId"
         label="Person"
         hide-label
         :options="personOptions"
         data-testid="skin-detail-person"
+        @update:model-value="(value) => (personId = Number(value))"
       />
 
       <SkinDetailSetBand
@@ -36,7 +38,7 @@
 
       <template v-else-if="!skin.sets.value.length">
         <p class="skin-detail__note">
-          {{ person.name }} has no skin detail sets. Her layers are kept and can go into a new one.
+          {{ person.name }} has no skin detail sets. Any layers already made are kept and can go into a new one.
         </p>
         <button
           type="button"
@@ -56,19 +58,71 @@
             class="skin-detail__row"
             data-testid="skin-detail-layer"
           >
-            <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
-              kindIcon(layer.kind)
-            }}</v-icon>
-            <div class="skin-detail__info">
+            <div class="skin-detail__head">
+              <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
+                kindIcon(layer.kind)
+              }}</v-icon>
               <span class="skin-detail__name">{{ layer.name }}</span>
-              <span class="skin-detail__summary">{{ layerSummary(layer) }}</span>
+              <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
+                <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
+                also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
+              </span>
+              <button
+                type="button"
+                class="skin-detail__edit"
+                :aria-expanded="editor?.layer.id === layer.id ? 'true' : 'false'"
+                :aria-label="`Edit ${layer.name}`"
+                :data-testid="`skin-detail-edit-${layer.id}`"
+                @click="toggleEditor(layer)"
+              >
+                <v-icon size="16" aria-hidden="true">mdi-pencil-outline</v-icon>
+                Edit
+              </button>
+              <v-menu location="bottom end" :offset="4">
+                <template #activator="{ props: menuProps }">
+                  <button
+                    v-bind="menuProps"
+                    type="button"
+                    class="skin-detail__more"
+                    :aria-label="`More for ${layer.name}`"
+                    aria-haspopup="menu"
+                  >
+                    <v-icon size="18" aria-hidden="true">mdi-dots-vertical</v-icon>
+                  </button>
+                </template>
+                <div class="ctx-menu" role="menu" :aria-label="layer.name" @keydown="onMenuKeydown">
+                  <button
+                    v-if="otherSetsOf(layer).length"
+                    type="button"
+                    class="ctx-item"
+                    role="menuitem"
+                    @click="copyForSet(layer)"
+                  >
+                    <span class="ctx-icon" aria-hidden="true"></span>
+                    <span class="ctx-label-text">Make a copy for {{ selectedSet.name }} only</span>
+                  </button>
+                  <button type="button" class="ctx-item" role="menuitem" @click="removeFromSet(layer)">
+                    <span class="ctx-icon" aria-hidden="true"></span>
+                    <span class="ctx-label-text">Remove from set</span>
+                  </button>
+                  <div class="ctx-sep" role="separator"></div>
+                  <button
+                    type="button"
+                    class="ctx-item ctx-item--danger"
+                    role="menuitem"
+                    @click="deleteLayer(layer)"
+                  >
+                    <span class="ctx-icon" aria-hidden="true"></span>
+                    <span class="ctx-label-text">Delete…</span>
+                  </button>
+                </div>
+              </v-menu>
             </div>
-            <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
-              <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
-              also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
-            </span>
+            <!-- The whole layer's slider: how much of it shows (for moles, their darkness). -->
             <label class="skin-detail__strength">
-              <span class="skin-detail__sr">Strength of {{ layer.name }}</span>
+              <v-icon size="16" class="skin-detail__glyph" aria-hidden="true">mdi-eye-outline</v-icon>
+              <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
+              <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
               <input
                 type="range"
                 :min="rangeOf(layer.kind).min"
@@ -81,49 +135,24 @@
               />
               <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
             </label>
-            <v-menu location="bottom end" :offset="4">
-              <template #activator="{ props: menuProps }">
-                <button
-                  v-bind="menuProps"
-                  type="button"
-                  class="skin-detail__more"
-                  :aria-label="`More for ${layer.name}`"
-                  aria-haspopup="menu"
-                >
-                  <v-icon size="18" aria-hidden="true">mdi-dots-vertical</v-icon>
-                </button>
-              </template>
-              <div class="ctx-menu" role="menu" :aria-label="layer.name" @keydown="onMenuKeydown">
-                <button type="button" class="ctx-item" role="menuitem" @click="openEditor(layer)">
-                  <span class="ctx-icon" aria-hidden="true"></span>
-                  <span class="ctx-label-text">Edit…</span>
-                </button>
-                <button
-                  v-if="otherSetsOf(layer).length"
-                  type="button"
-                  class="ctx-item"
-                  role="menuitem"
-                  @click="copyForSet(layer)"
-                >
-                  <span class="ctx-icon" aria-hidden="true"></span>
-                  <span class="ctx-label-text">Make a copy for {{ selectedSet.name }} only</span>
-                </button>
-                <button type="button" class="ctx-item" role="menuitem" @click="removeFromSet(layer)">
-                  <span class="ctx-icon" aria-hidden="true"></span>
-                  <span class="ctx-label-text">Remove from set</span>
-                </button>
-                <div class="ctx-sep" role="separator"></div>
-                <button
-                  type="button"
-                  class="ctx-item ctx-item--danger"
-                  role="menuitem"
-                  @click="deleteLayer(layer)"
-                >
-                  <span class="ctx-icon" aria-hidden="true"></span>
-                  <span class="ctx-label-text">Delete…</span>
-                </button>
-              </div>
-            </v-menu>
+            <SkinDetailLayerEditor
+              v-if="editor?.layer.id === layer.id"
+              :key="editor.key"
+              :layer="editor.layer"
+              :kind="editor.layer.kind"
+              :character-id="person.id"
+              :picture-id="picture?.id ?? null"
+              :picture-src="pictureSrc"
+              :set-name="selectedSet.name"
+              :other-sets="otherSetsOf(editor.layer)"
+              :limits="skin.limits.value"
+              :saving="saving"
+              @draft="onEditorDraft"
+              @save="saveEditor"
+              @copy="copyForSet(editor.layer)"
+              @reshuffle="reshuffleEditor"
+              @cancel="closeEditor"
+            />
           </li>
         </ul>
         <p v-if="!members.length" class="skin-detail__note">
@@ -152,7 +181,7 @@
             </template>
             <div class="ctx-menu skin-detail__menu" role="menu" aria-label="Add layer" @keydown="onMenuKeydown">
               <span class="section-label" role="none">New layer in {{ selectedSet.name }}</span>
-              <button type="button" class="ctx-item" role="menuitem" @click="startNewLayer('moles')">
+              <button type="button" class="ctx-item" role="menuitem" @click="startMoles">
                 <span class="ctx-icon" aria-hidden="true"></span>
                 <span class="ctx-label-text">Moles: circle them on this picture</span>
               </button>
@@ -166,7 +195,7 @@
               </button>
               <template v-if="otherSetLayers.length">
                 <div class="ctx-sep" role="separator"></div>
-                <span class="section-label" role="none">From her other sets</span>
+                <span class="section-label" role="none">From other sets</span>
                 <button
                   v-for="layer in otherSetLayers"
                   :key="`o-${layer.id}`"
@@ -177,7 +206,7 @@
                 >
                   <span class="ctx-icon" aria-hidden="true"></span>
                   <span class="ctx-label-text">{{ layer.name }}</span>
-                  <span class="ctx-meta">{{ layer.set_ids.length }}</span>
+                  <span class="ctx-meta">in {{ layer.set_ids.length }} {{ layer.set_ids.length === 1 ? "set" : "sets" }}</span>
                 </button>
               </template>
               <template v-if="unsetLayers.length">
@@ -219,24 +248,6 @@
         </AppButton>
       </template>
 
-      <SkinDetailLayerEditor
-        v-if="editor"
-        :key="editor.key"
-        :layer="editor.layer"
-        :kind="editor.kind"
-        :character-id="person.id"
-        :picture-id="picture?.id ?? null"
-        :picture-src="pictureSrc"
-        :set-name="selectedSet?.name ?? ''"
-        :other-sets="editor.layer ? otherSetsOf(editor.layer) : []"
-        :limits="skin.limits.value"
-        :strength="editor.strength"
-        :saving="saving"
-        @save="saveEditor"
-        @copy="copyForSet(editor.layer)"
-        @reshuffle="reshuffleEditor"
-        @cancel="closeEditor"
-      />
     </template>
 
     <SkinDetailSetDialog
@@ -267,6 +278,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { VIcon, VMenu } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
 import AppSelect from "../widgets/AppSelect.vue";
+import Tooltip from "../widgets/Tooltip.vue";
 import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
 import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
@@ -285,7 +297,6 @@ import {
   changedLayerIds,
   deletePlan,
   kindIcon,
-  layerSummary,
   layersOfSet,
   otherSetsOf as otherSetsOfPure,
   peopleParam,
@@ -330,7 +341,11 @@ const pictureSrc = computed(() =>
   props.picture?.id ? pictureMediaUrl(props.picture.id, props.picture.format || "jpg") : "",
 );
 const saving = ref(false);
+const root = ref(null);
+/** The layer open for editing: {key, layer, fresh}. `fresh` is a layer just added, which Cancel takes back. */
 const editor = ref(null);
+/** The open layer's unsaved settings, drawn by the preview: {layerId, settings}. */
+const layerDraft = ref(null);
 const setDialog = ref({ open: false, mode: "new", set: null, copy: false });
 const deleteDialog = ref({ open: false, set: null, plan: { surviving: [], onlyHere: [] } });
 
@@ -414,10 +429,13 @@ watch(personId, () => {
   selectedSetId.value = null;
   drafts.value = {};
   editor.value = null;
+  layerDraft.value = null;
 });
 
 watch(selectedSetId, () => {
   drafts.value = {};
+  editor.value = null;
+  layerDraft.value = null;
 });
 
 // ---- set choice ------------------------------------------------------------
@@ -429,7 +447,7 @@ function chooseSet(set) {
 // ---- preview and apply -----------------------------------------------------
 
 /** The people map for a preview or an apply: every person with a set on this
- * picture. The one in view uses her drafts; the others use their first set at
+ * picture. The one in view uses its drafts; the others use their first set at
  * its saved strengths. */
 async function buildPeople() {
   const picks = [];
@@ -472,14 +490,21 @@ async function refreshPreview() {
     clearPreview();
     return;
   }
+  // Read now: the answer is labelled with what was asked, not with what is chosen when it lands.
+  const pictureId = props.picture.id;
+  const label = selectedSet.value.name;
+  const draft = layerDraft.value;
   try {
     const people = await buildPeople();
-    const answer = await previewSkinDetail(props.picture.id, people);
+    // The open layer's sliders are drawn before they are saved.
+    const mine = people[String(person.value?.id)];
+    if (draft && mine) mine.layers = { [String(draft.layerId)]: draft.settings };
+    const answer = await previewSkinDetail(pictureId, people);
     if (seq !== previewSeq) return;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = URL.createObjectURL(answer.blob);
     previewing.value = true;
-    emit("preview", { url: previewUrl, label: selectedSet.value.name });
+    emit("preview", { url: previewUrl, label });
   } catch (e) {
     if (seq !== previewSeq) return;
     console.error("Couldn't preview the skin detail set", e);
@@ -491,10 +516,19 @@ async function refreshPreview() {
 }
 
 watch(
-  () => [props.picture?.id, personId.value, selectedSetId.value, JSON.stringify(drafts.value), skin.layers.value],
+  () => [
+    props.picture?.id,
+    personId.value,
+    selectedSetId.value,
+    JSON.stringify(drafts.value),
+    JSON.stringify(layerDraft.value),
+    skin.layers.value,
+  ],
   () => {
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(refreshPreview, 250);
+    // An answer still out was asked for what is no longer chosen: it must not land.
+    previewSeq += 1;
+    previewTimer = setTimeout(refreshPreview, 120);
   },
   { deep: true },
 );
@@ -558,63 +592,72 @@ async function runSave(run) {
   }
 }
 
-function membershipWith(layerId, strength) {
-  const rest = members.value.filter((l) => l.id !== layerId);
-  return [
-    ...rest.map((l) => ({ layer_id: l.id, strength: drafts.value[l.id] ?? l.strength })),
-    { layer_id: layerId, strength },
-  ];
+/** The set's saved membership with `change(layer)` as each strength; order kept. Unsaved drafts stay drafts. */
+function savedMembership(change = (l) => l.strength) {
+  return members.value.map((l) => ({ layer_id: l.id, strength: change(l) }));
 }
 
 // ---- layer editor ----------------------------------------------------------
 
-function openEditor(layer) {
-  editor.value = {
-    key: `layer-${layer.id}-${Date.now()}`,
-    layer,
-    kind: layer.kind,
-    strength: drafts.value[layer.id] ?? layer.strength,
-  };
+function openEditor(layer, fresh = false) {
+  editor.value = { key: `layer-${layer.id}-${Date.now()}`, layer, fresh };
+  layerDraft.value = null;
 }
 
-function startNewLayer(kind) {
-  editor.value = {
-    key: `new-${kind}-${Date.now()}`,
-    layer: null,
-    kind,
-    strength: rangeOf(kind).default,
-  };
+function toggleEditor(layer) {
+  if (editor.value?.layer.id === layer.id) closeEditor();
+  else openEditor(layer);
 }
 
-function closeEditor() {
-  editor.value = null;
-  focusBand();
+function onEditorDraft(settings) {
+  const layer = editor.value?.layer;
+  if (layer) layerDraft.value = { layerId: layer.id, settings };
 }
 
-async function saveEditor({ body, strength }) {
+function focusEdit(layerId) {
+  nextTick(() => {
+    const button = root.value?.querySelector(`[data-testid="skin-detail-edit-${layerId}"]`);
+    if (button) button.focus();
+    else focusBand();
+  });
+}
+
+/** Cancel: a layer just added goes again, so Add then Cancel leaves the set as it was. */
+async function closeEditor() {
   const current = editor.value;
+  editor.value = null;
+  layerDraft.value = null;
   if (!current) return;
+  if (current.fresh) {
+    await runSave(() => skin.removeLayer(current.layer.id));
+    focusBand();
+  } else {
+    focusEdit(current.layer.id);
+  }
+}
+
+/** Saves the layer's settings, and its visibility in this set where the slider moved it. Other rows keep
+ * their drafts and their place. */
+async function saveEditor({ body }) {
+  const current = editor.value;
   const set = selectedSet.value;
+  if (!current || !set || saving.value) return;
+  const id = current.layer.id;
+  const strength = drafts.value[id];
   const ok = await runSave(async () => {
-    let layer;
-    if (current.layer) {
-      layer = await skin.saveLayer(current.layer.id, body);
-    } else {
-      // Made in the set in one request, so a failure below never leaves it outside.
-      layer = await skin.addLayer({ kind: current.kind, ...body, set_id: set.id });
-    }
-    try {
-      await skin.saveSet(set.id, { layers: membershipWith(layer.id, strength) });
-    } catch (e) {
-      // The layer exists now: a retry must save it again, not make a second one.
-      if (editor.value === current) editor.value = { ...current, layer };
-      throw e;
+    await skin.saveLayer(id, body);
+    if (strength != null && strength !== strengthsOf(set)[id]) {
+      await skin.saveSet(set.id, {
+        layers: savedMembership((l) => (l.id === id ? strength : l.strength)),
+      });
     }
   });
   if (ok) {
-    drafts.value = {};
+    const { [id]: _saved, ...rest } = drafts.value;
+    drafts.value = rest;
     editor.value = null;
-    focusBand();
+    layerDraft.value = null;
+    focusEdit(id);
   }
 }
 
@@ -632,50 +675,53 @@ async function copyForSet(layer) {
     copy = await copySkinLayer(personId.value, layer.id, { replaceInSet: set.id });
     await skin.load();
   });
-  if (ok && copy) {
-    editor.value = {
-      key: `layer-${copy.id}-${Date.now()}`,
-      layer: copy,
-      kind: copy.kind,
-      strength: strengthsOf(selectedSet.value)[copy.id] ?? rangeOf(copy.kind).default,
-    };
-  }
+  if (ok && copy) openEditor(copy);
 }
 
 // ---- membership ------------------------------------------------------------
 
-function removeFromSet(layer) {
+async function removeFromSet(layer) {
   const set = selectedSet.value;
-  runSave(() =>
+  if (!set || saving.value) return;
+  if (editor.value?.layer.id === layer.id) {
+    editor.value = null;
+    layerDraft.value = null;
+  }
+  const ok = await runSave(() =>
     skin.saveSet(set.id, {
-      layers: members.value
-        .filter((l) => l.id !== layer.id)
-        .map((l) => ({ layer_id: l.id, strength: drafts.value[l.id] ?? l.strength })),
+      layers: savedMembership().filter((m) => m.layer_id !== layer.id),
     }),
   );
+  if (ok) focusBand();
 }
 
 async function addExisting(layer) {
   const set = selectedSet.value;
-  if (!set) return;
-  const strength = rangeOf(layer.kind).default;
-  await runSave(() => skin.saveSet(set.id, { layers: membershipWith(layer.id, strength) }));
+  if (!set || saving.value) return;
+  const ok = await runSave(() =>
+    skin.saveSet(set.id, {
+      layers: [...savedMembership(), { layer_id: layer.id, strength: rangeOf(layer.kind).default }],
+    }),
+  );
+  if (ok) focusEdit(layer.id);
 }
 
-async function startBlemishes() {
+/** Adds a layer to the set (the server files it there at the kind's default strength) and opens its
+ * sliders at once. */
+async function addAndEdit(body) {
+  const set = selectedSet.value;
+  if (!set || saving.value) return;
+  let layer = null;
   const ok = await runSave(async () => {
-    // The server puts it in the set at the kind's default strength.
-    await skin.addLayer({ kind: "blemishes", set_id: selectedSet.value.id });
+    layer = await skin.addLayer({ ...body, set_id: set.id });
   });
-  return ok;
+  if (ok && layer?.id != null) openEditor(layer, true);
 }
 
-async function startFreckles() {
-  // The server makes the map from stored numbers in about a second and files the layer in the set.
-  return runSave(async () => {
-    await skin.addLayer({ kind: "freckles", set_id: selectedSet.value.id });
-  });
-}
+const startMoles = () => addAndEdit({ kind: "moles", moles: [] });
+// The server makes a freckle map from stored numbers in about a second.
+const startFreckles = () => addAndEdit({ kind: "freckles" });
+const startBlemishes = () => addAndEdit({ kind: "blemishes" });
 
 // ---- set dialogs and delete ------------------------------------------------
 
@@ -695,6 +741,7 @@ function closeSetDialog() {
 }
 
 async function saveSetDialog(body) {
+  if (saving.value) return;
   const { mode, set } = setDialog.value;
   let created = null;
   const ok = await runSave(async () => {
@@ -730,6 +777,7 @@ function closeDeleteDialog() {
 }
 
 async function confirmDeleteSet({ deleteLayers }) {
+  if (saving.value || !deleteDialog.value.open) return;
   const set = deleteDialog.value.set;
   const ok = await runSave(() => skin.removeSet(set.id, { deleteLayers }));
   if (!ok) return;
@@ -754,7 +802,7 @@ async function deleteLayer(layer) {
     confirmLabel: "Delete layer",
     danger: true,
   });
-  if (ok) await runSave(() => skin.removeLayer(layer.id));
+  if (ok && (await runSave(() => skin.removeLayer(layer.id)))) focusBand();
 }
 
 // Keep the list's deep watcher from holding a stale editor.
@@ -763,6 +811,7 @@ watch(
   () => {
     if (editor.value?.layer && !skin.layers.value.some((l) => l.id === editor.value.layer.id)) {
       editor.value = null;
+      layerDraft.value = null;
     }
   },
 );
@@ -787,6 +836,8 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  /* Section spacing from the Quick changes above it. */
+  margin-top: var(--space-6);
 }
 
 .skin-detail__note,
@@ -816,13 +867,19 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   background: color-mix(in srgb, var(--set-colour, transparent) var(--set-row-wash), transparent);
 }
 
+/* A layer: its head (what it is, Edit, more), its visibility, and its own sliders when open. */
 .skin-detail__row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  min-height: 56px;
+  flex-direction: column;
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
+}
+
+.skin-detail__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
 .skin-detail__glyph {
@@ -830,14 +887,9 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   opacity: var(--opacity-text-secondary);
 }
 
-.skin-detail__info {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .skin-detail__name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -845,8 +897,8 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   font-weight: var(--weight-semibold);
 }
 
-.skin-detail__summary,
 .skin-detail__shared {
+  flex-shrink: 0;
   font-size: var(--text-xs);
   opacity: var(--opacity-text-secondary);
 }
@@ -873,6 +925,26 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   width: 2.5em;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.skin-detail__edit {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: rgb(var(--v-theme-on-surface));
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.skin-detail__edit:hover,
+.skin-detail__edit[aria-expanded="true"] {
+  background: var(--hover-wash);
 }
 
 .skin-detail__more,
@@ -922,6 +994,7 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
 }
 
 .skin-detail__action:focus-visible,
+.skin-detail__edit:focus-visible,
 .skin-detail__more:focus-visible,
 .skin-detail__bin:focus-visible {
   box-shadow: var(--focus-ring-inset);

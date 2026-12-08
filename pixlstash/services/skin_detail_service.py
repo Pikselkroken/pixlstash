@@ -10,6 +10,7 @@ checks which person, set and layer a request names.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -49,9 +50,9 @@ logger = get_logger(__name__)
 MAP_DIR = "skin_detail"
 # Not a core dial: how many blemishes a new blemish layer places when the request names no count.
 BLEMISH_COUNT_DEFAULT = 6
-# The size slider of one mole, mm: [min, max, default]. Moles judged natural were 1.7-4.0 mm across; do not
-# widen the range without judging new sizes first.
-MOLE_D_MM = (1.7, 4.0, 2.5)
+# The size slider of one mole, mm: [min, max, default]. Moles judged natural were 1.7-4.0 mm across; the owner
+# asked for larger ones, and 8 mm draws cleanly.
+MOLE_D_MM = (1.7, 8.0, 2.5)
 LAYER_NAMES = {"freckles": "Freckles", "moles": "Moles", "blemishes": "Blemishes"}
 
 
@@ -471,9 +472,44 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
     return {"picture_id": picture_id, "people": people}
 
 
+def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
+    """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
+
+    ``draft`` may hold ``amount`` and ``nose`` (freckles), ``moles`` as face-map points (moles) or ``count``
+    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would). ValueError for a setting the
+    layer's kind does not have, or one outside its limits."""
+    kind = layer["kind"]
+    allowed = {
+        "freckles": {"amount", "nose"},
+        "moles": {"moles"},
+        "blemishes": {"count"},
+    }
+    wrong = sorted(set(draft) - allowed[kind])
+    if wrong:
+        raise ValueError(f"A {kind} layer has no {', '.join(wrong)}.")
+    out = copy.deepcopy(layer)
+    for k in ("amount", "nose"):
+        if k in draft:
+            out[k] = float(draft[k])
+    if "moles" in draft:
+        out["moles"] = [
+            dict(
+                id=f"m{i + 1}", u=float(m["u"]), v=float(m["v"]), d_mm=float(m["d_mm"])
+            )
+            for i, m in enumerate(draft["moles"])
+        ]
+    if "count" in draft:
+        out["blemishes"] = B.place_blemishes(
+            int(layer["seed"]), int(draft["count"]), avoid
+        )
+    A.check_layer(out)
+    return out
+
+
 def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
     """The stack a person's choice draws: the named set (or the first set) at its saved strengths, with the
-    named overrides. ValueError when the choice names a set or a layer the person does not have."""
+    named overrides and any layer's unsaved settings (``_drafted``). ValueError when the choice names a set or a
+    layer the person does not have."""
     sets = person["sets"]
     if choice is None:
         if not sets:
@@ -485,8 +521,9 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
         if chosen is None:
             raise ValueError(f"Set {wanted!r} is not one of this person's sets.")
         strengths = choice.get("strengths") or {}
+    drafts = {} if choice is None else (choice.get("layers") or {})
     by_id = {str(lay["layer_id"]): lay for lay in chosen["layers"]}
-    unknown = sorted(set(strengths) - set(by_id))
+    unknown = sorted((set(strengths) | set(drafts)) - set(by_id))
     if unknown:
         raise ValueError(
             f"Layers {', '.join(unknown)} are not in set {chosen['set_id']}."
@@ -505,7 +542,10 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
                 raise ValueError(
                     f"The freckle map of layer {key} is missing from the vault."
                 ) from exc
-        stack.append(A.StackEntry(layer=lay["layer"], strength=strength, maps=maps))
+        layer = lay["layer"]
+        if key in drafts:
+            layer = _drafted(layer, drafts[key], choice.get("avoid") or [])
+        stack.append(A.StackEntry(layer=layer, strength=strength, maps=maps))
     return stack
 
 
@@ -518,7 +558,8 @@ def draw_people(
         img_bgr: BGR uint8 picture.
         people: ``picture_context(...)["people"]``.
         spec: None draws each person's first set at its saved strengths. A dict maps a character id (a string)
-            to ``{"set_id", "strengths": {layer_id: strength}}``, and draws only the people it names.
+            to ``{"set_id", "strengths": {layer_id: strength}, "layers": {layer_id: draft}, "avoid": [moles]}``
+            (``layers`` and ``avoid`` optional, see ``_drafted``), and draws only the people it names.
 
     Returns:
         (picture, faces drawn, plain-words messages for each face left as it was).

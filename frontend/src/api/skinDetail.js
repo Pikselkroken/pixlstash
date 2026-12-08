@@ -121,16 +121,31 @@ export async function deleteSkinLayer(characterId, layerId) {
  * a JPEG Blob at picture resolution, plus the counts the server reports in its
  * headers.
  * @param {number|string} pictureId
- * @param {Object<string, {set_id: number, strengths?: Object<string, number>}>} people
+ * @param {Object<string, {set_id: number, strengths?: Object<string, number>, layers?: Object<string, Object>}>} people
+ *   `layers` holds one layer's unsaved settings, drawn as if saved: `{amount, nose}`, `{moles}` or `{count}`.
  * @param {{signal?: AbortSignal}} [options]
  * @returns {Promise<{blob: Blob, drawn: number, skipped: number}>}
  */
 export async function previewSkinDetail(pictureId, people, { signal } = {}) {
-  const res = await apiClient.post(
-    `/pictures/${encodeURIComponent(pictureId)}/skin-detail/preview`,
-    { people },
-    { responseType: "blob", ...(signal ? { signal } : {}) },
-  );
+  let res;
+  try {
+    res = await apiClient.post(
+      `/pictures/${encodeURIComponent(pictureId)}/skin-detail/preview`,
+      { people },
+      { responseType: "blob", ...(signal ? { signal } : {}) },
+    );
+  } catch (e) {
+    // A refusal arrives as a Blob too: read its JSON so the caller can show the server's sentence.
+    const data = e?.response?.data;
+    if (typeof Blob !== "undefined" && data instanceof Blob) {
+      try {
+        e.response.data = JSON.parse(await data.text());
+      } catch (parseError) {
+        console.warn("The preview's error answer was not JSON", parseError);
+      }
+    }
+    throw e;
+  }
   const headers = res.headers ?? {};
   return {
     blob: res.data,

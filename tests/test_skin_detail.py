@@ -223,7 +223,7 @@ def test_strength_at_the_approved_limits_is_accepted():
 @pytest.mark.parametrize(
     "kind, path, value",
     [
-        ("freckles", ("amount",), 0.68),
+        ("freckles", ("amount",), 1.11),
         ("freckles", ("nose",), 1.2),
         ("freckles", ("seeds", "nose"), 1.5),
         (
