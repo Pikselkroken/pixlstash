@@ -156,11 +156,30 @@ export function useDetachedLightbox({
       void restore(message.state);
     } else if (message.type === "grid") {
       runGridAction(message.action, message.id);
+    } else if (message.type === "navigate" && message.to) {
+      router.push(message.to).catch((err) => {
+        console.error("[lightbox-window] could not go to", message.to, err);
+      });
     }
   }
 
-  onMounted(() => store.setHandler(handle));
-  onUnmounted(() => store.setHandler(null));
+  // Detached window: anywhere off the Lightbox (a Recipe link to Workflows or
+  // Models) is the main window's to go to. Followed here, this window would
+  // lose its grid and with it the Lightbox, Attach and every message.
+  let removeGuard = null;
+  onMounted(() => {
+    store.setHandler(handle);
+    if (!store.isLightboxWindow) return;
+    removeGuard = router.beforeEach((to) => {
+      if (to.query?.window === "lightbox") return true;
+      store.sendNavigate(to.fullPath);
+      return false;
+    });
+  });
+  onUnmounted(() => {
+    store.setHandler(null);
+    removeGuard?.();
+  });
 
   if (store.isLightboxWindow) {
     // The shared cursor: every picture shown here, filmstrip steps included.
@@ -180,9 +199,11 @@ export function useDetachedLightbox({
     watch(selectedImageIds, (ids) => {
       if (!store.detached || !store.live || ids?.length !== 1) return;
       const id = ids[0];
-      if (String(id) === String(store.shownId)) return;
-      if (String(id) === String(selectedByCursor)) return;
+      // The cursor's own selection is skipped once; a later click on the
+      // same card (a stack's cover) is the reader's and goes through.
+      const fromCursor = String(id) === String(selectedByCursor);
       selectedByCursor = null;
+      if (fromCursor || String(id) === String(store.shownId)) return;
       openOnDisplay2(id);
     });
   }

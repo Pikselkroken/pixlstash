@@ -369,6 +369,9 @@ function createMainWindow(): void {
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
+    // The detached Lightbox (#3331) goes with the window it belongs to, so
+    // closing the app's window still quits when there is no tray to hide in.
+    for (const win of BrowserWindow.getAllWindows()) win.close();
   });
   // Open external links in the user's browser, not inside the app window. A
   // child window is only allowed for content we load ourselves, decided by the
@@ -2086,8 +2089,10 @@ function registerIpc(): void {
           }
         : {}),
     };
-    const result = mainWindow
-      ? await dialog.showSaveDialog(mainWindow, options)
+    // The window that asked: Save as… from the detached Lightbox (#3331).
+    const owner = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    const result = owner
+      ? await dialog.showSaveDialog(owner, options)
       : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return { canceled: true };
     const saveId = randomUUID();

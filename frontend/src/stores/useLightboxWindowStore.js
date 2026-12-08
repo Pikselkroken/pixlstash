@@ -21,6 +21,7 @@ import { defineStore } from "pinia";
  * | `attach`  | either   | from main: dock again. From detached: the state   |
  * | `focus`   | main     | come to the front                                 |
  * | `grid`    | detached | run a grid action in the main window              |
+ * | `navigate`| detached | go to route `to` (a Recipe link): it belongs here |
  *
  * The store owns the channel, the preference and whether a detached window
  * answered. What a message does to the grid or the Lightbox is the grid's, via
@@ -29,31 +30,10 @@ import { defineStore } from "pinia";
 
 export const LIGHTBOX_WINDOW_NAME = "pixlstash-lightbox";
 const CHANNEL_NAME = "pixlstash:lightbox-window";
-const DETACHED_KEY = "pixlstash:lightboxDetached";
 
 /** Whether a route's query marks the detached Lightbox window. */
 export function isLightboxWindowQuery(query) {
   return query?.window === "lightbox";
-}
-
-function loadDetached() {
-  try {
-    return window.localStorage?.getItem(DETACHED_KEY) === "true";
-  } catch (err) {
-    console.warn(`[lightbox-window] could not read ${DETACHED_KEY}`, err);
-    return false;
-  }
-}
-
-function saveDetached(value) {
-  try {
-    window.localStorage?.setItem(DETACHED_KEY, value ? "true" : "false");
-  } catch (err) {
-    console.warn(
-      `[lightbox-window] could not save ${DETACHED_KEY}; it lasts this session`,
-      err,
-    );
-  }
 }
 
 /**
@@ -62,6 +42,9 @@ function saveDetached(value) {
  * places it on another display itself.
  */
 function popupFeatures() {
+  // The desktop app places the window itself; a `left=` here would win over
+  // that on one display and put the window past the screen's edge.
+  if (window.pixlstashDesktop) return "popup";
   const screen = window.screen || {};
   const width = screen.availWidth || 1280;
   const height = screen.availHeight || 800;
@@ -76,8 +59,12 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
       Object.fromEntries(new URLSearchParams(window.location.search)),
     ),
   );
-  /** Main window: pictures open on display 2. Kept until Attach. */
-  const detached = ref(!isLightboxWindow.value && loadDetached());
+  /**
+   * Main window: pictures open on display 2. Kept until Attach, for this
+   * session only: a window that went away with the app must not come back
+   * the next day on an ordinary open.
+   */
+  const detached = ref(false);
   /** Main window: a detached window is up and has answered. */
   const live = ref(false);
   /** Main window: the picture the detached window shows. */
@@ -109,7 +96,6 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
 
   function setDetached(value) {
     detached.value = value;
-    saveDetached(value);
   }
 
   function receive(message) {
@@ -125,6 +111,8 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
       }
     } else {
       if (message.type === "here") {
+        // A main window reloaded while detached learns it from the answer.
+        setDetached(true);
         live.value = true;
         shownId.value = message.id ?? null;
         if (pendingHandoff) {
@@ -144,7 +132,14 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
         }
       }
     }
-    handler?.(message);
+    if (handler) handler(message);
+    else if (message.type !== "here" && message.type !== "gone") {
+      console.warn(
+        "[lightbox-window] no grid is up to take",
+        message.type,
+        "from the other window; it is dropped",
+      );
+    }
   }
 
   /** Open the channel, once per window. */
@@ -208,8 +203,9 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     return true;
   }
 
-  /** Main window: bring the detached window to the front. */
+  /** Main window: bring the detached window to the front, when one is up. */
   function focus() {
+    if (!live.value) return;
     if (popup && !popup.closed) popup.focus();
     post({ type: "focus" });
   }
@@ -236,6 +232,11 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     post({ type: "attach", state });
   }
 
+  /** Detached window: send a navigation (a Recipe link) to the main window. */
+  function sendNavigate(to) {
+    post({ type: "navigate", to });
+  }
+
   /** Detached window: hand a grid action (a search) to the main window. */
   function sendGridAction(action, id) {
     post({ type: "grid", action, id });
@@ -255,6 +256,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     announce,
     sendAttach,
     sendGridAction,
+    sendNavigate,
     // For tests: what a message from the other window does.
     receive,
   };

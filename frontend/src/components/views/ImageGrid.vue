@@ -2358,7 +2358,7 @@ function editSelection() {
   const ids = selectedPictureIds();
   if (isReadOnly.value || !ids.length) return;
   lightboxEditRequest.value = { pictureIds: ids };
-  openLightbox({ id: ids[0] });
+  openLightbox({ id: ids[0] }, { docked: true });
 }
 
 /**
@@ -5286,7 +5286,7 @@ function compareSelection() {
   if (compareBlockReason(pictures)) return;
   const [before, after] = pictures;
   lightboxCompareRequest.value = { beforeId: before.id, afterId: after.id };
-  openLightbox({ id: after.id });
+  openLightbox({ id: after.id }, { docked: true });
 }
 
 // "Start a cluster from these…": the person whose view this is, by name.
@@ -7474,9 +7474,10 @@ function handleLightboxChange(payload) {
   refreshGridImage(imageId);
 }
 
-async function openLightbox(img) {
+async function openLightbox(img, { docked = false } = {}) {
   if (!img || !img.id) return;
-  if (detachedLightbox.openOnDisplay2(img.id)) return;
+  // `docked`: Edit… and Compare… hand this Lightbox a request, so they open here.
+  if (!docked && detachedLightbox.openOnDisplay2(img.id)) return;
   markStart("pixlstash:interaction-open-picture");
   lightboxInitialExpandedStackIds.value = Array.from(
     expandedStackIds.value || [],

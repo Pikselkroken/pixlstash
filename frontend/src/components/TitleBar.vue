@@ -363,7 +363,12 @@ const close = () => desktop?.windowClose?.();
         <AppBarButton
           class="bar-split-toggle"
           icon="monitor-multiple"
-          tooltip="Bring the Lightbox window to the front"
+          :tooltip="
+            lightboxWindow.live
+              ? 'Bring the Lightbox window to the front'
+              : 'The next picture you open shows there'
+          "
+          :disabled="!lightboxWindow.live"
           @click="lightboxWindow.focus()"
           >Lightbox on display 2</AppBarButton
         >

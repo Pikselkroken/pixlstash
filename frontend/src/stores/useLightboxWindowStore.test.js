@@ -43,7 +43,8 @@ describe("the main window", () => {
     expect(store.detach(LOCATION, HREF, { tab: "edit" })).toBe(true);
     expect(open).toHaveBeenCalledWith(HREF, "pixlstash-lightbox", expect.any(String));
     expect(store.detached).toBe(true);
-    expect(window.localStorage.getItem("pixlstash:lightboxDetached")).toBe("true");
+    // For this session only: nothing is kept for the next start.
+    expect(window.localStorage.length).toBe(0);
 
     store.receive({ type: "here", id: 12 });
     expect(store.live).toBe(true);
@@ -77,16 +78,31 @@ describe("the main window", () => {
     expect(store.shownId).toBe("12");
   });
 
-  it("docks again on an Attach from the other window, and keeps it for a grid that is not up", () => {
-    window.localStorage.setItem("pixlstash:lightboxDetached", "true");
+  it("starts docked, and learns it is detached when a Lightbox window answers", () => {
     const store = useLightboxWindowStore();
     store.connect();
+    expect(store.detached).toBe(false);
+    store.receive({ type: "here", id: 5 });
     expect(store.detached).toBe(true);
+  });
+
+  it("brings the window forward only while one is up", () => {
+    const store = useLightboxWindowStore();
+    store.connect();
+    store.focus();
+    expect(channels[0].posted).toEqual([{ type: "ping" }]);
+    store.receive({ type: "here", id: 5 });
+    store.focus();
+    expect(channels[0].posted.at(-1)).toEqual({ type: "focus" });
+  });
+
+  it("docks again on an Attach from the other window, and keeps it for a grid that is not up", () => {
+    const store = useLightboxWindowStore();
+    store.connect();
     store.receive({ type: "here", id: 5 });
     store.receive({ type: "attach", state: { id: 5, tab: "recipe" } });
     expect(store.detached).toBe(false);
     expect(store.live).toBe(false);
-    expect(window.localStorage.getItem("pixlstash:lightboxDetached")).toBe("false");
 
     const handler = vi.fn();
     store.setHandler(handler);
@@ -111,11 +127,19 @@ describe("the detached window", () => {
     window.history.replaceState(null, "", "/?overlay=7&window=lightbox");
   });
 
-  it("knows it is the Lightbox window and never keeps the preference", () => {
-    window.localStorage.setItem("pixlstash:lightboxDetached", "true");
+  it("knows it is the Lightbox window", () => {
     const store = useLightboxWindowStore();
     expect(store.isLightboxWindow).toBe(true);
     expect(store.detached).toBe(false);
+  });
+
+  it("sends a navigation off the Lightbox to the main window", () => {
+    const store = useLightboxWindowStore();
+    store.connect();
+    store.sendNavigate("/workflows?workflow=4");
+    expect(channels[0].posted).toEqual([
+      { type: "navigate", to: "/workflows?workflow=4" },
+    ]);
   });
 
   it("answers a ping with the picture it shows, and says when it goes", () => {
