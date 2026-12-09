@@ -1,7 +1,7 @@
 """Which workflows each operation's menu lists.
 
 Some operations run a workflow the owner picks from a menu: Character sheet,
-Object sheet, Inpaint and Outpaint. Each has a page in the Workflows screen
+Object sheet, Image to Image, Inpaint and Outpaint. Each has a page in the Workflows screen
 where the owner chooses what that menu lists. This module only stores the
 choice, one hub ``workflow_operation_choice`` row per operation:
 
@@ -32,8 +32,8 @@ from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
 
-OPERATIONS = ("character_sheet", "object_sheet", "inpaint", "outpaint")
-Operation = Literal["character_sheet", "object_sheet", "inpaint", "outpaint"]
+OPERATIONS = ("character_sheet", "object_sheet", "img2img", "inpaint", "outpaint")
+Operation = Literal["character_sheet", "object_sheet", "img2img", "inpaint", "outpaint"]
 
 # A menu is what a person ticked by hand; the favourites cap bounds one write.
 MAX_IDS = 500

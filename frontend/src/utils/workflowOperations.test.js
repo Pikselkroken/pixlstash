@@ -50,6 +50,15 @@ describe("which workflows fit an operation", () => {
     expect(object.whyNot(card("r", { reference_inputs: 1 }))).toBe("Takes a picture");
   });
 
+  it("lists only Image to Image workflows on the Image to Image menu", () => {
+    const img2img = operationById("img2img");
+    expect(img2img.whyNot(card("e", { type: "img2img" }))).toBe("");
+    expect(img2img.whyNot(card("t"))).toBe("No picture input");
+    expect(img2img.whyNot(card("i", { type: "inpaint" }))).toBe(
+      "Not image to image",
+    );
+  });
+
   it("lets only inpaint workflows inpaint", () => {
     expect(inpaint.whyNot(card("i", { type: "inpaint" }))).toBe("");
     expect(inpaint.whyNot(card("t"))).toBe("No picture input");
