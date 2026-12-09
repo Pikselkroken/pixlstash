@@ -5,3 +5,5 @@
   person in a very large number of pictures.
 - Fixed: exporting a very large set with bounding boxes, or as faces, now
   finishes without an error.
+- Fixed: the Train dialog and a training run now work for a person in a very
+  large number of pictures.

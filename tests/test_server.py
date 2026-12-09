@@ -3237,3 +3237,44 @@ def test_export_over_a_scope_beyond_the_sqlite_variable_limit(server, client, va
             capped = _run_export(server, client, params)
         assert capped["status"] == "completed", capped
         assert capped["total"] == expected_total, capped
+
+
+def test_training_preview_of_a_person_beyond_the_sqlite_variable_limit(server, client):
+    """The Train dialog's preview of a person on more pictures than SQLite
+    will bind answers.
+
+    The preview reads the person's pictures, then the faces in them named as
+    somebody else, each across the whole dataset. Only pictures whose file
+    exists count, so the seeded pictures get empty files in the library.
+    """
+    with _background_work_stopped(server):
+        _, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+
+        def give_files(session):
+            session.execute(
+                text(
+                    "UPDATE picture SET file_path = 'large-' || id || '.png'"
+                    " WHERE id <= :last"
+                ),
+                {"last": _LARGE_SCOPE_SIZE},
+            )
+            session.commit()
+
+        server.vault.db.run_task(give_files)
+        for pid in ranked:
+            open(
+                os.path.join(server.vault.image_root, f"large-{pid}.png"), "wb"
+            ).close()
+        params = {"character_id": character_id}
+
+        uncapped = client.get("/training/dataset", params=params)
+        assert uncapped.status_code == 200, uncapped.text
+        assert uncapped.json()["count"] == len(ranked)
+        assert uncapped.json()["other_people"] == 0
+
+        with _sqlite_variables_capped(server):
+            capped = client.get("/training/dataset", params=params)
+        assert capped.status_code == 200, capped.text
+        assert capped.json() == uncapped.json()
