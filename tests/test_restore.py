@@ -3444,6 +3444,37 @@ def test_reference_folder_reimport_flag_is_one_shot(server):
         )
 
 
+def test_reference_folder_reimport_flag_waits_for_a_scan_that_can_list(
+    server, monkeypatch
+):
+    """A scan that cannot list the folder is a mount_error exit and leaves the
+    explicit re-add's flag for the scan that can, even where ``os.access`` calls
+    the folder readable (a Windows access list, a macOS privacy denial)."""
+    from pixlstash.db_models.reference_folder import ReferenceFolderStatus
+
+    with tempfile.TemporaryDirectory() as ref_dir:
+        _make_ref_image(ref_dir, "waiting.png")
+        folder_id = _add_ref_folder(server, ref_dir, pending_reimport=True)
+        scandir = os.scandir
+
+        def refuse_listing(path="."):
+            if path == ref_dir:
+                raise PermissionError(f"listing refused: {path}")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", refuse_listing)
+        assert os.access(ref_dir, os.R_OK | os.X_OK)
+
+        result = _run_ref_scan(server, folder_id, ref_dir)
+
+        assert result["status"] == "mount_error", result
+        status = server.vault.db.run_immediate_read_task(
+            lambda s: s.get(ReferenceFolder, folder_id).status
+        )
+        assert status == ReferenceFolderStatus.MOUNT_ERROR
+        assert _ref_pending_reimport(server, folder_id) is True
+
+
 def test_reference_folder_routine_rescan_does_not_reimport(server):
     """A routine re-scan of an existing folder (pending_reimport=False) must NOT
     auto re-import a removed-but-kept file and must leave its ledger intact."""

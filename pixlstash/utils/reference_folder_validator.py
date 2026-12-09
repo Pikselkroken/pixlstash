@@ -399,6 +399,17 @@ def validate_reference_folder_accessible(path: str) -> str | None:
 
     if not os.path.isdir(secured_path):
         return f"Path is not a directory or does not exist: {secured_path}"
-    if not os.access(secured_path, os.R_OK | os.X_OK):
+    # Opened for listing rather than asked about with ``os.access``: on Windows
+    # that reads only the read-only flag, not the folder's access list, and on
+    # macOS it does not see a privacy (TCC) denial. ``X_OK`` still applies: a
+    # folder that lists but cannot be entered (POSIX ``r`` without ``x``) opens
+    # none of its files.
+    try:
+        with os.scandir(secured_path):
+            pass
+        readable = os.access(secured_path, os.X_OK)
+    except OSError:
+        readable = False
+    if not readable:
         return f"Path is not readable: {secured_path}"
     return None

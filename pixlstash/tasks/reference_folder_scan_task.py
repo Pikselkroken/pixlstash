@@ -226,7 +226,15 @@ class ReferenceFolderScanTask(BaseTask):
             self._set_status(ReferenceFolderStatus.MOUNT_ERROR)
             return {"status": "mount_error", "folder_id": folder_id}
 
-        if not os.access(resolved, os.R_OK | os.X_OK):
+        # The listing check of `validate_reference_folder_accessible`, which
+        # says why ``os.access`` alone is not asked.
+        try:
+            with os.scandir(resolved):
+                pass
+            readable = os.access(resolved, os.X_OK)
+        except OSError:
+            readable = False
+        if not readable:
             logger.warning(
                 "Reference folder %s (resolved: %s) is not readable - marking mount_error",
                 self._folder_path,
