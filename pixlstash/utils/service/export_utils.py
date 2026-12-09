@@ -1188,6 +1188,8 @@ class ExportUtils:
                         continue
                     try:
                         with Image.open(full_path) as img:
+                            # Face boxes are on the picture as shown.
+                            img = exif_transposed(img)
                             base_name = f"image_{idx:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
