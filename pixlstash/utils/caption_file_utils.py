@@ -14,6 +14,7 @@ suffix configured, known conventions are probed and each candidate file is
 classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 """
 
+import io
 import os
 import re
 import tempfile
@@ -24,7 +25,12 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
-from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
+from pixlstash.utils.path_utils import (
+    open_within,
+    real_path,
+    require_regular_file,
+    resolve_path_within,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -220,8 +226,7 @@ def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
     if _out_of_bounds(path, folder):
         return None
     try:
-        require_regular_file(path)
-        with open(path, "rb") as fh:
+        with open_within(path, real_path(folder)) as fh:
             head = fh.read(_SNIFF_BYTES)
     except OSError as exc:
         logger.warning("Could not read caption file %s: %s", path, exc)
@@ -414,7 +419,10 @@ def read_caption_text(path: str, folder: str) -> str | None:
     if _out_of_bounds(path, folder):
         return None
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
+        # Checked on the handle as well, so a link swapped in since the check
+        # above is not read through.
+        handle = open_within(path, real_path(folder))
+        with io.TextIOWrapper(handle, encoding="utf-8-sig", errors="replace") as fh:
             return fh.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
