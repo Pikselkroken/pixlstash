@@ -147,7 +147,7 @@ class Face(LibraryScoped, table=True):
         This is an allowlist, not a dump: it is the projection behind
         ``GET /pictures/{id}/faces`` and ``GET /characters/{id}/faces``, which
         replaced serving the ``faces`` relationship through the generic by-name
-        readers (issue #721). Three columns are deliberately **omitted**:
+        readers (issue #721). Four columns are deliberately **omitted**:
 
         * ``features`` - the ArcFace embedding. It is biometric data, and the
           generic reader used to hand it out base64-encoded to any token that
@@ -163,6 +163,9 @@ class Face(LibraryScoped, table=True):
           least-disclosure rule; add it back only with a named consumer.
         * ``library_id`` - the vault's own scoping column
           (``pixlstash/library_scope.py``), with no consumer on the wire.
+        * ``detail_bbox`` - the tighter box Detail face crops from. The Detail
+          face route reads it on the server and answers with its own boxes, so
+          no caller needs it here.
 
         ``bbox`` is taken from the property, which parses the ``bbox_`` text
         column. That reproduces exactly what ``safe_model_dict`` did for the
