@@ -1698,9 +1698,10 @@ def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
 def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
     tmp_path, monkeypatch
 ):
-    """A sidecar is checked by its path, then read. Wrong if a sidecar swapped
-    for a link to a file outside between the two is read into the picture, or
-    if the picture beside it is not imported."""
+    """A sidecar is checked by its path, then read. Anyone who can write to the
+    folder can show every check a plain file and every read a link. Wrong if
+    the file outside the link leads to is read into the picture, or if the
+    picture beside it is not imported."""
     root = Path(os.path.realpath(tmp_path))
     watch = root / "watch"
     outside = root / "outside"
@@ -1719,19 +1720,22 @@ def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
     def hook():
         check = caption_file_utils._out_of_bounds
 
-        def check_then_swap(path, folder):
+        def check_plain_then_link(path, folder):
+            if path != sidecar:
+                return check(path, folder)
+            os.remove(sidecar)
+            Path(sidecar).write_text("A calm lake at dawn.")
             refused = check(path, folder)
-            if path == sidecar and not swapped:
-                swapped.append(path)
-                os.remove(sidecar)
-                os.symlink(outside / "notes.txt", sidecar)
+            os.remove(sidecar)
+            os.symlink(outside / "notes.txt", sidecar)
+            swapped.append(path)
             return refused
 
-        monkeypatch.setattr(caption_file_utils, "_out_of_bounds", check_then_swap)
+        monkeypatch.setattr(caption_file_utils, "_out_of_bounds", check_plain_then_link)
 
     pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
 
-    assert swapped == [sidecar], "the swap hook never ran"
+    assert swapped, "the swap hook never ran"
     assert [(pic.original_file_name, pic.description) for pic in pictures] == [
         ("own.png", None)
     ]
