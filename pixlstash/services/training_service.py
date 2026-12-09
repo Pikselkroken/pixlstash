@@ -2293,32 +2293,34 @@ class TrainingService:
     ) -> None:
         """Persist the live progress fields onto the job row.
 
+        A loss curve the backend could not read this poll (``None``) leaves the
+        stored curve as it is.
+
         Args:
             job_uuid: The job uuid.
             progress: The latest progress snapshot.
             handle: The job handle (for reading the log tail).
         """
         status = progress.status if progress.status != "unknown" else "running"
-        log_tail = self._read_log_tail(handle.log_path)
+        fields = {
+            "step": progress.step,
+            "total_steps": progress.total_steps,
+            "sample_image_paths": (
+                json.dumps(progress.samples) if progress.samples else None
+            ),
+            "log_tail": self._read_log_tail(handle.log_path),
+        }
+        if progress.loss_curve is not None:
+            fields["loss_curve"] = (
+                json.dumps(progress.loss_curve) if progress.loss_curve else None
+            )
         # The trainer reports running for a while after a cancel; the row's
         # "stopping" stands until the trainer reaches an end state. The read and
         # the write sit under the lock cancel writes "stopping" under.
         with self._active_lock:
             if status == "running" and self._job_status(job_uuid) == "stopping":
                 status = "stopping"
-            self._update_job(
-                job_uuid,
-                status=status,
-                step=progress.step,
-                total_steps=progress.total_steps,
-                loss_curve=json.dumps(progress.loss_curve)
-                if progress.loss_curve
-                else None,
-                sample_image_paths=(
-                    json.dumps(progress.samples) if progress.samples else None
-                ),
-                log_tail=log_tail,
-            )
+            self._update_job(job_uuid, status=status, **fields)
         # A completed trainer is imported next: `_finalize` writes completed_at.
         self._note_phase(
             job_uuid,
