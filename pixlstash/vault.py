@@ -2906,6 +2906,12 @@ class Vault:
                     or 0
                 )
                 label = "colours_counted"
+            elif worker_type == TaskType.SMART_SCORE:
+                missing = int(
+                    self.db.run_immediate_read_task(self._count_missing_smart_scores)
+                    or 0
+                )
+                label = "smart_scored"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
@@ -3175,6 +3181,12 @@ class Vault:
         suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         return ImageEmbeddingTask.count_remaining(
             session, suppressed_ids=suppressed_ids
+        )
+
+    def _count_missing_smart_scores(self, session: Session) -> int:
+        """Mirrors ``MissingSmartScoreFinder._fetch_candidates``, so the row can reach 0."""
+        return SmartScoreTask.count_remaining(
+            session, self.db.unprocessable_images.active_suppressed_ids()
         )
 
     @staticmethod
