@@ -42,6 +42,7 @@ from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import plugin_service
 from pixlstash.services.model_shelf_service import recipe_asset_index
@@ -615,15 +616,15 @@ def register_routes(router, server):
             elif character_id.isdigit():
 
                 def fetch_character_ids(session, character_id):
-                    faces = session.exec(
-                        select(Face).where(Face.character_id == character_id)
-                    ).all()
-                    picture_ids = {face.picture_id for face in faces}
-                    if not picture_ids:
-                        return []
+                    # A subquery, not a fetched id list: a person can be on
+                    # more pictures than SQLite binds in one statement.
                     rows = session.exec(
                         select(Picture.id).where(
-                            Picture.id.in_(picture_ids),
+                            Picture.id.in_(
+                                select(Face.picture_id).where(
+                                    Face.character_id == character_id
+                                )
+                            ),
                             Picture.deleted.is_(False),
                         )
                     ).all()
@@ -796,8 +797,13 @@ def register_routes(router, server):
         if groups:
 
             def fetch_stack_map(session, ids, deleted_only: bool):
+                # The groups can hold more ids than SQLite binds in one
+                # statement.
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_stacks_group_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.id.in_(ids),
+                    Picture.id.in_(id_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -817,8 +823,11 @@ def register_routes(router, server):
             def fetch_stack_members(session, stack_ids, deleted_only: bool):
                 if not stack_ids:
                     return []
+                stack_scope = scope_id_subquery(
+                    session, stack_ids, name="_pixlstash_stacks_stack_ids"
+                )
                 query = select(Picture.id, Picture.stack_id).where(
-                    Picture.stack_id.in_(stack_ids),
+                    Picture.stack_id.in_(stack_scope),
                 )
                 if deleted_only:
                     query = query.where(Picture.deleted.is_(True))
@@ -926,7 +935,10 @@ def register_routes(router, server):
                 created_from_value=None,
                 created_before_value=None,
             ):
-                query = select(Picture.id).where(Picture.id.in_(candidate_ids_list))
+                id_scope = scope_id_subquery(
+                    session, candidate_ids_list, name="_pixlstash_stacks_filter_ids"
+                )
+                query = select(Picture.id).where(Picture.id.in_(id_scope))
                 # This post-filter narrows an already-id-bounded set; only the
                 # deleted lifecycle clause plus score/comfyui/tag predicates apply
                 # (no format/buckets/face - those were handled when the candidate

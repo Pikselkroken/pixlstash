@@ -38,6 +38,7 @@ from pixlstash.utils.quality.smart_score_utils import (
 from pixlstash.utils.image_processing.orientation import opens_upright
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
 from pixlstash.utils.service.label_ledger import HUMAN, NEG, POS
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.pixl_logging import get_logger
 
@@ -173,17 +174,18 @@ def fetch_applied_anomaly_tags(session: Session, picture_ids) -> dict:
         Pictures with no anomaly tag are absent from the mapping.
     """
     applied: dict = defaultdict(set)
-    if not picture_ids:
-        return applied
-    rows = session.exec(
-        select(Tag.picture_id, Tag.tag).where(
-            Tag.picture_id.in_(picture_ids),
-            func.lower(Tag.tag).in_(ANOMALY_PENALTY_TAGS),
-        )
-    ).all()
-    for picture_id, tag in rows:
-        if tag:
-            applied[picture_id].add(tag.strip().lower())
+    # Read in chunks: a smart sort passes every candidate, which can be more
+    # ids than SQLite binds in one statement.
+    for chunk in chunked(list(picture_ids)):
+        rows = session.exec(
+            select(Tag.picture_id, Tag.tag).where(
+                Tag.picture_id.in_(chunk),
+                func.lower(Tag.tag).in_(ANOMALY_PENALTY_TAGS),
+            )
+        ).all()
+        for picture_id, tag in rows:
+            if tag:
+                applied[picture_id].add(tag.strip().lower())
     return applied
 
 
@@ -236,19 +238,24 @@ def fetch_anomaly_confidences(
 
     applied_tags = fetch_applied_anomaly_tags(session, picture_ids)
 
-    rows = session.exec(
-        select(
-            TagPrediction.picture_id,
-            TagPrediction.tag,
-            TagPrediction.confidence,
-            TagPrediction.label_state,
-            TagPrediction.label_source,
-            TagPrediction.model_version,
-        ).where(
-            TagPrediction.picture_id.in_(picture_ids),
-            func.lower(TagPrediction.tag).in_(ANOMALY_PENALTY_TAGS),
+    # In chunks, as in `fetch_applied_anomaly_tags`.
+    rows = []
+    for chunk in chunked(list(picture_ids)):
+        rows.extend(
+            session.exec(
+                select(
+                    TagPrediction.picture_id,
+                    TagPrediction.tag,
+                    TagPrediction.confidence,
+                    TagPrediction.label_state,
+                    TagPrediction.label_source,
+                    TagPrediction.model_version,
+                ).where(
+                    TagPrediction.picture_id.in_(chunk),
+                    func.lower(TagPrediction.tag).in_(ANOMALY_PENALTY_TAGS),
+                )
+            ).all()
         )
-    ).all()
 
     below_threshold = 0
     not_applied = 0
@@ -519,7 +526,16 @@ def fetch_smart_score_data(
         if candidate_ids is not None:
             if not candidate_ids:
                 return good, bad, [], {}
-            query = query.where(Picture.id.in_(candidate_ids))
+            # A whole set can be more ids than SQLite binds in one statement.
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(
+                        session,
+                        candidate_ids,
+                        name="_pixlstash_smart_score_candidate_ids",
+                    )
+                )
+            )
 
         if format:
             query = query.where(Picture.format.in_(format))
@@ -604,7 +620,16 @@ def fetch_smart_score_unscored_ids(
         if candidate_ids is not None:
             if not candidate_ids:
                 return []
-            query = query.where(Picture.id.in_(candidate_ids))
+            # A whole set can be more ids than SQLite binds in one statement.
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(
+                        session,
+                        candidate_ids,
+                        name="_pixlstash_smart_score_unscored_ids",
+                    )
+                )
+            )
 
         if format:
             query = query.where(Picture.format.in_(format))
@@ -829,7 +854,13 @@ def find_pictures_by_smart_score(
         return []
 
     def fetch_final_pics(session, ids):
-        return session.exec(select(Picture).where(Picture.id.in_(ids))).all()
+        # A set's listing asks for every candidate at once.
+        pics = []
+        for chunk in chunked(ids):
+            pics.extend(
+                session.exec(select(Picture).where(Picture.id.in_(chunk))).all()
+            )
+        return pics
 
     res_pics = server.vault.db.run_task(
         fetch_final_pics, final_ids, priority=DBPriority.IMMEDIATE

@@ -240,6 +240,26 @@ def test_straddling_stack_is_represented_by_its_best_in_scope_member(session):
     assert cover.id not in _found_ids(session, scope)
 
 
+def test_id_filter_given_as_a_select_also_narrows_the_stack_leaders(session):
+    """An id filter passed as a SELECT picks the leader inside it, as a list does.
+
+    ``find`` turns a long id list into a SELECT over a temp table, so the
+    leader collapse has to read the id filter in either form.
+    """
+    stack = _new_stack(session)
+    _add_picture(session, stack_id=stack, stack_position=0)
+    second = _add_picture(session, stack_id=stack, stack_position=1)
+    third = _add_picture(session, stack_id=stack, stack_position=2)
+    loose = _add_picture(session)
+
+    scope = select(Picture.id).where(Picture.id.in_([second.id, third.id, loose.id]))
+    found = Picture.find(session, stack_leaders_only=True, id=scope)
+    assert {pic.id for pic in found} == {second.id, loose.id}
+    assert (
+        Picture.find(session, stack_leaders_only=True, count_only=True, id=scope) == 2
+    )
+
+
 def test_single_non_cover_member_in_scope_still_renders_one_tile(session):
     """A set holding ONE non-cover member: one tile, still wearing its stack."""
     stack = _new_stack(session)

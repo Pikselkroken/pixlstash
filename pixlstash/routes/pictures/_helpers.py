@@ -418,9 +418,13 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
     scope_clause = _token_scope_clause(request)
 
     def fetch_stack_info(session: Session, ids: list[int]):
+        # Every row of a listing, and a set's listing is not paged, so the ids
+        # and their stacks are read from temp tables: there can be more of
+        # either than SQLite binds in one statement.
+        id_scope = scope_id_subquery(session, ids, name="_pixlstash_stack_count_ids")
         id_stack_rows = session.exec(
             select(Picture.id, Picture.stack_id).where(
-                Picture.id.in_(ids),
+                Picture.id.in_(id_scope),
                 Picture.deleted.is_(False),
             )
         ).all()
@@ -433,10 +437,13 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
         )
         if not stack_ids:
             return id_stack_rows, []
+        stack_scope = scope_id_subquery(
+            session, stack_ids, name="_pixlstash_stack_count_stack_ids"
+        )
         count_query = (
             select(Picture.stack_id, func.count(Picture.id))
             .where(
-                Picture.stack_id.in_(stack_ids),
+                Picture.stack_id.in_(stack_scope),
                 Picture.deleted.is_(False),
             )
             .group_by(Picture.stack_id)

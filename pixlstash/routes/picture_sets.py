@@ -77,6 +77,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
@@ -291,9 +292,13 @@ def _in_scope_stack_mates(
     A member outside *scope_allowed*, the token's picture scope (``None`` for
     the owner), is left out, so a stack cannot widen a share link past its
     grant. *member_filter*, when given, narrows both *ids* and the members.
+    Both the ids and the stacks they reach are read from temp tables: a large
+    set can hold more of either than SQLite binds in one statement.
     """
     seed_query = select(Picture.stack_id).where(
-        Picture.id.in_(ids),
+        Picture.id.in_(
+            scope_id_subquery(session, ids, name="_pixlstash_stack_mate_seed_ids")
+        ),
         Picture.deleted.is_(False),
         Picture.stack_id.is_not(None),
     )
@@ -302,7 +307,13 @@ def _in_scope_stack_mates(
     stack_ids = list(set(session.exec(seed_query).all()))
     if not stack_ids:
         return set()
-    member_query = select(Picture.id).where(Picture.stack_id.in_(stack_ids))
+    member_query = select(Picture.id).where(
+        Picture.stack_id.in_(
+            scope_id_subquery(
+                session, stack_ids, name="_pixlstash_stack_mate_stack_ids"
+            )
+        )
+    )
     if not include_deleted:
         member_query = member_query.where(Picture.deleted.is_(False))
     if member_filter is not None:
@@ -450,9 +461,14 @@ def create_router(server) -> APIRouter:
         if not picture_ids or not hidden_tags:
             return picture_ids
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
+        # Every member of a set, so possibly more ids than SQLite binds in
+        # one statement: read from a temp table instead.
+        id_scope = scope_id_subquery(
+            session, picture_ids, name="_pixlstash_set_hidden_check_ids"
+        )
         rows = session.exec(
             select(Tag.picture_id).where(
-                Tag.picture_id.in_(picture_ids),
+                Tag.picture_id.in_(id_scope),
                 Tag.tag.is_not(None),
                 func.lower(Tag.tag).in_(hidden_tag_set),
             )

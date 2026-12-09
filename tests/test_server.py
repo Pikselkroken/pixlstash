@@ -19,6 +19,7 @@ precisely because the sharder splits this module across shards, so no single
 test is guaranteed to run after the ones it would be watching.
 """
 
+import contextlib
 import numpy as np
 import logging
 import os
@@ -30,6 +31,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from datetime import datetime, timezone
 from types import SimpleNamespace
 import zipfile
 
@@ -81,6 +83,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
+from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.server import BuildAssets, Server
 from tests.utils import (
     bearer_client,
@@ -2794,7 +2797,7 @@ def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     """
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 
-    _run_export(server, client, "a red bicycle")
+    _run_export(server, client, {"query": "a red bicycle"})
 
     assert [(name, text) for name, text, _, _ in encodes] == [
         ("sbert", "a red bicycle"),
@@ -2811,9 +2814,9 @@ def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     assert searches[0]["text_match_weight"] == OCR_TEXT_MATCH_WEIGHT
 
 
-def _run_export(server, client, query):
-    """Start an export by *query*, wait for it to settle and return its status."""
-    resp = client.get("/pictures/export", params={"query": query})
+def _run_export(server, client, params):
+    """Start an export with *params*, wait for it to settle and return its status."""
+    resp = client.get("/pictures/export", params=params)
     assert resp.status_code == 200, resp.text
     task_id = resp.json()["task_id"]
     try:
@@ -2952,6 +2955,46 @@ def _seed_large_search_scope(server, client, *, with_hidden_tags):
     return set_id, character_id, ranked, hidden
 
 
+@contextlib.contextmanager
+def _background_work_stopped(server):
+    """Keep the planner and runner off the file-less seeded pictures."""
+    vault = server.vault
+    workers = (vault._work_planner, vault._task_runner)
+    for worker in workers:
+        if worker is not None:
+            worker.stop()
+    try:
+        yield
+    finally:
+        for worker in reversed(workers):
+            if worker is not None:
+                worker.start()
+
+
+@contextlib.contextmanager
+def _sqlite_variables_capped(server):
+    """Cap every new vault connection's bound-variable limit inside the block.
+
+    SQLite's default limit is 32766 and this machine's build may allow far
+    more, so the test caps it below the seeded scope instead of seeding that
+    many pictures.
+    """
+    engine = server.vault.db._engine
+
+    def _cap_variables(dbapi_conn, _record):
+        dbapi_conn.setlimit(
+            sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, _CAPPED_VARIABLE_LIMIT
+        )
+
+    sa_event.listen(engine, "connect", _cap_variables)
+    engine.dispose()
+    try:
+        yield
+    finally:
+        sa_event.remove(engine, "connect", _cap_variables)
+        engine.dispose()
+
+
 @pytest.mark.parametrize(
     "variant", ["set", "set-sorted", "person", "people", "hidden-tags"]
 )
@@ -2970,19 +3013,8 @@ def test_text_search_over_a_scope_beyond_the_sqlite_variable_limit(
     define.
     """
     vault = server.vault
-    planner, runner = vault._work_planner, vault._task_runner
-    # The seeded pictures have no files: keep background work off them.
-    for worker in (planner, runner):
-        if worker is not None:
-            worker.stop()
-    engine = vault.db._engine
-
-    def _cap_variables(dbapi_conn, _record):
-        dbapi_conn.setlimit(
-            sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, _CAPPED_VARIABLE_LIMIT
-        )
-
-    try:
+    with contextlib.ExitStack() as cleanup:
+        cleanup.enter_context(_background_work_stopped(server))
         monkeypatch.setattr(
             vault,
             "generate_text_embedding",
@@ -3010,8 +3042,7 @@ def test_text_search_over_a_scope_beyond_the_sqlite_variable_limit(
         elif variant == "people":
             params.update(character_ids=character_id, character_mode="union")
         else:
-            resp = client.patch("/users/me/config", json={"hidden_tags": [_HIDDEN_TAG]})
-            assert resp.status_code == 200, resp.text
+            cleanup.enter_context(_hidden_tags_configured(client))
             params.update(set_id=set_id, apply_tag_filter="true")
             expected = [pid for pid in ranked if pid not in hidden]
             assert hidden and len(expected) > _CAPPED_VARIABLE_LIMIT
@@ -3024,18 +3055,184 @@ def test_text_search_over_a_scope_beyond_the_sqlite_variable_limit(
         uncapped = search()
         assert [pid for pid, _ in uncapped] == expected
 
-        sa_event.listen(engine, "connect", _cap_variables)
-        engine.dispose()
-        try:
+        with _sqlite_variables_capped(server):
             capped = search()
-        finally:
-            sa_event.remove(engine, "connect", _cap_variables)
-            engine.dispose()
         assert capped == uncapped
+
+
+# Stacks inside the large set: (cover, member) pairs clear of the ids the
+# hidden-tags seed tags, and one stack whose cover is outside the set.
+_PAIR_STACKS = [(cover, cover + 1) for cover in range(3, 1000, 20)]
+_STRADDLING_STACK = (_LARGE_SCOPE_SIZE + 1, _LARGE_SCOPE_SIZE - 1)
+
+
+def _stack_large_scope(server):
+    """Stack pictures seeded by ``_seed_large_search_scope``, cover first."""
+    stacks = [*_PAIR_STACKS, _STRADDLING_STACK]
+    now = datetime.now(timezone.utc)
+
+    def seed(session):
+        session.execute(
+            sa_insert(PictureStack),
+            [
+                {"id": stack_id, "created_at": now, "updated_at": now}
+                for stack_id in range(1, len(stacks) + 1)
+            ],
+        )
+        session.execute(
+            update(Picture),
+            [
+                {"id": pid, "stack_id": stack_id, "stack_position": position}
+                for stack_id, members in enumerate(stacks, start=1)
+                for position, pid in enumerate(members)
+            ],
+        )
+        session.commit()
+
+    server.vault.db.run_task(seed)
+
+
+@contextlib.contextmanager
+def _hidden_tags_configured(client):
+    """Hide ``_HIDDEN_TAG`` for the owner inside the block."""
+    resp = client.patch("/users/me/config", json={"hidden_tags": [_HIDDEN_TAG]})
+    assert resp.status_code == 200, resp.text
+    try:
+        yield
     finally:
-        if variant == "hidden-tags":
-            resp = client.patch("/users/me/config", json={"hidden_tags": []})
+        resp = client.patch("/users/me/config", json={"hidden_tags": []})
+        assert resp.status_code == 200, resp.text
+
+
+@contextlib.contextmanager
+def _set_link_client(server, client, set_id):
+    """A client holding a read-only link to the picture set *set_id*."""
+    minted = client.post(
+        "/users/me/token",
+        json={
+            "description": "large set",
+            "scope": "READ",
+            "resource_type": "picture_set",
+            "resource_id": set_id,
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    try:
+        yield bearer_client(server, minted.json()["token"])
+    finally:
+        revoked = client.delete(f"/users/me/token/{minted.json()['token_id']}")
+        assert revoked.status_code == 200, revoked.text
+
+
+@pytest.mark.parametrize(
+    "variant", ["collapsed", "expanded", "hidden-tags", "smart-score", "set-link"]
+)
+def test_set_listing_over_a_scope_beyond_the_sqlite_variable_limit(
+    server, client, variant
+):
+    """Opening a set of more pictures than SQLite will bind succeeds.
+
+    The set holds 50 two-picture stacks and the second member of a stack
+    whose cover is outside the set. The listing reads the set's ids once and
+    then passes them, all at once, through the hidden-tags check, the stack
+    expansion, the stack-leader collapse and the final read. It is run once
+    on the normal connection limit and once with every new connection capped
+    below the set size; both must list the same pictures.
+
+    The owner's collapsed listing shows each stack's cover, the outside one
+    included, which the stack expansion adds. A link to the set cannot see
+    that cover, so the straddling stack must show its member inside the set.
+    """
+    with contextlib.ExitStack() as cleanup:
+        cleanup.enter_context(_background_work_stopped(server))
+        set_id, _, ranked, hidden = _seed_large_search_scope(
+            server, client, with_hidden_tags=variant == "hidden-tags"
+        )
+        _stack_large_scope(server)
+        in_scope = set(ranked)
+        outside_cover, straddling_member = _STRADDLING_STACK
+        collapsed = (in_scope | {outside_cover}) - {
+            member for _, member in _PAIR_STACKS
+        }
+        collapsed.discard(straddling_member)
+        reader = client
+        params = {}
+        if variant == "collapsed":
+            expected = collapsed
+        elif variant == "expanded":
+            params["expand_stacks"] = "true"
+            expected = in_scope | {outside_cover}
+        elif variant == "hidden-tags":
+            cleanup.enter_context(_hidden_tags_configured(client))
+            params["apply_tag_filter"] = "true"
+            expected = collapsed - hidden
+        elif variant == "smart-score":
+            params.update(sort="SMART_SCORE", expand_stacks="true")
+            expected = in_scope | {outside_cover}
+        else:
+            reader = cleanup.enter_context(_set_link_client(server, client, set_id))
+            expected = (collapsed - {outside_cover}) | {straddling_member}
+        assert len(expected) > _CAPPED_VARIABLE_LIMIT
+
+        def listed():
+            resp = reader.get(f"/picture_sets/{set_id}", params=params)
             assert resp.status_code == 200, resp.text
-        for worker in (runner, planner):
-            if worker is not None:
-                worker.start()
+            return sorted(row["id"] for row in resp.json()["pictures"])
+
+        uncapped = listed()
+        assert uncapped == sorted(expected)
+
+        with _sqlite_variables_capped(server):
+            capped = listed()
+        assert capped == uncapped
+
+
+@pytest.mark.parametrize("variant", ["set", "set-faces", "person"])
+def test_export_over_a_scope_beyond_the_sqlite_variable_limit(
+    server, client, monkeypatch, variant
+):
+    """Exporting a set or a person on more pictures than SQLite will bind
+    succeeds.
+
+    A grid export lists the pictures and then reads them all at once, with
+    their bounding boxes for a full export with a sidecar and their faces
+    for a face export. The export runs once on the normal connection limit
+    and once with every new connection capped below the scope size; both must
+    finish and package the same pictures. The seeded pictures have no files,
+    so the face export has nothing to write.
+    """
+    gathered: list[list[int]] = []
+    gather = ExportUtils._gather_export_pictures
+
+    def recording_gather(*args, **kwargs):
+        pics = gather(*args, **kwargs)
+        gathered.append(sorted(pic.id for pic in pics))
+        return pics
+
+    monkeypatch.setattr(
+        ExportUtils, "_gather_export_pictures", staticmethod(recording_gather)
+    )
+    with _background_work_stopped(server):
+        set_id, character_id, ranked, _ = _seed_large_search_scope(
+            server, client, with_hidden_tags=False
+        )
+        if variant == "set":
+            params = {"set_id": set_id, "bbox_mode": "coco-json"}
+            expected_total = len(ranked)
+        elif variant == "set-faces":
+            params = {"set_id": set_id, "export_type": "face"}
+            expected_total = 0
+        else:
+            params = {"character_id": character_id}
+            expected_total = len(ranked)
+
+        uncapped = _run_export(server, client, params)
+        assert uncapped["status"] == "completed", uncapped
+        assert uncapped["total"] == expected_total, uncapped
+        assert gathered == [sorted(ranked)]
+
+        with _sqlite_variables_capped(server):
+            capped = _run_export(server, client, params)
+        assert capped["status"] == "completed", capped
+        assert capped["total"] == expected_total, capped
+        assert gathered == [sorted(ranked)] * 2

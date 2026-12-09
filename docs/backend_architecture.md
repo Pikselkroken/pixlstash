@@ -1055,6 +1055,18 @@ write. Write `datetime.now(timezone.utc)`; `datetime.utcnow()`, a bare
 `tests/test_architecture_guardrails.py::test_no_naive_datetime_is_written`
 (#1503).
 
+**`Picture.find` takes an id list of any length.** SQLite refuses a statement
+that binds more values than its variable limit (999 on old builds, 32766 on
+current ones), and a large set or person passes more ids than that. So `find`,
+`find_unassigned` and `fetch_features` write a list longer than
+`SQLITE_ID_CHUNK` to a temp table (`scope_id_subquery`) and test
+`IN (SELECT ...)`. A shorter list stays inline, so a one-picture call makes no
+table. With `stack_leaders_only` the list always goes to the table, because the
+leader collapse tests the scope a second time. The stack-leader scope reads the
+id filter as a list or as a SELECT. Callers pass the whole list and do not
+chunk it. The table has its own name, so it never replaces a scope table the
+caller built and passed in as a SELECT.
+
 ### Core entities
 
 ```text

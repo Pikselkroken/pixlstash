@@ -492,11 +492,6 @@ def register_routes(router, server):
             if not score_map:
                 return []
 
-            # Every picture the search matched, so possibly more ids than
-            # SQLite binds in one statement: passed as a temp-table scope.
-            result_scope = scope_id_subquery(
-                session, score_map.keys(), name="_pixlstash_search_result_ids"
-            )
             sorted_pics = Picture.find(
                 session,
                 sort_mech=sort_mech,
@@ -505,7 +500,7 @@ def register_routes(router, server):
                 select_fields=Picture.metadata_fields(),
                 format=format,
                 only_deleted=only_deleted,
-                id=result_scope,
+                id=list(score_map.keys()),
                 min_score=min_score,
                 unscored=unscored,
                 favourite_only=favourite_only,

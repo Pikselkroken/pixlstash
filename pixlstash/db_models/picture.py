@@ -40,7 +40,7 @@ from .tag import Tag
 from .tag_prediction import TagPrediction
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.sql_chunking import chunked
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from .library import LibraryScoped
 
 if TYPE_CHECKING:
@@ -218,6 +218,44 @@ def _scope_predicates_for_leaders(
         created_from=created_from, created_before=created_before
     ).created_predicates()
     return predicates
+
+
+def _picture_id_filter(session, ids, *, repeated: bool):
+    """Return an ``id`` filter value one statement can test however many ids.
+
+    A list, tuple or set of ids becomes a list of ints; an entry that is not an
+    integer is dropped, since it could never match. SQLite refuses a statement
+    that binds more values than its variable limit (999 on old builds, 32766
+    on current ones), so a list longer than ``SQLITE_ID_CHUNK`` is written to a
+    temp table and a SELECT over it is returned instead. A shorter list stays
+    inline, so the many one-picture calls create no table. ``repeated`` says
+    the statement tests the ids more than once (the stack-leader and ComfyUI
+    member tests repeat the scope); every repeat would bind every id again,
+    so the ids always go to the table then. A scalar id or a SELECT is
+    returned unchanged.
+
+    The table is named for this module's id filters alone, so it never
+    replaces a scope table the caller built and passed in as a SELECT.
+    """
+    if not isinstance(ids, (list, tuple, set, frozenset)):
+        return ids
+    id_list: list[int] = []
+    for raw in ids:
+        try:
+            id_list.append(int(raw))
+        except (TypeError, ValueError):
+            logger.warning(
+                "Ignoring picture id %r in an id filter: it is not an integer, "
+                "so it matches no picture",
+                raw,
+            )
+    if not repeated and len(id_list) <= SQLITE_ID_CHUNK:
+        return id_list
+    # Imported lazily: pixlstash.utils.service imports the export utilities,
+    # which import this module.
+    from pixlstash.utils.service.scope_table import scope_id_subquery
+
+    return scope_id_subquery(session, id_list, name="_pixlstash_find_id_scope")
 
 
 @dataclass(frozen=True)
@@ -1229,6 +1267,13 @@ class Picture(LibraryScoped, table=True):
         # was redundant (idempotent AND, no row drift) and is removed so the
         # filter has a single owner.
 
+        if "id" in search:
+            # Normalised once, so the WHERE below and the stack-leader scope
+            # test the same ids however the caller passed them.
+            search["id"] = _picture_id_filter(
+                session, search["id"], repeated=stack_leaders_only
+            )
+
         for attr, value in search.items():
             if attr == "project_id":
                 membership_query = select(PictureProjectMember.picture_id).where(
@@ -1300,14 +1345,6 @@ class Picture(LibraryScoped, table=True):
         leader_scope: list = []
         if stack_leaders_only:
             project_scope = search.get("project_id", _NO_PROJECT_SCOPE)
-            id_scope: list[int] = []
-            raw_id_scope = search.get("id")
-            if isinstance(raw_id_scope, (list, tuple, set)):
-                for raw in raw_id_scope:
-                    try:
-                        id_scope.append(int(raw))
-                    except (TypeError, ValueError):
-                        continue
 
             # Every narrowing that can hide a stack's global position-0 member,
             # collected in ONE list and answered by ONE rule
@@ -1317,19 +1354,15 @@ class Picture(LibraryScoped, table=True):
             # grid silently dropped every stack whose cover sat in a sibling
             # folder. The predicates must be the same ones the outer query
             # applies, so each is compiled from the same source.
-            if id_scope:
+            if "id" in search:
                 # An id filter (a picture set, a share token's scope, a split).
-                # Read from a temp table: the leader and ComfyUI member tests
-                # each repeat the scope, and bound inline every repeat would
-                # bind every id again.
-                from pixlstash.utils.service.scope_table import scope_id_subquery
-
+                # A list arrives here as a SELECT over a temp table (see
+                # `_picture_id_filter`); a scalar id is a one-picture scope.
+                id_scope = search["id"]
                 leader_scope.append(
-                    cls.id.in_(
-                        scope_id_subquery(
-                            session, id_scope, name="_pixlstash_leader_scope_ids"
-                        )
-                    )
+                    cls.id.in_(id_scope)
+                    if isinstance(id_scope, Select)
+                    else cls.id == id_scope
                 )
             if project_scope is not _NO_PROJECT_SCOPE and not isinstance(
                 project_scope, (list, tuple)
@@ -1611,6 +1644,9 @@ class Picture(LibraryScoped, table=True):
         )
 
         if picture_ids is not None:
+            picture_ids = _picture_id_filter(
+                session, picture_ids, repeated=stack_leaders_only
+            )
             query = query.where(Picture.id.in_(picture_ids))
 
         project_membership_query = select(PictureProjectMember.picture_id).where(
@@ -1672,16 +1708,8 @@ class Picture(LibraryScoped, table=True):
             # `stack_leader_filter`. This branch used to be a fourth private
             # copy of it, and the copy was the slow shape.
             if picture_ids is not None:
-                # A temp table, as in `find`.
-                from pixlstash.utils.service.scope_table import scope_id_subquery
-
-                leader_scope.append(
-                    cls.id.in_(
-                        scope_id_subquery(
-                            session, picture_ids, name="_pixlstash_leader_scope_ids"
-                        )
-                    )
-                )
+                # A SELECT over a temp table here, as in `find`.
+                leader_scope.append(cls.id.in_(picture_ids))
             if project_id is not None or only_unassigned_project:
                 project_members = select(PictureProjectMember.picture_id).where(
                     PictureProjectMember.picture_id == cls.id
@@ -2121,7 +2149,9 @@ class Picture(LibraryScoped, table=True):
         Returns:
             faces_by_pic: dict[picture_id, list[Face]]
         """
-        faces = session.exec(select(Face).where(Face.picture_id.in_(picture_ids))).all()
+        # A large set's export asks for every picture at once.
+        id_scope = _picture_id_filter(session, picture_ids, repeated=False)
+        faces = session.exec(select(Face).where(Face.picture_id.in_(id_scope))).all()
 
         faces_by_pic = {}
         for face in faces:
