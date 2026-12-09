@@ -10,6 +10,7 @@ tests of when a library event schedules it.
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -122,29 +123,35 @@ def test_the_rule_keeps_only_what_says_which_pictures():
 
 
 @pytest.mark.parametrize(
-    "bad",
+    ("bad", "refusal"),
     [
-        "favourite=maybe",
-        "unscored=%201",
-        "min_score=high",
-        "max_score=4.5",
-        "inbox=soon",
-        "set_mode=maybe",
-        "tag_confidence_above=hat",
-        "tag_confidence_below=hat%3A1.5",
-        "character_id=3&face_cluster=x",
-        "character_id=3&face_cluster=0",
-        "character_id=3&face_cluster=1&face_cluster_threshold=2",
-        "face_cluster=1",
-        "character_id=%C2%B3&face_cluster=1",
+        ("favourite=maybe", "Invalid boolean 'maybe'"),
+        ("unscored=%201", "Invalid boolean ' 1'"),
+        ("min_score=high", "Invalid min_score"),
+        ("max_score=4.5", "Invalid max_score"),
+        ("inbox=soon", "Invalid inbox"),
+        ("set_mode=maybe", "Invalid set_mode"),
+        ("tag_confidence_above=hat", "Invalid tag confidence 'hat'"),
+        ("tag_confidence_below=hat%3A1.5", "Invalid tag confidence 'hat:1.5'"),
+        ("character_id=3&face_cluster=x", "Invalid face_cluster 'x'"),
+        ("character_id=3&face_cluster=0", "face_cluster counts from 1"),
+        (
+            "character_id=3&face_cluster=1&face_cluster_threshold=2",
+            "face_cluster counts from 1",
+        ),
+        ("face_cluster=1", "needs one person's character_id"),
+        ("character_id=%C2%B3&face_cluster=1", "needs one person's character_id"),
         pytest.param(
-            f"character_id={'1' * 5000}&face_cluster=1", id="character_id-5000-digits"
+            f"character_id={'1' * 5000}&face_cluster=1",
+            "needs one person's character_id",
+            id="character_id-5000-digits",
         ),
     ],
 )
-def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad):
-    """Saved, it would fail every refresh, with only a warning logged."""
-    with pytest.raises(SmartFilterError):
+def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad, refusal):
+    """Saved, it would fail every refresh, with only a warning logged. Each is
+    refused for its own value, not for another key in the rule."""
+    with pytest.raises(SmartFilterError, match=re.escape(refusal)):
         normalise_filter(f"tag=portrait&{bad}")
 
 
