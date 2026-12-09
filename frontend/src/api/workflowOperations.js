@@ -17,8 +17,8 @@ export const listOperationChoices = () =>
 /**
  * Replace one operation's menu.
  *
- * @param {string} operation - `character_sheet`, `object_sheet`, `inpaint`
- *   or `outpaint`.
+ * @param {string} operation - `character_sheet`, `object_sheet`, `inpaint`,
+ *   `outpaint` or `face_detailer`.
  * @param {{listed: string[], off: string[], default_id: ?string}} choice
  */
 export const setOperationChoice = (operation, choice) =>

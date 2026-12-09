@@ -21,6 +21,7 @@ const card = (id, fields = {}) => ({
 const sheet = operationById("character_sheet");
 const object = operationById("object_sheet");
 const inpaint = operationById("inpaint");
+const detailer = operationById("face_detailer");
 
 describe("which workflows fit an operation", () => {
   it("lets a sheet draw on a known engine, or from a reference with one that keeps the person", () => {
@@ -63,6 +64,18 @@ describe("which workflows fit an operation", () => {
     expect(inpaint.whyNot(card("i", { type: "inpaint" }))).toBe("");
     expect(inpaint.whyNot(card("t"))).toBe("No picture input");
     expect(inpaint.whyNot(card("o", { type: "outpaint" }))).toBe("Not inpaint");
+  });
+
+  it("lets only face detailers detail faces", () => {
+    expect(detailer.whyNot(card("d", { type: "detailer" }))).toBe("");
+    expect(detailer.whyNot(card("i", { type: "inpaint" }))).toBe(
+      "Not a face detailer",
+    );
+    expect(detailer.whyNot(card("t"))).toBe("No picture input");
+    // By its type, not its name.
+    expect(
+      detailer.whyNot(card("n", { type: "inpaint", name: "Face Detailer" })),
+    ).toBe("Not a face detailer");
   });
 });
 
