@@ -6407,6 +6407,8 @@ Before compression, the **live pipeline-state tables** (`picturelikeness` / `pic
 
 The manifest JSON contains: `picture_count`, `picture_ids`, `picture_set_count`, `project_count`, `character_count`, `schema_version`. A complete `{picture_id: metadata_hash}` map is written to a **separate** `<uuid>.hashes.json` sidecar (not the manifest, so the snapshot-list endpoint — which parses every manifest for its small counts — never reads the multi-MB hash blob). The hash sidecar lets the interactive restore preview / hash-compare read per-picture hashes from an uncompressed file, so it never has to decompress the archive.
 
+Delete and GFS prune find a snapshot's files through its row, so a file with no row is never removed. `create_snapshot` therefore removes the archive, both sidecars and the `<uuid>.skin_detail` map copy when any step before the row's commit fails (a disk that fills during compression, a sidecar write, the map copy, the insert), then re-raises.
+
 **Retention policy:**
 
 | Tier | Count kept | How created |

@@ -1,5 +1,6 @@
 """Tests for SnapshotService - creation, listing, deletion, and GFS retention."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from pixlstash.db_models.picture_likeness import (
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
+from pixlstash.services import snapshot_service
 from pixlstash.services.snapshot_service import GFS_KEEP_MONTHLY, GFS_KEEP_WEEKLY
 from pixlstash.utils.snapshot_compression import materialize_snapshot
 from tests.utils import wipe_tables
@@ -246,6 +248,55 @@ def test_delete_snapshot_removes_row_and_files(server):
 def test_delete_nonexistent_snapshot_returns_false(server):
     result = server.vault.snapshot_service.delete_snapshot(9999)
     assert result is False
+
+
+# ---------------------------------------------------------------------------
+# A snapshot that fails leaves nothing behind
+# ---------------------------------------------------------------------------
+
+
+def _snapshot_files(server) -> set[str]:
+    root = os.path.join(server.vault.image_root, "snapshots")
+    return {
+        os.path.join(folder, name)
+        for folder, _dirs, names in os.walk(root)
+        for name in names
+    }
+
+
+@pytest.mark.parametrize("failing_step", ["compression", "row"])
+def test_a_snapshot_that_fails_leaves_no_files(server, monkeypatch, failing_step):
+    # No row is recorded for a failed snapshot, so nothing would ever remove
+    # what it wrote: a full disk would keep a partial archive for good.
+    maps_dir = os.path.join(server.vault.image_root, snapshot_service.SKIN_DETAIL_DIR)
+    os.makedirs(maps_dir, exist_ok=True)
+    layer = Path(maps_dir, "test-failed-snapshot-layer.npz")
+    layer.write_bytes(b"test-map")
+
+    if failing_step == "compression":
+        expected = OSError
+
+        def _fail(src_sqlite_path, dst_zst_path):
+            with open(dst_zst_path, "wb") as dst:
+                dst.write(b"test-partial-archive")
+            raise OSError(errno.ENOSPC, "No space left on device", dst_zst_path)
+
+        monkeypatch.setattr(snapshot_service, "compress_snapshot", _fail)
+    else:
+        expected = sqlite3.OperationalError
+
+        def _fail(**_fields):
+            raise sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(snapshot_service, "Snapshot", _fail)
+
+    try:
+        with pytest.raises(expected):
+            server.vault.snapshot_service.create_snapshot("MANUAL")
+        assert _snapshot_files(server) == set()
+        assert _count_db_snapshots(server) == 0
+    finally:
+        layer.unlink()
 
 
 # ---------------------------------------------------------------------------

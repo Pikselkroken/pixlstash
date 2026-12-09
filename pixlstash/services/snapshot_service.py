@@ -235,7 +235,7 @@ class SnapshotService:
             rel_snapshot,
         )
 
-        def _create_and_record(session):
+        def _write_and_insert(session):
             # VACUUM the live DB into a scratch .sqlite, drop the live
             # pipeline-state tables, then compress the archive to .sqlite.zst.
             # The expensive GPU-regenerated blobs (CLIP image/text embeddings,
@@ -272,24 +272,9 @@ class SnapshotService:
 
             # The skin-detail freckle maps are files, not rows, so the snapshot
             # carries its own copy of them beside the database archive.
-            try:
-                _copy_skin_detail_maps(
-                    vault_root,
-                    self._skin_detail_relative_path(rel_manifest),
-                )
-            except OSError:
-                # No Snapshot row is recorded, so nothing would ever clean up the
-                # files already written: remove them before failing.
-                for orphan in (abs_snapshot, abs_manifest, abs_hashes):
-                    try:
-                        os.remove(orphan)
-                    except OSError as exc:
-                        logger.warning(
-                            "SnapshotService: could not remove %s of a failed snapshot: %s",
-                            orphan,
-                            exc,
-                        )
-                raise
+            _copy_skin_detail_maps(
+                vault_root, self._skin_detail_relative_path(rel_manifest)
+            )
 
             cp = Snapshot(
                 kind=kind,
@@ -309,6 +294,30 @@ class SnapshotService:
             )
             session.add(cp)
             session.commit()
+            return cp
+
+        def _create_and_record(session):
+            try:
+                cp = _write_and_insert(session)
+            except Exception:
+                # No Snapshot row was committed, so nothing would ever remove the
+                # files this attempt wrote: a disk that filled up while the
+                # archive was compressed would keep the partial archive for good.
+                for orphan in (abs_snapshot, abs_manifest, abs_hashes):
+                    if not os.path.lexists(orphan):
+                        continue
+                    try:
+                        os.remove(orphan)
+                    except OSError as exc:
+                        logger.warning(
+                            "SnapshotService: could not remove %s of a failed snapshot: %s",
+                            orphan,
+                            exc,
+                        )
+                _remove_snapshot_maps(
+                    vault_root, self._skin_detail_relative_path(rel_manifest)
+                )
+                raise
             session.refresh(cp)
             return cp
 
