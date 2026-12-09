@@ -99,6 +99,11 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
   const live = ref(false);
   /** Main window: the picture the detached window shows. */
   const shownId = ref(null);
+  /**
+   * Main window: counts each picture this window sends to display 2, so the
+   * title bar's pill can flash. Steps taken on display 2 itself do not count.
+   */
+  const showCount = ref(0);
 
   let channel = null;
   let handler = null;
@@ -232,9 +237,11 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     if (live.value) {
       shownId.value = location?.query?.overlay ?? null;
       post({ type: "show", location, href });
+      showCount.value += 1;
       return true;
     }
     popup = window.open(href, LIGHTBOX_WINDOW_NAME, popupFeatures());
+    if (popup) showCount.value += 1;
     return Boolean(popup);
   }
 
@@ -304,6 +311,7 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     detached,
     live,
     shownId,
+    showCount,
     connect,
     setHandler,
     show,

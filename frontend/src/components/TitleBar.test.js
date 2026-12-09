@@ -84,6 +84,7 @@ import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useFolderMappingStore } from "../stores/useFolderMappingStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { useProjectStore } from "../stores/useProjectStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
 import TitleBar from "./TitleBar.vue";
 import Tooltip from "./widgets/Tooltip.vue";
@@ -614,6 +615,40 @@ describe("the tasks pill", () => {
     useSidebarStore().tasksPillRequest += 1;
     await flushPromises();
     expect(pill().classes()).toContain("bar-btn--open");
+  });
+});
+
+describe("the Lightbox on display 2", () => {
+  it("flashes its glyph each time this window changes what display 2 shows", async () => {
+    const lightboxWindow = useLightboxWindowStore();
+    lightboxWindow.detached = true;
+    lightboxWindow.live = true;
+    const wrapper = await mountBar("/");
+    const pill = wrapper.find('[data-testid="titlebar-display2"]');
+    const pulsing = () =>
+      pill.classes().filter((c) => c.startsWith("titlebar-display2--pulse"));
+    expect(pulsing()).toEqual([]);
+
+    lightboxWindow.showCount += 1;
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-a"]);
+    // A change mid-pulse swaps the keyframes, which restarts it.
+    lightboxWindow.showCount += 1;
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-b"]);
+    // Another animation inside the button does not end the pulse.
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), { animationName: "fade" }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-b"]);
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), {
+        animationName: "titlebar-display2-land-b-1a2b3c",
+      }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual([]);
   });
 });
 
