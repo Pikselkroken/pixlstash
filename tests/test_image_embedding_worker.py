@@ -459,6 +459,8 @@ def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
     monkeypatch.setattr(ImageEmbeddingTask, "AESTHETIC_MAX_BYTES", 1024)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    # The refused download starts the retry wait; undo it with the rest.
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
     with serve_bytes(b"\0" * 4096, length=-1) as url:
         monkeypatch.setattr(
             ImageEmbeddingTask,
