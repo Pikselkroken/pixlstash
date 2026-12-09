@@ -49,7 +49,7 @@ from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_all_anomaly_scores,
     invalidate_for_penalised_tag_change,
 )
-from tests.utils import upload_pictures_and_wait
+from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -194,7 +194,7 @@ def _set_smart_score(server, pic_id, value=0.5, with_embedding=True):
     # Uploads require live workers, but every caller below is about to inspect
     # deliberately controlled intermediate score state. Stop the finder before
     # making that state visible so it cannot claim the row between assertions.
-    server.vault._work_planner.stop()
+    quiesce_background_work(server)
 
     def _apply(session):
         pic = session.get(Picture, pic_id)
@@ -344,7 +344,7 @@ def test_confirm_registers_origin_stamped_rescore_refresh():
     try:
         edited = _upload_picture(client, "Bad1.png")
         pending = _upload_picture(client, "Bad2.png")  # keeps the backfill in flight
-        server.vault._work_planner.stop()
+        quiesce_background_work(server)
         _prepare_for_scoring(server, pending)  # embedding + NULL score
 
         _seed_prediction(server, edited, PENALISED_TAG, confidence=0.8)
@@ -983,11 +983,11 @@ def test_threshold_offset_change_invalidates_anomaly_scores_via_patch():
     try:
         anomaly = _upload_picture(client, "Bad1.png")
         content_only = _upload_picture(client, "Bad2.png")
-        # Stop the planner after upload (import needs its workers): once the offset patch
-        # NULLs the anomaly score, the live MissingSmartScoreFinder would otherwise
-        # re-score it and make the `is None` assertion racy. The offset-change
-        # invalidation runs on the DB queue, so it is unaffected by stopping the planner.
-        server.vault._work_planner.stop()
+        # Take the finders out after upload (import needs its workers): once the offset
+        # patch NULLs the anomaly score, the live MissingSmartScoreFinder would
+        # otherwise re-score it and make the `is None` assertion racy. The offset-change
+        # invalidation runs on the DB queue, so it is unaffected by taking them out.
+        quiesce_background_work(server)
         for pic_id in (anomaly, content_only):
             _set_smart_score(server, pic_id, 0.5)
         _seed_prediction(server, anomaly, PENALISED_TAG, confidence=0.9)
@@ -1064,9 +1064,8 @@ def test_background_task_scores_and_honours_the_users_penalised_tags():
 
         # Drive the finder by hand: the live WorkPlanner would otherwise claim and score
         # the same picture concurrently, making the assertions below racy.
-        server.vault._work_planner.stop()
-
         finder = server.vault._planner_work_finders[TaskType.SMART_SCORE]
+        quiesce_background_work(server)
         assert hasattr(finder, "_vault"), "finder must carry the vault for thresholds"
 
         # 1) With the tag in the user's table it is charged.
@@ -1272,8 +1271,8 @@ def test_interactive_edit_refreshes_card_without_waiting_for_backfill_drain():
         edited = _upload_picture(client, "Bad1.png")
         # A second unscored picture keeps the backfill in flight: count_remaining() > 0.
         pending = _upload_picture(client, "Bad2.png")
-        # Stop the planner so no background task races us to score/consume.
-        server.vault._work_planner.stop()
+        # Take the finders out so no background task races us to score/consume.
+        quiesce_background_work(server)
         _prepare_for_scoring(server, pending)  # embedding + NULL score
 
         # The edited card is scored, then a user edit (tab "tab-a") NULLs and registers it.
@@ -1324,7 +1323,7 @@ def test_full_backfill_emits_once_at_drain_not_per_batch():
             _upload_picture(client, n)
             for n in ("Bad1.png", "Bad2.png", "Reference1.png")
         ]
-        server.vault._work_planner.stop()
+        quiesce_background_work(server)
         for p in pics:
             _prepare_for_scoring(server, p)  # embedding + NULL score
 
@@ -1370,8 +1369,9 @@ def test_own_origin_edit_does_not_also_pill_on_drain():
     temp_dir, client, server = _setup()
     try:
         edited = _upload_picture(client, "Bad1.png")
-        # Stop the planner so no background task races us; this edit is the only work.
-        server.vault._work_planner.stop()
+        # Take the finders out so no background task races us; this edit is the
+        # only work.
+        quiesce_background_work(server)
 
         # Score, then a real add-penalised-tag from tab "tab-a" NULLs and registers it.
         _set_smart_score(server, edited, 0.5)
@@ -1425,7 +1425,7 @@ def test_drain_still_fires_for_unregistered_ids_alongside_own_origin():
     try:
         edited = _upload_picture(client, "Bad1.png")  # registered under tab-a
         background = _upload_picture(client, "Bad2.png")  # never registered
-        server.vault._work_planner.stop()
+        quiesce_background_work(server)
 
         _set_smart_score(server, edited, 0.5)
         assert (
@@ -1474,7 +1474,7 @@ def test_cas_skipped_id_is_not_announced_and_stays_registered():
     try:
         persisted_pic = _upload_picture(client, "Bad1.png")
         skipped_pic = _upload_picture(client, "Bad2.png")
-        server.vault._work_planner.stop()
+        quiesce_background_work(server)
         # Both registered interactive from the same tab.
         server.vault.interactive_rescore_registry.record(
             [persisted_pic, skipped_pic], "tab-x"
@@ -1531,7 +1531,7 @@ def test_over_cap_demoted_id_falls_back_to_bulk_drain_emit():
     try:
         recorded = _upload_picture(client, "Bad1.png")
         demoted = _upload_picture(client, "Bad2.png")
-        server.vault._work_planner.stop()
+        quiesce_background_work(server)
 
         # Shrink the cap so the second interactive id overflows and is demoted.
         server.vault.interactive_rescore_registry = InteractiveRescoreRegistry(
@@ -1586,10 +1586,10 @@ def test_persist_writes_batch_as_single_bulk_statement():
             for name in ("Bad1.png", "Bad2.png", "Reference1.png")
         ]
         assert len(set(pic_ids)) == 3
-        # Stop the planner after upload (import needs its workers) but before scoring, so
-        # no background SmartScoreTask races our manual persist and overwrites the
-        # hand-set scores with a real recompute.
-        server.vault._work_planner.stop()
+        # Take the finders out after upload (import needs its workers) but before
+        # scoring, so no background SmartScoreTask races our manual persist and
+        # overwrites the hand-set scores with a real recompute.
+        quiesce_background_work(server)
         for pid in pic_ids:
             _prepare_for_scoring(server, pid)
 
@@ -1638,9 +1638,9 @@ def test_persist_preserves_metadata_hash():
     temp_dir, client, server = _setup()
     try:
         pic_id = _upload_picture(client)
-        # Stop the planner after upload (import needs its workers) but before scoring, so
-        # no background SmartScoreTask races our manual persist.
-        server.vault._work_planner.stop()
+        # Take the finders out after upload (import needs its workers) but before
+        # scoring, so no background SmartScoreTask races our manual persist.
+        quiesce_background_work(server)
         _prepare_for_scoring(server, pic_id)
 
         h0 = server.vault.db.run_task(lambda s: s.get(Picture, pic_id).metadata_hash)
@@ -1669,9 +1669,9 @@ def test_persist_excludes_picture_deleted_mid_flight():
     temp_dir, client, server = _setup()
     try:
         pic_id = _upload_picture(client)
-        # Stop the planner after upload (import needs its workers) but before scoring, so
-        # no background SmartScoreTask races our manual persist.
-        server.vault._work_planner.stop()
+        # Take the finders out after upload (import needs its workers) but before
+        # scoring, so no background SmartScoreTask races our manual persist.
+        quiesce_background_work(server)
         _prepare_for_scoring(server, pic_id)
         gone_id = 9_999_999  # never existed → stands in for a hard-deleted row
 
