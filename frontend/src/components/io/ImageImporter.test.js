@@ -254,6 +254,39 @@ describe("ImageImporter staging", () => {
     expect(importRow().message).toMatch(/^Stopped\. /);
   });
 
+  it("does not let a late lost stop from one import stop the next", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    // The first import's stop gets no answer until the next import is running.
+    let loseFirstStop;
+    api.cancelStaging.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          loseFirstStop = () => reject(unanswered());
+        }),
+    );
+    pollAnswers(
+      status("importing"),
+      status("completed", { importedCount: 1 }),
+      status("importing"),
+    );
+    await startImport();
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(wrapper.emitted("import-finished")).toHaveLength(1);
+
+    api.openStagingSession.mockResolvedValue({ stagingId: "s2" });
+    wrapper.vm.startImport([new File([new Uint8Array(100)], "next.zip")]);
+    await vi.advanceTimersByTimeAsync(0);
+    loseFirstStop();
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(api.cancelStaging).not.toHaveBeenCalledWith(
+      expect.objectContaining({ stagingId: "s2" }),
+    );
+  });
+
   it("restarts the deadline for the server once the body is sent", async () => {
     // A slow upload: the last byte goes out at 55 s of a 60 s deadline.
     api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {

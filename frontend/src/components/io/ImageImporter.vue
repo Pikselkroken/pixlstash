@@ -243,7 +243,11 @@ function stopCommittedImport(stagingId) {
   // lands the run with whatever the server reports.
   cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((err) => {
     console.warn("Failed to stop the committed import", stagingId, err);
-    if (noServerAnswer(err)) stopPending = true;
+    // Only for the import still running: a stop for an earlier one that fails
+    // late must not stop the next.
+    if (noServerAnswer(err) && stagingId === importingStagingId) {
+      stopPending = true;
+    }
   });
 }
 
