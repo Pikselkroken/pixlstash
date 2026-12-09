@@ -3,8 +3,71 @@
        their sets, then that set's layers with a visibility each. Preview and Apply
        use the chosen set for this picture only. -->
   <div ref="root" class="skin-detail" data-testid="skin-detail">
-    <div class="section-label section-label--on-dark">
+    <div class="section-label section-label--on-dark skin-detail__title">
       <span>Skin detail</span>
+      <v-menu v-if="canAddLayer" location="bottom end" :offset="4">
+        <template #activator="{ props: menuProps }">
+          <button
+            v-bind="menuProps"
+            type="button"
+            class="skin-detail__add"
+            aria-haspopup="menu"
+            data-testid="skin-detail-add-layer"
+          >
+            <v-icon size="14" aria-hidden="true">mdi-plus</v-icon>
+            Add layer
+          </button>
+        </template>
+        <div class="ctx-menu skin-detail__menu" role="menu" aria-label="Add layer" @keydown="onMenuKeydown">
+          <span class="section-label" role="none">New layer in {{ selectedSet.name }}</span>
+          <button type="button" class="ctx-item" role="menuitem" @click="startMoles">
+            <span class="ctx-icon" aria-hidden="true"></span>
+            <span class="ctx-label-text">Moles: circle them on this picture</span>
+          </button>
+          <button type="button" class="ctx-item" role="menuitem" @click="startFreckles">
+            <span class="ctx-icon" aria-hidden="true"></span>
+            <span class="ctx-label-text">Freckles: a new map</span>
+          </button>
+          <button type="button" class="ctx-item" role="menuitem" @click="startBlemishes">
+            <span class="ctx-icon" aria-hidden="true"></span>
+            <span class="ctx-label-text">Blemishes: a new placement</span>
+          </button>
+          <template v-if="otherSetLayers.length">
+            <div class="ctx-sep" role="separator"></div>
+            <span class="section-label" role="none">From other sets</span>
+            <button
+              v-for="layer in otherSetLayers"
+              :key="`o-${layer.id}`"
+              type="button"
+              class="ctx-item"
+              role="menuitem"
+              @click="addExisting(layer)"
+            >
+              <span class="ctx-icon" aria-hidden="true"></span>
+              <span class="ctx-label-text">{{ layer.name }}</span>
+              <span class="ctx-meta">in {{ layer.set_ids.length }} {{ layer.set_ids.length === 1 ? "set" : "sets" }}</span>
+            </button>
+          </template>
+          <template v-if="unsetLayers.length">
+            <div class="ctx-sep" role="separator"></div>
+            <span class="section-label" role="none">Not in a set</span>
+            <div v-for="layer in unsetLayers" :key="`u-${layer.id}`" class="skin-detail__unset">
+              <button type="button" class="ctx-item" role="menuitem" @click="addExisting(layer)">
+                <span class="ctx-icon" aria-hidden="true"></span>
+                <span class="ctx-label-text">{{ layer.name }}</span>
+              </button>
+              <button
+                type="button"
+                class="skin-detail__bin"
+                :aria-label="`Delete ${layer.name} for good`"
+                @click="deleteLayer(layer)"
+              >
+                <v-icon size="16" aria-hidden="true">mdi-delete-outline</v-icon>
+              </button>
+            </div>
+          </template>
+        </div>
+      </v-menu>
     </div>
 
     <p v-if="peopleLoading" class="skin-detail__note">Reading the people on this picture…</p>
@@ -156,7 +219,7 @@
           </li>
         </ul>
         <p v-if="!members.length" class="skin-detail__note">
-          {{ selectedSet.name }} has no layers yet. Add one below.
+          {{ selectedSet.name }} has no layers yet. Use Add layer at the top to add one.
         </p>
 
         <div v-if="changed" class="skin-detail__changed" role="status">
@@ -164,71 +227,6 @@
           <button type="button" class="skin-detail__action" data-testid="skin-detail-save-set" @click="saveDraftsToSet">
             Save to {{ selectedSet.name }}
           </button>
-        </div>
-
-        <div class="skin-detail__toolbar">
-          <v-menu location="bottom start" :offset="4">
-            <template #activator="{ props: menuProps }">
-              <button
-                v-bind="menuProps"
-                type="button"
-                class="skin-detail__action"
-                aria-haspopup="menu"
-                data-testid="skin-detail-add-layer"
-              >
-                Add layer
-              </button>
-            </template>
-            <div class="ctx-menu skin-detail__menu" role="menu" aria-label="Add layer" @keydown="onMenuKeydown">
-              <span class="section-label" role="none">New layer in {{ selectedSet.name }}</span>
-              <button type="button" class="ctx-item" role="menuitem" @click="startMoles">
-                <span class="ctx-icon" aria-hidden="true"></span>
-                <span class="ctx-label-text">Moles: circle them on this picture</span>
-              </button>
-              <button type="button" class="ctx-item" role="menuitem" @click="startFreckles">
-                <span class="ctx-icon" aria-hidden="true"></span>
-                <span class="ctx-label-text">Freckles: a new map</span>
-              </button>
-              <button type="button" class="ctx-item" role="menuitem" @click="startBlemishes">
-                <span class="ctx-icon" aria-hidden="true"></span>
-                <span class="ctx-label-text">Blemishes: a new placement</span>
-              </button>
-              <template v-if="otherSetLayers.length">
-                <div class="ctx-sep" role="separator"></div>
-                <span class="section-label" role="none">From other sets</span>
-                <button
-                  v-for="layer in otherSetLayers"
-                  :key="`o-${layer.id}`"
-                  type="button"
-                  class="ctx-item"
-                  role="menuitem"
-                  @click="addExisting(layer)"
-                >
-                  <span class="ctx-icon" aria-hidden="true"></span>
-                  <span class="ctx-label-text">{{ layer.name }}</span>
-                  <span class="ctx-meta">in {{ layer.set_ids.length }} {{ layer.set_ids.length === 1 ? "set" : "sets" }}</span>
-                </button>
-              </template>
-              <template v-if="unsetLayers.length">
-                <div class="ctx-sep" role="separator"></div>
-                <span class="section-label" role="none">Not in a set</span>
-                <div v-for="layer in unsetLayers" :key="`u-${layer.id}`" class="skin-detail__unset">
-                  <button type="button" class="ctx-item" role="menuitem" @click="addExisting(layer)">
-                    <span class="ctx-icon" aria-hidden="true"></span>
-                    <span class="ctx-label-text">{{ layer.name }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="skin-detail__bin"
-                    :aria-label="`Delete ${layer.name} for good`"
-                    @click="deleteLayer(layer)"
-                  >
-                    <v-icon size="16" aria-hidden="true">mdi-delete-outline</v-icon>
-                  </button>
-                </div>
-              </template>
-            </div>
-          </v-menu>
         </div>
 
         <p v-if="previewing" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
@@ -331,6 +329,8 @@ const skin = useSkinDetail(computed(() => personId.value));
 const selectedSetId = ref(null);
 const selectedSet = computed(() => skin.sets.value.find((s) => s.id === selectedSetId.value) ?? null);
 const members = computed(() => layersOfSet(selectedSet.value, skin.layers.value));
+// Add layer sits in the section's heading, so it shows only where the layer rows do.
+const canAddLayer = computed(() => !peopleLoading.value && !!person.value && !skin.loadError.value && !!selectedSet.value);
 const otherSetLayers = computed(() =>
   skin.layers.value.filter(
     (l) => l.set_ids.length && !l.set_ids.includes(selectedSetId.value),
@@ -969,9 +969,37 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   font-size: var(--text-xs);
 }
 
-.skin-detail__toolbar {
+/* The heading row: the label, then Add layer at its end. */
+.skin-detail__title {
   display: flex;
-  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+/* The Edit tab's heading action (LightboxEditPanel's `.edit-sec-act`). */
+.skin-detail__add {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: rgba(var(--v-theme-on-dark-surface), 0.75);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.skin-detail__add:hover,
+.skin-detail__add[aria-expanded="true"] {
+  background: rgba(var(--v-theme-on-dark-surface), 0.16);
+  color: rgb(var(--v-theme-on-dark-surface));
 }
 
 .skin-detail__action {
@@ -999,6 +1027,7 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
 }
 
 .skin-detail__action:focus-visible,
+.skin-detail__add:focus-visible,
 .skin-detail__edit:focus-visible,
 .skin-detail__more:focus-visible,
 .skin-detail__bin:focus-visible {

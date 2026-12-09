@@ -111,6 +111,26 @@ describe("SkinDetailSection", () => {
     expect(rowNames(wrapper)).toEqual(["Moles · face", "Freckles · light"]);
   });
 
+  // Add layer heads the section, and shows only where a set's layers do.
+  it("Add layer sits in the heading, and only while a set is shown", async () => {
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.find('.skin-detail__title [data-testid="skin-detail-add-layer"]').exists()).toBe(true);
+
+    skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS, sets: [] });
+    const empty = mountSection();
+    await settle();
+    expect(empty.find('[data-testid="skin-detail-new-set"]').exists()).toBe(true);
+    expect(empty.find('[data-testid="skin-detail-add-layer"]').exists()).toBe(false);
+
+    // A failed re-read keeps the old sets but hides the rows, so Add layer goes too.
+    skinApi.getSkinDetail.mockRejectedValue(new Error("offline"));
+    await wrapper.vm.$.setupState.skin.load();
+    await settle();
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="skin-detail-add-layer"]').exists()).toBe(false);
+  });
+
   // A slider takes the kind's range from the server's limits.
   it("a strength slider uses the kind's range from limits", async () => {
     const wrapper = mountSection();
