@@ -2389,7 +2389,8 @@ class Vault:
         When POST /characters/{id}/faces is called before face extraction has run
         for a picture, the endpoint stores the target character id in
         Picture.pending_character_id.  This method is called after
-        FaceExtractionTask completes and gives the stored character the
+        FaceExtractionTask completes, runs once the face rows it queued are
+        written, and gives the stored character the
         picture's largest face that names nobody, then clears the field. A face
         that names someone else is never taken, and a picture with a face
         already naming the character is left as it is.
@@ -2471,8 +2472,12 @@ class Vault:
             session.commit()
             return assigned_any
 
+        # HIGH, not run_task's IMMEDIATE: FaceExtractionTask completes before
+        # its face rows are written, and they wait in the writer's queue at
+        # HIGH. Queued at the same priority, this runs after them; ahead of
+        # them it found no face and dropped the person.
         try:
-            assigned = self.db.run_task(_assign_if_pending)
+            assigned = self.db.run_task(_assign_if_pending, priority=DBPriority.HIGH)
         except Exception:
             logger.exception("Failed to process pending character assignments")
             return
