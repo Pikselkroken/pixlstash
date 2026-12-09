@@ -11,6 +11,13 @@ import numpy as np
 EMBEDDING_DIM = 512  # CLIP ViT-B-32 image_embedding blobs are 512 float32 = 2048 bytes.
 EMBEDDING_BYTES = EMBEDDING_DIM * 4
 
+# Scratch budget for one similarity block: its float32 similarities and the int64
+# index array np.argpartition returns, 12 bytes a cell. Above about 21,800 pictures
+# it shortens the block, so scratch stays near this size instead of growing with
+# the library (1024 rows of 200,000 pictures would be 2.3 GiB). A shorter block
+# can change a similarity in its last bit, which can swap two near-tied neighbours.
+MAX_BLOCK_BYTES = 256 * 2**20
+
 
 def dedupe_by_pair(rows: list[dict]) -> list[dict]:
     """Collapse rows describing the same unordered {picture, twin} pair, keeping the
@@ -64,7 +71,8 @@ def knn_disagreement_with_neighbors(
         emb: (n, dim) unit-norm embeddings (cosine == dot product).
         has_tag: (n,) bool mask - whether each image carries the (merged) tag.
         k: neighbours per image.
-        block: rows per similarity block (memory/speed trade-off).
+        block: most rows per similarity block (memory/speed trade-off); fewer
+            when one block of n columns would pass ``MAX_BLOCK_BYTES``.
 
     Returns arrays aligned to the input rows:
         pos_frac     – sim-weighted fraction of neighbours carrying the tag
@@ -83,36 +91,43 @@ def knn_disagreement_with_neighbors(
     k = min(k, n - 1)  # can't have more neighbours than other images
     neighbor_idx = np.full((n, k), -1, dtype=np.int64)
     y = has_tag.astype(np.float32)
+    block = min(block, max(1, MAX_BLOCK_BYTES // (12 * n)))
 
     for start in range(0, n, block):
         end = min(start + block, n)
-        sims = emb[start:end] @ emb.T  # (rows, n) cosine similarities
+        # Negated (rows, n) cosine similarities, so the smallest k are the top k.
+        # Negating in place keeps one float32 block, not two; negation is exact,
+        # so -neg is each similarity bit for bit.
+        neg = emb[start:end] @ emb.T
+        np.negative(neg, out=neg)
         # Exclude self-matches before ranking.
         for local, glob in enumerate(range(start, end)):
-            sims[local, glob] = -np.inf
+            neg[local, glob] = np.inf
 
-        # Top-k neighbours per row.
-        top = np.argpartition(-sims, kth=k - 1, axis=1)[:, :k]  # (rows, k), unsorted
+        # Top-k neighbours per row. Copy the k columns out of argpartition's full
+        # (rows, n) index array, so that array is freed now rather than kept
+        # alive by a view while the next block is built.
+        top = np.argpartition(neg, kth=k - 1, axis=1)[:, :k].copy()  # (rows, k)
         for local in range(end - start):
             glob = start + local
             nbr = top[local]
-            w = sims[local, nbr]
+            w = -neg[local, nbr]
             w = np.clip(w, 0.0, None)  # ignore negative-sim neighbours in the vote
             wsum = w.sum()
             yn = y[nbr]
             pos_frac[glob] = float((w * yn).sum() / wsum) if wsum > 0 else 0.0
 
             # The same k neighbours the vote used, most-similar first.
-            order = np.argsort(-sims[local, nbr], kind="stable")
+            order = np.argsort(neg[local, nbr], kind="stable")
             neighbor_idx[glob] = nbr[order]
 
             # Nearest opposite-labelled neighbour ("twin").
             opp = nbr[has_tag[nbr] != has_tag[glob]]
             if opp.size:
-                opp_sims = sims[local, opp]
+                opp_sims = -neg[local, opp]
                 best = int(opp[np.argmax(opp_sims)])
                 twin_idx[glob] = best
-                twin_sim[glob] = float(sims[local, best])
+                twin_sim[glob] = float(-neg[local, best])
 
     return pos_frac, twin_idx, twin_sim, neighbor_idx
 
