@@ -2336,6 +2336,55 @@ class TestResourceScopedReadTokenIsolation:
             "character membership leaked out-of-scope picture B (assigned)"
         )
 
+    def test_membership_menus_read_a_selection_past_the_sqlite_variable_limit(
+        self, env
+    ):
+        """The project and person menus read the membership of a selection of
+        more pictures than SQLite binds in one statement."""
+
+        def _seed(session: Session) -> int:
+            person = Character(name="Menu person")
+            session.add(person)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=env.pic_b,
+                    frame_index=0,
+                    face_index=7,
+                    character_id=person.id,
+                    bbox=[0, 0, 4, 4],
+                )
+            )
+            session.add(
+                PictureProjectMember(project_id=env.project, picture_id=env.pic_b)
+            )
+            session.commit()
+            return int(person.id)
+
+        person_id = env.server.vault.db.run_task(_seed)
+        top = max(env.pic_a, env.pic_b)
+        selection = [env.pic_a, env.pic_b, *range(top + 1, top + 999)]
+        owner = TestClient(
+            env.server.api,
+            raise_server_exceptions=False,
+            cookies=env.owner_client.cookies,
+        )
+        with _sqlite_variable_limit(env.server):
+            projects, people = [
+                owner.post(f"{API}/{kind}/membership", json={"picture_ids": selection})
+                for kind in ("projects", "characters")
+            ]
+
+        assert [projects.status_code, people.status_code] == [200, 200], [
+            projects.text,
+            people.text,
+        ]
+        assert projects.json() == {
+            "project_assignments": {str(env.project): [env.pic_b]},
+            "unassigned_picture_ids": sorted(set(selection) - {env.pic_b}),
+        }
+        assert people.json()["character_assignments"] == {str(person_id): [env.pic_b]}
+
     def test_unassigned_listing_cannot_leak_out_of_scope_pictures(self, env):
         """character_id=UNASSIGNED must honour token scope. Regression for the
         bypass where an empty intersected id list fell through to no filter and

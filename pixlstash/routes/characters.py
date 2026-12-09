@@ -99,6 +99,7 @@ from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 
@@ -1331,9 +1332,12 @@ def create_router(server) -> APIRouter:
                 return {"character_assignments": {}, "pictures_with_faces": []}
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_character_membership_ids"
+            )
             rows = session.exec(
                 select(Face.character_id, Face.picture_id).where(
-                    Face.picture_id.in_(ids),
+                    Face.picture_id.in_(id_scope),
                     Face.face_index != -1,
                 )
             ).all()
