@@ -5,7 +5,6 @@ vi.mock("../api/modelShelf", () => ({ listAdapters: vi.fn() }));
 
 import {
   defaultFace,
-  detailerCards,
   detailerFamilies,
   detailerModels,
   faceBlockedReason,
@@ -92,14 +91,5 @@ describe("faceDetail", () => {
       "The Baker has no Z-Image or Krea 2 LoRA, which the face detailers need.",
     );
     expect(faceBlockedReason(big, "The Baker", true)).toBe("");
-  });
-
-  it("lists the detailers by their type, not by their name", () => {
-    const inpaint = { id: "manual:4", type: "inpaint", name: "Face Detailer" };
-    expect(detailerCards([inpaint, zimage, krea]).map((c) => c.id)).toEqual([
-      "manual:1",
-      "manual:2",
-    ]);
-    expect(detailerCards(undefined)).toEqual([]);
   });
 });

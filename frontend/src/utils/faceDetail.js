@@ -20,11 +20,6 @@ export async function fetchFaceDetailBoxes(pictureId) {
   return unwrap(apiClient.post(`/pictures/${pictureId}/faces/detail-boxes`));
 }
 
-/** The face-detailer cards among *cards*, in the server's order. */
-export function detailerCards(cards) {
-  return (cards || []).filter((card) => DETAILER_TYPES.has(card?.type));
-}
-
 /**
  * The base-model families *detailers* are for, or null when one of them has
  * no family read: that one may fit any LoRA.

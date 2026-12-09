@@ -55,6 +55,12 @@ vi.mock("../../api/workflows", () => ({
   openWorkflowRun: (...args) => openWorkflowRun(...args),
   workflowCoverUrl: (cover) => (cover?.url ? `/api/v1${cover.url}` : ""),
 }));
+// No operation chosen for: each menu lists PixlStash's own that fit.
+const listOperationChoices = vi.fn(async () => ({ operations: {} }));
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: (...args) => listOperationChoices(...args),
+  setOperationChoice: vi.fn(),
+}));
 vi.mock("../../api/comfyui", () => ({
   getPictureRecipe: (...args) => getPictureRecipe(...args),
   getPixlstashNode: (...args) => getPixlstashNode(...args),
@@ -7086,6 +7092,7 @@ describe("Detail face", () => {
   it("lists the face detailers that fit the person's LoRAs, and follows them", async () => {
     const ZIMAGE = `manual:${"1".repeat(32)}`;
     const KREA = `manual:${"2".repeat(32)}`;
+    const MINE = `manual:${"3".repeat(32)}`;
     const KREA_LORA = {
       sha256: "k".repeat(64),
       filename: "example-krea2.safetensors",
@@ -7097,8 +7104,10 @@ describe("Detail face", () => {
         // An inpaint and a text-to-image card on the same models: not detailers.
         { id: KEY, name: "Krea inpaint", type: "inpaint", models: model("krea2") },
         { id: "auto:t2i", name: "Krea T2I", type: "txt2img", models: model("krea2") },
-        { id: ZIMAGE, name: "Z-Image detailer", type: "detailer", models: model("zimage") },
-        { id: KREA, name: "Krea detailer", type: "detailer", models: model("krea2") },
+        { id: ZIMAGE, name: "Z-Image detailer", type: "detailer", built_in: true, models: model("zimage") },
+        { id: KREA, name: "Krea detailer", type: "detailer", built_in: true, models: model("krea2") },
+        // The owner's own Krea detailer, not ticked on the Face detailer page.
+        { id: MINE, name: "My Krea detailer", type: "detailer", models: model("krea2") },
       ],
     });
     listAdapters.mockImplementation(async ({ fileKind, characterId } = {}) =>
@@ -7133,6 +7142,19 @@ describe("Detail face", () => {
     wrapper.vm.workflowId = KREA;
     await flushPromises();
     expect(wrapper.vm.addedLoras[0].sha256).toBe(KREA_LORA.sha256);
+    wrapper.unmount();
+
+    // Ticked on the Face detailer page, the owner's own detailer is listed.
+    listOperationChoices.mockResolvedValueOnce({
+      operations: { face_detailer: { listed: [MINE], off: [], default_id: null } },
+    });
+    setActivePinia(createPinia());
+    wrapper = mount(RunDialog, {
+      props: { source: opened, context: {} },
+      global: globalOpts.global,
+    });
+    await flushPromises();
+    expect(wrapper.vm.workflowOptions.map((o) => o.value)).toContain(MINE);
   });
 
   it("asks the task first, at the md width, with the person once", async () => {

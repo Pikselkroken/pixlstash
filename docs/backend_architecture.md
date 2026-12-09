@@ -2996,7 +2996,7 @@ random rather than only on fixtures.
 #### Each operation's workflow menu
 
 `workflow_operation_choice` holds, per operation (`character_sheet`,
-`object_sheet`, `inpaint`, `outpaint`), which workflows its menu lists:
+`object_sheet`, `inpaint`, `outpaint`, `face_detailer`), which workflows its menu lists:
 `listed` (the owner's own, in menu order) and `off` (PixlStash's own they
 switched off), both JSON arrays of workflow ids, and `default_id`. No row
 means the default: PixlStash's own workflows that fit. It is a v2 hub table
