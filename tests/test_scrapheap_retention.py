@@ -305,6 +305,44 @@ def test_restore_clears_deleted_at(server, tmp_path):
     assert _get_picture(server, pic_id).deleted_at is not None
 
 
+def test_restore_brings_back_more_pictures_than_sqlite_binds(server):
+    """A selection larger than one SQLite statement can bind comes back whole."""
+
+    def _insert(session: Session):
+        pictures = [
+            Picture(
+                file_path=f"heap-{n}.png",
+                pixel_sha=f"heap-{n}",
+                format="PNG",
+                deleted=True,
+                deleted_at=datetime.now(timezone.utc),
+            )
+            for n in range(1000)
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [int(picture.id) for picture in pictures]
+
+    ids = server.vault.db.run_task(_insert)
+    client = _client(server)
+    with _sqlite_variable_limit(server):
+        resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": ids})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["restored_count"] == 1000
+    still_deleted = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.id).where(Picture.deleted.is_(True))
+        ).all()
+    )
+    assert still_deleted == []
+
+
+def test_restore_rejects_a_non_integer_picture_id(server):
+    client = _client(server)
+    resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": ["abc"]})
+    assert resp.status_code == 400, resp.text
+
+
 # ── Migration backfill ────────────────────────────────────────────────────────
 
 
