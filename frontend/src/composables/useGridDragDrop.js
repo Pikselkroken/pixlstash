@@ -8,6 +8,7 @@ import {
   isVideo,
   setInternalDragPayload,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../utils/media.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -203,7 +204,10 @@ export function useGridDragDrop(
     const carriedFiles = isFileDrag(e.dataTransfer);
     const files = await extractSupportedImportFilesFromDataTransfer(
       e.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(e.dataTransfer),
+      },
     );
     if (!files.length) {
       noticeStore.warning(

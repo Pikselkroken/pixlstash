@@ -4,16 +4,16 @@
 // would choose, a click on another face switches, and the bar over the
 // picture finishes the pick by opening the Run popup on a face detailer (the
 // one that fits the person's LoRA best; the popup's Workflow list offers the
-// others), with that face's box as the selection and its person's LoRA
-// added. While it is on, Run edit and More settings wait (the Edit tab greys
+// others the Face detailer operation's menu lists), with that face's box as
+// the selection and its person's LoRA added. While it is on, Run edit and More settings wait (the Edit tab greys
 // them), so the bar's Detail face… is the one action on screen.
 
 import { computed, reactive } from "vue";
 import { getCharacterName } from "../api/characters";
 import { listWorkflowCards } from "../api/workflows";
+import { useWorkflowOperationsStore } from "../stores/useWorkflowOperationsStore";
 import {
   defaultFace,
-  detailerCards,
   detailerFamilies,
   detailerModels,
   faceBlockedReason,
@@ -27,6 +27,7 @@ import {
  * Run popup draws the face's box on it, which a square thumbnail cannot hold.
  */
 export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen }) {
+  const operations = useWorkflowOperationsStore();
   const state = reactive({
     active: false,
     loading: false,
@@ -38,7 +39,7 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     // character id -> personLoraState's answer
     loras: {},
     pickedId: null,
-    // The face-detailer cards (`detailerCards`).
+    // The detailers the Face detailer operation's menu lists, in its order.
     detailers: [],
   });
   let ask = 0;
@@ -69,7 +70,7 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     if (state.loading) return "Finding the faces…";
     if (state.error) return state.error;
     if (!state.detailers.length) {
-      return "No face detailer is on the Workflows page. Add the Z-Image or Krea 2 Face Detailer back from Workflows to detail faces.";
+      return "No face detailer is listed. Choose some on the Face detailer page under Operations in Workflows.";
     }
     if (!state.faces.length) return "No faces were found on this picture.";
     if (!picked.value) return "Click a face on the picture.";
@@ -111,12 +112,13 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
       const [boxes, cards] = await Promise.all([
         fetchFaceDetailBoxes(id),
         listWorkflowCards(),
+        operations.load(),
       ]);
       if (mine !== ask) return;
       state.width = boxes.width;
       state.height = boxes.height;
       state.faces = boxes.faces || [];
-      state.detailers = detailerCards(cards?.cards);
+      state.detailers = operations.menu("face_detailer", cards?.cards);
       const families = detailerFamilies(state.detailers);
       const people = [
         ...new Set(

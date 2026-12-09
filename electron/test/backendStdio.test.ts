@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { backendStdio } from '../src/backend/ServerProcess';
+import { once } from 'node:events';
+import { describe, it, mock } from 'node:test';
+import { backendStdio, spawnBackend } from '../src/backend/ServerProcess';
 
 /**
  * The backend watches the descriptor PIXLSTASH_DESKTOP_SHELL_FD names for the
@@ -19,4 +20,31 @@ describe('backendStdio — the backend is told where the shell pipe is', () => {
     assert.equal(shellFd, '');
     assert.equal(stdio.length, 3);
   });
+
+  it(
+    'listens for errors on the pipe the backend is told about',
+    { skip: process.platform === 'win32' }, // no shell pipe there, as above
+    async () => {
+      // An 'error' on the pipe's socket with no listener throws in the main process.
+      const child = spawnBackend(
+        process.execPath,
+        ['-e', 'process.stdout.write(process.env.PIXLSTASH_DESKTOP_SHELL_FD)'],
+        process.env,
+        false,
+      );
+      let told = '';
+      child.stdout!.on('data', (c) => (told += c));
+      await once(child, 'close');
+
+      const pipe = child.stdio[Number(told)];
+      assert.ok(Number(told) > 2 && pipe, `the backend was told descriptor "${told}"`);
+      const warn = mock.method(console, 'warn', () => {});
+      try {
+        assert.doesNotThrow(() => pipe.emit('error', new Error('test-broken-shell-pipe')));
+      } finally {
+        warn.mock.restore();
+      }
+      assert.equal(warn.mock.callCount(), 1);
+    },
+  );
 });

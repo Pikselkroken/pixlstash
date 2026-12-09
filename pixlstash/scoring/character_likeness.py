@@ -195,7 +195,9 @@ def select_reference_faces_for_character(
         return representatives
 
     fallback_face = session.exec(
-        base_query.order_by(desc(Picture.score), Picture.created_at.asc(), Picture.id)
+        base_query.order_by(
+            desc(Picture.score), Picture.created_at.asc(), Picture.id
+        ).limit(1)
     ).first()
     if fallback_face and fallback_face.id not in selected_face_ids:
         representatives.append(fallback_face)

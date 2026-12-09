@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { ref } from "vue";
+import { createPinia, setActivePinia } from "pinia";
 
 const boxes = {
   width: 1000,
@@ -32,9 +33,12 @@ const detailer = (id, family, label) => ({
 const zimage = detailer("manual:9", "zimage", "Z-Image");
 const krea = detailer("manual:8", "krea2", "Krea 2");
 let listed = [zimage];
+// The Face detailer operation's choice, as its page in Workflows stored it.
+let choice = null;
 
 vi.mock("../utils/apiClient", () => ({
   apiClient: { post: vi.fn(async () => ({ data: boxes })) },
+  onSessionReset: () => () => {},
 }));
 vi.mock("../utils/unwrap", () => ({ unwrap: async (p) => (await p).data }));
 vi.mock("../api/modelShelf", () => ({
@@ -51,13 +55,22 @@ vi.mock("../api/workflows", () => ({
   })),
 }));
 
+vi.mock("../api/workflowOperations", () => ({
+  listOperationChoices: vi.fn(async () => ({
+    operations: choice ? { face_detailer: choice } : {},
+  })),
+  setOperationChoice: vi.fn(),
+}));
+
 import { useFacePick } from "./useFacePick";
 
 describe("useFacePick", () => {
   let store;
   beforeEach(() => {
+    setActivePinia(createPinia());
     store = { openRun: vi.fn() };
     listed = [zimage];
+    choice = null;
   });
 
   it("rings the face it can detail and opens the detailer on its box", async () => {
@@ -104,8 +117,26 @@ describe("useFacePick", () => {
     listed = [];
     const pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
     await pick.start();
-    expect(pick.confirmReason.value).toMatch(/No face detailer is on the Workflows page/);
+    expect(pick.confirmReason.value).toMatch(/No face detailer is listed/);
     expect(pick.confirm()).toBe(false);
+  });
+
+  it("uses the detailers the Face detailer page lists", async () => {
+    const mine = { ...krea, id: "manual:7", built_in: false };
+    listed = [zimage, mine];
+    // The owner's own Krea 2 detailer is not ticked: nobody fits it.
+    let pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
+    await pick.start();
+    expect(pick.state.detailers.map((c) => c.id)).toEqual(["manual:9"]);
+    expect(pick.label(boxes.faces[0])).toBe("The Captain · no Z-Image LoRA");
+
+    // Ticked, and PixlStash's Z-Image one switched off.
+    setActivePinia(createPinia());
+    choice = { listed: ["manual:7"], off: ["manual:9"], default_id: null };
+    pick = useFacePick({ pictureId: ref(42), runDialogStore: store });
+    await pick.start();
+    expect(pick.state.detailers.map((c) => c.id)).toEqual(["manual:7"]);
+    expect(pick.state.pickedId).toBe(1);
   });
 
   it("keeps the mode when one person's LoRAs cannot be read", async () => {

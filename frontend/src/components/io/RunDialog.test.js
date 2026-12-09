@@ -55,6 +55,12 @@ vi.mock("../../api/workflows", () => ({
   openWorkflowRun: (...args) => openWorkflowRun(...args),
   workflowCoverUrl: (cover) => (cover?.url ? `/api/v1${cover.url}` : ""),
 }));
+// No operation chosen for: each menu lists PixlStash's own that fit.
+const listOperationChoices = vi.fn(async () => ({ operations: {} }));
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: (...args) => listOperationChoices(...args),
+  setOperationChoice: vi.fn(),
+}));
 vi.mock("../../api/comfyui", () => ({
   getPictureRecipe: (...args) => getPictureRecipe(...args),
   getPixlstashNode: (...args) => getPixlstashNode(...args),
@@ -78,8 +84,9 @@ vi.mock("../../api/recipes", () => ({
 }));
 // Opening the dialog refreshes the set names. Unmocked, that is a real request
 // still in flight when the environment tears down.
+const listPictureSets = vi.fn();
 vi.mock("../../api/pictureSets", () => ({
-  listPictureSets: vi.fn().mockResolvedValue([]),
+  listPictureSets: (...args) => listPictureSets(...args),
 }));
 // The person picker and "Pictures are of" read the people the same way.
 const listFavourites = vi.fn();
@@ -253,6 +260,7 @@ beforeEach(() => {
   listFavourites.mockResolvedValue({ model: [], workflow: [], set: [] });
   fetchWorkflowSets.mockResolvedValue({ hand_made: [] });
   listCharacters.mockResolvedValue([]);
+  listPictureSets.mockResolvedValue([]);
   setWorkflowInputs.mockResolvedValue({ inputs: [] });
   listSavedRecipes.mockResolvedValue([]);
   preflightWorkflowRun.mockResolvedValue({ ok: true, runs: 1, groups: [] });
@@ -1921,13 +1929,24 @@ describe("the body it sends", () => {
       const wrapper = await mountRun({ kind: "card", workflowId: KEY });
       // Nothing suggested while the read is out.
       expect(wrapper.vm.checkpointFixNote).toBe(
-        "realvisXL_v5.safetensors is not in this ComfyUI.",
+        "realvisXL_v5.safetensors is not in PixlStash or in this ComfyUI.",
       );
       wrapper.vm.setCheckpoint("typed.safetensors");
       answer({ replacements: [{ id: 7, filename: "juggernautXL.safetensors" }] });
       await flushPromises();
       expect(wrapper.vm.checkpointFix).toBeNull();
       expect(wrapper.find("[aria-label='Checkpoint']").exists()).toBe(true);
+    });
+
+    it("says ComfyUI alone lacks a checkpoint the shelf has", async () => {
+      const shelved = missing();
+      shelved.groups[0].reasons[0].models[0].on_shelf = true;
+      preflightWorkflowRun.mockResolvedValueOnce(shelved);
+      readModelSwap.mockReturnValue(new Promise(() => {}));
+      const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+      expect(wrapper.vm.checkpointFixNote).toBe(
+        "realvisXL_v5.safetensors is not in this ComfyUI.",
+      );
     });
 
     it("asks again after a read that failed", async () => {
@@ -3219,7 +3238,8 @@ describe("Create with LoRA", () => {
       project_id: null,
       character_id: 3,
     });
-    expect(wrapper.text()).toContain("Example's reference pictures");
+    // Filed to them, by name.
+    expect(wrapper.vm.targetKey).toBe("character:3");
     // And are theirs, which their LoRA says by itself.
     expect(ofRows(wrapper)).toEqual([["Example", "by their LoRA"]]);
     expect(body.character_ids).toEqual([3]);
@@ -7049,6 +7069,12 @@ describe("Detail face", () => {
     template: "<div><slot name='activator' :props='{}' /><slot /></div>",
   };
 
+  /** "New pictures go to": the AppSelect stub, read by its props. */
+  const faceTarget = (wrapper) =>
+    wrapper
+      .findAllComponents({ name: "AppSelect" })
+      .find((s) => s.attributes("data-testid") === "rund-face-destination");
+
   async function mountFace() {
     const wrapper = mount(RunDialog, {
       props: { source: fromFace, context: {} },
@@ -7086,6 +7112,7 @@ describe("Detail face", () => {
   it("lists the face detailers that fit the person's LoRAs, and follows them", async () => {
     const ZIMAGE = `manual:${"1".repeat(32)}`;
     const KREA = `manual:${"2".repeat(32)}`;
+    const MINE = `manual:${"3".repeat(32)}`;
     const KREA_LORA = {
       sha256: "k".repeat(64),
       filename: "example-krea2.safetensors",
@@ -7097,8 +7124,10 @@ describe("Detail face", () => {
         // An inpaint and a text-to-image card on the same models: not detailers.
         { id: KEY, name: "Krea inpaint", type: "inpaint", models: model("krea2") },
         { id: "auto:t2i", name: "Krea T2I", type: "txt2img", models: model("krea2") },
-        { id: ZIMAGE, name: "Z-Image detailer", type: "detailer", models: model("zimage") },
-        { id: KREA, name: "Krea detailer", type: "detailer", models: model("krea2") },
+        { id: ZIMAGE, name: "Z-Image detailer", type: "detailer", built_in: true, models: model("zimage") },
+        { id: KREA, name: "Krea detailer", type: "detailer", built_in: true, models: model("krea2") },
+        // The owner's own Krea detailer, not ticked on the Face detailer page.
+        { id: MINE, name: "My Krea detailer", type: "detailer", models: model("krea2") },
       ],
     });
     listAdapters.mockImplementation(async ({ fileKind, characterId } = {}) =>
@@ -7133,6 +7162,19 @@ describe("Detail face", () => {
     wrapper.vm.workflowId = KREA;
     await flushPromises();
     expect(wrapper.vm.addedLoras[0].sha256).toBe(KREA_LORA.sha256);
+    wrapper.unmount();
+
+    // Ticked on the Face detailer page, the owner's own detailer is listed.
+    listOperationChoices.mockResolvedValueOnce({
+      operations: { face_detailer: { listed: [MINE], off: [], default_id: null } },
+    });
+    setActivePinia(createPinia());
+    wrapper = mount(RunDialog, {
+      props: { source: opened, context: {} },
+      global: globalOpts.global,
+    });
+    await flushPromises();
+    expect(wrapper.vm.workflowOptions.map((o) => o.value)).toContain(MINE);
   });
 
   it("asks the task first, at the md width, with the person once", async () => {
@@ -7163,11 +7205,53 @@ describe("Detail face", () => {
         .findAllComponents({ name: "AppSelect" })
         .filter((s) => s.attributes("data-testid") === "rund-param-choice"),
     ).toHaveLength(0);
-    // One Count, and where the pictures go is the person's.
+    // One Count, and where the pictures go is the person's, by name.
     expect(wrapper.findAll('[aria-label="How many to make"]')).toHaveLength(1);
-    expect(wrapper.find('[data-testid="rund-face-destination"]').text()).toBe(
-      "Example's reference pictures",
-    );
+    const target = faceTarget(wrapper);
+    expect(target.props("modelValue")).toBe("character:3");
+    expect(target.props("options")).toContainEqual({
+      value: "character:3",
+      label: "Example",
+      group: "Characters",
+    });
+  });
+
+  it("files to a set or another person picked instead, under labelled groups", async () => {
+    listPictureSets.mockResolvedValue([
+      { id: 7, name: "Portraits" },
+      // A person's reference set is theirs, never offered as a set.
+      { id: 8, name: "reference_pictures", reference_character: { id: 3 } },
+      // A locked set would take nothing.
+      { id: 9, name: "Archive", locked: true },
+    ]);
+    listCharacters.mockResolvedValue([
+      { id: 3, name: "Example" },
+      { id: 4, name: "Friend" },
+    ]);
+    const wrapper = await mountFace();
+    const target = faceTarget(wrapper);
+    // Sets first, then the people, each under its heading.
+    expect(target.props("options").map((o) => [o.group, o.label])).toEqual([
+      ["Sets", "Portraits"],
+      ["Characters", "Example"],
+      ["Characters", "Friend"],
+    ]);
+
+    target.vm.$emit("update:modelValue", "set:7");
+    await wrapper.vm.submit();
+    expect(runWorkflowCard.mock.calls[0][0].destination).toEqual({
+      set_id: 7,
+      project_id: null,
+      character_id: null,
+    });
+
+    target.vm.$emit("update:modelValue", "character:4");
+    await wrapper.vm.submit();
+    expect(runWorkflowCard.mock.calls[1][0].destination).toEqual({
+      set_id: null,
+      project_id: null,
+      character_id: 4,
+    });
   });
 
   it("folds the workflow's settings closed and counts what differs", async () => {

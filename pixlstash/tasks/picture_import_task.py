@@ -3,6 +3,7 @@ import shutil
 import statistics
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -72,6 +73,11 @@ class PictureImportTask(BaseTask):
     sentinel so the finders pick it up for downstream processing). The staging
     directory is removed on completion.
 
+    The commit route hands the task a library read lease, so a library switch
+    waits for the import instead of stopping it half way. The vault's task
+    completion callback gives it back once the task settles, however it
+    settled (see ``release_library_lease``).
+
     **Every staged file lands in exactly one of five disjoint buckets**,
     imported, duplicate (live content already in the vault, including a repeat
     inside this batch), **scrapheaped** (content matches a soft-deleted picture:
@@ -91,11 +97,14 @@ class PictureImportTask(BaseTask):
         _vault: The ``Vault``; restoring a Scrapheap match records an undoable
             operation and announces it, which needs more than the database.
         _db: The application ``VaultDatabase``.
-        _staged_files: List of ``{"file_path", "original_file_name"}`` staged
-            entries to ingest.
+        _staged_files: List of ``{"file_path", "original_file_name",
+            "client_key", "sidecar_folder"}`` staged entries to ingest. The
+            folder is the label its captions are matched in.
         _project_id: Optional project the imported pictures are added to.
         _staging_id: The staging-session id (carried into the result/logs).
         _staging_dir: Absolute path of the staging directory to remove when done.
+        _library_lease_release: Gives back the commit's library read lease;
+            ``None`` once given back, or when the task holds no lease.
         _origin_client_id: The originating tab's client id (for origin-stamped
             WebSocket events), or ``None`` for an external caller.
         outcomes: Per-file outcomes in the order they were decided, read live
@@ -111,11 +120,12 @@ class PictureImportTask(BaseTask):
         project_id: Optional[int] = None,
         set_id: Optional[int] = None,
         character_id: Optional[int] = None,
-        sidecar_tags_by_stem: Optional[dict[str, list[str]]] = None,
+        sidecar_tags_by_key: Optional[dict[tuple[str, str], list[str]]] = None,
         staging_id: str,
         staging_dir: Optional[str] = None,
         origin_client_id: Optional[str] = None,
         restore_context: Optional[dict] = None,
+        library_lease_release: Optional[Callable[[], None]] = None,
     ):
         """Initialise the task.
 
@@ -129,9 +139,10 @@ class PictureImportTask(BaseTask):
             character_id: Optional character id every imported picture is
                 associated with (a drop-to-character target; deferred via
                 ``Picture.pending_character_id`` until face extraction runs).
-            sidecar_tags_by_stem: Optional map of ``basename stem -> [tags]``
-                parsed from ``.txt`` caption sidecars, applied to the matching
-                imported picture (mirrors the one-shot import).
+            sidecar_tags_by_key: Optional map of ``(folder, basename stem) ->
+                [tags]`` parsed from ``.txt`` caption sidecars, applied to the
+                imported picture with that stem whose staged entry has that
+                ``sidecar_folder``. Mirrors the one-shot import.
             staging_id: The staging-session id this task finishes.
             staging_dir: Absolute path of the staging directory to remove on
                 completion (best-effort cleanup).
@@ -139,6 +150,8 @@ class PictureImportTask(BaseTask):
                 events, or ``None`` for an external client.
             restore_context: ``operation_log_service.request_context`` of the
                 commit request, recorded on the restore of any Scrapheap match.
+            library_lease_release: Gives back the library read lease the
+                commit took for this import.
         """
         staged_files = staged_files or []
         super().__init__(
@@ -158,7 +171,7 @@ class PictureImportTask(BaseTask):
         self._project_id = project_id
         self._set_id = set_id
         self._character_id = character_id
-        self._sidecar_tags_by_stem = sidecar_tags_by_stem or {}
+        self._sidecar_tags_by_key = sidecar_tags_by_key or {}
         self._staging_id = staging_id
         self._staging_dir = staging_dir
         self._origin_client_id = origin_client_id
@@ -170,6 +183,7 @@ class PictureImportTask(BaseTask):
         self._stop_event = threading.Event()
         # The planner this import holds, so a renewal reaches the same one.
         self._yield_planner = None
+        self._library_lease_release = library_lease_release
 
     @property
     def priority(self) -> TaskPriority:
@@ -179,6 +193,16 @@ class PictureImportTask(BaseTask):
 
     def on_cancel(self) -> None:
         self._stop_event.set()
+
+    def release_library_lease(self) -> None:
+        """Give back the commit's library read lease.
+
+        Called once: by the vault when the task settles, or by the commit route
+        when the task never reached the runner.
+        """
+        release, self._library_lease_release = self._library_lease_release, None
+        if release is not None:
+            release()
 
     def _record_outcome(
         self, entry: dict, outcome: str, picture_id: Optional[int] = None
@@ -226,8 +250,9 @@ class PictureImportTask(BaseTask):
         started = time.monotonic()
         # Seconds each new picture took to build, for the [IMPORT_TIMING] line.
         create_s: list[float] = []
-        # New pictures built but not yet saved, and when the first was built.
-        pending: list[Picture] = []
+        # New pictures built but not yet saved, each with the folder its
+        # caption is matched in, and when the first was built.
+        pending: list[tuple[Picture, str]] = []
         pending_since = 0.0
         built_count = 0
         imported_ids: list[int] = []
@@ -397,7 +422,7 @@ class PictureImportTask(BaseTask):
                 )
                 if not pending:
                     pending_since = time.monotonic()
-                pending.append(pic)
+                pending.append((pic, entry["sidecar_folder"]))
                 built_count += 1
                 seen_fingerprints.add(intra_batch_key)
                 self._record_outcome(entry, "new")
@@ -521,29 +546,35 @@ class PictureImportTask(BaseTask):
             wall_s,
         )
 
-    def _insert_batch(self, pictures: list[Picture]) -> list[int]:
+    def _insert_batch(self, pictures: list[tuple[Picture, str]]) -> list[int]:
         """Save one batch of new pictures and give them the drop targets.
 
         A picture whose file the library scan already indexed is not saved
         again; it takes that row (``import_dedup_service.insert_or_adopt_in_session``).
 
         Args:
-            pictures: The batch's unsaved pictures.
+            pictures: The batch's unsaved pictures, each with the folder its
+                caption is matched in.
 
         Returns:
             The batch's picture ids, adopted ones included.
         """
-        sidecar_tags_by_stem = self._sidecar_tags_by_stem
+        sidecar_tags_by_key = self._sidecar_tags_by_key
+        folder_of = {id(pic): folder for pic, folder in pictures}
+
+        def caption_tags(pic: Picture) -> Optional[list[str]]:
+            # A caption only tags a picture with its stem in its own folder.
+            return sidecar_tags_by_key.get(
+                (folder_of[id(pic)], _sidecar_stem(pic.original_file_name or ""))
+            )
 
         def insert_pictures(session: Session, batch: list[Picture]) -> list[int]:
             fresh = import_dedup_service.insert_or_adopt_in_session(session, batch)
             for pic in fresh:
                 # Apply sidecar caption tags when the picture matches one by
-                # basename stem; otherwise seed the pending sentinel so the
-                # tagger picks it up (mirrors WatchFolderImportTask).
-                tags = sidecar_tags_by_stem.get(
-                    _sidecar_stem(pic.original_file_name or "")
-                )
+                # folder and basename stem; otherwise seed the pending sentinel
+                # so the tagger picks it up (mirrors WatchFolderImportTask).
+                tags = caption_tags(pic)
                 if tags:
                     for tag_str in tags:
                         session.add(Tag(picture_id=pic.id, tag=tag_str))
@@ -556,9 +587,7 @@ class PictureImportTask(BaseTask):
                 # Adopted: the scan's row already has the pending sentinel, but
                 # it could not see this import's sidecar, which sits in staging.
                 # Captions replace the sentinel, as on a fresh row.
-                tags = sidecar_tags_by_stem.get(
-                    _sidecar_stem(pic.original_file_name or "")
-                )
+                tags = caption_tags(pic)
                 if not tags:
                     continue
                 session.exec(
@@ -581,7 +610,9 @@ class PictureImportTask(BaseTask):
             return [pic.id for pic in batch if pic.id is not None]
 
         ids = self._db.run_task(
-            insert_pictures, pictures, priority=DBPriority.IMMEDIATE
+            insert_pictures,
+            [pic for pic, _folder in pictures],
+            priority=DBPriority.IMMEDIATE,
         )
         if ids:
             self._apply_project(ids)

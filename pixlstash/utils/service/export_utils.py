@@ -28,7 +28,6 @@ from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
-    text_search_arguments,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from sqlmodel import select
@@ -752,7 +751,7 @@ class ExportUtils:
         ``picture_id``; the distinct set is then filtered to the requested
         lifecycle (deleted vs. live).  Used by the training dataset builder,
         which selects by character; the ZIP/folder routes never pass a
-        ``character_id`` here (they filter by it through the list path).
+        ``character_id`` here (they filter by it through the list path or the search).
         """
 
         def _query(session, char_id):
@@ -809,11 +808,11 @@ class ExportUtils:
             for index, pid in enumerate(picture_ids):
                 named_at.setdefault(pid, index)
             pics.sort(key=lambda pic: named_at.get(str(pic.id), len(named_at)))
-        # A set export from the grid goes through the listing below, so the
-        # view's filters (min score, media type, ...) apply as the grid shows
-        # them. The whole set is taken only for the training builder (no
-        # request) and a search, whose query branch would leave the set.
-        elif set_id is not None and (request is None or query):
+        # A set export from the grid goes through the search or the listing
+        # below, so the view's filters (min score, media type, ...) apply as
+        # the grid shows them. The whole set is taken only for the training
+        # builder (no request).
+        elif set_id is not None and request is None:
             logger.debug("Exporting pictures set {} ".format(set_id))
 
             def fetch_members(session, set_id):
@@ -844,28 +843,24 @@ class ExportUtils:
                     include_deleted=only_deleted,
                 )
         elif query:
-            logger.debug("Exporting pictures using search query: {}".format(query))
+            logger.debug("Exporting pictures using search query: %s", query)
+            # Local: the routes package imports this module.
+            from pixlstash.routes.pictures._search import find_pictures_by_text
 
-            words = re.findall(r"\b\w+\b", query.lower())
-            search_arguments = text_search_arguments(server.vault, query)
-
-            def find_by_text(session):
-                return [
-                    r[0]
-                    for r in Picture.semantic_search(
-                        session,
-                        query,
-                        words,
-                        **search_arguments,
-                        offset=0,
-                        limit=sys.maxsize,
-                        threshold=threshold,
-                        select_fields=select_fields,
-                        only_deleted=only_deleted,
-                    )
-                ]
-
-            pics = server.vault.db.run_task(find_by_text)
+            # The search route's own path, so a search view exports what the
+            # search returns for its set, person, project and filters (#3048).
+            pics = [
+                pic
+                for pic, _score in find_pictures_by_text(
+                    server,
+                    request,
+                    query,
+                    threshold=threshold,
+                    unassigned_by=request.query_params.get("unassigned_by"),
+                    only_deleted=only_deleted,
+                    select_fields=select_fields,
+                )
+            ]
         else:
             logger.debug("Exporting pictures using list filters")
             from pixlstash.routes.pictures import select_pictures_for_listing

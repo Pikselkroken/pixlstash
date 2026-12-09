@@ -6,8 +6,11 @@ near-duplicate twin selection that the tag scan uses to prefer an altered copy o
 over the CLIP-nearest opposite-labelled neighbour.
 """
 
+import tracemalloc
+
 import numpy as np
 
+from pixlstash.utils import near_neighbor
 from pixlstash.utils.near_neighbor import (
     hamming_distance,
     nearest_opposite_by_hamming,
@@ -192,3 +195,53 @@ def test_with_neighbors_degenerate_sizes():
     )
     assert nbr.shape == (3, 2)
     assert (nbr >= 0).all()
+
+
+# ---------------------------------------------------------------------------
+# knn_disagreement_with_neighbors: scratch memory per similarity block.
+# ---------------------------------------------------------------------------
+
+
+def _random_rows(n, dim, seed):
+    rng = np.random.default_rng(seed)
+    return _unit_rows(rng.standard_normal((n, dim))), rng.random(n) < 0.3
+
+
+def test_scratch_memory_stays_near_one_block():
+    """One block holds its float32 similarities and argpartition's int64 index
+    array, 12 bytes a cell; the outputs add about half a byte a cell here. A
+    second similarity copy or the previous block's index array is 16 or more."""
+    n, rows = 4096, 256
+    emb, has_tag = _random_rows(n, 64, seed=9)
+    tracemalloc.start()
+    try:
+        base, _ = tracemalloc.get_traced_memory()
+        near_neighbor.knn_disagreement_with_neighbors(emb, has_tag, 12, block=rows)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert (peak - base) / (rows * n) < 14
+
+
+def test_the_block_shrinks_to_fit_the_scratch_budget(monkeypatch):
+    """Rows per block = min(block, max(1, MAX_BLOCK_BYTES // (12 * n))), so a
+    large library is ranked in shorter blocks rather than with more memory."""
+    n = 60
+    emb, has_tag = _random_rows(n, 8, seed=3)
+    heights = []
+    real_argpartition = np.argpartition
+
+    def recording_argpartition(a, *args, **kwargs):
+        heights.append(a.shape[0])
+        return real_argpartition(a, *args, **kwargs)
+
+    monkeypatch.setattr(np, "argpartition", recording_argpartition)
+    for budget, expected in (
+        (near_neighbor.MAX_BLOCK_BYTES, [n]),
+        (12 * n * 5 + 12 * n - 1, [5] * 12),
+        (1, [1] * n),
+    ):
+        monkeypatch.setattr(near_neighbor, "MAX_BLOCK_BYTES", budget)
+        heights.clear()
+        near_neighbor.knn_disagreement_with_neighbors(emb, has_tag, 4)
+        assert heights == expected, f"budget={budget}"

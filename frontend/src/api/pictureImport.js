@@ -47,7 +47,9 @@ import { apiClient } from "../utils/apiClient";
  *   POST   {backendUrl}/pictures/import/staging                   → { staging_id, safe_threshold }
  *                                                                   413 over the file cap
  *   POST   {backendUrl}/pictures/import/staging/{id}/files         multipart `file` (repeatable), with an
- *                                                                 optional `key` per file, in the same order
+ *                                                                 optional `key` and `relpath` per file, in
+ *                                                                 the same order (400 invalid_relpath for a
+ *                                                                 `..` segment, a NUL or an overlong path)
  *                                                                 → { staging_id, staged, received[], skipped[] }
  *   POST   {backendUrl}/pictures/import/staging/{id}/commit        → { staging_id, task_id, staged_count }
  *                                                                   400 empty/face-worker-down, 409 committed, 507 disk
@@ -152,6 +154,10 @@ export async function openStagingSession({
  * @param {File[]} args.files
  * @param {string[]} [args.keys]  One handle per file, same order; named back in
  *   the status `outcomes[]`.
+ * @param {string[]} [args.relpaths]  Where each file sat in the drop
+ *   (`importRelativePath`), same order; `""` or missing for a loose file. Sent
+ *   as one `relpath` per file so a caption only tags the picture in its own
+ *   folder.
  * @param {AbortSignal} [args.signal]
  * @param {number} [args.timeoutMs]
  * @param {(e: ProgressEvent) => void} [args.onUploadProgress]
@@ -162,6 +168,7 @@ export async function stageFiles({
   stagingId,
   files,
   keys = [],
+  relpaths = [],
   signal,
   timeoutMs,
   onUploadProgress,
@@ -169,6 +176,10 @@ export async function stageFiles({
   const formData = new FormData();
   files.forEach((file) => formData.append("file", file));
   keys.forEach((key) => formData.append("key", key));
+  // One per file, so the server pairs them by position.
+  files.forEach((_file, index) =>
+    formData.append("relpath", relpaths[index] ?? ""),
+  );
   const res = await apiClient.post(
     IMPORT_ENDPOINTS.stageFiles(backendUrl, stagingId),
     formData,

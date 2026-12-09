@@ -1054,6 +1054,32 @@ def test_live_view_rows_from_disk_keep_the_documented_shape():
         _teardown(temp_dir, server)
 
 
+class _ReadRecorder:
+    """A ComfyUI probe that notes the threads reading it, the arbiter's own
+    poll aside."""
+
+    def __init__(self):
+        self.readers = []
+
+    def _read(self, answer):
+        name = threading.current_thread().name
+        if name != "vram-arbiter":
+            self.readers.append(name)
+        return answer
+
+    def device(self):
+        return self._read(None)
+
+    def usage_mb(self):
+        return self._read(None)
+
+    def busy(self):
+        return self._read(False)
+
+    def idle(self):
+        return self._read(True)
+
+
 def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
     temp_dir, owner, server, read_token = _setup()
     try:
@@ -1068,6 +1094,11 @@ def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
         lease = arbiter().request(
             Tenant.AITOOLKIT, "probe", need_mb=0, device=None, job_id=queued_uuid
         )
+        # The lease is all the view and the list need. A ComfyUI read is up to
+        # a 5 s timeout each when ComfyUI hangs, and held them for it.
+        comfy = _ReadRecorder()
+        registered = arbiter().probe(Tenant.COMFYUI)
+        arbiter().register_probe(Tenant.COMFYUI, comfy)
         try:
             live = owner.get(f"/training/jobs/{queued_id}/live").json()
             assert live["phase"] == "waiting_gpu"
@@ -1075,9 +1106,11 @@ def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
             live = owner.get(f"/training/jobs/{queued_id}/live").json()
             assert live["phase"] == "checking"
             assert live["downloading"] is False  # the probe has no log yet
+            assert comfy.readers == [], "the live view waited on a ComfyUI read"
             # The job list says so too, for the runs grid's card.
             listed = {j["uuid"]: j for j in owner.get("/training/jobs").json()}
             assert listed[queued_uuid]["phase"] == "checking"
+            assert comfy.readers == [], "the job list waited on a ComfyUI read"
             # The probe's log ends on a model download: the view says so, and
             # stops once the download is complete.
             probe_log = AiToolkitPlugin.handle_for(
@@ -1098,6 +1131,7 @@ def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
             live = owner.get(f"/training/jobs/{queued_id}/live").json()
             assert live["downloading"] is False
         finally:
+            arbiter().register_probe(Tenant.COMFYUI, registered)
             lease.release()
         assert owner.get(f"/training/jobs/{queued_id}/live").json()["phase"] == (
             "waiting_gpu"

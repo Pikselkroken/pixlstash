@@ -53,11 +53,14 @@ REFRESH_WINDOW_S = 2.0
 # smart set whose rule names another smart set sees that set's new members.
 MAX_PASSES = 3
 
-# The rule the listing last refused, by library and set id, logged once: a
-# stored rule holding a value the listing has since refused fails every refresh
-# the same way. Set ids start again in each library. A refresh that succeeds
-# forgets it.
-_refused: dict[tuple[str | None, int], str] = {}
+# The rule the listing last refused and why, by library and set id, logged
+# once: a stored rule holding a value the listing has since refused fails every
+# refresh the same way. Set ids start again in each library. A refresh that
+# succeeds forgets it.
+_refused: dict[tuple[str | None, int], tuple[str, str]] = {}
+
+# Serialises :func:`refresh_smart_sets`.
+_refresh_lock = threading.Lock()
 
 
 def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]:
@@ -102,13 +105,44 @@ def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]
     return found
 
 
+def refusal_reason(library_uuid: str | None, set_id: int, query: str) -> str | None:
+    """Why the last refresh of this set's rule was refused; None if it was not.
+
+    Only for ``query``, the rule the set holds now: a changed rule has not been
+    refused yet. Kept in memory, so nothing is known before this process's
+    first refresh of the set.
+    """
+    refused = _refused.get((library_uuid, set_id))
+    return refused[1] if refused and refused[0] == query else None
+
+
 def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int]:
     """Bring smart sets' members up to date now; returns the ids that changed.
 
     Every unlocked smart set, or only ``set_ids`` (and then every set, if they
     changed, for the rules that name them). One set's failure is logged and
-    leaves the others to run.
+    leaves the others to run. Waits for a refresh already running.
     """
+    # One refresh at a time, whoever calls it: the background refresher, or a
+    # route right after it creates or edits a set. Two beside each other repeat
+    # the same listing, and the one that read first can write last. Routes are
+    # sync, so a route's refresh waits in its worker thread, not on the event
+    # loop. The vault is read inside, after the wait.
+    if set_ids is not None:
+        set_ids = list(set_ids)
+        # A route refreshes after every set edit; an ordinary or locked set
+        # needs nothing, so it does not wait behind a background pass. A set
+        # is smart from creation or never, so this read cannot go stale.
+        if not server.vault.db.run_immediate_read_task(
+            smart_sets_to_refresh_in_session, set_ids
+        ):
+            return []
+    with _refresh_lock:
+        return _refresh_smart_sets_locked(server, set_ids)
+
+
+def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[int]:
+    """:func:`refresh_smart_sets` itself; the caller holds ``_refresh_lock``."""
     vault = server.vault
     changed: list[int] = []
     # A rule may name another smart set (`set_id`), and the refresher ignores
@@ -134,8 +168,8 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
                 )
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:
-                if _refused.get(refusal_key) != query:
-                    _refused[refusal_key] = query
+                if refusal_reason(vault.library_uuid, set_id, query) is None:
+                    _refused[refusal_key] = (query, str(exc.detail))
                     logger.warning(
                         "Smart set %s is not refreshed: the listing refuses its "
                         "filter %r: %s",

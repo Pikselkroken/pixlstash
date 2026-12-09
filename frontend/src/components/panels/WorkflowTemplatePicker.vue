@@ -478,6 +478,8 @@ function press(item) {
 }
 
 function onKeydown(event) {
+  // Every key of a composition is the input method's.
+  if (isImeKey(event)) return;
   const list = walk.value;
   const at = list.findIndex((item) => item.key === cursor.value);
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -498,7 +500,7 @@ function onKeydown(event) {
   } else if (event.key === "ArrowLeft" && at >= 0) {
     event.preventDefault();
     toggle(cursor.value, false);
-  } else if (event.key === "Enter" && at >= 0 && !isImeKey(event)) {
+  } else if (event.key === "Enter" && at >= 0) {
     event.preventDefault();
     press(list[at]);
   }

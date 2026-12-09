@@ -23,6 +23,7 @@ from pixlstash.server import Server
 from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail.layers import default_rule
 from tests.test_skin_detail import _freckle_maps, _landmarks, _picture
 from tests.utils import API_PREFIX, bearer_client, mint_read_token
 
@@ -177,8 +178,9 @@ def test_a_new_person_has_the_limits_and_nothing_saved(env):
     body = r.json()
     assert body["layers"] == [] and body["sets"] == []
     assert body["limits"]["strength"]["moles"] == [0.4, 0.65, 0.5]
-    assert body["limits"]["max_moles"] == 3 and body["limits"]["max_blemishes"] == 8
-    assert body["limits"]["blemish_count"] == [0, 8, 6]
+    assert body["limits"]["max_moles"] == 3 and body["limits"]["max_blemishes"] == 24
+    assert body["limits"]["blemish_count"] == [0, 24, 3]
+    assert body["limits"]["freckles"]["colour"] == [0.0, 1.0, 0.6]
 
 
 def test_a_set_takes_the_next_colour_and_can_copy_another(env):
@@ -295,6 +297,49 @@ def test_a_freckle_layer_is_made_at_once_from_no_picture_and_filed_in_its_set(en
     layers = env.client.get(_url(env.Alder)).json()["layers"]
     freckle = next(x for x in layers if x["id"] == lid)
     assert freckle["kind"] == "freckles" and freckle["set_ids"] == [set_row["id"]]
+
+
+def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_them(env):
+    # Stored the way a freckle layer was saved before size, uneven and colour existed.
+    lid = _freckle(env, env.Birch)
+
+    def stored(session):
+        return json.loads(session.get(SkinDetailLayer, lid).layer_json)
+
+    def make_old(session):
+        row = session.get(SkinDetailLayer, lid)
+        layer = json.loads(row.layer_json)
+        del layer["draw"]["dials"]
+        for k in ("size", "uneven", "colour"):
+            layer.pop(k, None)
+        row.layer_json = json.dumps(layer)
+        session.add(row)
+        session.commit()
+
+    env.server.vault.db.run_task(make_old)
+    assert "dials" not in env.server.vault.db.run_task(stored)["draw"]
+    view = next(
+        x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
+    )
+    assert (view["size"], view["uneven"], view["colour"]) == (0.0, 0.0, 0.0)
+    # The colour slider's mark, one swatch per 0.01 step, even for a layer saved before the dials.
+    assert len(view["colour_swatches"]) == 101
+    r = env.client.patch(
+        _url(env.Birch, f"/layers/{lid}"), json={"colour": 0.8, "size": 0.4}
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["colour"], r.json()["size"], r.json()["uneven"]) == (0.8, 0.4, 0.0)
+    layer = env.server.vault.db.run_task(stored)
+    assert (
+        layer["colour"] == 0.8
+        and layer["draw"]["dials"] == default_rule("freckles")["dials"]
+    )
+    for bad in ({"colour": 1.5}, {"uneven": -0.1}):
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
+        assert r.status_code == 422, (bad, r.text)
+    moles = _make_moles(env, env.Birch, env.picture)
+    r = env.client.patch(_url(env.Birch, f"/layers/{moles['id']}"), json={"size": 0.5})
+    assert r.status_code == 422, r.text
 
 
 def _map_files(env, cid):
@@ -482,6 +527,50 @@ def test_a_preview_draws_a_layers_unsaved_settings_and_saves_none(env):
     ):
         r = _preview(env, env.Alder, {"set_id": mine["id"], "layers": drafts})
         assert r.status_code == 422, (drafts, r.text)
+
+
+def test_a_hidden_layer_is_left_out_of_the_preview(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Eye")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": layer["id"], "strength": 0.6}]},
+    )
+    lid = str(layer["id"])
+    shown = _preview(env, env.Alder, {"set_id": mine["id"]})
+    hidden = _preview(env, env.Alder, {"set_id": mine["id"], "hidden": [lid]})
+    assert shown.status_code == 200 and hidden.status_code == 200, hidden.text
+    assert shown.headers["x-skin-detail-drawn"] == "1"
+    assert hidden.headers["x-skin-detail-drawn"] == "0"
+    _, bgr = S.picture_bgr(env.server, env.picture)
+    ok, untouched = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    assert ok and hidden.content == untouched.tobytes()
+    assert shown.content != hidden.content
+    r = _preview(env, env.Alder, {"set_id": mine["id"], "hidden": ["999999"]})
+    assert r.status_code == 422, r.text
+
+
+def test_the_picture_is_read_again_when_its_file_changes(env):
+    """The preview keeps the picture it read, until the file's size or time changes."""
+    _, first = S.picture_bgr(env.server, env.picture)
+    _, again = S.picture_bgr(env.server, env.picture)
+    assert again is first
+    path = os.path.join(env.image_root, "skin_test", "picture.png")
+    original = first.copy()
+    changed = original.copy()
+    changed[0, 0] = 255 - changed[0, 0]
+    try:
+        cv2.imwrite(path, changed)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        _, after = S.picture_bgr(env.server, env.picture)
+        assert np.array_equal(after, changed)
+    finally:
+        cv2.imwrite(path, original)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2 * 10**9))
+    _, restored = S.picture_bgr(env.server, env.picture)
+    assert np.array_equal(restored, original)
 
 
 def test_an_empty_mole_layer_is_made_for_its_editor_and_previews(env):

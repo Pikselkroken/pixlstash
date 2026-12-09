@@ -516,7 +516,14 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     vault, drive = unmounted_vault
     path = str(drive / f"{request.node.callspec.id}.jpg")
     pic_id = _seed_picture(vault, path)
-    pic = SimpleNamespace(id=pic_id, file_path=path, format="jpg", width=64, height=64)
+    pic = SimpleNamespace(
+        id=pic_id,
+        file_path=path,
+        format="jpg",
+        width=64,
+        height=64,
+        description=None,
+    )
     if held_by_another_stage:
         # Every stage that has the picture in a batch fails on it at once.
         assert vault.db.unprocessable_images.mark_unreachable(pic_id, path)
@@ -576,7 +583,12 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         pic_id = _seed_picture(vault, path)
         side = 64 if size_recorded else None
         pic = SimpleNamespace(
-            id=pic_id, file_path=path, format="jpg", width=side, height=side
+            id=pic_id,
+            file_path=path,
+            format="jpg",
+            width=side,
+            height=side,
+            description=None,
         )
         if size_recorded:
             assert vault.db.unprocessable_images.mark_unprocessable(pic_id, path)
@@ -922,38 +934,45 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 
 
 class _ReadsOnlyFilesThatAreThere:
-    """Leaves out a file it cannot open, as Florence does."""
+    """Leaves out a file it cannot open, as Florence does, and records what it
+    was asked to read."""
+
+    def __init__(self):
+        self.asked: list[str] = []
 
     def read_text(self, paths):
+        self.asked.extend(paths)
         return {path: [] for path in paths if os.path.isfile(path)}
 
 
+@pytest.mark.parametrize("alone", [False, True], ids=["with-readable", "alone"])
 @pytest.mark.parametrize(
     "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
 )
 def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
-    unmounted_vault, tmp_path, held_by_another_stage, request
+    unmounted_vault, tmp_path, held_by_another_stage, alone, request
 ):
     """Read text is stored once: the finder looks only for an unread picture.
-    A batch the reader returns nothing for stores nothing, so the held picture
-    shares its batch with one that can be read."""
+    The picture is held before the read, so a batch wholly on the unplugged
+    drive is not taken for the reader failing, and is never read."""
     vault, drive = unmounted_vault
     held_path = str(drive / f"ocr-{request.node.callspec.id}.jpg")
-    readable_path = str(tmp_path / "readable.jpg")
-    with open(readable_path, "wb") as handle:
-        handle.write(b"a picture")
     held = _seed_picture(vault, held_path)
-    readable = _seed_picture(vault, readable_path)
     if held_by_another_stage:
         assert vault.db.unprocessable_images.mark_unreachable(held, held_path)
-    pictures = [
-        SimpleNamespace(id=held, file_path=held_path),
-        SimpleNamespace(id=readable, file_path=readable_path),
-    ]
+    pictures = [SimpleNamespace(id=held, file_path=held_path)]
+    if not alone:
+        readable_path = str(tmp_path / "readable.jpg")
+        with open(readable_path, "wb") as handle:
+            handle.write(b"a picture")
+        readable = _seed_picture(vault, readable_path)
+        pictures.append(SimpleNamespace(id=readable, file_path=readable_path))
+    reader = _ReadsOnlyFilesThatAreThere()
 
-    OcrTask(vault.db, _ReadsOnlyFilesThatAreThere(), pictures)._run_task()
+    OcrTask(vault.db, reader, pictures)._run_task()
 
     assert vault.db.unprocessable_images.is_suppressed(held)
+    assert held_path not in reader.asked
     assert (
         vault.db.run_task(lambda session: session.get(Picture, held).ocr_text) is None
     )

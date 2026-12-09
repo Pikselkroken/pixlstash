@@ -109,14 +109,24 @@ class OcrTask(BaseTask):
 
     def _run_task(self):
         path_to_id: dict[str, int] = {}
+        held: set[int] = set()
         for pic in self._pictures:
             if pic.id is None or not getattr(pic, "file_path", None):
                 continue
             path = str(
                 ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
             )
-            if os.path.splitext(path)[1].lower() in SUPPORTED_IMAGE_EXTS:
-                path_to_id[path] = pic.id
+            if os.path.splitext(path)[1].lower() not in SUPPORTED_IMAGE_EXTS:
+                continue
+            # Held before the read: a batch wholly on an unplugged drive reads as
+            # nothing at all, which the check below takes for the model failing.
+            if not os.path.exists(path) and (
+                self._db.unprocessable_images.mark_unreachable(pic.id, path)
+                or file_location_is_unreachable(path, ())
+            ):
+                held.add(pic.id)
+                continue
+            path_to_id[path] = pic.id
 
         lines_by_path: dict = {}
         if path_to_id and not self._stop_event.is_set():
@@ -132,7 +142,9 @@ class OcrTask(BaseTask):
         if self._stop_event.is_set():
             return {"changed_count": 0, "changed": []}
 
-        results: dict[int, list] = {pic.id: [] for pic in self._pictures if pic.id}
+        results: dict[int, list] = {
+            pic.id: [] for pic in self._pictures if pic.id and pic.id not in held
+        }
         for path, lines in lines_by_path.items():
             if path in path_to_id:
                 results[path_to_id[path]] = lines

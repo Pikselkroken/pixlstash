@@ -10,6 +10,7 @@ GPU, no model: these run on a bare ``Vault`` and on the source tree.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 import tokenize
@@ -27,15 +28,23 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import make_tag_sentinel
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
+from pixlstash.tasks.missing_prompt_match_finder import MissingPromptMatchFinder
+from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
+from pixlstash.tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
+from pixlstash.tasks.missing_text_embedding_finder import MissingTextEmbeddingFinder
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
 PACKAGE = Path(__file__).resolve().parent.parent / "pixlstash"
@@ -837,6 +846,118 @@ def test_held_pictures_do_not_crowd_the_face_refresh_window(tmp_path, monkeypatc
             "behind the held rows"
         )
         assert task.params["picture_ids"] == [good]
+
+
+class _PredictionWorkflow(_StubWorkflow):
+    """The PixlStash tagger, as far as the prediction backfill asks."""
+
+    is_pixlstash_tagger_enabled = True
+
+
+def _give_an_embedding(session: Session, picture_id: int):
+    session.get(Picture, picture_id).image_embedding = b"embedding"
+
+
+def _give_a_prompt(session: Session, picture_id: int):
+    picture = session.get(Picture, picture_id)
+    picture.image_embedding = b"embedding"
+    picture.comfyui_positive_prompt = "a fox"
+
+
+def _give_a_tag(session: Session, picture_id: int):
+    session.add(Tag(picture_id=picture_id, tag="fox"))
+
+
+def _give_a_source_face(session: Session, picture_id: int):
+    session.get(Picture, picture_id).source_picture_id = picture_id
+    session.add(Face(picture_id=picture_id, face_index=0, features=b"features"))
+
+
+def _make_layout_due(session: Session, picture_id: int):
+    # Due long ago, and in id order, so the held run comes first.
+    session.get(Picture, picture_id).layout_check_due_at = float(picture_id)
+
+
+# Each finder that reads a bounded window, with what a picture needs to be its
+# work. The text embedding finder needs nothing: a new picture has none.
+_WINDOWED_FINDERS = [
+    pytest.param(MissingSmartScoreFinder, _give_an_embedding, id="smart-score"),
+    pytest.param(
+        lambda vault: MissingTextEmbeddingFinder(
+            vault.db,
+            lambda: SimpleNamespace(tagger_settings={}, text_embedding_workflow=None),
+        ),
+        lambda session, picture_id: None,
+        id="text-embedding",
+    ),
+    pytest.param(
+        lambda vault: MissingPromptMatchFinder(
+            vault.db, lambda: SimpleNamespace(clip_service=None)
+        ),
+        _give_a_prompt,
+        id="prompt-match",
+    ),
+    pytest.param(
+        lambda vault: MissingTagPredictionFinder(
+            vault.db,
+            lambda: SimpleNamespace(
+                tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+                tagging_workflow=_PredictionWorkflow(),
+            ),
+        ),
+        _give_a_tag,
+        id="tag-predictions",
+    ),
+    pytest.param(
+        lambda vault: MissingSourceFaceLikenessCharacterFinder(vault.db),
+        _give_a_source_face,
+        id="source-face-likeness",
+    ),
+    pytest.param(
+        lambda vault: LayoutMoveFinder(vault.db), _make_layout_due, id="layout-move"
+    ),
+]
+
+
+@pytest.mark.parametrize("make_finder, make_work", _WINDOWED_FINDERS)
+def test_held_pictures_do_not_crowd_a_finder_window(
+    tmp_path, caplog, make_finder, make_work
+):
+    """A finder reads a window of ``batch * (inflight + 1)`` rows and
+    ``_filter_and_claim`` refuses held pictures. A held run as long as the
+    window must be left out at the query, or the finder finds no work while a
+    picture waits behind it, for as long as the drive stays unplugged."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        finder = make_finder(vault)
+        window = finder._batch_size() * (max(1, finder.max_inflight_tasks()) + 1)
+
+        def seed(session: Session) -> list[int]:
+            ids = []
+            for index in range(window + 1):
+                picture = Picture(file_path=f"{index}.png", format="png")
+                session.add(picture)
+                session.flush()
+                make_work(session, picture.id)
+                ids.append(picture.id)
+            session.commit()
+            return ids
+
+        *held, waiting = vault.db.run_task(seed)
+        # Each mark logs a warning: up to 400 lines a case.
+        caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
+        unplugged = tmp_path / "unplugged"
+        for pid in held:
+            assert vault.db.unprocessable_images.mark_unreachable(
+                pid, str(unplugged / f"{pid}.png")
+            )
+
+        task = finder.find_task()
+
+        assert task is not None, (
+            f"{finder.finder_name()} returned no work while a picture was "
+            f"waiting behind {len(held)} held rows"
+        )
+        assert finder._claimed_picture_ids == {waiting}
 
 
 def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):

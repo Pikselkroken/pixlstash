@@ -58,9 +58,13 @@ class ImageEmbeddingTask(BaseTask):
     # A scorer download longer than this many bytes is refused. The larger of
     # the two scorer files is about 4 MB.
     AESTHETIC_MAX_BYTES = 16 * 1024 * 1024
+    # How long a scorer that failed to load is left before it is tried again.
+    AESTHETIC_RETRY_AFTER_FAILURE_S = 300.0
 
     _aesthetic_model = None
     _aesthetic_disabled: Optional[bool] = None
+    # time.monotonic() before which a failed scorer load is not tried again.
+    _aesthetic_retry_at = 0.0
 
     def __init__(self, database, clip_workflow, batch: list):
         """
@@ -246,9 +250,13 @@ class ImageEmbeddingTask(BaseTask):
 
     @classmethod
     def _is_aesthetic_disabled(cls):
+        """Whether pictures are embedded without a score now: the CLIP model
+        has no scorer, or a failed scorer load is waiting to be tried again."""
         if cls._aesthetic_disabled is None:
             cls._aesthetic_disabled = cls._aesthetic_config() is None
-        return bool(cls._aesthetic_disabled)
+        return (
+            bool(cls._aesthetic_disabled) or time.monotonic() < cls._aesthetic_retry_at
+        )
 
     @classmethod
     def count_remaining(
@@ -461,9 +469,17 @@ class ImageEmbeddingTask(BaseTask):
             logger.info("ImageEmbeddingTask: Aesthetic model loaded.")
 
         except Exception as exc:
-            logger.error("ImageEmbeddingTask: Failed to load aesthetic model: %s", exc)
+            wait = self.AESTHETIC_RETRY_AFTER_FAILURE_S
+            logger.error(
+                "ImageEmbeddingTask: Failed to load aesthetic model from %s: %s; "
+                "pictures are embedded without a score, and it is loaded again "
+                "in %.0f s.",
+                config["path"],
+                exc,
+                wait,
+            )
             ImageEmbeddingTask._aesthetic_model = None
-            ImageEmbeddingTask._aesthetic_disabled = True
+            ImageEmbeddingTask._aesthetic_retry_at = time.monotonic() + wait
 
     def _ensure_embedding_backend(self) -> bool:
         if self._clip_workflow is not None and not self._clip_workflow.is_ready():
@@ -513,6 +529,34 @@ class ImageEmbeddingTask(BaseTask):
         started_at = time.perf_counter()
         preloaded = self._wait_for_preload()
         preload_wait_s = time.perf_counter() - started_at
+        if (
+            ImageEmbeddingTask._aesthetic_model is None
+            and not ImageEmbeddingTask._aesthetic_disabled
+        ):
+            # A picture picked for its score alone cannot get one now, and
+            # embedding it again would clear its prompt match and queue it for
+            # likeness on every retry of a scorer that keeps failing to load.
+            pids = [pid for pid, _ in self._batch]
+            embedded = set(
+                self._db.run_immediate_read_task(
+                    lambda session: session.exec(
+                        select(Picture.id).where(
+                            Picture.id.in_(pids),
+                            Picture.image_embedding.is_not(None),
+                        )
+                    ).all()
+                )
+            )
+            if embedded:
+                logger.debug(
+                    "ImageEmbeddingTask: skipping %d of %d pictures that already "
+                    "have an embedding until the aesthetic scorer loads.",
+                    len(embedded),
+                    len(pids),
+                )
+                preloaded = [entry for entry in preloaded if entry[0] not in embedded]
+                if not preloaded:
+                    return {"changed_count": 0, "changed": []}
         changed = self._process_preloaded(
             preloaded, started_at=started_at, preload_wait_s=preload_wait_s
         )

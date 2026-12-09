@@ -15,9 +15,12 @@ import cv2
 import numpy as np
 import pytest
 
+from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import layers as L
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import (
+    ArrayCache,
     FaceLandmarks,
     StackEntry,
     apply,
@@ -29,8 +32,20 @@ from pixlstash.skin_detail.apply import (
     new_layer,
     save_maps,
 )
-from pixlstash.skin_detail.colour import edge_sigma
-from pixlstash.skin_detail.layers import draw_blemishes, draw_moles
+from pixlstash.skin_detail.colour import (
+    apply_drop,
+    bgr_to_lab,
+    edge_sigma,
+    lab_to_bgr255,
+)
+from pixlstash.skin_detail.layers import (
+    blemish_shape_record,
+    default_rule,
+    draw_blemishes,
+    draw_moles,
+    face_marks,
+    mole_shape_record,
+)
 
 SIZE = 420
 YAW_DEG = 20.0
@@ -178,6 +193,119 @@ def test_switching_a_layer_off_changes_no_pixel_it_never_drew(scene):
         assert np.array_equal(compose(img, [drawn[i]]), out), kind
 
 
+def test_a_cached_drawing_gives_the_same_bytes_and_redraws_only_what_changed(
+    scene, monkeypatch
+):
+    """The preview keeps each layer's drawing: a repeat draws nothing again, and a changed strength redraws that
+    layer alone, to the same bytes an uncached drawing gives."""
+    cache = ArrayCache(1 << 30)
+    first, _ = apply(scene["img"], [scene["lm"]], scene["stack"], cache=cache)
+    assert np.array_equal(first, scene["out"])
+    calls = []
+    for name in ("draw_freckles", "draw_moles", "draw_blemishes"):
+        real = getattr(A, name)
+        monkeypatch.setattr(
+            A,
+            name,
+            lambda *a, _real=real, _n=name, **k: calls.append(_n) or _real(*a, **k),
+        )
+    again, _ = apply(scene["img"], [scene["lm"]], scene["stack"], cache=cache)
+    assert calls == [] and np.array_equal(again, scene["out"])
+    stack = [StackEntry(e.layer, 0.6 if e.layer["kind"] == "moles" else e.strength, e.maps)
+             for e in scene["stack"]]  # fmt: skip
+    changed, _ = apply(scene["img"], [scene["lm"]], stack, cache=cache)
+    assert calls == ["draw_moles"]
+    assert not np.array_equal(changed, scene["out"])
+    assert np.array_equal(changed, apply(scene["img"], [scene["lm"]], stack)[0])
+
+
+def test_a_face_is_drawn_on_a_crop_to_the_bytes_of_the_whole_picture(scene):
+    """apply draws only the part of the picture around the face. On a picture much larger than the face it gives
+    the bytes draw_face gives on the whole picture, and leaves every pixel outside the crop as it was."""
+    pad = 300
+    img = cv2.copyMakeBorder(scene["img"], pad, pad, pad, pad, cv2.BORDER_REFLECT)
+    lm = scene["lm"]
+    moved = FaceLandmarks(lm68=lm.lm68 + [pad, pad, 0], lm106=lm.lm106 + pad)
+    face = G.fit_face(moved.lm68, moved.lm106)
+    x0, y0, x1, y1 = A._crop_box(face, img.shape)
+    assert (x1 - x0) * (y1 - y0) < 0.6 * img.shape[0] * img.shape[1]
+    measured = []
+    real = A.edge_sigma
+
+    def edge_sigma(picture, region, rule=None):
+        measured.append(picture.shape)
+        return real(picture, region, rule)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(A, "edge_sigma", edge_sigma)
+        out, report = apply(img, [moved], scene["stack"], cache=ArrayCache(1 << 30))
+    assert report.skipped == []
+    # The blur is measured on the whole picture: its edge finder follows edges past any crop.
+    assert measured and set(measured) == {img.shape}
+    assert np.array_equal(out, draw_face(img, face, scene["stack"])[0])
+    outside = np.ones(img.shape[:2], bool)
+    outside[y0:y1, x0:x1] = False
+    assert np.array_equal(out[outside], img[outside])
+    assert not np.array_equal(out, img)
+
+
+def test_a_drop_converts_only_its_box_and_gives_the_whole_pictures_bytes():
+    """apply_drop works on the box where the drop is not zero; the bytes are those of converting every pixel."""
+    rng = np.random.default_rng(3)
+    img = rng.integers(0, 256, (90, 120, 3), dtype=np.uint8)
+    D = np.zeros((90, 120), np.float32)
+    D[20:50, 30:75] = rng.uniform(
+        0.2, 0.9, (30, 45)
+    )  # hard edges: every edge pixel changes
+    tint = (0.2, -0.3)
+    lab = bgr_to_lab(img).astype(np.float64)
+    dL = (lab[..., 0] + 16.0) * (np.power(1.0 - D, 2.2 / 3.0) - 1.0)
+    lab[..., 0] += dL
+    lab[..., 1] += tint[0] * dL
+    lab[..., 2] += tint[1] * dL
+    whole = np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
+    out = apply_drop(img, D, tint)
+    assert np.array_equal(out, whole)
+    assert (out != img).any(-1)[20:50, 30:75].all()
+    assert np.array_equal(apply_drop(img, np.zeros_like(D), tint), img)
+
+
+def test_the_crop_margin_holds_the_largest_marks_window(scene):
+    """A mark whose drawing window runs off the picture is not drawn, so the crop must hold every window the
+    picture holds. Marks sit on the mesh, inside the grown mesh's box, so the margin past that box must be wider
+    than the largest window mark_layers opens: a mole or blemish of the largest size check_layer allows, at the
+    largest blur, with its outline grown by its harmonics. Raising the size cap or narrowing the margin fails here.
+    """
+    face = scene["face"]
+    margin = A.CROP_MARGIN * face.width + A.CROP_PAD
+    rho = 0.5 * 20.0 * face.px_per_mm  # check_layer allows d_mm up to 20
+    for kind in ("moles", "blemishes"):
+        r = default_rule(kind)
+        blur = max(r["face_blur"]["cal_true"])
+        if kind == "moles":
+            records = [mole_shape_record(f"m{i}", r) for i in range(50)]
+        else:
+            records = [blemish_shape_record(dict(kind=k, seed=i), r)
+                       for k in r["kinds"] for i in range(50)]  # fmt: skip
+        grow = max(1.0 + sum(abs(a) for a in rec["amps"]) for rec in records)
+        window = r["window"] * rho * grow + r["window_pad"] + 3 * blur + 2
+        assert window < margin, (kind, window, margin)
+
+
+def test_a_large_mole_on_the_jaw_draws_the_bytes_of_the_whole_picture(scene):
+    pad = 300
+    img = cv2.copyMakeBorder(scene["img"], pad, pad, pad, pad, cv2.BORDER_REFLECT)
+    lm = scene["lm"]
+    moved = FaceLandmarks(lm68=lm.lm68 + [pad, pad, 0], lm106=lm.lm106 + pad)
+    face = G.fit_face(moved.lm68, moved.lm106)
+    jaw = [dict(id=f"j{i}", u=float(G.UV_PX[v, 0]), v=float(G.UV_PX[v, 1]), d_mm=20.0)
+           for i, v in enumerate((172, 397))]  # fmt: skip
+    stack = [StackEntry(new_layer("moles", moles=jaw), 0.65)]
+    out, report = apply(img, [moved], stack)
+    assert report.drawn[0]["records"][0]["moles_drawn"] >= 1
+    assert np.array_equal(out, draw_face(img, face, stack)[0])
+
+
 def test_layer_order_does_not_change_the_picture(scene):
     out, _ = apply(scene["img"], [scene["lm"]], list(reversed(scene["stack"])))
     assert np.array_equal(out, scene["out"])
@@ -226,6 +354,10 @@ def test_strength_at_the_approved_limits_is_accepted():
         ("freckles", ("amount",), 1.11),
         ("freckles", ("nose",), 1.2),
         ("freckles", ("seeds", "nose"), 1.5),
+        ("freckles", ("size",), 1.01),
+        ("freckles", ("uneven",), -0.01),
+        ("freckles", ("colour",), "0.5"),
+        ("freckles", ("draw", "dials", "colour", "chroma"), None),
         (
             "moles",
             ("moles",),
@@ -404,6 +536,104 @@ def test_a_face_running_off_the_picture_is_drawn_or_reported_never_raised(scene,
     lm = _shifted(scene["lm"], _edge_shift(scene) + extra)
     _, report = apply(scene["img"], [lm], scene["stack"][1:])
     assert len(report.drawn) + len(report.skipped) == 1
+
+
+def _freckles_with(scene, **dials):
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    layer = copy.deepcopy(entry.layer)
+    layer.update(dials)
+    return draw_face(scene["img"], scene["face"], [StackEntry(layer, 1.0, entry.maps)])[
+        0
+    ]
+
+
+def test_a_freckle_layer_saved_before_the_dials_draws_as_it_did(scene):
+    """A layer stored without size, uneven, colour or their drawing numbers still checks, and draws the same
+    bytes as the dials at 0."""
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    old = copy.deepcopy(entry.layer)
+    del old["draw"]["dials"]
+    assert not {"size", "uneven", "colour"} & set(old)
+    check_layer(old)
+    out = draw_face(scene["img"], scene["face"], [StackEntry(old, 1.0, entry.maps)])[0]
+    assert np.array_equal(out, scene["alone"]["freckles"])
+    assert np.array_equal(_freckles_with(scene, size=0.0, uneven=0.0, colour=0.0), out)
+
+
+def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
+    img = scene["img"]
+    base = scene["alone"]["freckles"]
+    lab0 = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    def darkened(out):
+        return (lab0[..., 0] - cv2.cvtColor(out, cv2.COLOR_BGR2LAB)[..., 0]) > 4
+
+    def warmth(out):
+        """Mean yellow-red shift (a* + b*) per unit of darkening where the freckles darken the skin."""
+        d = cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32) - lab0
+        m = darkened(out)
+        return float((d[..., 1][m] + d[..., 2][m]).sum() / -d[..., 0][m].sum())
+
+    assert darkened(_freckles_with(scene, size=1.0)).sum() > darkened(base).sum()
+    dials = dict(amount=1.10, nose=1.0, size=0.0, uneven=0.0, colour=0.0)
+    rule = default_rule("freckles")
+    small = face_marks(1.10, 96, 98, rule, dials)[:, 2]
+    large = face_marks(1.10, 96, 98, rule, dict(dials, size=1.0))[:, 2]
+    assert (
+        small.max() <= 1.5
+        and large.max() > 3.5
+        and np.median(large) > 1.3 * np.median(small)
+    )
+
+    # Uneven takes away the 2.5 mm minimum gap, so freckles now sit closer than 1.5 mm, where none did.
+    mm = SM.mm_per_map_px()
+
+    def close(m):
+        d = np.hypot(*(m[:, None, :2] - m[None, :, :2]).transpose(2, 0, 1))
+        np.fill_diagonal(d, np.inf)
+        near_mm = d.min(1) * mm[m[:, 1].astype(int), m[:, 0].astype(int)]
+        return float((near_mm < 1.5).mean())
+
+    assert close(face_marks(1.10, 96, 98, rule, dials)) == 0.0
+    assert close(face_marks(1.10, 96, 98, rule, dict(dials, uneven=1.0))) > 0.2
+    assert warmth(_freckles_with(scene, colour=1.0)) > warmth(base) + 0.3
+    uneven = _freckles_with(scene, uneven=1.0)
+    assert not np.array_equal(uneven, base)
+    # The dials read their numbers from the layer's stored rule.
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    layer = copy.deepcopy(entry.layer)
+    layer["colour"] = 1.0
+    layer["draw"]["dials"]["colour"]["hue_deg"] = 30.0
+    out = draw_face(img, scene["face"], [StackEntry(layer, 1.0, entry.maps)])[0]
+    assert not np.array_equal(out, _freckles_with(scene, colour=1.0))
+
+
+def test_the_colour_swatches_warm_with_the_dial_and_follow_the_stored_rule():
+    rule = default_rule("freckles")
+    swatches = L.freckle_swatches(rule)
+    assert len(swatches) == 101
+    hexdigits = set("0123456789abcdef")
+    assert all(
+        len(s) == 7 and s[0] == "#" and set(s[1:]) <= hexdigits for s in swatches
+    )
+
+    def lab(hex_):
+        rgb = [int(hex_[i : i + 2], 16) for i in (1, 3, 5)]
+        return cv2.cvtColor(np.uint8([[rgb[::-1]]]), cv2.COLOR_BGR2LAB)[0, 0].astype(
+            float
+        )
+
+    grey, warm = lab(swatches[0]), lab(swatches[-1])
+    # OpenCV's 8-bit a* and b* are offset by 128; colour 1 is more colourful and more yellow than colour 0.
+    assert (
+        np.hypot(warm[1] - 128, warm[2] - 128)
+        > np.hypot(grey[1] - 128, grey[2] - 128) + 3
+    )
+    assert warm[2] > grey[2] + 3
+    # A layer's own stored numbers set its swatches: colour 0 is the marks' colour, colour 1 the dial rule's.
+    rule["dials"]["colour"]["hue_deg"] = 30.0
+    other = L.freckle_swatches(rule)
+    assert other[0] == swatches[0] and other[-1] != swatches[-1]
 
 
 def test_every_freckle_part_has_skin_to_place_marks_on():
