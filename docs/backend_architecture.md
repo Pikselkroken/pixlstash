@@ -1057,6 +1057,13 @@ write. Write `datetime.now(timezone.utc)`; `datetime.utcnow()`, a bare
 `tests/test_architecture_guardrails.py::test_no_naive_datetime_is_written`
 (#1503).
 
+**`Picture.find` takes an id list of any length.** `find` and
+`find_unassigned` read a list longer than `SQLITE_ID_CHUNK` from a temp table
+(`scope_id_subquery`), so a caller passes a whole set's or person's ids and does
+not chunk them. With `stack_leaders_only` the list always goes to the table,
+because the leader collapse tests it a second time. A single id is a lookup and
+does not narrow the leaders.
+
 ### Core entities
 
 ```text

@@ -19,16 +19,19 @@ precisely because the sharder splits this module across shards, so no single
 test is guaranteed to run after the ones it would be watching.
 """
 
+import contextlib
 import numpy as np
 import logging
 import os
 import json
 import random
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
 import tomllib
+from datetime import datetime, timezone
 from types import SimpleNamespace
 import zipfile
 
@@ -42,6 +45,8 @@ from PIL import Image
 from fastapi.testclient import TestClient
 from io import BytesIO
 from pathlib import Path
+from sqlalchemy import event as sa_event
+from sqlalchemy import insert as sa_insert
 from sqlalchemy import text
 from sqlmodel import Session, delete, select, update
 from urllib.parse import quote
@@ -2863,3 +2868,278 @@ def test_text_search_answers_503_when_its_encoders_failed_to_load(
     ]
     assert any(reason in message for message in warnings), warnings
     assert not any(query in message for message in warnings), warnings
+
+
+# A scope larger than SQLite's variable limit as the tests below cap it.
+_LARGE_SCOPE_SIZE = 1200
+_OUTSIDE_SCOPE_SIZE = 50
+_CAPPED_VARIABLE_LIMIT = 999
+_HIDDEN_TAG = "test-hidden"
+
+
+def _seed_large_scope(server, client, *, with_hidden_tags):
+    """Seed file-less pictures whose text-search order is known in advance.
+
+    The fake SBERT query embedding points along ``ones``; each picture's text
+    embedding is ``ones + t * alternating`` (the two are orthogonal), so its
+    score falls strictly as ``t`` grows. ``t`` is handed out in a shuffled
+    order, so the score order is not the id order. Pictures outside the scope
+    get the smallest ``t`` and so the best scores: a scope that leaked would
+    put them first.
+
+    Every in-scope picture is in one picture set and has a face of one person.
+    With ``with_hidden_tags`` every tenth in-scope picture also carries
+    ``_HIDDEN_TAG``; it is left off otherwise because a tag adds to the score.
+
+    Returns:
+        ``(set_id, character_id, ranked, hidden)``: ``ranked`` lists the
+        in-scope ids best score first, ``hidden`` the ids carrying the tag.
+    """
+    set_resp = client.post("/picture_sets", json={"name": "test-large-scope"})
+    assert set_resp.status_code == 200, set_resp.text
+    set_id = set_resp.json()["picture_set"]["id"]
+    char_resp = client.post("/characters", json={"name": "test-large-scope"})
+    assert char_resp.status_code == 200, char_resp.text
+    character_id = char_resp.json()["character"]["id"]
+
+    in_scope = list(range(1, _LARGE_SCOPE_SIZE + 1))
+    outside = list(
+        range(_LARGE_SCOPE_SIZE + 1, _LARGE_SCOPE_SIZE + _OUTSIDE_SCOPE_SIZE + 1)
+    )
+    ranks = list(range(_LARGE_SCOPE_SIZE))
+    random.Random(20261123).shuffle(ranks)
+    rank_of = dict(zip(in_scope, ranks))
+    ones = np.ones(384, dtype=np.float32)
+    alternating = np.resize(np.array([1.0, -1.0], dtype=np.float32), 384)
+
+    def embedding(t):
+        return (ones + np.float32(t) * alternating).astype(np.float32).tobytes()
+
+    t_of = {pid: 0.1 + 0.8 * rank_of[pid] / _LARGE_SCOPE_SIZE for pid in in_scope}
+    t_of.update(
+        {pid: 0.01 + 0.08 * j / _OUTSIDE_SCOPE_SIZE for j, pid in enumerate(outside)}
+    )
+    hidden = set(in_scope[::10]) if with_hidden_tags else set()
+
+    def seed(session):
+        session.execute(
+            sa_insert(Picture),
+            [
+                {
+                    "id": pid,
+                    "deleted": False,
+                    "file_path": f"/home/me/pictures/fake-{pid}.png",
+                    "text_embedding": embedding(t_of[pid]),
+                }
+                for pid in in_scope + outside
+            ],
+        )
+        session.execute(
+            sa_insert(PictureSetMember),
+            [{"set_id": set_id, "picture_id": pid} for pid in in_scope],
+        )
+        session.execute(
+            sa_insert(Face),
+            [{"picture_id": pid, "character_id": character_id} for pid in in_scope],
+        )
+        if hidden:
+            session.execute(
+                sa_insert(Tag),
+                [{"picture_id": pid, "tag": _HIDDEN_TAG} for pid in sorted(hidden)],
+            )
+        session.commit()
+
+    server.vault.db.run_task(seed)
+    ranked = sorted(in_scope, key=rank_of.__getitem__)
+    return set_id, character_id, ranked, hidden
+
+
+@contextlib.contextmanager
+def _background_work_stopped(server):
+    """Keep the planner and runner off the file-less seeded pictures."""
+    vault = server.vault
+    workers = (vault._work_planner, vault._task_runner)
+    for worker in workers:
+        if worker is not None:
+            worker.stop()
+    try:
+        yield
+    finally:
+        for worker in reversed(workers):
+            if worker is not None:
+                worker.start()
+
+
+@contextlib.contextmanager
+def _sqlite_variables_capped(server):
+    """Cap every new vault connection's bound-variable limit inside the block.
+
+    SQLite's default limit is 32766 and this machine's build may allow far
+    more, so the test caps it below the seeded scope instead of seeding that
+    many pictures.
+    """
+    engine = server.vault.db._engine
+
+    def _cap_variables(dbapi_conn, _record):
+        dbapi_conn.setlimit(
+            sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, _CAPPED_VARIABLE_LIMIT
+        )
+
+    sa_event.listen(engine, "connect", _cap_variables)
+    engine.dispose()
+    try:
+        yield
+    finally:
+        sa_event.remove(engine, "connect", _cap_variables)
+        engine.dispose()
+
+
+# Stacks inside the large set: (cover, member) pairs clear of the ids the
+# hidden-tags seed tags, and one stack whose cover is outside the set.
+_PAIR_STACKS = [(cover, cover + 1) for cover in range(3, 1000, 20)]
+_STRADDLING_STACK = (_LARGE_SCOPE_SIZE + 1, _LARGE_SCOPE_SIZE - 1)
+
+
+def _stack_large_scope(server):
+    """Stack pictures seeded by ``_seed_large_scope``, cover first."""
+    stacks = [*_PAIR_STACKS, _STRADDLING_STACK]
+    now = datetime.now(timezone.utc)
+
+    def seed(session):
+        session.execute(
+            sa_insert(PictureStack),
+            [
+                {"id": stack_id, "created_at": now, "updated_at": now}
+                for stack_id in range(1, len(stacks) + 1)
+            ],
+        )
+        session.execute(
+            update(Picture),
+            [
+                {"id": pid, "stack_id": stack_id, "stack_position": position}
+                for stack_id, members in enumerate(stacks, start=1)
+                for position, pid in enumerate(members)
+            ],
+        )
+        session.commit()
+
+    server.vault.db.run_task(seed)
+
+
+@contextlib.contextmanager
+def _hidden_tags_configured(client):
+    """Hide ``_HIDDEN_TAG`` for the owner inside the block."""
+    resp = client.patch("/users/me/config", json={"hidden_tags": [_HIDDEN_TAG]})
+    assert resp.status_code == 200, resp.text
+    try:
+        yield
+    finally:
+        resp = client.patch("/users/me/config", json={"hidden_tags": []})
+        assert resp.status_code == 200, resp.text
+
+
+@contextlib.contextmanager
+def _set_link_client(server, client, set_id):
+    """A client holding a read-only link to the picture set *set_id*."""
+    minted = client.post(
+        "/users/me/token",
+        json={
+            "description": "large set",
+            "scope": "READ",
+            "resource_type": "picture_set",
+            "resource_id": set_id,
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    try:
+        yield bearer_client(server, minted.json()["token"])
+    finally:
+        revoked = client.delete(f"/users/me/token/{minted.json()['token_id']}")
+        assert revoked.status_code == 200, revoked.text
+
+
+@pytest.mark.parametrize(
+    "variant", ["collapsed", "expanded", "hidden-tags", "set-link"]
+)
+def test_set_listing_over_a_scope_beyond_the_sqlite_variable_limit(
+    server, client, variant
+):
+    """Opening a set of more pictures than SQLite will bind succeeds.
+
+    The set holds 50 two-picture stacks and the second member of a stack
+    whose cover is outside the set. The listing reads the set's ids once and
+    then passes them, all at once, through the hidden-tags check, the stack
+    expansion, the stack-leader collapse and the final read. It is run once
+    on the normal connection limit and once with every new connection capped
+    below the set size; both must list the same pictures.
+
+    The owner's collapsed listing shows each stack's cover, the outside one
+    included, which the stack expansion adds. A link to the set cannot see
+    that cover, so the straddling stack must show its member inside the set.
+    """
+    with contextlib.ExitStack() as cleanup:
+        cleanup.enter_context(_background_work_stopped(server))
+        set_id, _, ranked, hidden = _seed_large_scope(
+            server, client, with_hidden_tags=variant == "hidden-tags"
+        )
+        _stack_large_scope(server)
+        in_scope = set(ranked)
+        outside_cover, straddling_member = _STRADDLING_STACK
+        collapsed = (in_scope | {outside_cover}) - {
+            member for _, member in _PAIR_STACKS
+        }
+        collapsed.discard(straddling_member)
+        reader = client
+        params = {}
+        if variant == "collapsed":
+            expected = collapsed
+        elif variant == "expanded":
+            params["expand_stacks"] = "true"
+            expected = in_scope | {outside_cover}
+        elif variant == "hidden-tags":
+            cleanup.enter_context(_hidden_tags_configured(client))
+            params["apply_tag_filter"] = "true"
+            expected = collapsed - hidden
+        else:
+            reader = cleanup.enter_context(_set_link_client(server, client, set_id))
+            expected = (collapsed - {outside_cover}) | {straddling_member}
+        assert len(expected) > _CAPPED_VARIABLE_LIMIT
+
+        def listed():
+            resp = reader.get(f"/picture_sets/{set_id}", params=params)
+            assert resp.status_code == 200, resp.text
+            return sorted(row["id"] for row in resp.json()["pictures"])
+
+        uncapped = listed()
+        assert uncapped == sorted(expected)
+
+        with _sqlite_variables_capped(server):
+            capped = listed()
+        assert capped == uncapped
+
+
+def test_person_listing_over_a_scope_beyond_the_sqlite_variable_limit(server, client):
+    """Opening a person on more pictures than SQLite will bind succeeds.
+
+    The listing is narrowed to pictures outside every project, so both the
+    project check and the final read take the person's ids at once. It is run
+    once on the normal connection limit and once with every new connection
+    capped below the person's picture count; both must list the same pictures.
+    """
+    with _background_work_stopped(server):
+        _, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        params = {"character_id": character_id, "project_id": "UNASSIGNED"}
+
+        def listed():
+            resp = client.get("/pictures", params=params)
+            assert resp.status_code == 200, resp.text
+            return sorted(row["id"] for row in resp.json())
+
+        uncapped = listed()
+        assert uncapped == sorted(ranked)
+
+        with _sqlite_variables_capped(server):
+            capped = listed()
+        assert capped == uncapped

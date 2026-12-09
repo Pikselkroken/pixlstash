@@ -250,6 +250,11 @@ def test_single_non_cover_member_in_scope_still_renders_one_tile(session):
     assert [pic.id for pic in found] == [member.id]
     assert found[0].stack_id is not None
 
+    # A bare id, not a list, is a lookup rather than a scope: the cover still
+    # stands for the stack, so the member stays collapsed.
+    found = Picture.find(session, stack_leaders_only=True, id=member.id)
+    assert [pic.id for pic in found] == []
+
 
 def test_unassigned_grid_keeps_a_stack_whose_cover_is_outside_the_id_filter(
     session,

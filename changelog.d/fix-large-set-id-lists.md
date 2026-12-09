@@ -1,0 +1,1 @@
+- Fixed: a very large picture set or person now opens without an error.
