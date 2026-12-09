@@ -51,6 +51,26 @@ const emit = defineEmits(["open-settings", "detach-lightbox", "attach-lightbox"]
 const lightboxWindow = useLightboxWindowStore();
 const slim = lightboxWindow.isLightboxWindow;
 
+// The display-2 pill's glyph flashes each time this window changes what the
+// Lightbox window shows, so the change is seen from here. The landing pulse
+// of the Tasks pill (TitleBarTasks): two identical keyframes, swapped on each
+// change, so a change mid-pulse starts it again.
+const display2Pulse = ref("");
+watch(
+  () => lightboxWindow.showCount,
+  () => {
+    display2Pulse.value = display2Pulse.value === "a" ? "b" : "a";
+  },
+);
+
+// Scoped keyframe names carry a hash suffix, so match the prefix. Other
+// animations inside the button (a tooltip) bubble here too.
+function onDisplay2PulseEnd(event) {
+  if (event.animationName?.startsWith("titlebar-display2-land")) {
+    display2Pulse.value = "";
+  }
+}
+
 const desktop = typeof window !== "undefined" ? window.pixlstashDesktop : null;
 const isMac = /mac/i.test(
   (typeof navigator !== "undefined" &&
@@ -377,7 +397,12 @@ const close = () => desktop?.windowClose?.();
         data-testid="titlebar-detached"
       >
         <AppBarButton
-          class="bar-split-toggle"
+          :class="[
+            'bar-split-toggle',
+            {
+              [`titlebar-display2--pulse-${display2Pulse}`]: display2Pulse,
+            },
+          ]"
           icon="monitor-multiple"
           :icon-size="18"
           :tooltip="
@@ -386,7 +411,9 @@ const close = () => desktop?.windowClose?.();
               : 'The next picture you open shows there'
           "
           :disabled="!lightboxWindow.live"
+          data-testid="titlebar-display2"
           @click="lightboxWindow.focus()"
+          @animationend="onDisplay2PulseEnd"
           ><template v-if="!narrow" #default
             >Lightbox on display 2</template
           ></AppBarButton
@@ -664,6 +691,49 @@ const close = () => desktop?.windowClose?.();
   background: rgb(var(--v-theme-accent));
   padding: 0;
   flex-shrink: 0;
+}
+
+/* The display-2 pill's glyph: the landing pulse (visual-language §10), the
+   same as the Tasks pill's, when this window sends the Lightbox a picture.
+   Reduced motion cuts it to an instant, and animationend still clears it. */
+.titlebar-display2--pulse-a :deep(.v-icon) {
+  animation: titlebar-display2-land-a 2.2s ease-out;
+}
+
+.titlebar-display2--pulse-b :deep(.v-icon) {
+  animation: titlebar-display2-land-b 2.2s ease-out;
+}
+
+@keyframes titlebar-display2-land-a {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+}
+
+@keyframes titlebar-display2-land-b {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
 }
 
 /* The detached Lightbox window's name, where the library picker sits. */

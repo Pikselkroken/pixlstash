@@ -2106,6 +2106,56 @@ def test_a_folder_swapped_for_a_link_to_the_copy_is_not_removed_through(
     assert "could not be removed" in outcome.detail
 
 
+def test_a_subfolder_swapped_for_a_link_to_the_copy_is_not_removed_through(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The same one level down. The source is removed file by file from a list
+    made before, and a subfolder swapped for a link to its copy since then would
+    have the copy's samples removed through it."""
+    listing = dir_mover_module._tree_listing
+    samples = dir_tree["source_dir"] / "sdxl" / "alice_samples"
+    copy = dir_tree["destination_dir"] / "sdxl"
+
+    def list_then_a_swap(path):
+        found = listing(path)
+        if path.endswith(os.path.join("loras", "sdxl")):
+            _swap_for_a_link(samples, copy / "alice_samples")
+        return found
+
+    monkeypatch.setattr(dir_mover_module, "_tree_listing", list_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert (copy / "alice_samples" / "step_100.png").read_bytes() == b"png"
+    assert outcome.status == STATUS_MOVED
+    assert "could not be removed" in outcome.detail
+
+
+def test_a_subfolder_swapped_during_the_sweep_is_not_emptied_through(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The empty folders left after the files go are removed by name, deepest
+    first. A folder swapped for a link to its copy after the walk reached it
+    would have the copy's empty folder removed through it."""
+    empty = dir_tree["source_dir"] / "sdxl" / "portraits"
+    (empty / "unsorted").mkdir(parents=True)
+    copy = dir_tree["destination_dir"] / "sdxl"
+    walk = os.walk
+
+    def walk_then_a_swap(top, *args, **kwargs):
+        for root, dirs, names in walk(top, *args, **kwargs):
+            # Only the sweep walks bottom-up, so the listing and copy are untouched.
+            if kwargs.get("topdown") is False and root == str(empty / "unsorted"):
+                _swap_for_a_link(empty, copy / "portraits")
+            yield root, dirs, names
+
+    monkeypatch.setattr(dir_mover_module.os, "walk", walk_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert (copy / "portraits" / "unsorted").is_dir()
+    assert outcome.status == STATUS_MOVED
+    assert "left there" in outcome.detail
+
+
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):
     plan = plan_directory_move(
         dir_tree["hub"],

@@ -3,6 +3,7 @@ import errno
 import logging
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -825,6 +826,139 @@ def test_files_of_an_import_cancelled_while_queued_are_offered_again(
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
     assert [pic.original_file_name for pic in pictures] == ["first.png"]
+
+
+def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
+    tmp_path, monkeypatch
+):
+    """The import writes each new file into the library before it saves the
+    rows. Wrong if a failed save leaves those copies behind, where each retry
+    while the failure lasts would add another, if a later scan does not offer
+    the files again, or if a failure after the save removes saved files."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        written = []
+        real_create = ImageUtils.create_picture_from_file
+        real_run_task = db.run_task
+
+        def create_and_note(*args, **kwargs):
+            picture = real_create(*args, **kwargs)
+            written.append(picture.file_path)
+            return picture
+
+        def the_save_fails(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                raise sqlite3.OperationalError("test-induced disk I/O error")
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                ImageUtils, "create_picture_from_file", staticmethod(create_and_note)
+            )
+            patched.setattr(db, "run_task", the_save_fails)
+            with pytest.raises(sqlite3.OperationalError) as failed:
+                task.run()
+        # What the task runner hands the finder for a task that raised.
+        finder.on_task_complete(task, failed.value)
+
+        assert written, "the import never wrote a library copy"
+        for file_path in written:
+            copy = ImageUtils.resolve_picture_path(db.image_root, file_path)
+            assert not os.path.exists(copy), "a copy with no row was left"
+            thumbnail = ImageUtils.get_thumbnail_path(db.image_root, file_path)
+            assert not os.path.exists(thumbnail), "its thumbnail was left"
+
+        finder._find_task_from_db(rows)
+        retry = finder._find_task_from_db(rows)
+        assert retry is not None, "the failed import's file was not offered"
+        assert retry.candidate_paths == task.candidate_paths
+
+        def a_step_after_the_save_fails(fn, *args, **kwargs):
+            if fn.__name__ == "update_last_checked":
+                raise sqlite3.OperationalError("test-induced disk I/O error")
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", a_step_after_the_save_fails)
+            with pytest.raises(sqlite3.OperationalError):
+                retry.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+        assert [pic.original_file_name for pic in pictures] == ["first.png"]
+        saved = ImageUtils.resolve_picture_path(db.image_root, pictures[0].file_path)
+        assert os.path.exists(saved), "the saved picture's file was removed"
+
+
+def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeypatch):
+    """A batch slower than the library scan's settle window can have its first
+    copies indexed by that scan before the save fails. Wrong if the cleanup
+    removes the file or thumbnail under the scan's picture, or if the retry
+    adds a second picture for the same file."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+
+        def the_scan_indexes_a_copy_then_the_save_fails(fn, *args, **kwargs):
+            if fn.__name__ != "insert_pictures":
+                return real_run_task(fn, *args, **kwargs)
+            copy = args[0][0]
+
+            # The row the library scan writes for a settled file in the root.
+            def index_as_the_scan_does(session):
+                session.add(
+                    Picture(
+                        file_path=copy.file_path,
+                        pixel_sha=copy.pixel_sha,
+                        format=copy.format,
+                        width=copy.width,
+                        height=copy.height,
+                        original_file_name=os.path.basename(copy.file_path),
+                        imported_at=datetime.now(timezone.utc),
+                    )
+                )
+                session.commit()
+
+            real_run_task(index_as_the_scan_does)
+            indexed.append(copy.file_path)
+            raise sqlite3.OperationalError("test-induced disk I/O error")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_a_copy_then_the_save_fails)
+            with pytest.raises(sqlite3.OperationalError) as failed:
+                task.run()
+        finder.on_task_complete(task, failed.value)
+
+        assert indexed, "the import never reached its save"
+        copy = ImageUtils.resolve_picture_path(db.image_root, indexed[0])
+        assert os.path.exists(copy), "the file under the scan's picture was removed"
+        thumbnail = ImageUtils.get_thumbnail_path(db.image_root, indexed[0])
+        assert os.path.exists(thumbnail), "the scan's picture lost its thumbnail"
+
+        finder._find_task_from_db(rows)
+        retry = finder._find_task_from_db(rows)
+        assert retry is not None, "the failed import's file was not offered"
+        retry.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+
+    assert [pic.file_path for pic in pictures] == indexed
 
 
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(

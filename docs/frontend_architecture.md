@@ -8164,10 +8164,13 @@ page's inspector.
   step and the Edit tab read the same menu through the store's `menu(id,
   cards)`, so the page and the dialogs cannot disagree.
 - **The page** lists PixlStash's own that fit under *PixlStash · tested*,
-  each with a checkbox (ticked unless in `off`), then *Yours · listed* in
-  menu order (drag the handle, or Alt with the arrow keys; a ticked workflow
+  each with a checkbox (ticked unless in `off`). One a check finds does not
+  fit (no picture size, a missing model) leaves the section, since the
+  dialog's own check would not offer it either. It stays off through *Check
+  again* unless that check is an outage. Then *Yours · listed* in menu order
+  (drag the handle, or Alt with the arrow keys; a ticked workflow
   the page does not show, such as a hidden one, keeps its place), then *Your other
-  workflows*. Only the wrong kind of workflow has a grey checkbox; a missing
+  workflows*. There only the wrong kind of workflow has a grey checkbox; a missing
   model or node can still be ticked, since the dialog checks again before it
   runs. The toolbar's Search narrows the last section.
 - **Checks run one at a time** while the page is open: a pre-flight
@@ -8176,8 +8179,8 @@ page's inspector.
   Answers are kept in localStorage (`pixlstash:operationFits:v1`) under the
   operation, id, version and `changed_at`, so a changed workflow is checked
   again; an outage is never kept. *Check again* asks afresh.
-- **Clone & edit**, on a row found not to fit, copies the workflow
-  (`duplicateWorkflow`) and opens the copy in ComfyUI. It goes through
+- **Clone & edit**, on one of the owner's rows found not to fit, copies the
+  workflow (`duplicateWorkflow`) and opens the copy in ComfyUI. It goes through
   `openHeldInComfyui`, whose tab opens before the copy is made, with a
   `linkOf` that names `pixlstash_workflow`.
 - **The dialogs.** The sheets step lists only the menu (text mode its cards
