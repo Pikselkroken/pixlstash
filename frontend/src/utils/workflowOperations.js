@@ -21,6 +21,7 @@ import {
   UNCHECKED_CODES,
   readReason,
 } from "./runReasons";
+import { DETAILER_TYPES } from "./faceDetail";
 
 const KLEIN = /klein/i;
 
@@ -152,6 +153,14 @@ export const OPERATIONS = [
     where: "The Edit tab, when extending a picture,",
     whyNot: (card) =>
       card?.type === "outpaint" ? "" : wrongType(card, "outpaint"),
+  },
+  {
+    id: "face_detailer",
+    label: "Face detailer",
+    icon: "mdi-face-recognition",
+    where: "Detail face, in the Edit tab,",
+    whyNot: (card) =>
+      DETAILER_TYPES.has(card?.type) ? "" : wrongType(card, "a face detailer"),
   },
 ];
 

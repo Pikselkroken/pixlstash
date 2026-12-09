@@ -1626,13 +1626,14 @@ import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useUpscaleStore } from "../../stores/useUpscaleStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { errorMessage } from "../../utils/apiError";
 import { comfyuiLink } from "../../utils/comfyuiLink";
 import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
 import { editLorasRoute, loraBase, loraStem } from "../../utils/loraChain";
 import { fitPeople, fitWorkflows } from "../../utils/loraWorkflows";
-import { DETAILER_TYPES, detailerCards } from "../../utils/faceDetail";
+import { DETAILER_TYPES } from "../../utils/faceDetail";
 import { deriveModelName } from "../../utils/modelShelf";
 import { insertWords, namesWord, triggerWord, wordSpans } from "../../utils/triggerWords";
 import { wouldDuplicate } from "../../utils/recipeKey";
@@ -1748,6 +1749,7 @@ let readAsk = 0;
 const runDialog = useRunDialogStore();
 const entityLists = useEntityListsStore();
 const workflows = useWorkflowsStore();
+const operations = useWorkflowOperationsStore();
 const favourites = useFavouritesStore();
 const tasksStore = useTasksStore();
 favourites.ensureLoaded();
@@ -3219,10 +3221,15 @@ const loraFits = computed(() => {
   const loras = attached
     ? attachedLoras.value
     : adapters.value.filter((row) => row.sha256 === sha).slice(0, 1);
-  // Detail face offers the face detailers only, fitted as Create with LoRA's
-  // prompt-only workflows are.
+  // Detail face offers the face detailers its operation's menu lists, fitted
+  // as Create with LoRA's prompt-only workflows are.
   const fits = faceDetail.value
-    ? fitWorkflows(detailerCards(cards.value), loras, handMadeSets.value, DETAILER_TYPES)
+    ? fitWorkflows(
+        operations.menu("face_detailer", cards.value),
+        loras,
+        handMadeSets.value,
+        DETAILER_TYPES,
+      )
     : fitWorkflows(cards.value, loras, handMadeSets.value);
   // A workflow whose own base model nobody has read is not one the LoRA is
   // for: beside a LoRA with a known base model it is left out and counted.
@@ -5553,7 +5560,11 @@ async function load() {
   stackChoice.value = props.source?.stack ?? null;
   try {
     if (props.source?.pickWorkflow || faceDetail.value) {
-      cards.value = (await listWorkflowCards()).cards;
+      const [list] = await Promise.all([
+        listWorkflowCards(),
+        faceDetail.value ? operations.load() : null,
+      ]);
+      cards.value = list.cards;
     }
     if (loraSource.value) {
       await loadLoraSource();
