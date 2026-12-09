@@ -23,6 +23,7 @@ from pixlstash.scoring.smart_score import (
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
 from pixlstash.utils.service.smart_score_invalidation import anomaly_state_signature
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 
@@ -355,8 +356,11 @@ class SmartScoreTask(BaseTask):
         return result or 0
 
     @staticmethod
-    def find_pictures_missing_smart_score(session: Session, limit: int) -> list:
-        """Fetch pictures that need smart score computation.
+    def find_pictures_missing_smart_score(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
+        """Fetch pictures that need smart score computation, leaving out
+        *suppressed_ids*.
 
         Only the ids are loaded. This is an idle probe the WorkPlanner runs on
         every sweep, and the full-ORM form read every column of every candidate -
@@ -371,12 +375,16 @@ class SmartScoreTask(BaseTask):
         candidates with ``getattr(picture, "id", None)``, so a scalar/tuple result
         would silently claim nothing and the finder would never produce a task.
         """
-        return session.exec(
+        stmt = (
             select(Picture)
             .where(Picture.image_embedding.is_not(None))
             .where(Picture.smart_score.is_(None))
             .where(Picture.deleted.is_(False))
-            .options(load_only(Picture.id))
-            .order_by(Picture.id)
-            .limit(limit)
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        return session.exec(
+            stmt.options(load_only(Picture.id)).order_by(Picture.id).limit(limit)
         ).all()

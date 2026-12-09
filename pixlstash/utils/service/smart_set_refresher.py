@@ -53,11 +53,11 @@ REFRESH_WINDOW_S = 2.0
 # smart set whose rule names another smart set sees that set's new members.
 MAX_PASSES = 3
 
-# The rule the listing last refused, by library and set id, logged once: a
-# stored rule holding a value the listing has since refused fails every refresh
-# the same way. Set ids start again in each library. A refresh that succeeds
-# forgets it.
-_refused: dict[tuple[str | None, int], str] = {}
+# The rule the listing last refused and why, by library and set id, logged
+# once: a stored rule holding a value the listing has since refused fails every
+# refresh the same way. Set ids start again in each library. A refresh that
+# succeeds forgets it.
+_refused: dict[tuple[str | None, int], tuple[str, str]] = {}
 
 # Serialises :func:`refresh_smart_sets`.
 _refresh_lock = threading.Lock()
@@ -103,6 +103,17 @@ def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]
             )
         )
     return found
+
+
+def refusal_reason(library_uuid: str | None, set_id: int, query: str) -> str | None:
+    """Why the last refresh of this set's rule was refused; None if it was not.
+
+    Only for ``query``, the rule the set holds now: a changed rule has not been
+    refused yet. Kept in memory, so nothing is known before this process's
+    first refresh of the set.
+    """
+    refused = _refused.get((library_uuid, set_id))
+    return refused[1] if refused and refused[0] == query else None
 
 
 def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int]:
@@ -157,8 +168,8 @@ def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[in
                 )
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:
-                if _refused.get(refusal_key) != query:
-                    _refused[refusal_key] = query
+                if refusal_reason(vault.library_uuid, set_id, query) is None:
+                    _refused[refusal_key] = (query, str(exc.detail))
                     logger.warning(
                         "Smart set %s is not refreshed: the listing refuses its "
                         "filter %r: %s",

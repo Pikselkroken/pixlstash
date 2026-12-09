@@ -2243,7 +2243,8 @@ smart set; a filter with nothing that narrows the library is a 400. The server
 keeps only the filter keys that say which pictures and never `project_id`: the
 set's own `project_ids` scope the rule. Set reads carry `smart: {filter,
 summary, removed}` (null for an ordinary set and for a scoped token), and the
-set list adds `smart.custom`. `PATCH /picture_sets/{id}` with
+set list adds `smart.custom` and `smart.refused` (why the listing refused the
+set's filter on its last refresh, so the set stops changing; null otherwise). `PATCH /picture_sets/{id}` with
 `{"smart_reset": true}` is *Reset to automatic* (423 while locked). Members are
 ordinary members, so every other set route is unchanged; membership changes
 made by the refresh arrive as `CHANGED_PICTURES` with `source: "smart_set"` and
@@ -2332,6 +2333,7 @@ backend §8.3.
 Layer = { id, character_id, name, kind: "moles"|"freckles"|"blemishes",
           set_ids: [set id...],                 // [] = Not in a set
           amount, nose, size, uneven, colour,   // freckles only
+          colour_swatches: ["#rrggbb" x 101],   // freckles only: the colour dial's mark per 0.01 step
           moles: [{id, u, v, d_mm, part}],      // moles only
           blemishes: [{id, kind, u, v, d_mm, seed, part}], seed,   // blemishes only
           created_at, updated_at }
@@ -2770,6 +2772,16 @@ so no summary line can overstate what happened):
 order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` / `failed`, `picture_id` the matched
 picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
 entries share the zip's key; a cancelled run's unreached files have no entry.
+
+**Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
+on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the
+path the file had in the drop, such as `/holiday/x.png`. The server reads only its folder, as a label for this
+pairing; it is never joined to a path, opened or stored, and the staged file is still named by the server. A zip's
+members sit in the zip's own folder plus their folder inside the archive. The field is optional: a client that sends
+none (an older desktop app, the CLI) has every loose file at the top of the drop, which pairs as before. A `relpath`
+with a `..` segment, a NUL or more than 4096 characters answers `400` with `detail.code: "invalid_relpath"` before
+anything in the request is staged. The one-shot `POST /pictures/import` takes no `relpath`: its loose files are at the
+top, and its zip members in their folder inside the archive.
 
 **Cancelling after commit.** `DELETE /pictures/import/staging/{id}` on a committed session stops its
 `PictureImportTask` at the next file and answers `stage: "importing"`. The pictures it had already copied in

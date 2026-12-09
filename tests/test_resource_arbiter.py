@@ -15,12 +15,13 @@ from types import SimpleNamespace
 
 import psutil
 import pytest
+import requests
 
 from pixlstash import gpu_select
 from pixlstash.inference import engine as engine_module
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.resources import arbiter as arbiter_module
-from pixlstash.resources import cuda_checkpoint
+from pixlstash.resources import comfyui_tenant, cuda_checkpoint
 from pixlstash.resources.arbiter import (
     CUDA_CONTEXT_ESTIMATE_MB,
     LeaseKind,
@@ -29,6 +30,7 @@ from pixlstash.resources.arbiter import (
     Tenant,
     safety_margin_mb,
 )
+from pixlstash.resources.comfyui_tenant import ComfyUIProbe
 from pixlstash.resources.ledger import Ledger, SmiNvml
 from pixlstash.utils.accelerator import empty_accelerator_cache
 from tests.arbiter_fakes import CARD, TOTAL, FakeCheckpoint, FakeLedger, make
@@ -1438,6 +1440,203 @@ def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     probe.watch("http://comfy.invalid")
     probe._get = lambda path: next(reads, _comfy_stats(TOTAL, TOTAL - 3000))
     assert probe.device() is None
+
+
+_BUSY_QUEUE = {
+    "queue_running": [[0, "p", {}, {"client_id": "someone-else"}]],
+    "queue_pending": [],
+}
+_EMPTY_QUEUE = {"queue_running": [], "queue_pending": []}
+
+
+def _join(threads):
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads), "a caller never returned"
+
+
+@pytest.mark.parametrize("hung", [False, True], ids=["answered", "timed-out"])
+def test_a_read_of_the_old_address_is_not_kept_after_watch(monkeypatch, hung):
+    """A switched connection re-points the probe while reads of the old
+    ComfyUI are in flight. Kept, their answers stood as the new ComfyUI's:
+    its memory and queue, a failed read for ten seconds, and the least the
+    old one held as the new one's floor."""
+    old, new = "http://comfy-a.invalid", "http://comfy-b.invalid"
+    new_stats = _comfy_stats(TOTAL, TOTAL, torch_mb=700)
+    in_flight = threading.Barrier(3)  # a stats read, a queue read and the test
+    release = threading.Event()
+
+    def read(path):
+        # As the real read: its address is taken as it starts.
+        if probe.base_url != old:
+            return new_stats if path == "/system_stats" else _EMPTY_QUEUE
+        in_flight.wait(timeout=10)
+        assert release.wait(timeout=10)
+        if hung:
+            raise requests.Timeout(f"{old}{path} timed out")
+        if path == "/queue":
+            return _BUSY_QUEUE
+        return _comfy_stats(TOTAL, TOTAL, torch_mb=5000)
+
+    # A queue read stands as long as the stats read asked for below.
+    monkeypatch.setattr(comfyui_tenant, "STATS_TTL_S", 60.0)
+    probe = ComfyUIProbe("test-client")
+    probe.watch(old)
+    probe._get = read
+    readers = [
+        threading.Thread(target=probe.usage_mb, daemon=True),
+        threading.Thread(target=probe.busy, daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        in_flight.wait(timeout=10)
+        probe.watch(new)
+    finally:
+        release.set()
+    _join(readers)
+    # Whatever read is kept, however old it is, is the new ComfyUI's.
+    assert probe.stats(max_age_s=60.0) == new_stats, (
+        "the old ComfyUI's memory, as the new one's"
+    )
+    assert probe.idle(), "the old ComfyUI's queue, as the new one's"
+    assert probe.kept_mb() is None, "the old ComfyUI's least held, as the new one's"
+
+
+def test_a_card_match_begun_before_watch_is_not_kept_after_it(monkeypatch):
+    """A switched connection re-points the probe while the old ComfyUI's card
+    match is in flight. Kept, the old one's "remote" stood as the new local
+    ComfyUI's for a minute, and its runs were granted unchecked."""
+    old, new = "http://comfy-a.invalid", "http://comfy-b.invalid"
+    remote = _comfy_stats(TOTAL, TOTAL)
+    remote["devices"][0]["name"] = "cuda:0 Other GPU : cudaMallocAsync"
+    matching = threading.Event()
+    release = threading.Event()
+    old_reads = []
+
+    def read(path):
+        # As the real read: its address is taken as it starts.
+        if probe.base_url != old:
+            return _comfy_stats(TOTAL, TOTAL)
+        old_reads.append(path)
+        if len(old_reads) == 2:  # the match's own fresh read
+            matching.set()
+            assert release.wait(timeout=10)
+        return remote
+
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch(old)
+    probe._get = read
+    mapped = []
+    reader = threading.Thread(target=lambda: mapped.append(probe.device()), daemon=True)
+    reader.start()
+    try:
+        assert matching.wait(timeout=10)
+        probe.watch(new)
+    finally:
+        release.set()
+    _join([reader])
+    assert mapped == [None]  # its caller asked of the old, remote ComfyUI
+    assert probe.device() == CARD, "the old ComfyUI's card match, as the new one's"
+
+
+def test_a_process_search_begun_before_watch_names_no_process(monkeypatch):
+    """A search for ComfyUI's process outlasting a switch named the old
+    card's listener as the new ComfyUI's, the process ``quit`` would end."""
+    searching = threading.Event()
+    release = threading.Event()
+
+    class SlowLedger(_ProcessLedger):
+        def processes(self, uuid=None):
+            if not searching.is_set():
+                searching.set()
+                assert release.wait(timeout=10)
+            return super().processes(uuid)
+
+    class Listening:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def net_connections(self, kind="inet"):
+            return [
+                SimpleNamespace(
+                    status=psutil.CONN_LISTEN, laddr=SimpleNamespace(port=7801)
+                )
+            ]
+
+    fake = SlowLedger({CARD: {4242: 9000}})
+    monkeypatch.setattr(comfyui_tenant, "ledger", lambda: fake)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    monkeypatch.setattr(comfyui_tenant.psutil, "Process", Listening)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy-a.invalid:7801")
+    probe._get = lambda path: _comfy_stats(TOTAL, TOTAL, torch_mb=160)
+    assert probe.device() == CARD
+    reader = threading.Thread(target=probe.usage_mb, daemon=True)
+    reader.start()
+    try:
+        assert searching.wait(timeout=10)
+        # Another machine's ComfyUI on the same port.
+        probe.watch("http://comfy-b.invalid:7801")
+    finally:
+        release.set()
+    _join([reader])
+    assert not probe.can_quit(), "the old card's process, as the new ComfyUI's"
+
+
+def test_quit_never_ends_a_process_after_the_address_changed_under_it(monkeypatch):
+    """A connection switched while ``quit`` checked ComfyUI's process sent its
+    queue read to the new address: the old ComfyUI, mid-job, was ended on the
+    new one's empty queue. The port check cannot tell them apart when both
+    use ComfyUI's default port."""
+    old, new = "http://comfy-a.invalid:7801", "http://comfy-b.invalid:7802"
+    ended = []
+
+    class FakeProcess:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def terminate(self):
+            ended.append(self.pid)
+
+        def wait(self, timeout=None):
+            return 0
+
+    checking = threading.Event()
+    release = threading.Event()
+
+    def listening(pids):
+        # The first process check is held open while the connection switches.
+        if not checking.is_set():
+            checking.set()
+            assert release.wait(timeout=10)
+        return 4242
+
+    monkeypatch.setattr(comfyui_tenant.psutil, "Process", FakeProcess)
+    probe = ComfyUIProbe("test-client")
+    probe.watch(old)
+    probe._pid = 4242
+    # As the real read: its address is taken as it starts.
+    probe._get = lambda path: _BUSY_QUEUE if probe.base_url == old else _EMPTY_QUEUE
+    probe._listening_pid = listening
+    quitting = []
+    asking = threading.Thread(target=lambda: quitting.append(probe.quit()), daemon=True)
+    asking.start()
+    try:
+        assert checking.wait(timeout=10)
+        probe.watch(new)
+    finally:
+        release.set()
+    _join([asking])
+    assert quitting == [False] and ended == [], (
+        "the old ComfyUI ended mid-job on the new one's queue"
+    )
+
+    # The new ComfyUI's own idle process, its address unchanged: ended.
+    probe._pid = 4242
+    assert probe.quit() and ended == [4242]
 
 
 def test_a_granted_lease_carries_its_live_progress_in_the_snapshot():

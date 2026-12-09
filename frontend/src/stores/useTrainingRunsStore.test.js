@@ -1,4 +1,5 @@
-// useTrainingRunsStore: what a session reset leaves behind for the next pick.
+// useTrainingRunsStore: what a session reset leaves behind for the next pick,
+// and what a re-read of the runs leaves of the picked checkpoints.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
@@ -7,7 +8,9 @@ import { createPinia, setActivePinia } from "pinia";
 vi.mock("../api/modelImports", () => ({ listRuns: vi.fn() }));
 vi.mock("../api/training", () => ({ listTrainingJobs: vi.fn() }));
 
+import { listRuns } from "../api/modelImports";
 import { notifySessionReset } from "../utils/apiClient";
+import { useModelFoldersStore } from "./useModelFoldersStore";
 import { useTrainingRunsStore } from "./useTrainingRunsStore";
 
 function walter() {
@@ -51,6 +54,41 @@ describe("a session reset and the per-checkpoint picks", () => {
     await pickWalter(store);
 
     expect(store.chosenSteps).toEqual([500, 1000]);
+  });
+});
+
+describe("a checkpoint picked while the runs are read", () => {
+  // A re-read keeps a single run's ticked checkpoints because their fill is
+  // keyed on the run's name. It must not put back what was ticked when the
+  // read STARTED: a focus or the live poll starts one under the reader.
+  it.each([
+    ["unticked", [500, 1000], [1000]],
+    ["ticked", [1000], [1000, 500]],
+  ])("stays %s when the read lands", async (_, before, picked) => {
+    listRuns.mockReset();
+    useModelFoldersStore().folders = [
+      { id: 1, path: "/home/me/runs", kind: "source" },
+    ];
+    const store = useTrainingRunsStore();
+    await nextTick();
+    await pickWalter(store);
+    store.chosenSteps = before;
+    await nextTick();
+    let answer;
+    listRuns.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    const reading = store.loadRuns();
+    store.chosenSteps = picked;
+    answer([walter()]);
+    await reading;
+    await nextTick();
+
+    expect(listRuns).toHaveBeenCalledWith(1);
+    expect(store.chosenSteps).toEqual(picked);
   });
 });
 

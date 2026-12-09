@@ -18,6 +18,7 @@ import ImageImporter from "./ImageImporter.vue";
 import * as api from "../../api/pictureImport";
 import { useImportArrivalsStore } from "../../stores/useImportArrivalsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
+import { extractSupportedImportFilesFromDataTransfer } from "../../utils/media";
 
 let wrapper = null;
 
@@ -65,6 +66,49 @@ async function startImport() {
   const file = new File([new Uint8Array(100)], "big.zip");
   wrapper.vm.startImport([file]);
   await vi.advanceTimersByTimeAsync(0);
+}
+
+/**
+ * A drop of folders as the browser's entries API hands it over, for example
+ * `{ "/a": ["x.png"] }`: each folder lists its files once, then nothing more.
+ */
+function folderDrop(tree) {
+  const folders = Object.entries(tree).map(([folder, names]) => {
+    const children = names.map((name) => {
+      const file = new File(["x"], name, { lastModified: 1700000000000 });
+      return {
+        isFile: true,
+        isDirectory: false,
+        name,
+        fullPath: `${folder}/${name}`,
+        file: (ok) => ok(file),
+      };
+    });
+    return {
+      isFile: false,
+      isDirectory: true,
+      name: folder.slice(1),
+      fullPath: folder,
+      createReader: () => {
+        let listed = false;
+        return {
+          readEntries: (ok) => {
+            const batch = listed ? [] : children;
+            listed = true;
+            ok(batch);
+          },
+        };
+      },
+    };
+  });
+  return {
+    types: ["Files"],
+    files: [],
+    items: folders.map((entry) => ({
+      kind: "file",
+      webkitGetAsEntry: () => entry,
+    })),
+  };
 }
 
 describe("ImageImporter staging", () => {
@@ -214,6 +258,26 @@ describe("ImageImporter staging", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(api.stageFiles.mock.calls[0][0].signal.aborted).toBe(true);
     expect(api.stageFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends where each file sat in the drop, the same again on a resend", async () => {
+    // Stalls before its last byte, so the batch goes a second time.
+    hangAfter(50);
+    const onUnreadable = vi.fn();
+    const dropped = await extractSupportedImportFilesFromDataTransfer(
+      folderDrop({ "/a": ["x.png", "x.txt"], "/b": ["x.png"] }),
+      { onUnreadable },
+    );
+    // Every folder listed cleanly: the paths below come from a whole walk.
+    expect(onUnreadable).not.toHaveBeenCalled();
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([...dropped, new File(["p"], "p.png")]);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    const sent = api.stageFiles.mock.calls.map(([args]) => args.relpaths);
+    // A picked file has no place in a drop, so it goes as a loose file.
+    const paths = ["/a/x.png", "/a/x.txt", "/b/x.png", ""];
+    expect(sent).toEqual([paths, paths]);
   });
 
   it("cancel while checking keeps what arrived and drops the rest", async () => {

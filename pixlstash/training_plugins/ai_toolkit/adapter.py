@@ -829,9 +829,9 @@ class AiToolkitPlugin(TrainerBackend):
     def progress(self, handle: TrainingHandle) -> TrainingProgress:
         """Read a fresh progress snapshot from the Job table, loss DB, and disk.
 
-        Robust by design: a locked or missing loss DB yields an empty loss curve
-        (logged at warning level) rather than an exception, so a polling loop
-        never crashes.
+        Robust by design: a locked or missing loss DB yields a loss curve of
+        ``None`` rather than an exception, so a polling loop never crashes and
+        keeps the curve it already has.
 
         Args:
             handle: The job handle.
@@ -1484,12 +1484,15 @@ class AiToolkitPlugin(TrainerBackend):
     # Private helpers: loss DB (step + loss curve), WAL-aware/read-only
     # ------------------------------------------------------------------
 
-    def _read_loss_db(self, handle: TrainingHandle) -> tuple[list[dict], int | None]:
+    def _read_loss_db(
+        self, handle: TrainingHandle
+    ) -> tuple[list[dict] | None, int | None]:
         """Read the loss curve and max step from the trainer's loss DB.
 
         Opens ``loss_log.db`` read-only and WAL-aware (``mode=ro`` +
         ``PRAGMA query_only=1``) with a short busy timeout and a few retries.
-        Tolerates a missing or locked DB by returning an empty curve.
+        A missing DB, or one still locked after the retries, is not read: its
+        curve is ``None``, unlike a DB with no loss rows, whose curve is empty.
 
         Args:
             handle: The job handle.
@@ -1498,11 +1501,13 @@ class AiToolkitPlugin(TrainerBackend):
             A ``(loss_curve, max_step)`` tuple. ``loss_curve`` is a list of
             ``{"step": int, "loss": float}`` dicts ordered by step, a step whose
             loss is not finite as ``{"step": int, "loss": None, "non_finite":
-            True}``; ``max_step`` is the highest logged step or ``None`` if
-            unavailable.
+            True}``, or ``None`` when the DB was not read; ``max_step`` is the
+            highest logged step or ``None`` if unavailable.
         """
         if not os.path.exists(handle.loss_db_path):
-            return [], None
+            # A run has no loss DB before its first logged step.
+            logger.debug("No loss DB at %s to read", handle.loss_db_path)
+            return None, None
 
         uri = sqlite_file_uri(handle.loss_db_path, read_only=True)
         last_exc: sqlite3.Error | None = None
@@ -1547,7 +1552,7 @@ class AiToolkitPlugin(TrainerBackend):
             _SQLITE_READ_RETRIES,
             last_exc,
         )
-        return [], None
+        return None, None
 
     # ------------------------------------------------------------------
     # Private helpers: config

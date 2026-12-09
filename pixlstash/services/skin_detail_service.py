@@ -42,6 +42,7 @@ from pixlstash.skin_detail.layers import (
     MAX_MOLES,
     STRENGTH_LIMITS,
     freckle_dials,
+    freckle_swatches,
 )
 from pixlstash.utils import insightface_landmarks as IL
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -185,6 +186,8 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
     }
     if row.kind == "freckles":
         out.update(freckle_dials(layer))
+        # The colour slider's mark at each 0.01 step, from the layer's own stored rule.
+        out["colour_swatches"] = freckle_swatches(layer["draw"])
     elif row.kind == "moles":
         out["moles"] = [dict(m, part=_part(m["u"], m["v"])) for m in layer["moles"]]
     else:

@@ -78,6 +78,7 @@ import {
   isPictureDrag,
   readInternalDragPayload,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { endSetDrag, startSetDrag } from "../../utils/setDrag.js";
@@ -4181,7 +4182,10 @@ async function handleDropOnSet(setId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(event.dataTransfer),
+      },
     );
     if (!files.length) {
       warnNothingImportable();
@@ -4311,7 +4315,10 @@ async function onCharacterDrop(characterId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(event.dataTransfer),
+      },
     );
     if (!files.length) {
       warnNothingImportable();

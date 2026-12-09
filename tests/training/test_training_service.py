@@ -40,10 +40,12 @@ from pixlstash.services.model_mover import MoveRefused
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training import measurements, presets
 from pixlstash.training.backend import TrainingProgress
+from pixlstash.training_plugins.ai_toolkit import adapter as ai_toolkit_adapter
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils import reference_folder_validator
 from pixlstash.vault import Vault
 from tests.arbiter_fakes import StubLease
+from tests.training.fake_run import _init_loss_db, _log_step
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _FAST_TEMPLATE_PATH = os.path.join(_THIS_DIR, "fast_template.json")
@@ -1813,6 +1815,67 @@ def test_a_poll_does_not_undo_a_cancel_the_trainer_has_not_seen_yet(hub, repo_di
     training_runs.update_run(hub, "cancelled-job", status="running")
     service._persist_progress("cancelled-job", running, handle)
     assert _job_status(hub, "cancelled-job").status == "running"
+
+
+def test_a_loss_log_that_cannot_be_read_keeps_the_stored_curve(
+    hub, repo_dir, tmp_path, monkeypatch, caplog
+):
+    """A poll that could not read the loss log leaves the stored curve alone.
+
+    A log the trainer holds locked, or one that is gone, does not mean the run
+    has no loss. The poll that meets it can be the last one before the run
+    ends, and nothing writes the curve after that.
+    """
+    monkeypatch.setattr(ai_toolkit_adapter, "_SQLITE_BUSY_TIMEOUT_MS", 1)
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(grant=True),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    training_runs.create_run(
+        hub,
+        library_uuid=_LIBRARY_UUID,
+        uuid="unread-loss",
+        name="unread",
+        set_id=None,
+        character_id=_CHARACTER_ID,
+        base_model="m",
+        trigger_word="t",
+    )
+    backend = AiToolkitPlugin(str(tmp_path), sys.executable)
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "unread-loss", "unread")
+    os.makedirs(handle.save_root)
+
+    def stored_steps():
+        stored = _job_status(hub, "unread-loss").loss_curve
+        return None if stored is None else [p["step"] for p in json.loads(stored)]
+
+    writer = _init_loss_db(handle.loss_db_path)
+    for step, loss in ((1, 0.9), (2, 0.7), (3, 0.6)):
+        _log_step(writer, step, loss)
+    service._persist_progress("unread-loss", backend.progress(handle), handle)
+    assert stored_steps() == [1, 2, 3]
+
+    # Locked: the trainer holds the log for the whole poll.
+    writer.execute("PRAGMA locking_mode=EXCLUSIVE")
+    _log_step(writer, 4, 0.5)
+    with caplog.at_level("WARNING"):
+        service._persist_progress("unread-loss", backend.progress(handle), handle)
+    writer.close()
+    assert "Could not read loss DB" in caplog.text
+    assert stored_steps() == [1, 2, 3]
+
+    # Gone: the run's folder is not there to read.
+    os.replace(handle.loss_db_path, str(tmp_path / "moved-loss_log.db"))
+    service._persist_progress("unread-loss", backend.progress(handle), handle)
+    assert stored_steps() == [1, 2, 3]
+
+    # A log that is there and holds no points is read, and stored as none.
+    _init_loss_db(handle.loss_db_path).close()
+    service._persist_progress("unread-loss", backend.progress(handle), handle)
+    assert stored_steps() is None
 
 
 # ---------------------------------------------------------------------------

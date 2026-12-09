@@ -13,7 +13,7 @@ import {
   stageFiles,
 } from "../../api/pictureImport";
 import { errorDetail, errorMessage } from "../../utils/apiError";
-import { isSupportedCaptionFile } from "../../utils/media";
+import { importRelativePath, isSupportedCaptionFile } from "../../utils/media";
 
 // ── Async streaming-staging import (#459) ────────────────────────────────────
 // This component owns the two-phase import over the finalised streaming-staging
@@ -373,6 +373,9 @@ async function startImport(files, options = {}) {
 
       const batch = files.slice(i, i + BATCH_SIZE);
       const batchKeys = fileKeys.slice(i, i + BATCH_SIZE);
+      // Where each file sat in the drop, so a caption tags only the picture in
+      // its own folder.
+      const batchRelpaths = batch.map(importRelativePath);
       const batchBytes = batch.reduce((sum, f) => sum + (f.size || 0), 0);
       const batchTimeoutMs =
         overrideTimeout ??
@@ -434,6 +437,7 @@ async function startImport(files, options = {}) {
             stagingId: currentStagingId,
             files: batch,
             keys: batchKeys,
+            relpaths: batchRelpaths,
             signal: controller.signal,
             // 0 = no axios timeout: the timer above is the only deadline, so
             // it can restart for the server's share of the work.

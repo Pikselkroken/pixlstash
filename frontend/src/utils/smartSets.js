@@ -20,7 +20,8 @@ export function smartSetSummary({ view = null, chips = [] } = {}) {
 
 /**
  * The line a smart set's row and editor show: what fills it and whether the
- * owner has edited it by hand. Null for an ordinary set.
+ * owner has edited it by hand, or why it no longer changes. Null for an
+ * ordinary set.
  *
  * @param {Object} set - a set row from `GET /picture_sets`.
  * @returns {string|null}
@@ -32,6 +33,10 @@ export function smartSetDescription(set) {
     ? `Smart set: fills itself with ${smart.summary}.`
     : "Smart set: fills itself from a saved filter.";
   if (set.locked) return `${from} Locked, so it keeps the pictures it has.`;
+  // A filter saved before a check was added fails every refresh.
+  if (smart.refused) {
+    return `${from} Not updating, so it keeps the pictures it has: its saved filter is no longer accepted (${smart.refused}). Make a new smart set from the filters you want.`;
+  }
   return smart.custom
     ? `${from} Custom: you added or took out pictures by hand.`
     : `${from} Automatic.`;
