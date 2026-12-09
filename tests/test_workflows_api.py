@@ -21592,7 +21592,30 @@ def test_a_checkpoint_in_neither_place_is_offered_its_family_by_name(cloneable):
             for model in reason["models"]
         ]
         assert missing == [{"file": gone, "folder": "checkpoints"}]
+        # A VAE of the same name on the shelf is no copy of the checkpoint.
+        with hub.transaction() as conn:
+            _shelve_with_copy(conn, "vae", gone, "a" * 64)
+        payload = _preflight(cloneable.owner, workflow_id=RUN_WF)
+        assert [
+            model
+            for group in payload["groups"]
+            for reason in group["reasons"]
+            if reason["code"] == "missing_models"
+            for model in reason["models"]
+        ] == [{"file": gone, "folder": "checkpoints"}]
+
+        # A name a base model is only a substring of says nothing.
+        fuzzy = "test-hunyuanfan.safetensors"
+        cloneable.graph["1"]["inputs"]["ckpt_name"] = fuzzy
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": fuzzy, "slot_kind": "checkpoint"},
+        ).json()
+        assert body["replacing_base_model"] is None
+        assert body["replacements_narrowed"] is False
     finally:
+        with hub.transaction() as conn:
+            _unshelve(conn, ["a" * 64])
         cloneable.graph["1"]["inputs"]["ckpt_name"] = graph_file
         set_krea_base(krea_base)
         with hub.transaction() as conn:

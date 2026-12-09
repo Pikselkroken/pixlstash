@@ -401,6 +401,7 @@ from pixlstash.utils.adapter_header import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.known_base_models import (
+    SOURCE_FILENAME,
     family_label,
     family_of,
     identify,
@@ -2893,6 +2894,20 @@ def _mark_live_downloads(
             entry["downloadable"] = True
 
 
+# ComfyUI's model folder, as `missing_models` names it -> the shelf's kind of
+# file a copy for it is filed as. A file the shelf has not classified yet
+# counts too: it is still on the shelf.
+_SHELF_KIND_OF_FOLDER = {
+    "checkpoints": FILE_CHECKPOINT,
+    "diffusion_models": FILE_CHECKPOINT,
+    "vae": FILE_VAE,
+    "text_encoders": FILE_TEXT_ENCODER,
+    "loras": FILE_ADAPTER,
+    "controlnet": FILE_CONTROLNET,
+    "upscale_models": FILE_UPSCALER,
+}
+
+
 def _mark_shelf_copies(groups: list[RunGroup], hub) -> None:
     """Mark ``on_shelf`` each missing model PixlStash's shelf has a copy of.
 
@@ -2900,7 +2915,9 @@ def _mark_shelf_copies(groups: list[RunGroup], hub) -> None:
     run cannot load it from there (ComfyUI on another computer, two shelf
     files of that name). Without it the file is in neither PixlStash nor
     ComfyUI, and the Run popup says so. A model a loader names by digest is
-    looked up by its digest.
+    looked up by its digest; any other by name among shelf files of its
+    folder's kind, so a LoRA of the same name is no checkpoint. A folder of
+    no known kind is never marked.
     """
     holds_digest = _shelf_holds_digest(hub)
     for group in groups:
@@ -2911,14 +2928,17 @@ def _mark_shelf_copies(groups: list[RunGroup], hub) -> None:
                 if not isinstance(model, dict) or not model.get("file"):
                     continue
                 digest = model.get("sha256")
+                kind = _SHELF_KIND_OF_FOLDER.get(model.get("folder"))
                 held = (
                     holds_digest(str(digest).lower())
                     if digest
-                    else hub.fetchone(
+                    else kind is not None
+                    and hub.fetchone(
                         "SELECT 1 FROM model m JOIN model_file f "
                         "ON f.model_id = m.id AND f.state = 'present' "
-                        "WHERE lower(m.filename) = ? LIMIT 1",
-                        (normalized_filename(str(model["file"])),),
+                        "WHERE lower(m.filename) = ? AND m.file_kind IN (?, ?) "
+                        "LIMIT 1",
+                        (normalized_filename(str(model["file"])), kind, FILE_UNKNOWN),
                     )
                     is not None
                 )
@@ -6863,6 +6883,8 @@ def create_router(server) -> APIRouter:
                                     {
                                         "file": (adapter.get("filenames") or [""])[-1],
                                         "folder": "loras",
+                                        # The shelf's own LoRA, by digest.
+                                        "on_shelf": True,
                                     }
                                 ]
                             },
@@ -8910,8 +8932,9 @@ def create_router(server) -> APIRouter:
                 ),
             )
         _mark_live_downloads(planned, comfyui_url, object_info)
-        if blocking:
-            _mark_shelf_copies(planned, _hub())
+        # Every group, not only a blocked batch: the notice's wording without
+        # the mark is "in neither PixlStash nor ComfyUI".
+        _mark_shelf_copies(planned, _hub())
         return Plan(
             body=body,
             groups=planned,
@@ -12193,7 +12216,8 @@ def create_router(server) -> APIRouter:
         * **It has the missing one's base model** (checkpoints):
           :func:`_replaced_base_model`, so it matches the LoRAs around it.
           Where that says nothing, the base model the missing file's own name
-          reads as (``identify``), and then any checkpoint of its family.
+          reads as by whole tokens (``identify``'s ``filename`` source, never
+          a fuzzy match), and then any checkpoint of its family.
           When no loadable checkpoint has it, every loadable one is offered
           instead, as when nothing says which it was, and the answer says it
           is not narrowed. A missing checkpoint with nothing to pick is a
@@ -12289,8 +12313,11 @@ def create_router(server) -> APIRouter:
                 # (`krea2_turbo_int8_convrot` is Krea 2 Turbo). A name says
                 # the family more surely than the release, so the offer is
                 # held to the family: any Krea 2 on the shelf, not only Turbo.
-                base_model, _source = identify([], [replacing])
-                by_name = base_model is not None
+                # Only a whole-token match: a fuzzy one (`hunyuan` inside a
+                # longer word) is a guess the owner cannot correct here.
+                guess, source = identify([], [replacing])
+                if source == SOURCE_FILENAME:
+                    base_model, by_name = guess, True
             shelf = sorted(
                 (
                     m
