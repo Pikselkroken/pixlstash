@@ -1566,6 +1566,24 @@ def restore_reopens_in_session(
     )
 
 
+def _still_poses_a_decision(session: Session, group_id: int) -> bool:
+    """Whether a group an auto-stack request planned is still in the queue.
+
+    A request plans its groups once and applies them in order, and stacking one
+    group can fold every stack a later group spans into one. The later group
+    then poses no decision and has left the queue, and applying it would move
+    its own cover to the front of the stack the earlier group kept, so the run
+    skips it and reports nothing for it. The test is the queue's own filter,
+    restricted to this group's member rows.
+    """
+    still = session.exec(
+        select(DedupGroup.id)
+        .where(DedupGroup.id == group_id, live_groups_filter(group_id))
+        .limit(1)
+    ).first()
+    return still is not None
+
+
 def bulk_auto_stack_in_session(
     session: Session,
     scope: Optional[DedupScope] = None,
@@ -1608,12 +1626,15 @@ def bulk_auto_stack_in_session(
             would otherwise head every later page.
 
     Returns:
-        The batch id, the counts, and a per-group outcome for **every** group the
-        run considered: ``results`` for the applied ones and ``failures`` for the
-        rest, each carrying an ``outcome`` of :data:`BULK_REASON_APPLIED`,
-        :data:`BULK_REASON_BLOCKED` or :data:`BULK_REASON_FAILED`. The batch id is
-        always present, so a partially applied run always hands back its undo
-        handle.
+        The batch id, the counts, and a per-group outcome for every group the
+        run tried to apply: ``results`` for the applied ones and ``failures``
+        for the rest, each carrying an ``outcome`` of
+        :data:`BULK_REASON_APPLIED`, :data:`BULK_REASON_BLOCKED` or
+        :data:`BULK_REASON_FAILED`. A group skipped by
+        :func:`_still_poses_a_decision` has no outcome, so a limited page can
+        hold fewer than ``limit`` of them while more groups remain. The batch id
+        is always present, so a partially applied run always hands back its
+        undo handle.
     """
     scope = scope or DedupScope()
     query = select(DedupGroup).where(
@@ -1675,6 +1696,14 @@ def bulk_auto_stack_in_session(
     failures: list[dict[str, Any]] = []
     event_picture_ids: set[int] = set()
     for group in groups:
+        if not _still_poses_a_decision(session, int(group.id)):
+            logger.info(
+                "[dedup-verdict] auto-stack skipped group %s (batch=%s): an "
+                "earlier group in this run folded its members into one stack",
+                group.signature,
+                batch_id,
+            )
+            continue
         try:
             result = apply_stack_verdict_in_session(
                 session,

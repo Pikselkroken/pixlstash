@@ -3011,13 +3011,14 @@ export const useDedupStore = defineStore("dedup", () => {
         report.failures.push(...failures);
         const done = report.results.length + report.failures.length;
         autoStackProgress.value = { done, total: Math.max(total, done) };
-        // A short page is the last one. The seen-set stops a page that only
-        // repeats groups already handled, which would otherwise loop forever.
+        // A page with nothing new is the last one. A short page is not: the
+        // server skips a group an earlier group on the same page folded into
+        // one stack. The seen-set also stops a page that only repeats groups
+        // already handled, which would otherwise loop forever.
         const fresh = [...results, ...failures].filter(
           (item) => !seen.has(item.signature),
         );
         fresh.forEach((item) => seen.add(item.signature));
-        if (results.length + failures.length < AUTO_STACK_PAGE_SIZE) break;
         if (!fresh.length) break;
       }
     } catch (err) {

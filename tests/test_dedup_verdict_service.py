@@ -2995,6 +2995,61 @@ def test_auto_stack_still_plans_a_group_that_folds_a_stack_in(server):
     assert {_picture(server, pid).stack_id for pid in ids} == {stack_id}
 
 
+def _seed_cascading_exact_groups(server) -> dict[str, int]:
+    """Exact groups A={a1,a2} and B={b1,b2} across two mixed stacks.
+
+    S1 holds a1 and b1, S2 holds a2 and b2 (each led by its A member), so both
+    groups span two stack units and both are live. Stacking either group folds
+    S1 and S2 together, which leaves the other group's members in one stack.
+    """
+    a1, a2, b1, b2 = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.0},
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 1.0},
+            {"pixel_sha": "bbb", "size_bytes": 200, "smart_score": 1.0},
+            {"pixel_sha": "bbb", "size_bytes": 200, "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [a1, b1], name="first mixed")
+    _stack_pictures(server, [a2, b2], name="second mixed")
+    _scan(server)
+    return {"a1": a1, "a2": a2, "b1": b1, "b2": b2}
+
+
+def _planned_signatures(server) -> list[str]:
+    """The exact groups in the order the run applies them."""
+    return _run(
+        server,
+        lambda session: [
+            str(signature)
+            for signature in session.exec(
+                select(DedupGroup.signature)
+                .where(DedupGroup.tier == verdicts.TIER_EXACT)
+                .order_by(DedupGroup.confidence.desc(), DedupGroup.id.asc())
+            ).all()
+        ],
+    )
+
+
+def test_auto_stack_skips_a_group_an_earlier_group_in_the_run_folded(server):
+    """Stacking the first group folds both mixed stacks into one, so the second
+    group's members share one stack and it has left the queue. The run skips
+    it, and the cover the first group kept stays in front.
+    """
+    ids = _seed_cascading_exact_groups(server)
+    first, second = _planned_signatures(server)
+    first_cover = _preselected_cover(server, first)
+    assert _preselected_cover(server, second) != first_cover
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    leaders = [pid for pid in ids.values() if _picture(server, pid).stack_position == 0]
+    assert leaders == [first_cover]
+    assert [item["signature"] for item in report["results"]] == [first]
+    assert [row.batch_id for row in _operations(server)] == [report["batch_id"]]
+
+
 def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
 
