@@ -1,4 +1,5 @@
 import functools
+import io
 import os
 import shutil
 from datetime import datetime, timezone
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 from huggingface_hub.errors import LocalEntryNotFoundError
 
 from sqlmodel import Session, text
@@ -465,3 +467,37 @@ def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
         )
         ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
     assert not path.exists()
+
+
+def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
+    monkeypatch, tmp_path
+):
+    """Wrong if one failed download leaves pictures unscored until a restart."""
+    path = tmp_path / "scorer.pth"
+    weights = io.BytesIO()
+    torch.save(torch.nn.Linear(4, 1).state_dict(), weights)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+
+    def load_from(body, status=200):
+        with serve_bytes(body, status=status) as url:
+            monkeypatch.setattr(
+                ImageEmbeddingTask,
+                "_aesthetic_config",
+                classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+            )
+            task._ensure_model()
+
+    load_from(b"", status=503)
+    assert ImageEmbeddingTask._is_aesthetic_disabled(), "unscored while it waits"
+    load_from(weights.getvalue())
+    assert ImageEmbeddingTask._aesthetic_model is None, "not tried inside the wait"
+
+    ImageEmbeddingTask._aesthetic_retry_at -= (
+        ImageEmbeddingTask.AESTHETIC_RETRY_AFTER_FAILURE_S + 1
+    )
+    assert not ImageEmbeddingTask._is_aesthetic_disabled(), "a score is work again"
+    load_from(weights.getvalue())
+    assert ImageEmbeddingTask._aesthetic_model is not None, "loaded after the wait"
