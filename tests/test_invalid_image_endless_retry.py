@@ -37,7 +37,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
-from pixlstash.tasks import MissingOrientationFinder, OrientationTask
+from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
@@ -931,6 +931,30 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
             event.remove(vault.db._engine, "connect", _lower_limit)
 
         assert found == (1 if isinstance(found, int) else {free})
+
+
+def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
+    with Vault(image_root=str(tmp_path)) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        free = _seed_picture(vault, str(tmp_path / "free.jpg"))
+
+        def _make_work(session):
+            for picture_id in (held, free):
+                _await_tagging(session, picture_id)
+                session.add(Tag(tag="dog", picture_id=picture_id))
+                session.get(Picture, picture_id).description = "A dog."
+            session.commit()
+
+        vault.db.run_task(_make_work)
+        vault.db.unprocessable_images.mark_unreachable(
+            held, str(tmp_path / "unmounted" / "held.jpg")
+        )
+
+        progress = vault._build_worker_progress_snapshot()
+
+        assert progress[TaskType.TAGGER.value]["remaining"] == 1
+        assert progress[TaskType.TAG_PREDICTION_BACKFILL.value]["remaining"] == 1
+        assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
 
 
 class _ReadsOnlyFilesThatAreThere:
