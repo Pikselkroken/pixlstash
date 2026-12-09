@@ -38,6 +38,7 @@ from .layers import (
     draw_freckles,
     default_rule,
     draw_moles,
+    freckle_dials,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,13 +133,18 @@ def check_layer(layer):
     if layer.get("schema") != LAYER_SCHEMA:
         raise ValueError(f"layer schema {layer.get('schema')!r} is not {LAYER_SCHEMA}")
     rule = layer.get("draw")
-    if not _shaped_like(rule, RULES[kind]):
+    shape = RULES[kind]
+    if kind == "freckles" and isinstance(rule, dict) and "dials" not in rule:
+        # Saved before the size, uneven and colour dials: those draw at FRECKLE_LEGACY with today's numbers.
+        shape = {k: v for k, v in shape.items() if k != "dials"}
+    if not _shaped_like(rule, shape):
         raise ValueError(
             f"{kind} layer's drawing rule is not shaped like the one this version draws with"
         )
     if kind == "freckles":
+        dials = freckle_dials(layer)
         for k, (lo, hi, _) in FRECKLE_LIMITS.items():
-            v = layer.get(k)
+            v = dials[k]
             if not _number(v) or not lo <= v <= hi:
                 raise ValueError(f"freckles.{k} = {v!r} outside {lo}..{hi}")
         seeds = layer.get("seeds") or {}

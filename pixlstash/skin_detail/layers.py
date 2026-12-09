@@ -4,7 +4,9 @@ Three kinds of layer, each drawn alone on the untouched picture (the compositor 
 
   freckles   a stored freckle map (the CIELAB difference a freckle-prompt redraw made, on the standard face
              map, grown to the hairline) wrapped onto the face and matched to its blur, plus program freckles
-             on the nose region (nose dial) and, above the map's own amount, over the rest of the face.
+             on the nose region (nose dial) and, above the map's own amount, over the rest of the face. The size,
+             uneven and colour dials grow the program freckles, clump them and break their round outline, and
+             warm the whole layer's colour; a layer saved before those dials existed draws them at 0.
   moles      user-placed moles (face-map centre and size in mm), drawn round on the posed 3D skin with an
              uneven outline and inside, a soft edge, a light-matched dome, the face's blur and a target
              colour more colourful than the skin.
@@ -79,6 +81,24 @@ FRECKLE_RULE = dict(
         },  # fmt: skip
     ),
     face_blur=FACE_BLUR,
+    dials=dict(
+        # size: each program freckle's d250 times 1 + size x (grow + tail x t^power), t its place in d250's range
+        size=dict(grow=0.3, tail=2.0, power=3.0),
+        # uneven: clumping (a smooth density field, log-sd cluster, scale cluster_mm), the gap's share removed,
+        # wider elongation, a ragged outline (harmonic share of the radius) and a spread of darkness (log-sd)
+        uneven=dict(
+            cluster=1.2,
+            cluster_mm=6.0,
+            gap=1.0,
+            elong_sd=0.2,
+            elong_max=0.4,
+            outline=0.2,
+            depth_sd=0.45,
+            depth_max=0.4,
+        ),
+        # colour: at colour 1 the freckles' chroma per unit of darkening and their hue (colour 0 is marks')
+        colour=dict(chroma=0.85, hue_deg=62.0),
+    ),
 )
 
 MOLE_RULE = dict(
@@ -144,13 +164,31 @@ STRENGTH_LIMITS = {
 }
 # amount 1.10 draws every program freckle of the full face (face_marks caps there); the owner asked for more
 # than the judged half (0.67).
-FRECKLE_LIMITS = {"amount": (0.0, 1.10, 0.24), "nose": (0.0, 1.0, 0.3)}
+FRECKLE_LIMITS = {
+    "amount": (0.0, 1.10, 0.24),
+    "nose": (0.0, 1.0, 0.3),
+    "size": (0.0, 1.0, 0.5),
+    "uneven": (0.0, 1.0, 0.5),
+    "colour": (0.0, 1.0, 0.6),
+}
+# A freckle layer saved before a dial existed draws as that dial at this value: exactly as it did then.
+FRECKLE_LEGACY = {"size": 0.0, "uneven": 0.0, "colour": 0.0}
 MAX_MOLES = 3
-MAX_BLEMISHES = 8
+MAX_BLEMISHES = 24
 
 
 def default_rule(kind):
     return copy.deepcopy(RULES[kind])
+
+
+def freckle_dials(layer):
+    """A freckle layer's dials, with FRECKLE_LEGACY's value for one it was saved without (None if missing)."""
+    return {k: layer.get(k, FRECKLE_LEGACY.get(k)) for k in FRECKLE_LIMITS}
+
+
+def dial_rule(r):
+    """The dials' drawing numbers: the layer's own, or today's for a layer saved before the dials existed."""
+    return r.get("dials") or FRECKLE_RULE["dials"]
 
 
 # ---- freckles --------------------------------------------------------------------------------------------------
@@ -181,11 +219,29 @@ def thin_map(ext, amount, seed, r):
     return (ext * (1 - np.clip(m, 0, 1))[..., None]).astype(np.float32)
 
 
-def _scatter(rng, counts, masks, tries, r):
+def _scatter(rng, counts, masks, tries, r, vary=None):
     """Rows (u, v, d250_mm, aspect, angle, depth), counts[part] of them per part, spread by true skin area with
-    a soft minimum gap."""
+    a soft minimum gap.
+
+    vary: None, or the size and uneven dials with their rule (``dr``), the clumping field (``cluster``, map px)
+    and their own generator (``rng``). It never draws from ``rng``, so at size and uneven 0 the rows are the same
+    as without it."""
     s = r["scatter"]
     area, mm = SM.area(), SM.mm_per_map_px()
+    size = uneven = 0.0
+    if vary is not None:
+        size, uneven, dr = vary["size"], vary["uneven"], vary["dr"]
+        sz, un = dr["size"], dr["uneven"]
+        if uneven > 0:
+            area = area * vary["cluster"]
+    gap_mm = (
+        s["min_gap_mm"] * (1.0 - un["gap"] * uneven) if uneven > 0 else s["min_gap_mm"]
+    )
+    elong_sd = s["elong_sd"] + un["elong_sd"] * uneven if uneven > 0 else s["elong_sd"]
+    elong_max = (
+        s["elong_max"] + un["elong_max"] * uneven if uneven > 0 else s["elong_max"]
+    )
+    lo, hi = s["d250"]
     taken = np.zeros((G.MAP, G.MAP), np.uint8)
     rows = []
     for name, n in counts:
@@ -201,29 +257,59 @@ def _scatter(rng, counts, masks, tries, r):
                 k += 1
                 if not taken[y, x]:
                     break
-            gap = int(round(s["min_gap_mm"] / mm[y, x]))
+            gap = int(round(gap_mm / mm[y, x]))
             cv2.circle(taken, (x, y), max(gap, 1), 1, -1)
-            rows.append(
-                (
-                    x + rng.uniform(-0.5, 0.5),
-                    y + rng.uniform(-0.5, 0.5),
-                    rng.uniform(*s["d250"]),
-                    float(
-                        np.clip(
-                            np.exp(s["elong_sd"] * abs(rng.standard_normal())),
-                            1.0,
-                            s["elong_max"],
-                        )
-                    ),
-                    rng.uniform(0, np.pi),
-                    rng.uniform(*s["depth"]),
+            row = [
+                x + rng.uniform(-0.5, 0.5),
+                y + rng.uniform(-0.5, 0.5),
+                rng.uniform(lo, hi),
+                float(
+                    np.clip(
+                        np.exp(elong_sd * abs(rng.standard_normal())),
+                        1.0,
+                        elong_max,
+                    )
+                ),
+                rng.uniform(0, np.pi),
+                rng.uniform(*s["depth"]),
+            ]
+            if size > 0:  # a few freckles grow much more than the rest
+                t = (row[2] - lo) / (hi - lo)
+                row[2] *= 1.0 + size * (sz["grow"] + sz["tail"] * t ** sz["power"])
+            if uneven > 0:
+                z = vary["rng"].standard_normal()
+                row[5] = min(
+                    row[5] * np.exp(un["depth_sd"] * uneven * z), un["depth_max"]
                 )
-            )
+            rows.append(tuple(row))
     return np.array(rows, np.float64).reshape(-1, 6)
 
 
-def nose_marks(seed, nose, r):
-    """Program freckles on the nose region at nose x the cheek's density / the default (empty at nose 0)."""
+def _vary(seed, dials, r):
+    """The size and uneven dials for _scatter (None at both 0): their rule, the clumping field and a generator
+    of their own, both from seed."""
+    if not dials or (dials["size"] <= 0 and dials["uneven"] <= 0):
+        return None
+    dr = dial_rule(r)
+    rng = np.random.default_rng([seed, 1])
+    cluster = None
+    if dials["uneven"] > 0:
+        un = dr["uneven"]
+        mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
+        n = cv2.GaussianBlur(
+            rng.standard_normal((G.MAP, G.MAP)).astype(np.float32),
+            (0, 0),
+            un["cluster_mm"] / mm,
+        )
+        cluster = np.exp(un["cluster"] * dials["uneven"] * n / (n.std() + 1e-9))
+    return dict(
+        size=dials["size"], uneven=dials["uneven"], dr=dr, cluster=cluster, rng=rng
+    )
+
+
+def nose_marks(seed, nose, r, dials=None):
+    """Program freckles on the nose region at nose x the cheek's density / the default (empty at nose 0).
+    dials: the layer's freckle_dials (None: as at size and uneven 0)."""
     if nose <= 0:
         return np.zeros((0, 6))
     ns = r["nose_scatter"]
@@ -232,15 +318,16 @@ def nose_marks(seed, nose, r):
     rng = np.random.default_rng(seed)
     counts = [(name, int(round(float(np.where(masks[name], area, 0.0).sum()) * per_cm2 * sh / ns["recall"])))
               for name, sh in ns["part_share"].items()]  # fmt: skip
-    return _scatter(rng, counts, masks, ns["tries"], r)
+    return _scatter(rng, counts, masks, ns["tries"], r, _vary(seed, dials, r))
 
 
 def _labels(marks):
     return np.array([SM.part_of(u, v) for u, v, *_ in marks])
 
 
-def face_marks(amount, seed, thin_seed, r):
-    """Program freckles outside the nose region for amounts above the map's own (empty at or below it)."""
+def face_marks(amount, seed, thin_seed, r, dials=None):
+    """Program freckles outside the nose region for amounts above the map's own (empty at or below it).
+    dials: the layer's freckle_dials (None: as at size and uneven 0)."""
     if amount <= r["map_amount"] + 1e-9:
         return np.zeros((0, 6))
     f = 0.5 * (amount - r["map_amount"]) / (r["half_amount"] - r["map_amount"])
@@ -251,6 +338,7 @@ def face_marks(amount, seed, thin_seed, r):
         SM.part_masks(),
         fs["tries"],
         r,
+        _vary(seed, dials, r),
     )
     lab = _labels(full)
     rng = np.random.default_rng(thin_seed)
@@ -267,11 +355,13 @@ def _inv_sqrt(g):
     return v @ np.diag(1 / np.sqrt(w)) @ v.T
 
 
-def _stamp(D, x, y, S, dep, m):
+def _stamp(D, x, y, S, dep, m, outline=None):
     """A flat-topped disc (picture ellipse S, peak dep) by pixel coverage, then the sharpest blur, into D by max.
+    outline: None for a smooth ellipse, or (k, amps, phases) of harmonics that make its radius uneven.
     Returns False, drawing nothing, when its window runs off the picture."""
     Si = np.linalg.inv(S)
-    h = int(np.ceil(np.sqrt(S.diagonal().max()) + 3 * m["psf_px"] + 2))
+    grow = 1.0 + (float(np.sum(outline[1])) if outline is not None else 0.0)
+    h = int(np.ceil(grow * np.sqrt(S.diagonal().max()) + 3 * m["psf_px"] + 2))
     x0, y0 = int(round(x)) - h, int(round(y)) - h
     if x0 < 0 or y0 < 0 or x0 + 2 * h + 1 > D.shape[1] or y0 + 2 * h + 1 > D.shape[0]:
         return False  # the mark's window runs off the picture
@@ -281,23 +371,37 @@ def _stamp(D, x, y, S, dep, m):
     dx = (xx[..., None, None] + o[None, None, None, :]) - x
     dy = (yy[..., None, None] + o[None, None, :, None]) - y
     q = Si[0, 0] * dx * dx + 2 * Si[0, 1] * dx * dy + Si[1, 1] * dy * dy
-    g = cv2.GaussianBlur((q <= 1).mean(axis=(2, 3)), (0, 0), m["psf_px"]) * dep
+    lim = 1.0
+    if outline is not None:
+        th = np.arctan2(dy, dx)
+        lim = (1.0 + sum(a * np.cos(k * th + p) for k, a, p in zip(*outline))) ** 2
+    g = cv2.GaussianBlur((q <= lim).mean(axis=(2, 3)), (0, 0), m["psf_px"]) * dep
     win = D[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1]
     np.maximum(win, g.astype(np.float32), out=win)
     return True
 
 
-def marks_darkness(marks, face, shape, s_face, r):
+def marks_darkness(marks, face, shape, s_face, r, outline=None):
     """Picture-sized drop of program freckles: each a disc of its size in mm, round on the posed 3D skin, blurred
-    to the face. Returns (D, number drawn)."""
+    to the face. outline: None, or (share, seed) to give each mark a ragged outline whose harmonics make up about
+    share of its radius. Returns (D, number drawn)."""
     m = r["marks"]
+    shapes = [None] * len(marks)
+    if outline is not None and outline[0] > 0:
+        orng = np.random.default_rng(outline[1])
+        k = np.array([2, 3, 4])
+        rel = np.array([0.5, 0.3, 0.2]) * outline[0]
+        shapes = [
+            (k, rel * orng.uniform(0.4, 1.0, 3), orng.uniform(0, 2 * np.pi, 3))
+            for _ in marks
+        ]
     extra = float(np.sqrt(max(s_face**2 - m["psf_px"] ** 2, 0.0)))
     px_per_mm = face.width / m["face_mm"]
     proj = G.project(marks[:, :2], face, shape)
     ids = G.tri_id()
     D = np.zeros(shape[:2], np.float32)
     n = 0
-    for (u, v, d250, asp, ang, dep), (x, y, J, vis) in zip(marks, proj):
+    for (u, v, d250, asp, ang, dep), (x, y, J, vis), ol in zip(marks, proj, shapes):
         if not vis:
             continue
         ia, ib, ic = G.TRIS[ids[int(round(v)), int(round(u))]]
@@ -311,7 +415,7 @@ def marks_darkness(marks, face, shape, s_face, r):
         rad = d250 * px_per_mm / 2
         Rm = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
         C = rad * rad * Gi @ Rm @ np.diag([asp, 1 / asp]) @ Rm.T @ Gi
-        n += _stamp(D, x, y, J @ C @ J.T, dep, m)
+        n += _stamp(D, x, y, J @ C @ J.T, dep, m, ol)
     if extra > r["extra_blur_min"]:
         D = cv2.GaussianBlur(D, (0, 0), extra)
     return D, n
@@ -344,9 +448,25 @@ def draw_freckles(img, face, layer, maps, strength, s_face):
     """The freckle layer alone on the picture. maps: {'lab': (1024, 1024, 3), 'ext': (1664, 1664, 3)}."""
     r = layer["draw"]
     seeds = layer["seeds"]
-    amount, nose = layer["amount"], layer["nose"]
+    dials = freckle_dials(layer)
+    amount, nose, colour = dials["amount"], dials["nose"], dials["colour"]
+    dr = dial_rule(r)
+    m = r["marks"]
+    # The colour dial moves the freckles from the marks' chroma and hue towards the dial rule's at colour 1.
+    chroma = m["chroma"] + colour * (dr["colour"]["chroma"] - m["chroma"])
+    hue = np.radians(m["hue_deg"] + colour * (dr["colour"]["hue_deg"] - m["hue_deg"]))
+    tint = (-chroma * np.cos(hue), -chroma * np.sin(hue))
     k = map_scale(maps["lab"], strength, r)
     e = thin_map(maps["ext"], amount, seeds["map_thin"], r) * k
+    if (
+        colour > 0
+    ):  # the map's darkening was tinted at the marks' own colour: move it by the same step
+        h0 = np.radians(m["hue_deg"])
+        step = np.array(
+            [tint[0] + m["chroma"] * np.cos(h0), tint[1] + m["chroma"] * np.sin(h0)],
+            np.float32,
+        )
+        e[..., 1:] += step * np.minimum(e[..., :1], 0.0)
     kk = G.MAP_H / max(float(np.linalg.norm(face.pts[10, :2] - face.pts[152, :2])), 1.0)
     s_size = r["wrap_blur"] * kk if kk > 1.0 else 0.0
     tex = cv2.GaussianBlur(e, (0, 0), s_size) if s_size > 0 else e
@@ -360,8 +480,8 @@ def draw_freckles(img, face, layer, maps, strength, s_face):
     out = add_lab(img, d)
     marks = np.vstack(
         [
-            nose_marks(seeds["nose"], nose, r),
-            face_marks(amount, seeds["face"], seeds["face_thin"], r),
+            nose_marks(seeds["nose"], nose, r, dials),
+            face_marks(amount, seeds["face"], seeds["face_thin"], r, dials),
         ]
     )
     rec = dict(
@@ -373,10 +493,13 @@ def draw_freckles(img, face, layer, maps, strength, s_face):
     if len(marks):
         marks = marks.copy()
         marks[:, 5] *= strength
-        D, n = marks_darkness(marks, face, img.shape, s_face, r)
-        m = r["marks"]
-        hue = np.radians(m["hue_deg"])
-        tint = (-m["chroma"] * np.cos(hue), -m["chroma"] * np.sin(hue))
+        outline = None
+        if dials["uneven"] > 0:
+            outline = (
+                dr["uneven"]["outline"] * dials["uneven"],
+                [seeds["nose"], seeds["face"], 2],
+            )
+        D, n = marks_darkness(marks, face, img.shape, s_face, r, outline)
         out = apply_drop(out, D, tint, m["exponent"])
         rec["program_marks_drawn"] = n
     return out, rec

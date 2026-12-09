@@ -30,7 +30,12 @@ from pixlstash.skin_detail.apply import (
     save_maps,
 )
 from pixlstash.skin_detail.colour import edge_sigma
-from pixlstash.skin_detail.layers import draw_blemishes, draw_moles
+from pixlstash.skin_detail.layers import (
+    default_rule,
+    draw_blemishes,
+    draw_moles,
+    face_marks,
+)
 
 SIZE = 420
 YAW_DEG = 20.0
@@ -226,6 +231,10 @@ def test_strength_at_the_approved_limits_is_accepted():
         ("freckles", ("amount",), 1.11),
         ("freckles", ("nose",), 1.2),
         ("freckles", ("seeds", "nose"), 1.5),
+        ("freckles", ("size",), 1.01),
+        ("freckles", ("uneven",), -0.01),
+        ("freckles", ("colour",), "0.5"),
+        ("freckles", ("draw", "dials", "colour", "chroma"), None),
         (
             "moles",
             ("moles",),
@@ -404,6 +413,76 @@ def test_a_face_running_off_the_picture_is_drawn_or_reported_never_raised(scene,
     lm = _shifted(scene["lm"], _edge_shift(scene) + extra)
     _, report = apply(scene["img"], [lm], scene["stack"][1:])
     assert len(report.drawn) + len(report.skipped) == 1
+
+
+def _freckles_with(scene, **dials):
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    layer = copy.deepcopy(entry.layer)
+    layer.update(dials)
+    return draw_face(scene["img"], scene["face"], [StackEntry(layer, 1.0, entry.maps)])[
+        0
+    ]
+
+
+def test_a_freckle_layer_saved_before_the_dials_draws_as_it_did(scene):
+    """A layer stored without size, uneven, colour or their drawing numbers still checks, and draws the same
+    bytes as the dials at 0."""
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    old = copy.deepcopy(entry.layer)
+    del old["draw"]["dials"]
+    assert not {"size", "uneven", "colour"} & set(old)
+    check_layer(old)
+    out = draw_face(scene["img"], scene["face"], [StackEntry(old, 1.0, entry.maps)])[0]
+    assert np.array_equal(out, scene["alone"]["freckles"])
+    assert np.array_equal(_freckles_with(scene, size=0.0, uneven=0.0, colour=0.0), out)
+
+
+def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
+    img = scene["img"]
+    base = scene["alone"]["freckles"]
+    lab0 = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    def darkened(out):
+        return (lab0[..., 0] - cv2.cvtColor(out, cv2.COLOR_BGR2LAB)[..., 0]) > 4
+
+    def warmth(out):
+        """Mean yellow-red shift (a* + b*) per unit of darkening where the freckles darken the skin."""
+        d = cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32) - lab0
+        m = darkened(out)
+        return float((d[..., 1][m] + d[..., 2][m]).sum() / -d[..., 0][m].sum())
+
+    assert darkened(_freckles_with(scene, size=1.0)).sum() > darkened(base).sum()
+    dials = dict(amount=1.10, nose=1.0, size=0.0, uneven=0.0, colour=0.0)
+    rule = default_rule("freckles")
+    small = face_marks(1.10, 96, 98, rule, dials)[:, 2]
+    large = face_marks(1.10, 96, 98, rule, dict(dials, size=1.0))[:, 2]
+    assert (
+        small.max() <= 1.5
+        and large.max() > 3.5
+        and np.median(large) > 1.3 * np.median(small)
+    )
+
+    # Uneven takes away the 2.5 mm minimum gap, so freckles now sit closer than 1.5 mm, where none did.
+    mm = SM.mm_per_map_px()
+
+    def close(m):
+        d = np.hypot(*(m[:, None, :2] - m[None, :, :2]).transpose(2, 0, 1))
+        np.fill_diagonal(d, np.inf)
+        near_mm = d.min(1) * mm[m[:, 1].astype(int), m[:, 0].astype(int)]
+        return float((near_mm < 1.5).mean())
+
+    assert close(face_marks(1.10, 96, 98, rule, dials)) == 0.0
+    assert close(face_marks(1.10, 96, 98, rule, dict(dials, uneven=1.0))) > 0.2
+    assert warmth(_freckles_with(scene, colour=1.0)) > warmth(base) + 0.3
+    uneven = _freckles_with(scene, uneven=1.0)
+    assert not np.array_equal(uneven, base)
+    # The dials read their numbers from the layer's stored rule.
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    layer = copy.deepcopy(entry.layer)
+    layer["colour"] = 1.0
+    layer["draw"]["dials"]["colour"]["hue_deg"] = 30.0
+    out = draw_face(img, scene["face"], [StackEntry(layer, 1.0, entry.maps)])[0]
+    assert not np.array_equal(out, _freckles_with(scene, colour=1.0))
 
 
 def test_every_freckle_part_has_skin_to_place_marks_on():
