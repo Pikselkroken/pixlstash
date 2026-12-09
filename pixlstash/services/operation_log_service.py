@@ -2439,20 +2439,20 @@ def undo_state_in_session(session: Session) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Vault wrappers (the thin bridge from a route to the DB work queue)
+# Vault wrappers (the thin bridge from a route to the database)
 # ---------------------------------------------------------------------------
 
 
 def list_operations(vault: "Vault", **kwargs) -> list[dict]:
     """Vault wrapper for :func:`list_operations_in_session`."""
-    return vault.db.run_task(
+    return vault.db.run_immediate_read_task(
         lambda session: list_operations_in_session(session, **kwargs)
     )
 
 
 def undo_state(vault: "Vault") -> dict:
     """Vault wrapper for :func:`undo_state_in_session`."""
-    return vault.db.run_task(undo_state_in_session)
+    return vault.db.run_immediate_read_task(undo_state_in_session)
 
 
 def get_operation(vault: "Vault", operation_id: int) -> Optional[dict]:
