@@ -3522,7 +3522,10 @@ Dry run:
 `dry_run_summary` is derived from the **same** snapshot as the top-level counts in
 a single read, so the dialog's figures can never disagree with each other. The
 union is not executed to produce them and nothing is written; a cover "gains" a
-facet when some other member of its group carries something it does not.
+facet when some other member of its group carries something it does not. The
+figures follow the run's order: a group the run will skip is not counted, and a
+group applied under an earlier group's cover is measured against that cover
+(both below).
 
 **`pictures` is the distinct stack-expanded set the run would move** (design
 B4), not the groups' member counts: a group that folds an existing stack in

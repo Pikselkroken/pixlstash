@@ -604,11 +604,14 @@ def _dry_run_summary_in_session(
     row cannot disagree because a scan landed between two queries.
 
     The union is **not** run to work this out - nothing is written and no
-    membership is reconciled. Each figure is derived from the planned verdict:
-    the cover is the group's stored preselection, and a cover "gains" a facet
+    membership is reconciled. Each figure is derived from the planned verdicts,
+    replayed in the run's order: a group whose members an earlier group will
+    have put in one stack is skipped by the run and counted nowhere, and a group
+    an earlier group will have partly stacked takes the cover that stack keeps.
+    Any other group's cover is its stored preselection. A cover "gains" a facet
     when some other member of its group already carries something the cover does
     not (which is exactly what :func:`apply_metadata_union_in_session` would then
-    copy onto it).
+    copy onto it), and a cover from outside the group's members gains nothing.
 
     Returns:
         ``groups_by_tier`` (always keyed by every tier, zero-filled),
@@ -628,7 +631,7 @@ def _dry_run_summary_in_session(
     """
     summary: dict[str, Any] = {
         "groups_by_tier": {tier.value: 0 for tier in DedupTier},
-        "groups": len(groups),
+        "groups": 0,
         "pictures": 0,
         "covers_gaining_tags": 0,
         "covers_gaining_score": 0,
@@ -738,12 +741,35 @@ def _dry_run_summary_in_session(
         if not is_tag_sentinel(tag):
             tags_by_picture[int(picture_id)].add(str(tag))
 
+    # The run's stacking replayed in plan order over stack units (a stack, or a
+    # loose picture as ``-id``, the unit ``live_groups_filter`` counts): an
+    # applied group merges its members' units into one, and that unit keeps the
+    # group's cover in front.
+    parent_unit: dict[int, int] = {}
+    kept_cover: dict[int, int] = {}
+
+    def root_unit(picture_id: int) -> int:
+        stack_id = stack_by_picture.get(picture_id)
+        unit = stack_id if stack_id is not None else -picture_id
+        while unit in parent_unit:
+            # Path halving, so a whole-vault plan keeps its chains short.
+            parent_unit[unit] = parent_unit.get(parent_unit[unit], parent_unit[unit])
+            unit = parent_unit[unit]
+        return unit
+
     # Accumulated DISTINCT, not summed per group: two groups can each name a
     # picture of the same stack, and both would then fold that whole stack in.
     # Summing would promise its members twice.
     moved: set[int] = set()
     for group in groups:
         member_ids = members_by_group.get(int(group.id), [])
+        roots = list(dict.fromkeys(root_unit(pid) for pid in member_ids))
+        if len(roots) < 2:
+            # The run skips it (:func:`_still_poses_a_decision`). Every picture
+            # it names is already in ``moved``, through the group that merged
+            # its units.
+            continue
+        summary["groups"] += 1
         summary["groups_by_tier"][str(group.tier)] = (
             summary["groups_by_tier"].get(str(group.tier), 0) + 1
         )
@@ -752,14 +778,26 @@ def _dry_run_summary_in_session(
             stack_id = stack_by_picture.get(pid)
             if stack_id is not None:
                 moved.update(members_by_stack.get(stack_id, ()))
-        cover_id = int(group.cover_picture_id or (member_ids[0] if member_ids else 0))
+        # The run's cover: the cover an earlier group kept on the first of this
+        # group's units it stacked (:func:`_touched_stack_leader`), else the
+        # preselection.
+        cover_id = next(
+            (kept_cover[root] for root in roots if root in kept_cover), None
+        )
+        if cover_id is None:
+            cover_id = int(group.cover_picture_id or member_ids[0])
+            if cover_id not in member_ids:
+                # A frozen preselection is moved by the verdict rather than
+                # failing it, so the preview has to move it too or the group
+                # silently drops out of the "covers gaining metadata" row.
+                cover_id = member_ids[0]
+        for root in roots[1:]:
+            parent_unit[root] = roots[0]
+        kept_cover[roots[0]] = cover_id
         if cover_id not in member_ids:
-            # A frozen preselection is moved by the verdict rather than failing
-            # it, so the preview has to move it too or the group silently drops
-            # out of the "covers gaining metadata" row.
-            if not member_ids:
-                continue
-            cover_id = member_ids[0]
+            # A kept cover from another group: the union runs over this group's
+            # members only, so it gains nothing.
+            continue
         others = [pid for pid in member_ids if pid != cover_id]
         gains_tags = any(
             tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others
@@ -1719,14 +1757,15 @@ def bulk_auto_stack_in_session(
     if dry_run:
         summary = _dry_run_summary_in_session(session, groups)
         # `member_count` is the group's stored total and counts frozen members the
-        # run will skip. The summary already excludes them, so the top-level
-        # figure is taken from there rather than recomputed and disagreeing.
+        # run will skip, and the planned `groups` include groups it will skip.
+        # The summary leaves both out, so the top-level figures are taken from
+        # there rather than recomputed and disagreeing.
         picture_total = int(summary["pictures"])
         return {
             "dry_run_summary": summary,
             "batch_id": batch_id,
             "dry_run": True,
-            "groups": len(groups),
+            "groups": int(summary["groups"]),
             "pictures": picture_total,
             "scope": scope.as_dict(),
             "results": [],

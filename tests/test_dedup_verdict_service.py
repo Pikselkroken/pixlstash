@@ -3079,6 +3079,55 @@ def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_group_touched(server)
     assert leaders == [stacked_a]
 
 
+def test_the_dry_run_leaves_out_a_group_an_earlier_group_will_fold(server):
+    """Each group's other member carries a tag its cover lacks, but the run
+    applies only the first group, so the preview counts one group and one cover
+    gaining a tag, and its group count is the run's.
+    """
+    ids = _seed_cascading_exact_groups(server)
+
+    def tag_the_other_members(session):
+        session.add(Tag(picture_id=ids["a2"], tag="only on a2"))
+        session.add(Tag(picture_id=ids["b1"], tag="only on b1"))
+        session.commit()
+
+    _run(server, tag_the_other_members)
+
+    preview = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)
+    summary = preview["dry_run_summary"]
+    assert summary["groups_by_tier"]["exact"] == 1
+    assert summary["covers_gaining_tags"] == 1
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    assert preview["groups"] == summary["groups"] == len(report["results"])
+
+
+def test_the_dry_run_measures_a_partly_stacked_group_against_the_kept_leader(
+    server,
+):
+    """The second group is applied under the user's leader stacked_a, which is
+    not one of its members, so the tag stacked_b carries reaches copy_b but not
+    the cover, and the preview counts no cover gaining a tag.
+    """
+    stacked_a, stacked_b, _copy_a, _copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0, "tags": ["only on stacked_b"]},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["groups"] == 2
+    assert summary["covers_gaining_tags"] == 0
+
+
 def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
 
