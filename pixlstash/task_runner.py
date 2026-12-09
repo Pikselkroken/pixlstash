@@ -756,8 +756,11 @@ class TaskRunner:
                     )
                 # Collect Python objects freed during inference (e.g. preloaded
                 # image dicts) and trim glibc's malloc arena so that resident
-                # set size drops back towards the true working set.
-                gc.collect()
+                # set size drops back towards the true working set. Young
+                # generations only: a full collection walks every tracked
+                # object, the loaded models included, and holds the GIL while
+                # it does, so every request waits behind it.
+                gc.collect(1)
                 if platform.system().lower().startswith("linux"):
                     try:
                         trim = getattr(ctypes.CDLL("libc.so.6"), "malloc_trim", None)

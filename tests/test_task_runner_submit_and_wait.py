@@ -1,9 +1,11 @@
 """``TaskRunner.submit_and_wait``: a request that gives up leaves nothing behind.
-A stop waits for its stuck workers once, not once each.
+A stop waits for its stuck workers once, not once each. The clean-up after a
+GPU task runs no full garbage collection.
 
 No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
 
+import gc
 import threading
 import time
 
@@ -82,3 +84,29 @@ def test_a_stop_waits_for_its_stuck_workers_once_not_once_each(monkeypatch):
     # A wait per stuck worker takes 2 s or more; under 1.9 leaves a loaded
     # runner 0.9 s over the budget.
     assert elapsed < 1.9, f"stop() took {elapsed:.2f} s on a 1 s budget"
+
+
+def test_the_clean_up_after_a_gpu_task_runs_no_full_collection(monkeypatch):
+    """A full collection walks every tracked object, the loaded models among
+    them, and holds the GIL while it does, so every request waits."""
+    generations = []
+    collect = gc.collect
+
+    def spy(generation=2):
+        generations.append(generation)
+        return collect(generation)
+
+    monkeypatch.setattr(gc, "collect", spy)
+    runner = TaskRunner(name="test-runner")
+    settled = threading.Event()
+    runner.add_task_complete_callback(lambda task, error: settled.set())
+    runner.start()
+    try:
+        runner.submit(_GpuTask())
+        assert settled.wait(timeout=30), "the GPU task never settled"
+        after_task = list(generations)
+    finally:
+        runner.stop()
+
+    assert after_task, "no collection ran after the GPU task"
+    assert max(after_task) < 2, f"a full collection ran: {after_task}"
