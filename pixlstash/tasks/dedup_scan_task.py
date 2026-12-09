@@ -184,9 +184,8 @@ class DedupScanTask(BaseTask):
                     self._set_task_progress(2 + index, total_phases)
 
             if policy.embedding_enabled:
-                in_scope = self._run_low_slice(
-                    DedupScanTask._embedding_scope_slice,
-                    scope,
+                in_scope = self._db.run_immediate_read_task(
+                    DedupScanTask._embedding_scope_read, scope
                 )
                 forest = dedup_tier_service.dedup_sweep_service._LikenessForest()
                 cursor = (-1, -1)
@@ -522,7 +521,7 @@ class DedupScanTask(BaseTask):
         }
 
     @staticmethod
-    def _embedding_scope_slice(
+    def _embedding_scope_read(
         session: Session, scope: DedupScope
     ) -> Optional[set[int]]:
         """Return a plain live-id filter for a scoped embedding scan."""

@@ -1531,7 +1531,7 @@ def test_the_exact_tier_holds_the_writer_one_page_at_a_time(server, monkeypatch)
 
 
 def test_which_scan_steps_hold_the_writer(server, monkeypatch):
-    """The key read, bucket construction and the retirement choice run on a reader."""
+    """Every read that covers the whole scope runs on a reader, not the writer."""
     scan_id = _run(
         server,
         tiers.request_scan_in_session,
@@ -1562,7 +1562,7 @@ def test_which_scan_steps_hold_the_writer(server, monkeypatch):
         "reader:find_exact_keys_in_session",
         "reader:build_near_buckets",
         "writer:_prepare_near_slice",
-        "writer:_embedding_scope_slice",
+        "reader:_embedding_scope_read",
         "writer:_embedding_edge_page_slice",
         "reader:_obsolete_groups_read",
         "writer:_finish_scan_slice",
@@ -1715,8 +1715,6 @@ def test_legacy_exact_plus_embedding_scan_has_defined_phase_progress(monkeypatch
                     "scope_id": None,
                     "total_pictures": 1,
                 }
-            if func.__name__ == "_embedding_scope_slice":
-                return None
             if func.__name__ == "_embedding_edge_page_slice":
                 return {"edges": [], "cursor": (-1, -1), "done": True}
             if func.__name__ == "_finish_scan_slice":
@@ -1732,6 +1730,8 @@ def test_legacy_exact_plus_embedding_scan_has_defined_phase_progress(monkeypatch
         def run_immediate_read_task(self, func, *args):
             if func.__name__ in ("find_exact_keys_in_session", "_obsolete_groups_read"):
                 return []
+            if func.__name__ == "_embedding_scope_read":
+                return None
             raise AssertionError(f"unexpected read {func.__name__}")
 
     task = DedupScanTask(FakeDatabase(), scan_id=1)
