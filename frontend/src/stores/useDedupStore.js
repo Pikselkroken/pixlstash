@@ -397,6 +397,15 @@ export const useDedupStore = defineStore("dedup", () => {
   const byTier = ref({});
   const scan = ref({ ...IDLE_SCAN });
   const countsLoaded = ref(false);
+  // One count read on the wire at a time. A caller arriving while one is in
+  // flight waits for ONE trailing read (`countsQueued`, carrying the union of
+  // the waiting callers' scopes) instead of starting its own, so answers land
+  // in the order they were asked for and a burst of callers costs two reads.
+  let countsInFlight = null;
+  let countsQueued = null;
+  // Bumped by every optimistic change to `openCount`: a read asked for before
+  // it knows nothing of it and must not undo it.
+  let countsWriteSeq = 0;
 
   // --- Per-scope counts, for the context menus ----------------------------
   const scopeCounts = ref({});
@@ -1007,11 +1016,55 @@ export const useDedupStore = defineStore("dedup", () => {
    * one call feeds the sidebar, the tier menu's per-tier split and the scan
    * banner, and the three can never disagree.
    *
+   * Callers share the wire. While a read is in flight a new caller joins the
+   * one trailing read queued behind it, with its scopes merged in, and gets
+   * that read's answer. The server answers count reads in parallel, so two
+   * reads on the wire at once could land in either order and leave the badge
+   * on the older count.
+   *
    * @param {Array<{scopeType: string, scopeId: (number|string|null)}>}
    *   [extraScopes=[]]
-   * @returns {Promise<Object|null>} the response body, or null on failure.
+   * @returns {Promise<Object|null>} the response body, or null on failure or
+   *   for a caller still queued when `reset()` ran.
    */
-  async function refreshCounts(extraScopes = []) {
+  function refreshCounts(extraScopes = []) {
+    if (!countsInFlight) return startCountsRead(extraScopes);
+    if (!countsQueued) {
+      let resolve;
+      const promise = new Promise((res) => {
+        resolve = res;
+      });
+      countsQueued = { scopes: new Map(), promise, resolve };
+    }
+    for (const scope of extraScopes) {
+      countsQueued.scopes.set(scopeKey(scope.scopeType, scope.scopeId), scope);
+    }
+    return countsQueued.promise;
+  }
+
+  /** Put one count read on the wire; when it settles, start the queued one. */
+  function startCountsRead(extraScopes) {
+    const request = readCounts(extraScopes).finally(() => {
+      // `reset()` let go of this read: the slot and the queue are not its own.
+      if (countsInFlight !== request) return;
+      countsInFlight = null;
+      const queued = countsQueued;
+      countsQueued = null;
+      if (queued) queued.resolve(startCountsRead([...queued.scopes.values()]));
+    });
+    countsInFlight = request;
+    return request;
+  }
+
+  /**
+   * One count read. Never called directly - go through `refreshCounts`.
+   *
+   * @param {Array<{scopeType: string, scopeId: (number|string|null)}>}
+   *   extraScopes
+   * @returns {Promise<Object|null>}
+   */
+  async function readCounts(extraScopes) {
+    const writeSeq = countsWriteSeq;
     // A scoped queue always asks for its own scope too: its Auto-stack figure
     // and tier menu come from that row.
     const asked = isScoped.value
@@ -1029,7 +1082,12 @@ export const useDedupStore = defineStore("dedup", () => {
         policy: policyArgs.value,
         scopes: asked,
       });
-      openCount.value = Number(data?.unresolved_groups) || 0;
+      // A tick that landed while this read was on the wire took off a group
+      // this read still counted. The reconcile queued behind it settles the
+      // badge instead.
+      if (writeSeq === countsWriteSeq) {
+        openCount.value = Number(data?.unresolved_groups) || 0;
+      }
       byTier.value = data?.by_tier ?? {};
       scan.value = normalizeScan(data?.scan);
       for (const row of data?.scopes ?? []) {
@@ -1088,6 +1146,16 @@ export const useDedupStore = defineStore("dedup", () => {
   function invalidateScopeCounts() {
     scopeCounts.value = {};
     scopeByTier.value = {};
+  }
+
+  /**
+   * Tick the badge down ahead of the server (a verdict, a removed picture).
+   * A count read already on the wire must not undo it when it lands.
+   * @param {number} by
+   */
+  function tickOpenCountDown(by) {
+    countsWriteSeq += 1;
+    openCount.value = Math.max(0, openCount.value - by);
   }
 
   /**
@@ -2162,7 +2230,7 @@ export const useDedupStore = defineStore("dedup", () => {
     // offset and refills an emptied window.
     for (const signature of doomed) removeGroup(signature);
     if (doomed.length) {
-      openCount.value = Math.max(0, openCount.value - doomed.length);
+      tickOpenCountDown(doomed.length);
       invalidateScopeCounts();
       reconcileCounts();
     }
@@ -2413,7 +2481,7 @@ export const useDedupStore = defineStore("dedup", () => {
     }
     total.value = Math.max(0, total.value - removed);
     stackedCount.value += removed;
-    openCount.value = Math.max(0, openCount.value - removed);
+    tickOpenCountDown(removed);
     invalidateScopeCounts();
     reconcileCounts();
 
@@ -2535,7 +2603,7 @@ export const useDedupStore = defineStore("dedup", () => {
         nextOffset.value = Math.max(0, nextOffset.value - removed);
       }
       total.value = Math.max(0, total.value - removed);
-      openCount.value = Math.max(0, openCount.value - removed);
+      tickOpenCountDown(removed);
     }
     invalidateScopeCounts();
     reconcileCounts();
@@ -3435,6 +3503,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * `windowEpoch` is bumped for the same reason it is bumped on a window
    * rebase: a page request still on the wire must discard its result instead
    * of appending the previous session's rows into an empty window.
+   * The count read queued behind the one on the wire is dropped before it
+   * starts, and its callers are answered with null rather than left waiting.
    *
    * `sizeLevel` deliberately stays. It is a persisted VIEW preference backed by
    * localStorage (like the review overlay's sticker shelf), not server data.
@@ -3445,6 +3515,10 @@ export const useDedupStore = defineStore("dedup", () => {
     windowEpoch += 1;
     pageInFlight = null;
     prevInFlight = null;
+    countsInFlight = null;
+    const waitingForCounts = countsQueued;
+    countsQueued = null;
+    waitingForCounts?.resolve(null);
     scopeCountsInFlight.clear();
     openQueueInFlight.clear();
     scanRequestInFlight.clear();
