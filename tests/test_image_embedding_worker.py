@@ -2,6 +2,7 @@ import functools
 import io
 import os
 import shutil
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from huggingface_hub.errors import LocalEntryNotFoundError
+from PIL import Image as PILImage
 
 from sqlmodel import Session, text
 
@@ -503,3 +505,80 @@ def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     assert not ImageEmbeddingTask._is_aesthetic_disabled(), "a score is work again"
     load_from(weights.getvalue())
     assert ImageEmbeddingTask._aesthetic_model is not None, "loaded after the wait"
+
+
+@pytest.mark.parametrize("scorer_loaded", [False, True], ids=["waiting", "loaded"])
+def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
+    monkeypatch, tmp_path, scorer_loaded
+):
+    """Wrong if a scorer that keeps failing to load makes every retry embed
+    the same pictures again, clearing their prompt match each time."""
+    for name in ("a.png", "b.png"):
+        PILImage.new("RGB", (32, 24), "blue").save(tmp_path / name)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(
+        ImageEmbeddingTask,
+        "_aesthetic_model",
+        torch.nn.Linear(4, 1) if scorer_loaded else None,
+    )
+    monkeypatch.setattr(
+        ImageEmbeddingTask,
+        "_aesthetic_retry_at",
+        0.0 if scorer_loaded else time.monotonic() + 300,
+    )
+    old_embedding = np.arange(4, dtype=np.float32).tobytes()
+    with Vault(image_root=str(tmp_path)) as vault:
+        now = datetime.now(timezone.utc)
+
+        def seed(session: Session):
+            scored_only = Picture(
+                file_path="a.png",
+                format="png",
+                width=32,
+                height=24,
+                imported_at=now,
+                created_at=now,
+                image_embedding=old_embedding,
+                prompt_match=0.25,
+            )
+            unembedded = Picture(
+                file_path="b.png",
+                format="png",
+                width=32,
+                height=24,
+                imported_at=now,
+                created_at=now,
+            )
+            session.add(scored_only)
+            session.add(unembedded)
+            session.commit()
+            return scored_only.id, unembedded.id
+
+        a_id, b_id = vault.db.run_task(seed)
+        workflow = _RecordingWorkflow()
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=workflow,
+            batch=[(a_id, "a.png"), (b_id, "b.png")],
+        )
+        task._preload_images_task()
+        task._run_task()
+
+        def read(session: Session):
+            a, b = session.get(Picture, a_id), session.get(Picture, b_id)
+            return (
+                a.image_embedding,
+                a.prompt_match,
+                a.aesthetic_score,
+                b.image_embedding,
+            )
+
+        a_embedding, a_prompt_match, a_score, b_embedding = vault.db.run_task(read)
+
+    assert b_embedding is not None, "the unembedded picture is embedded"
+    if scorer_loaded:
+        assert [call["n"] for call in workflow.calls] == [2]
+        assert a_score is not None, "embedded again to be scored"
+    else:
+        assert (a_embedding, a_prompt_match) == (old_embedding, 0.25), "kept"
+        assert [call["n"] for call in workflow.calls] == [1]

@@ -529,6 +529,34 @@ class ImageEmbeddingTask(BaseTask):
         started_at = time.perf_counter()
         preloaded = self._wait_for_preload()
         preload_wait_s = time.perf_counter() - started_at
+        if (
+            ImageEmbeddingTask._aesthetic_model is None
+            and not ImageEmbeddingTask._aesthetic_disabled
+        ):
+            # A picture picked for its score alone cannot get one now, and
+            # embedding it again would clear its prompt match and queue it for
+            # likeness on every retry of a scorer that keeps failing to load.
+            pids = [pid for pid, _ in self._batch]
+            embedded = set(
+                self._db.run_immediate_read_task(
+                    lambda session: session.exec(
+                        select(Picture.id).where(
+                            Picture.id.in_(pids),
+                            Picture.image_embedding.is_not(None),
+                        )
+                    ).all()
+                )
+            )
+            if embedded:
+                logger.debug(
+                    "ImageEmbeddingTask: skipping %d of %d pictures that already "
+                    "have an embedding until the aesthetic scorer loads.",
+                    len(embedded),
+                    len(pids),
+                )
+                preloaded = [entry for entry in preloaded if entry[0] not in embedded]
+                if not preloaded:
+                    return {"changed_count": 0, "changed": []}
         changed = self._process_preloaded(
             preloaded, started_at=started_at, preload_wait_s=preload_wait_s
         )
