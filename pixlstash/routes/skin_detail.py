@@ -158,6 +158,8 @@ class PersonChoice(BaseModel):
     set_id: int
     strengths: dict[str, float] = Field(default_factory=dict)
     layers: dict[str, LayerDraft] = Field(default_factory=dict)
+    # Layers switched off for this preview (the eye in the layer row): not drawn, whatever their strength.
+    hidden: list[str] = Field(default_factory=list)
 
 
 class PreviewBody(BaseModel):
@@ -798,6 +800,7 @@ def create_router(server) -> APIRouter:
                     lid: draft.model_dump(exclude_none=True)
                     for lid, draft in choice.layers.items()
                 },
+                "hidden": choice.hidden,
             }
             # A blemish count is placed as a save would place it: away from the person's moles.
             if key in people and any(

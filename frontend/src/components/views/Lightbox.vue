@@ -654,6 +654,18 @@
             </div>
           </div>
 
+          <!-- A skin detail preview being drawn (Edit tab). Styled with the
+               preview, in SkinDetailSection. -->
+          <div
+            v-if="skinPreviewBusy && sidebarTab === 'edit'"
+            class="skin-detail-busy"
+            aria-hidden="true"
+            data-testid="skin-detail-busy"
+          >
+            <v-icon size="16" class="mdi-spin">mdi-loading</v-icon>
+            Drawing skin detail
+          </div>
+
           <!-- The way out of a comparison, where it cannot be zoomed or
                panned away: the bottom of the screen, glowing its own teal. -->
           <div
@@ -1286,6 +1298,7 @@
               :picture="image"
               @run-plugin="(request) => emit('run-plugin', request)"
               @preview="skinPreview = $event"
+              @preview-busy="skinPreviewBusy = $event"
             />
           </template>
         </LightboxEditPanel>
@@ -5833,11 +5846,13 @@ function onTouchEnd(event) {
 const faceBboxes = ref([]);
 // The Edit tab's skin detail preview ({url, label}), drawn over the picture.
 const skinPreview = ref(null);
+const skinPreviewBusy = ref(false);
 // A preview belongs to the picture it was drawn for; another picture starts without one.
 watch(
   () => image.value?.id,
   () => {
     skinPreview.value = null;
+    skinPreviewBusy.value = false;
   },
 );
 const detectionBboxes = ref([]);

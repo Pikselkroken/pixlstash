@@ -15,9 +15,11 @@ import cv2
 import numpy as np
 import pytest
 
+from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import (
+    ArrayCache,
     FaceLandmarks,
     StackEntry,
     apply,
@@ -29,7 +31,12 @@ from pixlstash.skin_detail.apply import (
     new_layer,
     save_maps,
 )
-from pixlstash.skin_detail.colour import edge_sigma
+from pixlstash.skin_detail.colour import (
+    apply_drop,
+    bgr_to_lab,
+    edge_sigma,
+    lab_to_bgr255,
+)
 from pixlstash.skin_detail.layers import (
     default_rule,
     draw_blemishes,
@@ -181,6 +188,72 @@ def test_switching_a_layer_off_changes_no_pixel_it_never_drew(scene):
         rest = drawn[:i] + drawn[i + 1 :]
         assert np.array_equal(full[untouched], compose(img, rest)[untouched]), kind
         assert np.array_equal(compose(img, [drawn[i]]), out), kind
+
+
+def test_a_cached_drawing_gives_the_same_bytes_and_redraws_only_what_changed(
+    scene, monkeypatch
+):
+    """The preview keeps each layer's drawing: a repeat draws nothing again, and a changed strength redraws that
+    layer alone, to the same bytes an uncached drawing gives."""
+    cache = ArrayCache(1 << 30)
+    first, _ = apply(scene["img"], [scene["lm"]], scene["stack"], cache=cache)
+    assert np.array_equal(first, scene["out"])
+    calls = []
+    for name in ("draw_freckles", "draw_moles", "draw_blemishes"):
+        real = getattr(A, name)
+        monkeypatch.setattr(
+            A,
+            name,
+            lambda *a, _real=real, _n=name, **k: calls.append(_n) or _real(*a, **k),
+        )
+    again, _ = apply(scene["img"], [scene["lm"]], scene["stack"], cache=cache)
+    assert calls == [] and np.array_equal(again, scene["out"])
+    stack = [StackEntry(e.layer, 0.6 if e.layer["kind"] == "moles" else e.strength, e.maps)
+             for e in scene["stack"]]  # fmt: skip
+    changed, _ = apply(scene["img"], [scene["lm"]], stack, cache=cache)
+    assert calls == ["draw_moles"]
+    assert not np.array_equal(changed, scene["out"])
+    assert np.array_equal(changed, apply(scene["img"], [scene["lm"]], stack)[0])
+
+
+def test_a_face_is_drawn_on_a_crop_to_the_bytes_of_the_whole_picture(scene):
+    """apply draws only the part of the picture around the face. On a picture much larger than the face it gives
+    the bytes draw_face gives on the whole picture, and leaves every pixel outside the crop as it was."""
+    pad = 300
+    img = cv2.copyMakeBorder(scene["img"], pad, pad, pad, pad, cv2.BORDER_REFLECT)
+    lm = scene["lm"]
+    moved = FaceLandmarks(lm68=lm.lm68 + [pad, pad, 0], lm106=lm.lm106 + pad)
+    face = G.fit_face(moved.lm68, moved.lm106)
+    x0, y0, x1, y1 = A._crop_box(face, img.shape)
+    assert (x1 - x0) * (y1 - y0) < 0.6 * img.shape[0] * img.shape[1]
+    out, report = apply(img, [moved], scene["stack"])
+    assert report.skipped == []
+    assert np.array_equal(out, draw_face(img, face, scene["stack"])[0])
+    outside = np.ones(img.shape[:2], bool)
+    outside[y0:y1, x0:x1] = False
+    assert np.array_equal(out[outside], img[outside])
+    assert not np.array_equal(out, img)
+
+
+def test_a_drop_converts_only_its_box_and_gives_the_whole_pictures_bytes():
+    """apply_drop works on the box where the drop is not zero; the bytes are those of converting every pixel."""
+    rng = np.random.default_rng(3)
+    img = rng.integers(0, 256, (90, 120, 3), dtype=np.uint8)
+    D = np.zeros((90, 120), np.float32)
+    D[20:50, 30:75] = rng.uniform(
+        0.2, 0.9, (30, 45)
+    )  # hard edges: every edge pixel changes
+    tint = (0.2, -0.3)
+    lab = bgr_to_lab(img).astype(np.float64)
+    dL = (lab[..., 0] + 16.0) * (np.power(1.0 - D, 2.2 / 3.0) - 1.0)
+    lab[..., 0] += dL
+    lab[..., 1] += tint[0] * dL
+    lab[..., 2] += tint[1] * dL
+    whole = np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
+    out = apply_drop(img, D, tint)
+    assert np.array_equal(out, whole)
+    assert (out != img).any(-1)[20:50, 30:75].all()
+    assert np.array_equal(apply_drop(img, np.zeros_like(D), tint), img)
 
 
 def test_layer_order_does_not_change_the_picture(scene):

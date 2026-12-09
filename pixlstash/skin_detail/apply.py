@@ -19,13 +19,15 @@ import hashlib
 import json
 import logging
 import math
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
 from . import geometry as G
-from .colour import EPS, NoEdgesError, edge_sigma, lin64, log_ratio, srgb
+from .colour import EPS, NoEdgesError, edge_sigma, lin64, srgb
 from .layers import (
     BLEMISH_KINDS,
     FRECKLE_LIMITS,
@@ -44,6 +46,12 @@ from .layers import (
 logger = logging.getLogger(__name__)
 
 LAYER_SCHEMA = 1
+
+# A face is drawn on a crop of the picture: the grown mesh's box plus this share of the face's width, and CROP_PAD
+# px, on every side. Everything a layer draws lands inside the grown mesh; the margin holds the widest blur the
+# drawing reads around it (the light's, width / 40 at 4 sigma) and the window of a mark at the mesh's edge.
+CROP_MARGIN = 0.25
+CROP_PAD = 16
 
 
 @dataclass
@@ -227,28 +235,104 @@ def load_maps(path, sha256):
 # ---- drawing and combining -------------------------------------------------------------------------------------
 
 
+# lin64 of each 8-bit value, and its log: compose looks them up per pixel, the same numbers it would compute.
+_LIN = lin64(np.arange(256))
+_LOG_LIN = np.log(_LIN + EPS)
+
+
 def compose(img, drawn):
-    """The picture with drawn layers combined. drawn: list of (kind, out, cover or None)."""
+    """The picture with drawn layers combined. drawn: list of (kind, out, cover or None).
+
+    Only the box around the pixels some layer changed is combined: elsewhere every log ratio is 0 and the
+    linear-light round trip gives back every 8-bit value exactly, so those pixels are copied as they are."""
     if not drawn:
         return img
     order = {k: i for i, k in enumerate(KINDS)}
     drawn = sorted(
         drawn, key=lambda d: order[d[0]]
     )  # stable: same-kind layers keep their order
-    c = np.zeros(img.shape[:2], np.float64)
+    changed = np.zeros(img.shape[:2], bool)
+    for _, out, _ in drawn:
+        changed |= (out != img).any(-1)
+    result = np.array(img, copy=True)
+    ys, xs = np.nonzero(changed)
+    if not len(ys):
+        return result
+    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    im = img[box]
+    c = np.zeros(im.shape[:2], np.float64)
     for kind, _, cover in drawn:
         if kind != "freckles":
-            c = c + cover
+            c = c + cover[box]
     c = np.minimum(c, 1.0)
-    total = np.zeros(img.shape, np.float64)
+    total = np.zeros(im.shape, np.float64)
+    base = _LOG_LIN[im]  # log_ratio's second term, the same for every layer
     for kind, out, _ in drawn:
-        lr = log_ratio(img, out)
+        lr = _LOG_LIN[out[box]] - base
         total = total + (lr * (1.0 - c)[..., None] if kind == "freckles" else lr)
-    return srgb((lin64(img) + EPS) * np.exp(total) - EPS)
+    result[box] = srgb((_LIN[im] + EPS) * np.exp(total) - EPS)
+    return result
 
 
-def draw_face(img, face, stack):
-    """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records)."""
+class ArrayCache:
+    """A thread-safe least-recently-used cache of tuples holding arrays, bounded by the arrays' bytes.
+
+    draw_face keeps each layer's drawing in one, so that a preview redraws only the layers that changed. Its keys
+    are made from the content drawn on (the crop's pixels and the fitted face) and the layer's full dict and
+    strength, so an entry can never answer for a different picture, face or setting. A value larger than
+    ``max_bytes`` is not kept.
+    """
+
+    def __init__(self, max_bytes):
+        self.max_bytes = max_bytes
+        self._entries = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None:
+                self._entries.move_to_end(key)
+            return None if hit is None else hit[0]
+
+    def put(self, key, value):
+        size = sum(a.nbytes for a in value if isinstance(a, np.ndarray))
+        if size > self.max_bytes:
+            return
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._bytes -= old[1]
+            self._entries[key] = (value, size)
+            self._bytes += size
+            while self._bytes > self.max_bytes:
+                _, (_, freed) = self._entries.popitem(last=False)
+                self._bytes -= freed
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+
+def _content_key(img, face):
+    """A digest of the pixels drawn on and of the fitted face."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(repr(img.shape).encode())
+    h.update(np.ascontiguousarray(img).data)
+    h.update(np.ascontiguousarray(face.pts, np.float64).data)
+    h.update(np.ascontiguousarray(face.X, np.float64).data)
+    return h.hexdigest()
+
+
+def draw_face(img, face, stack, cache=None):
+    """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records).
+
+    cache: an optional ArrayCache. A layer drawn before on the same pixels and face, with the same dict and
+    strength, is taken from it instead of drawn again; the result is the same bytes either way.
+    """
+    base = _content_key(img, face) if cache is not None else None
     blur = {}  # (rounded region, rule) -> the face's measured blur
 
     def face_blur(rounded, rule):
@@ -264,6 +348,15 @@ def draw_face(img, face, stack):
     for entry in stack:
         layer, strength = entry.layer, entry.strength
         kind = layer["kind"]
+        key = None
+        if cache is not None:
+            key = (base, json.dumps(layer, sort_keys=True), float(strength))
+            hit = cache.get(key)
+            if hit is not None:
+                out, cover, rec = hit
+                drawn.append((kind, out, cover))
+                records.append(dict(kind=kind, **rec))
+                continue
         if kind == "freckles":
             s_face = face_blur(False, layer["draw"]["face_blur"])
             out, rec = draw_freckles(img, face, layer, entry.maps, strength, s_face)
@@ -272,12 +365,49 @@ def draw_face(img, face, stack):
             s_face = face_blur(True, layer["draw"]["face_blur"])
             draw = draw_moles if kind == "moles" else draw_blemishes
             out, cover, rec = draw(img, face, layer, strength, s_face)
+        if cache is not None:
+            cache.put(key, (out, cover, rec))
         drawn.append((kind, out, cover))
         records.append(dict(kind=kind, **rec))
     return compose(img, drawn), records
 
 
-def apply(img, faces, stack, face_shape=None):
+def _crop_box(face, shape):
+    """(x0, y0, x1, y1) of the part of the picture a face's layers are drawn on. ValueError when none of it is
+    in the picture."""
+    pts = G.ExtFace(face).pts
+    m = CROP_MARGIN * face.width + CROP_PAD
+    H, W = shape[:2]
+    x0 = max(int(math.floor(pts[:, 0].min() - m)), 0)
+    y0 = max(int(math.floor(pts[:, 1].min() - m)), 0)
+    x1 = min(int(math.ceil(pts[:, 0].max() + m)) + 1, W)
+    y1 = min(int(math.ceil(pts[:, 1].max() + m)) + 1, H)
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError("the face is outside the picture")
+    return x0, y0, x1, y1
+
+
+def _moved(face, dx, dy):
+    """The fitted face in the coordinates of a crop whose top left is (dx, dy). Whole-px shifts are exact."""
+    X = face.X.copy()
+    X[:, 0] -= dx
+    X[:, 1] -= dy
+    pts = face.pts[:468] - [dx, dy]
+    return G.Face(pts, face.z, face.width, face.yaw, X, face.px_per_mm)
+
+
+def draw_face_cropped(img, face, stack, cache=None):
+    """draw_face on the part of the picture around the face, pasted back. The pixels outside it are unchanged,
+    as draw_face leaves them, and a large picture costs no more than its face does."""
+    x0, y0, x1, y1 = _crop_box(face, img.shape)
+    part = np.ascontiguousarray(img[y0:y1, x0:x1])
+    drawn, records = draw_face(part, _moved(face, x0, y0), stack, cache)
+    out = img.copy()
+    out[y0:y1, x0:x1] = drawn
+    return out, records
+
+
+def apply(img, faces, stack, face_shape=None, cache=None):
     """The picture with the stack drawn on each face.
 
     Args:
@@ -285,6 +415,7 @@ def apply(img, faces, stack, face_shape=None):
         faces: FaceLandmarks of the faces to draw on (the person's faces only).
         stack: StackEntry list; the order does not change the result.
         face_shape: optional own face shape for the fit (None: the average face).
+        cache: optional ArrayCache, so a layer drawn before on the same face is not drawn again.
 
     Returns:
         (picture, ApplyReport). A face that cannot be fitted or measured is left as it was, logged, and
@@ -305,7 +436,7 @@ def apply(img, faces, stack, face_shape=None):
     for f in faces:
         try:
             face = G.fit_face(f.lm68, f.lm106, face_shape)
-            out, records = draw_face(out, face, stack)
+            out, records = draw_face_cropped(out, face, stack, cache)
         except (NoEdgesError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
             logger.warning(
                 "Skin detail: face %s (bbox %s) left as it was: %s", f.ref, f.bbox, exc
@@ -326,6 +457,7 @@ def new_layer(kind, **fields):
 __all__ = [
     "ApplyReport",
     "BLEMISH_KINDS",
+    "ArrayCache",
     "FaceLandmarks",
     "StackEntry",
     "apply",
@@ -334,6 +466,7 @@ __all__ = [
     "compose",
     "default_strength",
     "draw_face",
+    "draw_face_cropped",
     "load_maps",
     "new_layer",
     "save_maps",
