@@ -11,3 +11,5 @@
   error.
 - Fixed: a very large picture set sorted by likeness now opens without an
   error.
+- Fixed: likeness groups for a person in a very large number of pictures now
+  load without an error.

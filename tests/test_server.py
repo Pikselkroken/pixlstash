@@ -3305,6 +3305,68 @@ def test_likeness_sort_over_a_set_beyond_the_sqlite_variable_limit(
         assert capped == uncapped
 
 
+def test_likeness_groups_of_a_person_beyond_the_sqlite_variable_limit(server, client):
+    """Likeness groups over more pictures than SQLite will bind are listed.
+
+    The person's pictures fall into groups of six, and five of each six are
+    in a stack of their own, so the person's pictures, the grouped pictures,
+    their stacks and the "unrated" filter's pictures are each read at once.
+    It is run once on the normal connection limit and once with every new
+    connection capped below the person's picture count; both must list the
+    same groups.
+    """
+    with _background_work_stopped(server):
+        _, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        stacked = [pid for pid in sorted(ranked) if pid % 6]
+        assert len(stacked) > _CAPPED_VARIABLE_LIMIT
+        now = datetime.now(timezone.utc)
+
+        def group_and_stack(session):
+            session.execute(
+                sa_insert(PictureLikeness),
+                [
+                    {
+                        "picture_id_a": pid,
+                        "picture_id_b": pid + 1,
+                        "likeness": 0.95,
+                        "metric": "clip",
+                    }
+                    for pid in stacked
+                ],
+            )
+            session.execute(
+                sa_insert(PictureStack),
+                [{"id": pid, "created_at": now, "updated_at": now} for pid in stacked],
+            )
+            session.execute(
+                update(Picture),
+                [{"id": pid, "stack_id": pid, "stack_position": 0} for pid in stacked],
+            )
+            session.commit()
+
+        server.vault.db.run_task(group_and_stack)
+        params = {"character_id": character_id, "unscored": "true"}
+
+        def groups():
+            resp = client.get("/pictures/likeness-groups", params=params)
+            assert resp.status_code == 200, resp.text
+            by_index = collections.defaultdict(set)
+            for row in resp.json():
+                by_index[row["stack_index"]].add(row["id"])
+            return sorted(sorted(group) for group in by_index.values())
+
+        uncapped = groups()
+        assert uncapped == [
+            list(range(first, first + 6)) for first in range(1, len(ranked), 6)
+        ]
+
+        with _sqlite_variables_capped(server):
+            capped = groups()
+        assert capped == uncapped
+
+
 @pytest.mark.parametrize("variant", ["set", "set-faces"])
 def test_export_over_a_scope_beyond_the_sqlite_variable_limit(server, client, variant):
     """Exporting a set of more pictures than SQLite will bind finishes.
