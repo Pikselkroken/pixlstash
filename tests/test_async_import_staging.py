@@ -12,6 +12,7 @@ the owner would be its own regression.
 """
 
 import asyncio
+import functools
 import io
 import logging
 import os
@@ -30,6 +31,7 @@ from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
+from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -368,6 +370,9 @@ def test_commit_that_fails_to_submit_leaves_the_session_staging(
     session = srv.staging_sessions[staging_id]
     assert session["stage"] == "staging"
     assert session["task"] is None
+    # The library lease the commit took for the import is given back.
+    coordinator = srv.library_coordinator
+    assert coordinator._readers.get(coordinator.generation, 0) == 0
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.json()["stage"] == "cancelled", r.text
 
@@ -1142,6 +1147,58 @@ def test_one_shot_import_holds_background_work_until_it_ends(owner_server, monke
     assert holds.count(owner) >= 2, holds
     assert owner in releases, releases
     assert owner not in planner._holds
+
+
+def test_a_library_switch_waits_for_a_committed_upload_import(
+    owner_server, monkeypatch, tmp_path
+):
+    """A switch would stop the import half way and delete its staged files."""
+    srv, client = owner_server
+    other = srv.library_registry.create(str(tmp_path / "other"), "Other")
+    original_root = srv.vault.image_root
+    coordinator = srv.library_coordinator
+    monkeypatch.setattr(
+        coordinator,
+        "begin_switch",
+        functools.partial(coordinator.begin_switch, timeout=0.5),
+    )
+    started = threading.Event()
+    finish = threading.Event()
+    real_import = picture_import_task.PictureImportTask._import_staged_files
+
+    def import_when_told(task):
+        started.set()
+        # A switch that goes ahead cancels the task; stop waiting then.
+        while not finish.wait(0.05) and not task._stop_event.is_set():
+            continue
+        return real_import(task)
+
+    monkeypatch.setattr(
+        picture_import_task.PictureImportTask, "_import_staged_files", import_when_told
+    )
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    assert started.wait(10), "the import never started"
+    try:
+        with pytest.raises(LibrarySwitchError, match="an import is still running"):
+            srv.library_switch.switch_to(other.uuid)
+    finally:
+        finish.set()
+    assert srv.vault.image_root == original_root
+
+    status = _wait_for_stage(client, staging_id, target=("completed", "failed"))
+    assert status["stage"] == "completed", status
+    assert status["imported_count"] == 1, status
+    # The import gave the library back when it ended.
+    srv.library_switch.switch_to(other.uuid)
+    assert srv.vault.image_root == other.path
 
 
 def _zip_bytes(members: dict[str, bytes], compression=zipfile.ZIP_STORED) -> bytes:
