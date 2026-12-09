@@ -29,6 +29,7 @@
 // selected. That is the state this file pins.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { shallowRef } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 
@@ -90,9 +91,11 @@ vi.mock("vue-router", async () => {
 });
 
 import { isReadOnly, sessionContext } from "../../utils/apiClient";
+import { useSidebarRefresh } from "../../composables/useSidebarRefresh";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
+import unknownPerson from "../../assets/unknown-person.png";
 import SideBar from "./SideBar.vue";
 
 /**
@@ -548,6 +551,117 @@ describe("Create with LoRA… in a person's or a set's context menu", () => {
 
     attached = [LORA];
     expect((await loraItem(row)).disabled).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("a coordinated refresh with the sidebar mounted", () => {
+  // The paths that read the shared people, set and project lists. Thumbnail,
+  // summary and count reads are other routes and are not counted here.
+  const LIST_URLS = ["/characters", "/picture_sets", "/projects"];
+
+  function listReads() {
+    return apiGet.mock.calls
+      .map(([url]) => String(url ?? ""))
+      .filter((url) => LIST_URLS.includes(url))
+      .sort();
+  }
+
+  it("reads each shared list once, through the sidebar", async () => {
+    const sidebar = await mountSidebar();
+    let api;
+    const host = mount({
+      setup() {
+        api = useSidebarRefresh({ sidebarRef: shallowRef(sidebar.vm) });
+        return () => null;
+      },
+    });
+    apiGet.mockClear();
+
+    api.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+
+    // The sidebar's own readers refetch all three lists. A second invalidation
+    // of the same lists from the coordinator would queue a trailing read of
+    // each behind the first.
+    expect(listReads()).toEqual(LIST_URLS);
+
+    host.unmount();
+    sidebar.unmount();
+  });
+});
+
+describe("character thumbnail object URLs", () => {
+  // Each person's thumbnail is an object URL over a fetched blob, and the blob
+  // stays in memory until the URL is revoked. jsdom has no blob URLs, so both
+  // halves are stand-ins that record what the sidebar asked for.
+  const THUMBNAIL_PATH = /^\/characters\/(\d+)\/thumbnail$/;
+  let created;
+  let revoked;
+  let revokedWhileShown;
+  let watched;
+  let failingIds;
+  let originalCreate;
+  let originalRevoke;
+
+  beforeEach(() => {
+    created = [];
+    revoked = [];
+    revokedWhileShown = [];
+    watched = null;
+    failingIds = new Set();
+    originalCreate = URL.createObjectURL;
+    originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob) => {
+      const url = `blob:test-${blob.person}-${created.length + 1}`;
+      created.push(url);
+      return url;
+    });
+    URL.revokeObjectURL = vi.fn((url) => {
+      revoked.push(url);
+      // Revoked while a row still points at it: that image can no longer load.
+      if (watched?.html().includes(url)) revokedWhileShown.push(url);
+    });
+    apiGet.mockImplementation((url) => {
+      const thumbnail = THUMBNAIL_PATH.exec(String(url ?? ""));
+      if (!thumbnail) return Promise.resolve(respond(url));
+      const id = Number(thumbnail[1]);
+      if (failingIds.has(id)) return Promise.reject(new Error("test-no-face"));
+      return Promise.resolve({ data: { person: id } });
+    });
+  });
+
+  afterEach(() => {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  });
+
+  const urlsFor = (person) =>
+    created.filter((url) => url.startsWith(`blob:test-${person.id}-`));
+
+  const shownThumbnail = (wrapper, name) =>
+    characterRow(wrapper, name)
+      .find("img.sidebar-character-thumb")
+      .attributes("src");
+
+  it("revokes each URL a later refresh replaces, once no row shows it", async () => {
+    const wrapper = await mountSidebar();
+    watched = wrapper;
+    const [adaFirst] = urlsFor(ADA);
+    const [graceFirst] = urlsFor(GRACE);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(adaFirst);
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(graceFirst);
+
+    // Ada's face is read again. Grace's read now fails, which drops her face.
+    failingIds.add(GRACE.id);
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+
+    expect([...revoked].sort()).toEqual([adaFirst, graceFirst].sort());
+    expect(revokedWhileShown).toEqual([]);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(unknownPerson);
+    watched = null;
     wrapper.unmount();
   });
 });
