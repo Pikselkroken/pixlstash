@@ -6667,6 +6667,13 @@ and updates `file_path` on the existing row instead.
   `MissingFilePurgeTask._separate_our_own_moves` before it deletes anything, so a
   scan overlapping the move engine's rename-then-repoint window repoints the row
   instead of destroying it.
+  Both deleters decide from rows read before their write is queued, so each
+  re-checks a row on the writer before deleting it: `delete_removed` and
+  `MissingFilePurgeTask._purge_pictures` keep a row whose `file_path` changed
+  since the read (the move-pictures route moves the file first and repoints the
+  row after) or whose file is back at the path that was read. The next pass
+  judges the row as it is then. The purge also writes no `DeletedFileLog` entry
+  for a row it kept.
   `MissingFilePurgeFinder` leaves the root's rows to the scan entirely: it takes
   `is_ready=ReferenceFolderScanFinder.root_scan_complete` so it queues nothing
   before the first root scan, and its sweep then skips `reference_folder_id IS
