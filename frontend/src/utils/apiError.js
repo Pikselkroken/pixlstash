@@ -44,3 +44,16 @@ export function errorDetail(err) {
 export function errorMessage(err, fallback) {
   return errorDetail(err) || err?.message || fallback;
 }
+
+/**
+ * Whether a request got no answer from PixlStash itself: the connection
+ * dropped or timed out, or a proxy in front answered 502-504 in its place.
+ * The server may still have done the work, so ask it again before giving up.
+ *
+ * @param {*} err
+ * @returns {boolean}
+ */
+export function noServerAnswer(err) {
+  const status = err?.response?.status;
+  return status === undefined || (status >= 502 && status <= 504);
+}
