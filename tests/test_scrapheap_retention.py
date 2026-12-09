@@ -2582,6 +2582,46 @@ def test_startup_cleanup_warns_of_nothing_when_every_missing_row_is_locked(
     assert _get_picture(server, frozen_id) is not None
 
 
+@contextlib.contextmanager
+def _sqlite_variable_limit(server, limit: int = 999):
+    """Pin every vault connection's bound-variable limit to *limit* (999 is
+    SQLite's default before 3.32), so a thousand ids are past it."""
+    engine = server.vault.db._engine
+
+    def _set_limit(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+
+    event.listen(engine, "connect", _set_limit)
+    engine.dispose()
+    try:
+        yield
+    finally:
+        event.remove(engine, "connect", _set_limit)
+        engine.dispose()
+
+
+def test_startup_cleanup_removes_more_stale_records_than_sqlite_binds(server):
+    """``--cleanup-missing-pictures`` removes every stale record when there are
+    more of them than one SQLite statement can bind."""
+
+    def _insert(session: Session):
+        session.add_all(
+            Picture(file_path=f"gone-{n}.png", pixel_sha=f"gone-{n}", format="PNG")
+            for n in range(1000)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_insert)
+
+    with _sqlite_variable_limit(server):
+        server._cleanup_missing_pictures()
+
+    remaining = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(select(Picture.id)).all()
+    )
+    assert remaining == []
+
+
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────
 
 
