@@ -3123,7 +3123,7 @@ def _set_link_client(server, client, set_id):
 
 
 @pytest.mark.parametrize(
-    "variant", ["collapsed", "expanded", "hidden-tags", "set-link"]
+    "variant", ["collapsed", "expanded", "hidden-tags", "set-link", "smart-score"]
 )
 def test_set_listing_over_a_scope_beyond_the_sqlite_variable_limit(
     server, client, variant
@@ -3133,9 +3133,10 @@ def test_set_listing_over_a_scope_beyond_the_sqlite_variable_limit(
     The set holds 50 two-picture stacks and the second member of a stack
     whose cover is outside the set. The listing reads the set's ids once and
     then passes them, all at once, through the hidden-tags check, the stack
-    expansion, the stack-leader collapse and the final read. It is run once
-    on the normal connection limit and once with every new connection capped
-    below the set size; both must list the same pictures.
+    expansion, the stack-leader collapse and the final read. Sorted by smart
+    score, they also pass through the scoring reads. It is run once on the
+    normal connection limit and once with every new connection capped below
+    the set size; both must list the same pictures.
 
     The owner's collapsed listing shows each stack's cover, the outside one
     included, which the stack expansion adds. A link to the set cannot see
@@ -3164,9 +3165,26 @@ def test_set_listing_over_a_scope_beyond_the_sqlite_variable_limit(
             cleanup.enter_context(_hidden_tags_configured(client))
             params["apply_tag_filter"] = "true"
             expected = collapsed - hidden
-        else:
+        elif variant == "set-link":
             reader = cleanup.enter_context(_set_link_client(server, client, set_id))
             expected = (collapsed - {outside_cover}) | {straddling_member}
+        else:
+            # Only pictures with an image embedding are scored.
+            def embed_set(session):
+                session.execute(
+                    text(
+                        "UPDATE picture SET image_embedding = :blob WHERE id <= :last"
+                    ),
+                    {
+                        "blob": np.ones(512, dtype=np.float32).tobytes(),
+                        "last": _LARGE_SCOPE_SIZE,
+                    },
+                )
+                session.commit()
+
+            server.vault.db.run_task(embed_set)
+            params.update(sort="SMART_SCORE", expand_stacks="true")
+            expected = in_scope | {outside_cover}
         assert len(expected) > _CAPPED_VARIABLE_LIMIT
 
         def listed():
