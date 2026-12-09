@@ -60,7 +60,7 @@ describe("the operation menus store", () => {
 
   it("drops a read started before a session change, and the remembered fits", async () => {
     const store = useWorkflowOperationsStore();
-    localStorage.setItem("pixlstash:operationFits:v1", "{}");
+    localStorage.setItem("pixlstash:operationFits:v2", "{}");
     let answer;
     api.listOperationChoices.mockReturnValue(
       new Promise((resolve) => (answer = resolve)),
@@ -70,6 +70,6 @@ describe("the operation menus store", () => {
     answer(menu(["owner-only"]));
     await reading;
     expect(store.choiceOf("inpaint").listed).toEqual([]);
-    expect(localStorage.getItem("pixlstash:operationFits:v1")).toBeNull();
+    expect(localStorage.getItem("pixlstash:operationFits:v2")).toBeNull();
   });
 });

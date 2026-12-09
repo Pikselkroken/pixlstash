@@ -156,7 +156,7 @@ export const OPERATIONS = [
 ];
 
 /** Where the operation pages keep what each workflow's check answered. */
-export const FIT_CACHE_KEY = "pixlstash:operationFits:v1";
+export const FIT_CACHE_KEY = "pixlstash:operationFits:v2";
 
 /** @returns {?Object} the operation with this id. */
 export function operationById(id) {
@@ -209,7 +209,8 @@ const SHORT = {
  *
  * @param {{groups?: Array<Object>}} answer
  * @param {{pictureInput?: boolean}} [options]
- * @returns {{fits: boolean, checked: boolean, text: string, tip: string}}
+ * @returns {{fits: boolean, checked: boolean, text: string, tip: string,
+ *   download?: string[]}}
  */
 export function fitFromPreflight(answer, { pictureInput = true } = {}) {
   const reasons = (answer?.groups || [])
@@ -227,12 +228,24 @@ export function fitFromPreflight(answer, { pictureInput = true } = {}) {
     };
   }
   if (!reasons.length) return { fits: true, checked: true, text: "Fits", tip: "" };
-  return {
+  const fit = {
     fits: false,
     checked: true,
     text: SHORT[reasons[0].code] || "Will not run",
     tip: readReason(reasons[0]).text,
   };
+  // Only models stand in its way: `download` lists the missing files
+  // PixlStash knows where to get (maybe none), so the row can offer them and
+  // be checked again when one lands.
+  const MODEL_CODES = [MISSING_MODELS, MODELS_DOWNLOADING];
+  if (reasons.every((reason) => MODEL_CODES.includes(reason.code))) {
+    fit.download = reasons
+      .filter((reason) => reason.code === MISSING_MODELS)
+      .flatMap((reason) => reason.models || [])
+      .filter((model) => model?.file && model.downloadable)
+      .map((model) => String(model.file));
+  }
+  return fit;
 }
 
 /**

@@ -182,6 +182,7 @@ import {
   openHeldInComfyui,
   useComfyuiOpen,
 } from "../../composables/useComfyuiOpen";
+import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { errorMessage } from "../../utils/apiError";
@@ -199,6 +200,7 @@ const props = defineProps({
 
 const store = useWorkflowsStore();
 const operations = useWorkflowOperationsStore();
+const tasksStore = useTasksStore();
 const { canOpenComfyui } = useComfyuiOpen();
 const headId = useId();
 
@@ -329,15 +331,16 @@ async function checkOne(card, cached) {
   return sheetFit(full, answer, reference) || fit;
 }
 
-/** Check every workflow that may fit, the menu's first, one at a time. */
-async function checkAll({ cached = true } = {}) {
+/** Check every workflow that may fit, the menu's first, one at a time.
+ * The ids in *redo* are asked afresh, whatever is remembered. */
+async function checkAll({ cached = true, redo = new Set() } = {}) {
   const mine = ++run;
   const order = [...shipped.value, ...listed.value, ...candidates.value];
   const queue = [...new Map(order.map((card) => [card.id, card])).values()];
   const remembered = cached ? readCache() : {};
   const known = {};
   for (const card of queue) {
-    const hit = remembered[cacheKey(card)];
+    const hit = !redo.has(card.id) && remembered[cacheKey(card)];
     if (hit) known[card.id] = hit;
   }
   fits.value = known;
@@ -354,7 +357,7 @@ async function checkAll({ cached = true } = {}) {
       checkingId.value = card.id;
       let fit;
       try {
-        fit = await checkOne(card, cached);
+        fit = await checkOne(card, cached && !redo.has(card.id));
       } catch (err) {
         console.warn(`[workflows] could not check ${card.id} for ${props.operation}`, err);
         fit = {
@@ -411,6 +414,20 @@ watch(
 onBeforeUnmount(() => {
   run += 1;
 });
+
+// A landed download checks the rows that lacked models again, afresh: the
+// cached check may not see the new file yet.
+watch(
+  () => tasksStore.downloadsLanded,
+  () => {
+    const redo = new Set(
+      Object.entries(fits.value)
+        .filter(([, fit]) => fit.download)
+        .map(([id]) => id),
+    );
+    if (redo.size) void checkAll({ redo });
+  },
+);
 
 // ── Choosing ─────────────────────────────────────────────────────────────
 

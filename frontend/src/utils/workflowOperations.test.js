@@ -125,6 +125,44 @@ describe("a row's fit, from its check", () => {
     expect(down).toMatchObject({ fits: false, checked: false, text: "Not checked" });
   });
 
+  it("lists the models it can download only when models are all that is wrong", () => {
+    const models = (...list) => ({
+      code: "missing_models",
+      models: list,
+    });
+    const only = fitFromPreflight({
+      groups: [
+        {
+          reasons: [
+            models(
+              { file: "unet/a.safetensors", downloadable: true },
+              { file: "b.safetensors", downloadable: false },
+            ),
+            { code: "models_downloading", models: [{ file: "c.safetensors" }] },
+          ],
+        },
+      ],
+    });
+    expect(only).toMatchObject({ fits: false, text: "Missing model" });
+    expect(only.download).toEqual(["unet/a.safetensors"]);
+    const none = fitFromPreflight({
+      groups: [{ reasons: [models({ file: "b.safetensors" })] }],
+    });
+    expect(none.download).toEqual([]);
+    const nodes = fitFromPreflight({
+      groups: [
+        {
+          reasons: [
+            models({ file: "a.safetensors", downloadable: true }),
+            { code: "missing_nodes" },
+          ],
+        },
+      ],
+    });
+    expect(nodes.download).toBeUndefined();
+    expect(fitFromPreflight(answer()).download).toBeUndefined();
+  });
+
   it("asks a sheet for a size and, from a reference, an input and a prompt", () => {
     const sized = { defaults: [{ input_name: "width" }] };
     expect(sheetFit({ defaults: [] }, answer(), false).text).toBe("No picture size");
