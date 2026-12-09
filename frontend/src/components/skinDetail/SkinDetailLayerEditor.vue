@@ -109,7 +109,16 @@
           step="0.01"
           :data-testid="`skin-layer-${dial.key}`"
         />
-        <output>{{ fmt(dials[dial.key]) }}</output>
+        <output>
+          <span
+            v-if="dial.key === 'colour' && colourSwatch"
+            class="colour-mark skin-layer__colour-mark"
+            :style="{ '--swatch': colourSwatch }"
+            aria-hidden="true"
+            data-testid="skin-layer-colour-mark"
+          ></span>
+          {{ fmt(dials[dial.key]) }}
+        </output>
       </label>
     </template>
 
@@ -201,6 +210,13 @@ const dials = reactive(
     FRECKLE_DIALS.map(({ key }) => [key, props.layer?.[key] ?? props.limits.freckles?.[key]?.[2] ?? 0]),
   ),
 );
+// The freckle colour at the Colour slider's value, from the server's swatches (one per 0.01 step).
+const colourSwatch = computed(() => {
+  const swatches = props.layer?.colour_swatches;
+  if (!Array.isArray(swatches) || !swatches.length) return "";
+  const i = Math.round(Number(dials.colour) * (swatches.length - 1));
+  return swatches[Math.min(Math.max(i, 0), swatches.length - 1)];
+});
 const count = ref(props.limits.blemish_count?.[2] ?? 3);
 const maxMoles = computed(() => props.limits.max_moles ?? 3);
 const sizeRange = computed(() => {
@@ -481,6 +497,11 @@ function save() {
 .skin-layer__field output {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.skin-layer__colour-mark {
+  margin-right: var(--space-2);
+  vertical-align: middle;
 }
 
 .skin-layer__hint {

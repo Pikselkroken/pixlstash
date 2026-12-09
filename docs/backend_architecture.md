@@ -1954,6 +1954,11 @@ combined, 0 pixels different.
   `STRENGTH_LIMITS`, the freckle dials from `FRECKLE_LIMITS`, moles and blemishes from `MAX_MOLES` and
   `MAX_BLEMISHES`. A mole's size is checked in `apply.check_layer` against (0, 20] mm. The blemish count
   default (3) is the only number the skin-detail service declares itself.
+- **The freckle Colour slider's mark** comes with the layer: `layer_view` adds `colour_swatches`, 101
+  `#rrggbb` strings, one per 0.01 step of the colour dial (`layers.freckle_swatches`). Each is the layer's
+  own stored rule drawn through `freckle_tint`, the tint `draw_freckles` uses, as a freckle core darkened by
+  `SWATCH_DROP` on the fixed light skin `SWATCH_SKIN_LAB`. It shows the freckle colour only: not the
+  picture's skin, the layer strength or the map tint the colour dial also adds.
 - **A freckle map is made from numbers, not from a picture** (`build.freckle_maps`, research idea 139).
   `POST .../layers` with `kind: "freckles"` and an optional `seed` makes the map on the CPU in about a
   second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
