@@ -1857,6 +1857,8 @@ def test_an_operation_menu_is_stored_in_order_and_replaced_whole(shelf_env):
 def test_an_operation_menu_refuses_an_unknown_operation_and_bad_ids(shelf_env):
     owner = shelf_env.owner
     assert owner.put(f"{API}/workflow-operations/upscale", json={}).status_code == 422
+    # Image to Image is one: the Edit tab lists only what its menu does.
+    assert owner.put(f"{API}/workflow-operations/img2img", json={}).status_code == 200
     for body in ({"listed": [""]}, {"listed": ["x"] * 501}, {"extra": 1}):
         r = owner.put(f"{API}/workflow-operations/object_sheet", json=body)
         assert r.status_code == 422, (r.status_code, r.text)

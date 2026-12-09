@@ -2997,7 +2997,7 @@ random rather than only on fixtures.
 #### Each operation's workflow menu
 
 `workflow_operation_choice` holds, per operation (`character_sheet`,
-`object_sheet`, `inpaint`, `outpaint`, `face_detailer`), which workflows its menu lists:
+`object_sheet`, `img2img`, `inpaint`, `outpaint`, `face_detailer`), which workflows its menu lists:
 `listed` (the owner's own, in menu order) and `off` (PixlStash's own they
 switched off), both JSON arrays of workflow ids, and `default_id`. No row
 means the default: PixlStash's own workflows that fit. It is a v2 hub table
@@ -3400,8 +3400,8 @@ topology (a core hash, a slot mark, a model fix) reaches it from an automatic
 workflow or the other way; `workflow_index` files it as a `Workflow` with no
 topologies, no variants and itself as `base_card`. `find_card` reads its one card's rows,
 and `find_workflow` a manual id's own row or, for an automatic id, the automatic
-cards alone, never every manual document: the Edit tab pre-flights every edit
-card, and each pre-flight read every workflow in the hub twice. Identical copies are
+cards alone, never every manual document: the Edit tab pre-flights each card its
+menus list, and each pre-flight read every workflow in the hub twice. Identical copies are
 allowed and stay apart. It is always `imported`, so no manual workflow
 is ever a one-off: those are workflows known
 from their pictures alone. A model fix is refused on it (409); its graph changes
