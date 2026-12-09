@@ -7124,7 +7124,8 @@ importing part of a run is the exception, because the steps land as one
 `adapter_stack` and the point of the stack is that the run stays together. That
 fill is keyed on the run's NAME, not on the computed's identity — a reload
 replaces `runs` on every window focus, and refilling there would silently
-re-tick a checkpoint the reader had just excluded.
+re-tick a checkpoint the reader had just excluded. A reload writes no steps of
+its own either, so a tick changed while a read is out stays when it lands.
 
 **The verbs live in the shared selection pill** (`.selbar`, promoted from
 `ShelfSelectionBar.vue`'s scoped block into `App.css` for the same reason
