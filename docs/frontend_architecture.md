@@ -8150,7 +8150,11 @@ whose menu lists workflows: Character sheet, Object sheet, Inpaint and
 Outpaint. A row's count is how many its menu lists. Picking one sets
 `useWorkflowOperationsStore().shown`, and `WorkflowsView` shows
 `OperationWorkflowsPanel` in place of the grid, with `OperationInspector` in
-the rail. Places, facets and Templates clear it. `?operation=<id>` opens a
+the rail. Places, facets and Templates clear it. Showing a page, however it
+was opened, clears the Type, checkpoint and Base model facets (a watch in
+`WorkflowsView`): the page lists every workflow, so a facet left on would
+only leave its chip over the page and narrow the grid on return. The place
+(Favourites, Recently used) and the name search are kept. `?operation=<id>` opens a
 page, and taking the query away while the screen is open (the title bar's
 Workflows) goes back to the grid; a page picked in the sidebar has no query
 and stays across visits, as Templates does. The store reads the query from
