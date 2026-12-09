@@ -1672,6 +1672,89 @@ describe("useDedupStore - counts", () => {
     expect(store.countsLoaded).toBe(false);
   });
 
+  // The server answers count reads on parallel threads, so two reads can land
+  // in either order. The badge must end on the answer to the newer one.
+  it("ends on the newer count when an older read lands last", async () => {
+    let serverCount = 10;
+    const pending = [];
+    getCounts.mockImplementation(() => {
+      const counted = serverCount;
+      return new Promise((resolve) => {
+        pending.push(() =>
+          resolve({ unresolved_groups: counted, by_tier: {} }),
+        );
+      });
+    });
+    const store = useDedupStore();
+    const older = store.refreshCounts();
+    serverCount = 9;
+    const newer = store.refreshCounts();
+    // The network hands back the newest request's answer first.
+    while (pending.length) {
+      pending.pop()();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await Promise.all([older, newer]);
+    expect(store.openCount).toBe(9);
+  });
+
+  // A verdict ticks the badge down before the server has counted it. A read
+  // already on the wire (the scan poll, a sidebar refresh) counted the group
+  // the verdict took off, and must not put it back when it lands.
+  it("keeps a verdict's tick when a read asked before it lands", async () => {
+    servePage([group("g1"), group("g2")], { total: 2 });
+    stackGroup.mockResolvedValue({});
+    getCounts.mockResolvedValue({ unresolved_groups: 2, by_tier: {} });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    await store.refreshCounts();
+    expect(store.openCount).toBe(2);
+
+    let answerEarlierRead;
+    getCounts.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerEarlierRead = () =>
+            resolve({ unresolved_groups: 2, by_tier: {} });
+        }),
+    );
+    const earlierRead = store.refreshCounts();
+    // The verdict's own reconcile stays on the wire, so the earlier read is
+    // the only answer to land.
+    getCounts.mockImplementation(() => new Promise(() => {}));
+    await store.stack(store.groups[0]);
+    expect(store.openCount).toBe(1);
+
+    answerEarlierRead();
+    await earlierRead;
+    expect(store.openCount).toBe(1);
+  });
+
+  // A logout or a share link changes the session under a count read. The read
+  // queued behind it was asked for by the previous session and never goes
+  // out, and the old read landing late does not free the new session's slot.
+  it("drops the queued count read on reset", async () => {
+    const pending = [];
+    getCounts.mockImplementation(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const store = useDedupStore();
+    store.refreshCounts();
+    const queued = store.refreshCounts([{ scopeType: "set", scopeId: 12 }]);
+    store.reset();
+    expect(await queued).toBe(null);
+
+    store.refreshCounts();
+    expect(getCounts).toHaveBeenCalledTimes(2);
+    store.refreshCounts();
+    pending[0]({ unresolved_groups: 5, by_tier: {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(getCounts).toHaveBeenCalledTimes(2);
+    expect(getCounts).not.toHaveBeenCalledWith(
+      expect.objectContaining({ scopes: [{ scopeType: "set", scopeId: 12 }] }),
+    );
+  });
+
   // The badge comes back with any scoped request, so a context menu opening
   // also refreshes the sidebar and the two cannot disagree.
   it("caches a per-scope count and refreshes the badge with it", async () => {
