@@ -168,6 +168,21 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it.each([408, 429])(
+    "sends a batch again after a %i, which asks for a later try",
+    async (code) => {
+      stagedWhole();
+      api.stageFiles.mockRejectedValueOnce(
+        answered(code, { detail: "Later." }),
+      );
+      await startImport();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.stageFiles).toHaveBeenCalledTimes(2);
+      expect(wrapper.emitted("import-error")).toBeUndefined();
+    },
+  );
+
   it.each([
     ["no answer", unanswered],
     ["a gateway timeout", () => answered(504, "<html>504</html>")],

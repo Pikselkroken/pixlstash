@@ -532,9 +532,11 @@ async function startImport(files, options = {}) {
             );
           }
           // A refusal is the server's answer, and sending the batch again
-          // gets the same one.
+          // gets the same one. 408 and 429 ask for a later try instead.
           const status = err?.response?.status;
-          if (bodySent || (status >= 400 && status < 500)) break;
+          const refused =
+            status >= 400 && status < 500 && status !== 408 && status !== 429;
+          if (bodySent || refused) break;
           if (attempt < MAX_RETRIES) {
             await sleep(1000);
           }
