@@ -1199,11 +1199,13 @@ def test_a_watch_folder_the_server_cannot_read_is_said_once(
     """A watch folder, or a folder in it, that the server may not list imports
     nothing. Wrong if the scan says nothing about it, passes over a folder
     behind a parent it may not enter as missing, says it again on every scan,
-    or stops importing the rest of the watch folder."""
+    leaves out a folder in it that it could not list, or stops importing the
+    rest of the watch folder."""
     locked = tmp_path / "locked"
     behind = tmp_path / "gate" / "watch"
     part = tmp_path / "part"
-    for folder in (locked, behind, part / "sub"):
+    unlisted = (part / "sub", part / "other")
+    for folder in (locked, behind, *unlisted):
         folder.mkdir(parents=True)
     (part / "picture.png").write_bytes(b"png")
     finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
@@ -1213,7 +1215,7 @@ def test_a_watch_folder_the_server_cannot_read_is_said_once(
         ImportFolder(id=index, folder=str(folder), label=folder.name)
         for index, folder in enumerate((locked, behind, part), 1)
     ]
-    locks = (locked, behind.parent, part / "sub")
+    locks = (locked, behind.parent, *unlisted)
     logger_name = missing_watch_folder_import_finder.logger.name
 
     try:
@@ -1232,6 +1234,11 @@ def test_a_watch_folder_the_server_cannot_read_is_said_once(
         for folder in (locked, behind, part)
     }
     assert said == {"locked": 1, "watch": 1, "part": 1}
+    (part_said,) = [
+        r.getMessage() for r in caplog.records if str(part) in r.getMessage()
+    ]
+    for folder in unlisted:
+        assert os.path.join(os.path.realpath(part), folder.name) in part_said
     assert [c["file_path"] for c in task._candidate_files] == [
         os.path.join(os.path.realpath(part), "picture.png")
     ]

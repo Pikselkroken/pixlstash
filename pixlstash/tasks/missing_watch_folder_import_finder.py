@@ -319,7 +319,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                         "imported: %s",
                         len(names),
                         folder,
-                        unlisted[0],
+                        "; ".join(str(error) for error in unlisted),
                     )
                 self._unlisted_by_folder[int(entry.id)] = names
 
