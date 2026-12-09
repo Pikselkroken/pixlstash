@@ -288,6 +288,23 @@ def final_path_of_handle(handle: int) -> str:
     return resolved
 
 
+# Any non-empty string with no NUL or newline, applied with fullmatch() to a
+# path that has been through realpath: the repository's CodeQL-recognised
+# path-injection barrier (as in routes/filesystem.py and trusted_sqlite.py).
+_SAFE_RESOLVED_PATH_RE = re.compile(r"[^\x00\n]+")
+
+
+def _resolved_clean(path: str) -> str:
+    """*path* resolved, as a CodeQL-recognised clean string.
+
+    Raises ``OSError`` for a path with a NUL or newline, which no file has.
+    """
+    match = _SAFE_RESOLVED_PATH_RE.fullmatch(real_path(path))
+    if match is None:
+        raise OSError(f"{path!r} is not a usable file path")
+    return match.group(0)
+
+
 def open_within(path: str, folder: str) -> BinaryIO:
     """Open the regular file *path* to read, checked on the handle to lie
     inside *folder*.
@@ -309,8 +326,10 @@ def open_within(path: str, folder: str) -> BinaryIO:
     file (``shutil.SpecialFileError``, after an open that does not wait for a
     named pipe's writer) or cannot be opened.
     """
+    resolved = _resolved_clean(path)
     if os.name == "nt":
-        handle = open(path, "rb")
+        # Opened by its resolved name; the handle's own path is what counts.
+        handle = open(resolved, "rb")
         try:
             resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
             if not is_within(resolved, folder):
@@ -319,7 +338,6 @@ def open_within(path: str, folder: str) -> BinaryIO:
             handle.close()
             raise
     else:
-        resolved = real_path(path)
         if not is_within(resolved, folder):
             raise OSError(f"{path} leads to {resolved}, outside {folder}")
         parent = open_folder_nofollow(os.path.dirname(resolved))
