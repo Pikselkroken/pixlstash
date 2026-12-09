@@ -417,7 +417,7 @@ class WatchFolderImportTask(BaseTask):
                     # Import folders have no per-folder suffix config, so probe the
                     # known conventions; any tags are stashed on the row for the
                     # inserter below.
-                    attach_sidecars(pic, file_path, folder)
+                    attach_sidecars(pic, file_path, folder, resolved=True)
 
                     self._unsaved.append(pic)
                     pass_full_shas[full_sha] = file_path

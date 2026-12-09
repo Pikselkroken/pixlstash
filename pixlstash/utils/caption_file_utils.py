@@ -26,6 +26,7 @@ from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
 from pixlstash.utils.path_utils import (
+    is_within,
     open_within,
     real_path,
     require_regular_file,
@@ -157,9 +158,9 @@ def sidecar_path(image_path: str, suffix: str) -> str:
     return os.path.splitext(image_path)[0] + suffix
 
 
-def classify_sidecar(path: str, folder: str) -> str | None:
+def classify_sidecar(path: str, folder: str, *, resolved: bool = False) -> str | None:
     """The kind `sniff_caption` reads out of *path*, or ``None`` for a non-caption."""
-    sniffed = sniff_caption(path, folder)
+    sniffed = sniff_caption(path, folder, resolved=resolved)
     return sniffed and sniffed[0]
 
 
@@ -169,7 +170,14 @@ def classify_sidecar(path: str, folder: str) -> str | None:
 _refused_captions: dict[str, str] = {}
 
 
-def _out_of_bounds(path: str, folder: str) -> bool:
+def _bound(folder: str, resolved: bool) -> str:
+    """The folder a caption read is bounded by: *folder* as given when the
+    caller resolved it already, so a folder swapped for a link since then does
+    not move the bound to where the link leads."""
+    return folder if resolved else real_path(folder)
+
+
+def _out_of_bounds(path: str, folder: str, *, resolved: bool = False) -> bool:
     """Whether *path*, through any link on it, resolves outside *folder* or into
     a restricted system directory (`validate_reference_folder_path`) that
     *folder* is not itself in; logged the first time it is refused.
@@ -180,16 +188,23 @@ def _out_of_bounds(path: str, folder: str) -> bool:
     read rooted at ``/``). A folder inside one, such as a library configured
     under ``/run/media``, is bounded by itself alone, or none of its captions
     would be read.
+
+    *resolved*: *folder* is already resolved and is not resolved again.
     """
     try:
-        resolved = resolve_path_within(folder, path)
+        if resolved:
+            target = real_path(path)
+            if not is_within(target, folder):
+                raise ValueError(f"{path} is not within {folder}")
+        else:
+            target = resolve_path_within(folder, path)
     except ValueError:
         refusal = f"it leads outside the folder {folder}"
     else:
         refusal = (
             None
             if validate_reference_folder_path(folder)
-            else validate_reference_folder_path(resolved)
+            else validate_reference_folder_path(target)
         )
     if not refusal:
         _refused_captions.pop(path, None)
@@ -205,7 +220,9 @@ _SNIFF_BYTES = 4096
 _EXCERPT_CHARS = 100
 
 
-def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
+def sniff_caption(
+    path: str, folder: str, *, resolved: bool = False
+) -> tuple[str, str] | None:
     """Classify one caption file and say what it starts with.
 
     The one place a kind is decided from a file: the folder read's caption
@@ -223,10 +240,10 @@ def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
     being read, or into a restricted system directory *folder* is not in.
     """
     name = os.path.basename(path)
-    if _out_of_bounds(path, folder):
+    if _out_of_bounds(path, folder, resolved=resolved):
         return None
     try:
-        with open_within(path, real_path(folder)) as fh:
+        with open_within(path, _bound(folder, resolved)) as fh:
             head = fh.read(_SNIFF_BYTES)
     except OSError as exc:
         logger.warning("Could not read caption file %s: %s", path, exc)
@@ -259,7 +276,12 @@ def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
 
 
 def resolve_typed_sidecar(
-    image_path: str, sidecar_type: str, configured_suffix: str | None, folder: str
+    image_path: str,
+    sidecar_type: str,
+    configured_suffix: str | None,
+    folder: str,
+    *,
+    resolved: bool = False,
 ) -> str | None:
     """Return the existing sidecar path of *sidecar_type* for *image_path*.
 
@@ -288,7 +310,7 @@ def resolve_typed_sidecar(
             continue
         # Unambiguous suffixes classify by name; the trailing ".txt" needs the
         # content check so it is only claimed by the matching type.
-        if classify_sidecar(candidate, folder) == sidecar_type:
+        if classify_sidecar(candidate, folder, resolved=resolved) == sidecar_type:
             return candidate
     return None
 
@@ -408,22 +430,23 @@ def writeback_path(
         return None
 
 
-def read_caption_text(path: str, folder: str) -> str | None:
+def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str | None:
     """The raw text of a caption file, or ``None`` when it could not be read.
 
     An empty file reads as ``""``, so callers can tell the owner clearing a
     caption from a read that failed. ``None`` without reading it when *path*
     leads outside *folder*, the folder being read, or into a restricted system
-    directory *folder* is not in.
+    directory *folder* is not in. *resolved*: *folder* is already resolved.
     """
-    if _out_of_bounds(path, folder):
+    if _out_of_bounds(path, folder, resolved=resolved):
         return None
     try:
         # Checked on the handle as well, so a link swapped in since the check
         # above is not read through.
-        handle = open_within(path, real_path(folder))
-        with io.TextIOWrapper(handle, encoding="utf-8-sig", errors="replace") as fh:
-            return fh.read()
+        with open_within(path, _bound(folder, resolved)) as handle:
+            return io.TextIOWrapper(
+                handle, encoding="utf-8-sig", errors="replace"
+            ).read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
         return None
@@ -462,7 +485,11 @@ def read_description_sidecar(path: str, folder: str) -> str | None:
 
 
 def _first_existing_sidecar(
-    image_path: str, sidecar_type: str, suffixes: list[str] | None, folder: str
+    image_path: str,
+    sidecar_type: str,
+    suffixes: list[str] | None,
+    folder: str,
+    resolved: bool,
 ) -> str | None:
     """The sidecar of *sidecar_type* beside *image_path*, by the owner's rule.
 
@@ -471,7 +498,9 @@ def _first_existing_sidecar(
     nothing of that kind.
     """
     if suffixes is None:
-        return resolve_typed_sidecar(image_path, sidecar_type, None, folder)
+        return resolve_typed_sidecar(
+            image_path, sidecar_type, None, folder, resolved=resolved
+        )
     for suffix in suffixes:
         try:
             candidate = sidecar_path(image_path, suffix)
@@ -489,6 +518,8 @@ def attach_sidecars(
     folder: str,
     tags_suffixes: list[str] | None = None,
     description_suffixes: list[str] | None = None,
+    *,
+    resolved: bool = False,
 ) -> list[str]:
     """Record the sidecars beside *file_path* on an unsaved picture.
 
@@ -504,7 +535,8 @@ def attach_sidecars(
     they are stashed on ``pic._sidecar_tags`` for the inserter to persist.
 
     *folder* is the folder being read: a sidecar that leads outside it is not
-    read (`read_caption_text`).
+    read (`read_caption_text`). *resolved*: *folder* is already resolved, as
+    a watch folder's is by its scan, and is not resolved again.
 
     *tags_suffixes* / *description_suffixes*: ``None`` probes the known
     conventions; a list is the suffixes the owner confirmed for that kind, in
@@ -512,20 +544,20 @@ def attach_sidecars(
     """
     tags: list[str] = []
     tags_path = _first_existing_sidecar(
-        file_path, SIDECAR_TYPE_TAGS, tags_suffixes, folder
+        file_path, SIDECAR_TYPE_TAGS, tags_suffixes, folder, resolved
     )
     if tags_path:
-        text = read_caption_text(tags_path, folder)
+        text = read_caption_text(tags_path, folder, resolved=resolved)
         if text is not None:
             pic.tags_file = tags_path
             pic.tags_file_mtime = get_sidecar_mtime(tags_path)
             tags = parse_caption_tags(text)
 
     description_path = _first_existing_sidecar(
-        file_path, SIDECAR_TYPE_DESCRIPTION, description_suffixes, folder
+        file_path, SIDECAR_TYPE_DESCRIPTION, description_suffixes, folder, resolved
     )
     if description_path:
-        raw = read_caption_text(description_path, folder)
+        raw = read_caption_text(description_path, folder, resolved=resolved)
         if raw is not None:
             pic.description_file = description_path
             pic.description_file_mtime = get_sidecar_mtime(description_path)

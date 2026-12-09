@@ -1625,24 +1625,26 @@ def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=Fa
         ),
     ],
 )
-@pytest.mark.parametrize("swapped_in", ["link", "file"])
+@pytest.mark.parametrize("swapped_in", ["link", "file", "folder"])
 def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
     tmp_path, monkeypatch, moment, swapped_in
 ):
     """The import checks a file by its path, then opens it. Anyone who can
     write to the folder can swap the file in between: after the link check
     (*check*), or after the open resolved the path and before it walked to it
-    (*resolve*). Wrong if a link to a file outside swapped in is imported, or
-    if a plain file swapped in is not imported as the file it now is."""
+    (*resolve*). Wrong if a link to a file outside swapped in, or the file's
+    folder swapped for a link to a folder outside, is imported, or if a plain
+    file swapped in is not imported as the file it now is."""
     root = Path(os.path.realpath(tmp_path))
     watch = root / "watch"
     outside = root / "outside"
-    watch.mkdir()
+    (watch / "sub").mkdir(parents=True)
     outside.mkdir()
     Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
-    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "picture.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "picture.png")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "sub" / "picture.png")
     Image.new("RGB", (8, 8), color=(0, 200, 0)).save(root / "replacement.png")
-    target = str(watch / "picture.png")
+    target = str(watch / "sub" / "picture.png")
     try:
         (root / "probe").symlink_to(outside / "secret.png")
     except (OSError, NotImplementedError):
@@ -1651,6 +1653,10 @@ def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
 
     def swap():
         swapped.append(target)
+        if swapped_in == "folder":
+            (watch / "sub").rename(root / "scanned")
+            (watch / "sub").symlink_to(outside, target_is_directory=True)
+            return
         os.remove(target)
         if swapped_in == "link":
             os.symlink(outside / "secret.png", target)
@@ -1686,13 +1692,12 @@ def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
     pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
 
     assert swapped == [target], "the swap hook never ran"
-    if swapped_in == "link":
-        assert pictures == []
-    else:
+    if swapped_in == "file":
         assert [pic.pixel_sha for pic in pictures] == [
             ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
         ]
-    assert (outside / "secret.png").exists()
+    else:
+        assert pictures == []
 
 
 def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
@@ -1709,6 +1714,8 @@ def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
     outside.mkdir()
     (outside / "notes.txt").write_text("Private notes kept outside the folder.")
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "honest.png")
+    (watch / "honest.txt").write_text("A quiet forest at noon.")
     sidecar = str(watch / "own.txt")
     (watch / "own.txt").write_text("A calm lake at dawn.")
     try:
@@ -1720,12 +1727,12 @@ def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
     def hook():
         check = caption_file_utils._out_of_bounds
 
-        def check_plain_then_link(path, folder):
+        def check_plain_then_link(path, folder, **kwargs):
             if path != sidecar:
-                return check(path, folder)
+                return check(path, folder, **kwargs)
             os.remove(sidecar)
             Path(sidecar).write_text("A calm lake at dawn.")
-            refused = check(path, folder)
+            refused = check(path, folder, **kwargs)
             os.remove(sidecar)
             os.symlink(outside / "notes.txt", sidecar)
             swapped.append(path)
@@ -1736,6 +1743,48 @@ def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
     pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
 
     assert swapped, "the swap hook never ran"
+    assert {(pic.original_file_name, pic.description) for pic in pictures} == {
+        ("honest.png", "A quiet forest at noon."),
+        ("own.png", None),
+    }
+
+
+def test_a_watch_folder_swapped_for_a_link_before_its_sidecars_are_read(
+    tmp_path, monkeypatch
+):
+    """A picture's sidecars are read after its file. Anyone who can write to the
+    watch folder's parent can swap the folder for a link in between. Wrong if a
+    sidecar is then read from where the link leads, because the bound moved
+    with the folder."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    elsewhere = root / "elsewhere"
+    watch.mkdir()
+    elsewhere.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    (elsewhere / "own.txt").write_text("Private notes kept outside the folder.")
+    try:
+        (root / "probe").symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    swapped = []
+
+    def hook():
+        attach = watch_folder_import_task.attach_sidecars
+
+        def swap_then_attach(*args, **kwargs):
+            watch.rename(root / "scanned")
+            watch.symlink_to(elsewhere, target_is_directory=True)
+            swapped.append(str(watch))
+            return attach(*args, **kwargs)
+
+        monkeypatch.setattr(
+            watch_folder_import_task, "attach_sidecars", swap_then_attach
+        )
+
+    pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
+
+    assert swapped == [str(watch)], "the swap hook never ran"
     assert [(pic.original_file_name, pic.description) for pic in pictures] == [
         ("own.png", None)
     ]
