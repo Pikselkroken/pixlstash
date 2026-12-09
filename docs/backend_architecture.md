@@ -1888,8 +1888,8 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-1.10; 1.10 draws every program freckle of the full face, and the judged half face is 0.67) and `nose` (0-1) dials. `moles`: up to 3 moles, each
-  face-map (u, v) and size in mm. `blemishes`: up to 8 records (faded / red / healed, each with a seed).
+  seeded program freckles for the `amount` (0-1.10; 1.10 draws every program freckle of the full face, and the judged half face is 0.67) and `nose` (0-1) dials, and the 0-1 `size` (a few program freckles grow much larger), `uneven` (clumps them, drops their minimum gap, ragged outlines, spread darkness) and `colour` (warmer, more saturated freckles and map) dials. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials` numbers into it. `moles`: up to 3 moles, each
+  face-map (u, v) and size in mm. `blemishes`: up to 24 records (faded / red / healed, each with a seed).
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
   layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
   them (`apply.check_strength`, `check_layer`). Do not widen one without a new judged round.
@@ -1932,7 +1932,7 @@ combined, 0 pixels different.
 - **Limits** come from the core (`GET .../skin-detail` returns them as `limits`): strengths from
   `STRENGTH_LIMITS`, the freckle dials from `FRECKLE_LIMITS`, moles and blemishes from `MAX_MOLES` and
   `MAX_BLEMISHES`. A mole's size is checked in `apply.check_layer` against (0, 20] mm. The blemish count
-  default (6) is the only number the skin-detail service declares itself.
+  default (3) is the only number the skin-detail service declares itself.
 - **A freckle map is made from numbers, not from a picture** (`build.freckle_maps`, research idea 139).
   `POST .../layers` with `kind: "freckles"` and an optional `seed` makes the map on the CPU in about a
   second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
@@ -1952,7 +1952,7 @@ combined, 0 pixels different.
   that cannot be measured or drawn is reported through `report_error` as "A face of <name> was left as it
   was: <reason>", and the picture is returned unchanged when no person on it has a set.
 - **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin, plus a
-  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose} | {moles} | {count}}`,
+  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose, size, uneven, colour} | {moles} | {count}}`,
   applied by `_drafted` to a copy of the layer and checked by `check_layer`; a blemish count is placed with the
   layer's seed away from the person's moles, as a save places it). It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
   the CORS middleware, `expose_headers`).

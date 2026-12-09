@@ -35,7 +35,12 @@ from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
-from pixlstash.skin_detail.layers import MAX_BLEMISHES, MAX_MOLES
+from pixlstash.skin_detail.layers import (
+    FRECKLE_LIMITS,
+    MAX_BLEMISHES,
+    MAX_MOLES,
+    default_rule,
+)
 
 logger = get_logger(__name__)
 
@@ -105,6 +110,9 @@ class LayerPatch(BaseModel):
     name: Optional[Name] = None
     amount: Optional[float] = None
     nose: Optional[float] = None
+    size: Optional[float] = None
+    uneven: Optional[float] = None
+    colour: Optional[float] = None
     moles: Optional[list[dict[str, Any]]] = Field(default=None, max_length=MAX_MOLES)
     picture_id: Optional[int] = None
     face_id: Optional[int] = None
@@ -137,6 +145,9 @@ class LayerDraft(BaseModel):
 
     amount: Optional[float] = None
     nose: Optional[float] = None
+    size: Optional[float] = None
+    uneven: Optional[float] = None
+    colour: Optional[float] = None
     moles: Optional[list[MapPoint]] = Field(default=None, max_length=MAX_MOLES)
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
 
@@ -184,7 +195,7 @@ class _Answer(BaseModel):
 
 
 class LayerOut(_Answer):
-    """A saved layer. ``amount``/``nose`` on freckles, ``moles`` on moles, ``blemishes`` and ``seed`` on
+    """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes`` and ``seed`` on
     blemishes."""
 
     id: int
@@ -591,10 +602,15 @@ def create_router(server) -> APIRouter:
         try:
             if body.moles is not None and kind != "moles":
                 raise ValueError("Only a mole layer has moles.")
-            if (
-                body.amount is not None or body.nose is not None
-            ) and kind != "freckles":
-                raise ValueError("Only a freckle layer has amount and nose.")
+            dials = {
+                k: getattr(body, k)
+                for k in FRECKLE_LIMITS
+                if getattr(body, k) is not None
+            }
+            if dials and kind != "freckles":
+                raise ValueError(
+                    "Only a freckle layer has amount, nose, size, uneven and colour."
+                )
             if (body.count is not None or body.reshuffle) and kind != "blemishes":
                 raise ValueError("Only a blemish layer has a count and reshuffles.")
             moles = None
@@ -613,11 +629,10 @@ def create_router(server) -> APIRouter:
             row = _own_layer(session, character_id, layer_id)
             layer = S.load_layer_json(row)
             try:
-                if row.kind == "freckles":
-                    if body.amount is not None:
-                        layer["amount"] = body.amount
-                    if body.nose is not None:
-                        layer["nose"] = body.nose
+                if row.kind == "freckles" and dials:
+                    layer.update(dials)
+                    # A layer saved before the dials keeps their drawing numbers from now on.
+                    layer["draw"].setdefault("dials", default_rule("freckles")["dials"])
                 elif row.kind == "moles" and moles is not None:
                     layer["moles"] = moles
                 elif row.kind == "blemishes" and (

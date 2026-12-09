@@ -153,6 +153,8 @@ def test_freckle_maps_shapes_and_fields(scene):
     )
     f = scene["fields"]
     assert f["amount"] == 0.24 and f["nose"] == 0.3
+    # A new layer starts with the freckles' newer look: bigger, uneven and browner than a layer saved before.
+    assert (f["size"], f["uneven"], f["colour"]) == (0.5, 0.5, 0.6)
     assert set(f["seeds"]) == {"nose", "face", "face_thin", "map_thin"}
     assert all(isinstance(v, int) and v >= 0 for v in f["seeds"].values())
     assert f["map"] == {"master_blur_map_px": 1.422}

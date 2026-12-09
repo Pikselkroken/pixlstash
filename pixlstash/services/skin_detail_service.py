@@ -40,6 +40,7 @@ from pixlstash.skin_detail.layers import (
     MAX_BLEMISHES,
     MAX_MOLES,
     STRENGTH_LIMITS,
+    freckle_dials,
 )
 from pixlstash.utils import insightface_landmarks as IL
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -49,7 +50,7 @@ logger = get_logger(__name__)
 # Under the vault: <image_root>/skin_detail/<character_id>/<uuid>.npz, one file per freckle layer.
 MAP_DIR = "skin_detail"
 # Not a core dial: how many blemishes a new blemish layer places when the request names no count.
-BLEMISH_COUNT_DEFAULT = 6
+BLEMISH_COUNT_DEFAULT = 3
 # The size slider of one mole, mm: [min, max, default]. Moles judged natural were 1.7-4.0 mm across; the owner
 # asked for larger ones, and 8 mm draws cleanly.
 MOLE_D_MM = (1.7, 8.0, 2.5)
@@ -173,8 +174,7 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
         "updated_at": iso(row.updated_at),
     }
     if row.kind == "freckles":
-        out["amount"] = layer["amount"]
-        out["nose"] = layer["nose"]
+        out.update(freckle_dials(layer))
     elif row.kind == "moles":
         out["moles"] = [dict(m, part=_part(m["u"], m["v"])) for m in layer["moles"]]
     else:
@@ -475,12 +475,12 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
 def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
 
-    ``draft`` may hold ``amount`` and ``nose`` (freckles), ``moles`` as face-map points (moles) or ``count``
+    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``moles`` as face-map points (moles) or ``count``
     (blemishes, placed with the layer's own seed away from ``avoid`` as a save would). ValueError for a setting the
     layer's kind does not have, or one outside its limits."""
     kind = layer["kind"]
     allowed = {
-        "freckles": {"amount", "nose"},
+        "freckles": set(FRECKLE_LIMITS),
         "moles": {"moles"},
         "blemishes": {"count"},
     }
@@ -488,7 +488,7 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     if wrong:
         raise ValueError(f"A {kind} layer has no {', '.join(wrong)}.")
     out = copy.deepcopy(layer)
-    for k in ("amount", "nose"):
+    for k in FRECKLE_LIMITS:
         if k in draft:
             out[k] = float(draft[k])
     if "moles" in draft:

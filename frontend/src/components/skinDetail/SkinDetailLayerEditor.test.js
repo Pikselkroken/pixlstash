@@ -10,35 +10,51 @@ import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
 
 const LIMITS = {
   strength: { freckles: [0, 1, 1], moles: [0.4, 0.65, 0.5], blemishes: [0, 1, 1] },
-  freckles: { amount: [0, 1.1, 0.24], nose: [0, 1, 0.3] },
+  freckles: {
+    amount: [0, 1.1, 0.24],
+    nose: [0, 1, 0.3],
+    size: [0, 1, 0.5],
+    uneven: [0, 1, 0.5],
+    colour: [0, 1, 0.6],
+  },
   max_moles: 3,
-  max_blemishes: 8,
-  blemish_count: [0, 8, 6],
+  max_blemishes: 24,
+  blemish_count: [0, 24, 3],
 };
 
 describe("SkinDetailLayerEditor", () => {
-  // An existing blemish layer opens at its own count (here 3, not the default
-  // 6), so saving it without touching the count keeps its blemishes.
+  // An existing blemish layer opens at its own count (here 5, not the default
+  // 3), so saving it without touching the count keeps its blemishes.
   it("an existing blemish layer opens and saves at its own count", async () => {
     const layer = {
       id: 8,
-      name: "Blemishes · three",
+      name: "Blemishes · five",
       kind: "blemishes",
       set_ids: [1],
-      blemishes: [{ id: "a" }, { id: "b" }, { id: "c" }],
+      blemishes: [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }, { id: "e" }],
     };
     const wrapper = mount(SkinDetailLayerEditor, {
       props: { layer, kind: "blemishes", characterId: 3, limits: LIMITS },
     });
-    expect(wrapper.get('[data-testid="skin-layer-count"]').element.value).toBe("3");
+    expect(wrapper.get('[data-testid="skin-layer-count"]').element.value).toBe("5");
     await wrapper.get('[data-testid="skin-layer-save"]').trigger("click");
-    expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 3 });
+    expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 5 });
   });
 
   // Each slider move is reported for the preview, with the kind's settings only; the
   // layer's visibility is its row's slider, not the editor's.
   it("reports each freckle slider move as a draft, and has no visibility slider of its own", async () => {
-    const layer = { id: 9, name: "Freckles", kind: "freckles", set_ids: [1], amount: 0.24, nose: 0.3 };
+    const layer = {
+      id: 9,
+      name: "Freckles",
+      kind: "freckles",
+      set_ids: [1],
+      amount: 0.24,
+      nose: 0.3,
+      size: 0,
+      uneven: 0.2,
+      colour: 0,
+    };
     const wrapper = mount(SkinDetailLayerEditor, {
       props: { layer, kind: "freckles", characterId: 3, limits: LIMITS },
     });
@@ -46,7 +62,11 @@ describe("SkinDetailLayerEditor", () => {
     const amount = wrapper.get('[data-testid="skin-layer-amount"]');
     expect(amount.attributes("max")).toBe("1.1");
     await amount.setValue(0.9);
-    expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ amount: 0.9, nose: 0.3 });
+    expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ amount: 0.9, nose: 0.3, size: 0, uneven: 0.2, colour: 0 });
+    // The layer's own dials, not the defaults, so an old layer (size and colour 0) opens as it draws.
+    expect(wrapper.get('[data-testid="skin-layer-size"]').element.value).toBe("0");
+    await wrapper.get('[data-testid="skin-layer-colour"]').setValue(0.7);
+    expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ amount: 0.9, nose: 0.3, size: 0, uneven: 0.2, colour: 0.7 });
     expect(wrapper.find('[data-testid="skin-layer-strength"]').exists()).toBe(false);
     expect(wrapper.text()).not.toContain("Darkness");
   });
