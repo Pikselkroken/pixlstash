@@ -201,7 +201,7 @@ const dials = reactive(
     FRECKLE_DIALS.map(({ key }) => [key, props.layer?.[key] ?? props.limits.freckles?.[key]?.[2] ?? 0]),
   ),
 );
-const count = ref(props.limits.blemish_count?.[2] ?? 6);
+const count = ref(props.limits.blemish_count?.[2] ?? 3);
 const maxMoles = computed(() => props.limits.max_moles ?? 3);
 const sizeRange = computed(() => {
   const r = props.limits.moles_d_mm;

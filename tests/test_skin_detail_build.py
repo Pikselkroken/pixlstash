@@ -75,6 +75,14 @@ def test_place_blemishes_gives_count_records_with_unique_ids():
         recs = B.place_blemishes(3, n, [])
         assert len(recs) == n
         assert len({r["id"] for r in recs}) == n
+    # The full count still finds room with the most moles a person can have, one on each cheek and the chin.
+    moles = [
+        dict(u=300.0, v=600.0, d_mm=8.0),
+        dict(u=700.0, v=600.0, d_mm=8.0),
+        dict(u=500.0, v=880.0, d_mm=8.0),
+    ]
+    for seed in range(20):
+        assert len(B.place_blemishes(seed, MAX_BLEMISHES, moles)) == MAX_BLEMISHES
 
 
 def test_place_blemishes_refuses_a_count_outside_the_range():
