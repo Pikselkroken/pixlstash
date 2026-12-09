@@ -304,3 +304,28 @@ def test_picture_set_thumbnail_revalidates_instead_of_going_stale():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def test_an_unchanged_picture_thumbnail_is_answered_304_once_its_hour_is_up():
+    """GET /pictures/thumbnails/{id}.webp may be reused for an hour and is then
+    revalidated, so a matching If-None-Match gets a bodyless 304 carrying the
+    validator and the thumbnail's own policy."""
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _import_one_picture(client)
+        url = f"/pictures/thumbnails/{pic_id}.webp"
+        first = client.get(url)
+        assert first.status_code == 200, first.text
+        etag = first.headers["etag"]
+
+        again = client.get(url, headers={"If-None-Match": etag})
+
+        assert (again.status_code, again.content) == (304, b"")
+        assert (again.headers["etag"], again.headers["cache-control"]) == (
+            etag,
+            "private, max-age=3600, must-revalidate",
+        )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()

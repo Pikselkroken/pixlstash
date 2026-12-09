@@ -37,6 +37,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
+from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.ffmpeg_utils import ffmpeg_executable
 from pixlstash.utils.image_processing.image_utils import (
@@ -66,8 +67,9 @@ logger = get_logger(__name__)
 # revalidate afterwards - that keeps reference-folder source swaps (same URL, new
 # bytes) from serving stale forever, which the previous header-less heuristic
 # caching allowed. `private` stops shared proxies caching access-controlled
-# thumbnails. FileResponse still emits ETag/Last-Modified for cheap 304s.
-_THUMBNAIL_CACHE_HEADERS = {"Cache-Control": "private, max-age=3600, must-revalidate"}
+# thumbnails.
+_THUMBNAIL_CACHE_CONTROL = "private, max-age=3600, must-revalidate"
+_THUMBNAIL_CACHE_HEADERS = {"Cache-Control": _THUMBNAIL_CACHE_CONTROL}
 
 
 # Dedicated, bounded pool for on-the-fly thumbnail generation (full-resolution
@@ -280,10 +282,11 @@ def register_routes(router, server):
                     existing,
                     elapsed_ms,
                 )
-                return FileResponse(
+                return conditional_file_response(
+                    request,
                     existing,
                     media_type="image/webp",
-                    headers=_THUMBNAIL_CACHE_HEADERS,
+                    cache_control=_THUMBNAIL_CACHE_CONTROL,
                 )
 
         lock = generation_lock(thumbnail_generation_locks, id)
@@ -301,10 +304,11 @@ def register_routes(router, server):
                         thumb_path,
                         elapsed_ms,
                     )
-                    return FileResponse(
+                    return conditional_file_response(
+                        request,
                         thumb_path,
                         media_type="image/webp",
-                        headers=_THUMBNAIL_CACHE_HEADERS,
+                        cache_control=_THUMBNAIL_CACHE_CONTROL,
                     )
 
             def build_thumbnail_blocking() -> tuple[
@@ -358,10 +362,11 @@ def register_routes(router, server):
                     resolved_path,
                     elapsed_ms,
                 )
-                return FileResponse(
+                return conditional_file_response(
+                    request,
                     saved_thumb,
                     media_type="image/webp",
-                    headers=_THUMBNAIL_CACHE_HEADERS,
+                    cache_control=_THUMBNAIL_CACHE_CONTROL,
                 )
 
             if status == "memory-only" and thumbnail_bytes:
@@ -433,16 +438,22 @@ def register_routes(router, server):
             )
 
         if fresh_cache():
-            return FileResponse(
-                cached, media_type="image/webp", headers=_THUMBNAIL_CACHE_HEADERS
+            return conditional_file_response(
+                request,
+                cached,
+                media_type="image/webp",
+                cache_control=_THUMBNAIL_CACHE_CONTROL,
             )
 
         lock = generation_lock(storyboard_generation_locks, id)
         async with lock:
             # Another request may have made it while this one waited.
             if fresh_cache():
-                return FileResponse(
-                    cached, media_type="image/webp", headers=_THUMBNAIL_CACHE_HEADERS
+                return conditional_file_response(
+                    request,
+                    cached,
+                    media_type="image/webp",
+                    cache_control=_THUMBNAIL_CACHE_CONTROL,
                 )
 
             def build_storyboard_blocking() -> bytes | None:

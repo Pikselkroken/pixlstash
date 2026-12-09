@@ -424,6 +424,8 @@ def test_storyboard_route_serves_and_caches_a_webp(
     monkeypatch.setattr(VideoUtils, "extract_storyboard_frames", no_more_decoding)
     again = owner.get(path)
     assert again.status_code == 200 and again.content == r.content
+    unchanged = owner.get(path, headers={"If-None-Match": again.headers["etag"]})
+    assert (unchanged.status_code, unchanged.content) == (304, b"")
 
 
 def test_storyboard_route_refuses_a_still(server, owner):

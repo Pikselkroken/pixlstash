@@ -13,7 +13,7 @@ to *heuristic* caching and may reuse a regenerated thumbnail for an unbounded
 window with no revalidation, and with ``no-cache`` but no 304 handling every
 revalidation would re-send the whole image.
 
-:func:`conditional_file_response` closes both halves: it declares
+:func:`conditional_file_response` closes both halves: by default it declares
 ``private, no-cache`` (always revalidate; never store in a shared proxy, because
 these images are access-controlled) and answers a matching ``If-None-Match``
 with a bodyless 304, so the browser reuses the bytes it already has.
@@ -59,7 +59,10 @@ def file_etag(path: str) -> str | None:
 
 
 def conditional_file_response(
-    request, path: str, media_type: str = "image/png"
+    request,
+    path: str,
+    media_type: str = "image/png",
+    cache_control: str = REVALIDATE_CACHE_CONTROL,
 ) -> Response:
     """Serve *path*, answering a matching ``If-None-Match`` with a 304.
 
@@ -67,11 +70,13 @@ def conditional_file_response(
         request: The incoming ``Request``; only ``if-none-match`` is read.
         path: Absolute path to the cached file to serve.
         media_type: The response media type.
+        cache_control: The ``Cache-Control`` policy sent with the file and
+            with the 304.
 
     Returns:
         A bodyless 304 ``Response`` when the client's ETag still matches,
         otherwise a ``FileResponse`` carrying ``ETag``, ``Last-Modified`` and
-        the revalidate-always ``Cache-Control``.
+        ``Cache-Control``.
     """
     etag = file_etag(path)
     if etag is None:
@@ -79,7 +84,7 @@ def conditional_file_response(
         # heuristic caching - a thumbnail that silently goes stale is the bug
         # this helper exists to prevent.
         response = FileResponse(path, media_type=media_type)
-        response.headers["Cache-Control"] = REVALIDATE_CACHE_CONTROL
+        response.headers["Cache-Control"] = cache_control
         return response
 
     if request is not None and request.headers.get("if-none-match") == etag:
@@ -87,12 +92,12 @@ def conditional_file_response(
         # next request has nothing to revalidate against (RFC 9110 §15.4.5).
         return Response(
             status_code=304,
-            headers={"ETag": etag, "Cache-Control": REVALIDATE_CACHE_CONTROL},
+            headers={"ETag": etag, "Cache-Control": cache_control},
         )
 
     response = FileResponse(path, media_type=media_type)
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = REVALIDATE_CACHE_CONTROL
+    response.headers["Cache-Control"] = cache_control
     try:
         response.headers["Last-Modified"] = formatdate(
             os.stat(path).st_mtime, usegmt=True
