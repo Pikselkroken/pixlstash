@@ -104,6 +104,7 @@ from pixlstash.services.workflow_hash import asset_reference, normalized_filenam
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
+from tests.test_scrapheap_retention import _sqlite_variable_limit
 from tests.utils import (
     bearer_client,
     let_next_insert_reuse_id,
@@ -4442,6 +4443,72 @@ class TestResourceScopedReadTokenIsolation:
         assert {"tag-a-only", "tag-b-only"} <= owner_tags, (
             f"Owner did not see full tag vocab: {owner_tags}"
         )
+
+    def test_filter_menus_of_a_scope_past_the_sqlite_variable_limit(self, env):
+        """A set link holding more pictures than SQLite binds in one statement
+        lists its own checkpoints, LoRAs and tags, and still not set B's."""
+        self._seed_comfyui_vocab(env.server, env.pic_a, env.pic_b)
+        for pic_id, tag in ((env.pic_a, "tag-a-only"), (env.pic_b, "tag-b-only")):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic_id}/tags", json={"tag": tag}
+            )
+            assert r.status_code == 200, r.text
+
+        def _fill_set_a(session: Session):
+            pics = [
+                Picture(file_path=f"/home/me/pictures/many-{n}.png")
+                for n in range(1000)
+            ]
+            session.add_all(pics)
+            session.flush()
+            session.add_all(
+                PictureSetMember(set_id=env.set_a, picture_id=pic.id) for pic in pics
+            )
+            session.commit()
+
+        def _remove_filler(session: Session):
+            filler = select(Picture.id).where(
+                Picture.file_path.like("/home/me/pictures/many-%")
+            )
+            session.exec(
+                delete(PictureSetMember).where(PictureSetMember.picture_id.in_(filler))
+            )
+            session.exec(delete(Picture).where(Picture.id.in_(filler)))
+            session.commit()
+
+        link = TestClient(env.server.api, raise_server_exceptions=False)
+        link.headers["Authorization"] = f"Bearer {env.token_a}"
+        paths = ("/pictures/comfyui_models", "/pictures/comfyui_loras", "/tags")
+        env.server.vault.db.run_task(_fill_set_a)
+        try:
+            with _sqlite_variable_limit(env.server):
+                answers = {
+                    name: [client.get(f"{API}{path}") for path in paths]
+                    for name, client in (("link", link), ("owner", env.owner_client))
+                }
+        finally:
+            env.server.vault.db.run_task(_remove_filler)
+
+        statuses = {name: [r.status_code for r in rs] for name, rs in answers.items()}
+        assert statuses == {"link": [200, 200, 200], "owner": [200, 200, 200]}, {
+            name: [r.text for r in rs] for name, rs in answers.items()
+        }
+        menus = {
+            name: (
+                sorted(option["value"] for option in models.json()),
+                sorted(option["value"] for option in loras.json()),
+                {row["tag"]: row["count"] for row in tags.json()},
+            )
+            for name, (models, loras, tags) in answers.items()
+        }
+        assert menus == {
+            "link": (["model-a-only"], ["lora-a-only"], {"tag-a-only": 1}),
+            "owner": (
+                ["model-a-only", "model-b-only"],
+                ["lora-a-only", "lora-b-only"],
+                {"tag-a-only": 1, "tag-b-only": 1},
+            ),
+        }
 
     def test_scoped_token_cannot_read_other_picture_comfyui_workflow(self, env):
         """GET /comfyui/pictures/{id}/workflow must enforce scope (R1).
