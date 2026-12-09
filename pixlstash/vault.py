@@ -637,6 +637,9 @@ class Vault:
         self._task_runner.add_task_complete_callback(
             self._work_planner.on_task_complete
         )
+        # Last, so a staged import keeps the library until the callbacks above
+        # have announced it.
+        self._task_runner.add_task_complete_callback(self._release_import_lease)
 
         self._ref_folder_watcher = ReferenceFolderWatcher(
             on_folder_changed=self._on_reference_folder_fs_changed,
@@ -2112,6 +2115,12 @@ class Vault:
         if self._task_runner is None:
             return None
         return self._task_runner.submit(task)
+
+    @staticmethod
+    def _release_import_lease(task, error):
+        """Give back a staged import's library read lease, however it settled."""
+        if task.type == "PictureImportTask":
+            task.release_library_lease()
 
     def _on_task_completed(self, task, error):
         if error is not None or task.status != TaskStatus.COMPLETED:

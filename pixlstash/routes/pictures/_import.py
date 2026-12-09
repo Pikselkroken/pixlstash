@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import os
 import shutil
 import threading
@@ -1810,6 +1811,15 @@ def register_routes(router, server):
                 exc,
             )
 
+        # The import holds the library until it settles, like the one-shot
+        # import: a switch would otherwise stop it half way and delete the
+        # staged files it had not reached.
+        lease = server.library_coordinator.acquire_read()
+        if lease is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Library is switching or unavailable. Try again.",
+            )
         task = PictureImportTask(
             server.vault,
             list(staged_files),
@@ -1821,6 +1831,9 @@ def register_routes(router, server):
             staging_dir=session["staging_dir"],
             origin_client_id=session["origin_client_id"],
             restore_context=operation_log_service.request_context(request),
+            library_lease_release=functools.partial(
+                server.library_coordinator.release_read, lease
+            ),
         )
         # Handed off before the submit: a cancel landing meanwhile must stop
         # this task, not discard the staging dir it is about to read.
@@ -1833,11 +1846,13 @@ def register_routes(router, server):
             # for ever and a cancel stops a task nobody runs.
             session["task"] = None
             session["stage"] = "staging"
+            task.release_library_lease()
             logger.exception("Staging %s: submitting the import failed", staging_id)
             raise
         if task_id is None:
             session["task"] = None
             session["stage"] = "staging"
+            task.release_library_lease()
             raise HTTPException(status_code=503, detail="Task runner is not available")
         session["task_id"] = task_id
         session["last_update_epoch_ms"] = int(time.time() * 1000)

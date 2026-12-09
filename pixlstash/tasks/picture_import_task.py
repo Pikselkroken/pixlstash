@@ -3,6 +3,7 @@ import shutil
 import statistics
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -72,6 +73,11 @@ class PictureImportTask(BaseTask):
     sentinel so the finders pick it up for downstream processing). The staging
     directory is removed on completion.
 
+    The commit route hands the task a library read lease, so a library switch
+    waits for the import instead of stopping it half way. The vault's task
+    completion callback gives it back once the task settles, however it
+    settled (see ``release_library_lease``).
+
     **Every staged file lands in exactly one of five disjoint buckets**,
     imported, duplicate (live content already in the vault, including a repeat
     inside this batch), **scrapheaped** (content matches a soft-deleted picture:
@@ -96,6 +102,8 @@ class PictureImportTask(BaseTask):
         _project_id: Optional project the imported pictures are added to.
         _staging_id: The staging-session id (carried into the result/logs).
         _staging_dir: Absolute path of the staging directory to remove when done.
+        _library_lease_release: Gives back the commit's library read lease;
+            ``None`` once given back, or when the task holds no lease.
         _origin_client_id: The originating tab's client id (for origin-stamped
             WebSocket events), or ``None`` for an external caller.
         outcomes: Per-file outcomes in the order they were decided, read live
@@ -116,6 +124,7 @@ class PictureImportTask(BaseTask):
         staging_dir: Optional[str] = None,
         origin_client_id: Optional[str] = None,
         restore_context: Optional[dict] = None,
+        library_lease_release: Optional[Callable[[], None]] = None,
     ):
         """Initialise the task.
 
@@ -139,6 +148,8 @@ class PictureImportTask(BaseTask):
                 events, or ``None`` for an external client.
             restore_context: ``operation_log_service.request_context`` of the
                 commit request, recorded on the restore of any Scrapheap match.
+            library_lease_release: Gives back the library read lease the
+                commit took for this import.
         """
         staged_files = staged_files or []
         super().__init__(
@@ -170,6 +181,7 @@ class PictureImportTask(BaseTask):
         self._stop_event = threading.Event()
         # The planner this import holds, so a renewal reaches the same one.
         self._yield_planner = None
+        self._library_lease_release = library_lease_release
 
     @property
     def priority(self) -> TaskPriority:
@@ -179,6 +191,16 @@ class PictureImportTask(BaseTask):
 
     def on_cancel(self) -> None:
         self._stop_event.set()
+
+    def release_library_lease(self) -> None:
+        """Give back the commit's library read lease.
+
+        Called once: by the vault when the task settles, or by the commit route
+        when the task never reached the runner.
+        """
+        release, self._library_lease_release = self._library_lease_release, None
+        if release is not None:
+            release()
 
     def _record_outcome(
         self, entry: dict, outcome: str, picture_id: Optional[int] = None
