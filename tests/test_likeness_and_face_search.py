@@ -1163,6 +1163,46 @@ def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     assert ids["odd"] not in returned
 
 
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_character_likeness_answers_a_person_id_that_is_no_number(set_env, person):
+    """A person filter that names no one answers as an unknown id does. A
+    reference that names no one is refused, as "nobody" already was. The
+    filter, and a reference past 64 bits, were a 500."""
+    client, _server, ids, _sets = set_env
+    path = f"{API_PREFIX}/pictures/{ids['m1']}/character_likeness"
+    answers = []
+    for character_id in (person, "987654321"):
+        r = client.get(
+            path, params={"reference_character_id": 1, "character_id": character_id}
+        )
+        assert r.status_code == 200, r.text
+        answers.append(r.json())
+    assert answers[0] == answers[1]
+    batch = f"{API_PREFIX}/pictures/character_likeness/batch"
+    for r in (
+        client.get(path, params={"reference_character_id": person}),
+        client.post(
+            batch, json={"reference_character_id": person, "picture_ids": [ids["m1"]]}
+        ),
+        client.post(
+            batch,
+            json={
+                "reference_character_id": 1,
+                "picture_ids": [ids["m1"]],
+                "character_id": person,
+            },
+        ),
+        client.post(
+            f"{API_PREFIX}/pictures/score_character_likeness",
+            files=[("files", ("a.png", random_png(0), "image/png"))],
+            data={"reference_character_id": person},
+        ),
+    ):
+        assert r.status_code == 422, (r.request.url, r.text)
+
+
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
     "Cluster N", in the view's order (reference first), on both the plain and
