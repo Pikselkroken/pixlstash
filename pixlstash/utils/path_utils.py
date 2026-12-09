@@ -288,23 +288,6 @@ def final_path_of_handle(handle: int) -> str:
     return resolved
 
 
-# Any non-empty string with no NUL or newline, applied with fullmatch() to a
-# path that has been through realpath: the repository's CodeQL-recognised
-# path-injection barrier (as in routes/filesystem.py and trusted_sqlite.py).
-_SAFE_RESOLVED_PATH_RE = re.compile(r"[^\x00\n]+")
-
-
-def _resolved_clean(path: str) -> str:
-    """*path* resolved, as a CodeQL-recognised clean string.
-
-    Raises ``OSError`` for a path with a NUL or newline, which no file has.
-    """
-    match = _SAFE_RESOLVED_PATH_RE.fullmatch(real_path(path))
-    if match is None:
-        raise OSError(f"{path!r} is not a usable file path")
-    return match.group(0)
-
-
 def open_within(path: str, folder: str) -> BinaryIO:
     """Open the regular file *path* to read, checked on the handle to lie
     inside *folder*.
@@ -317,8 +300,9 @@ def open_within(path: str, folder: str) -> BinaryIO:
       by walking that resolved path from the root without following any link.
       A link swapped in anywhere on it after the resolve fails the open. A
       link to a file inside *folder* still opens, as its target.
-    - Windows: the file is opened, and the path its handle resolves to must
-      lie inside *folder*.
+    - Windows: *path* is resolved and must lie inside *folder*; the file is
+      then opened, and the path its handle resolves to must lie inside
+      *folder* too.
 
     A hard link is the file itself and passes either way.
 
@@ -326,7 +310,11 @@ def open_within(path: str, folder: str) -> BinaryIO:
     file (``shutil.SpecialFileError``, after an open that does not wait for a
     named pipe's writer) or cannot be opened.
     """
-    resolved = _resolved_clean(path)
+    resolved = real_path(path)
+    # A plain startswith() on the realpath, inline before the opens: the
+    # containment check CodeQL's path-injection model recognises.
+    if not resolved.startswith(os.path.join(folder, "")):
+        raise OSError(f"{path} leads to {resolved}, outside {folder}")
     if os.name == "nt":
         # Opened by its resolved name; the handle's own path is what counts.
         handle = open(resolved, "rb")
@@ -338,8 +326,6 @@ def open_within(path: str, folder: str) -> BinaryIO:
             handle.close()
             raise
     else:
-        if not is_within(resolved, folder):
-            raise OSError(f"{path} leads to {resolved}, outside {folder}")
         parent = open_folder_nofollow(os.path.dirname(resolved))
         try:
             fd = os.open(
