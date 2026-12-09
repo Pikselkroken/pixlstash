@@ -2911,24 +2911,29 @@ def test_auto_stack_leaves_a_group_an_earlier_group_in_the_run_collapsed(server)
 
 
 def test_auto_stack_still_stacks_a_group_an_earlier_group_only_touched(server):
-    """A touched group that still spans two stack units is applied, not skipped.
+    """A touched group that still spans two stack units is applied, not skipped,
+    and joins the stack under the leader it already has.
 
-    stacked_a and stacked_b already share a stack, and copy_a and copy_b are
-    their loose copies. Applying the first group moves the whole stack, so the
-    second group has a touched member. Its copy is still outside the stack, so
-    it still poses a decision and the run must stack it too.
+    stacked_a and stacked_b already share a stack led by stacked_a, and copy_a
+    and copy_b are their loose copies. copy_b outscores stacked_b, so the second
+    group is planned with copy_b as its cover. Applying the first group moves
+    the whole stack, so the second group has a touched member. Its copy is still
+    outside the stack, so it still poses a decision and the run must stack it
+    too, without moving its planned cover over the stack's leader.
     """
     stacked_a, stacked_b, copy_a, copy_b = _seed(
         server,
         [
             {"pixel_sha": "aaa"},
-            {"pixel_sha": "bbb"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
             {"pixel_sha": "aaa"},
-            {"pixel_sha": "bbb"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
         ],
     )
     stack_id = _stack_pictures(server, [stacked_a, stacked_b])
     _scan(server)
+    planned = _planned_signatures(server)
+    assert [_preselected_cover(server, sig) for sig in planned] == [stacked_a, copy_b]
 
     report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
 
@@ -2937,6 +2942,8 @@ def test_auto_stack_still_stacks_a_group_an_earlier_group_only_touched(server):
     assert report["failures"] == []
     members = (stacked_a, stacked_b, copy_a, copy_b)
     assert {_picture(server, pid).stack_id for pid in members} == {stack_id}
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [stacked_a]
     assert [row.batch_id for row in _operations(server)] == [report["batch_id"]] * 2
 
 

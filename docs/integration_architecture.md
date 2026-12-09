@@ -3537,10 +3537,12 @@ user: they are still in the queue awaiting an individual decision.
 The run is planned once and applied group by group. When stacking one group
 folds every stack a later group spans, the later group no longer poses a
 decision, so the run writes nothing for it and counts it here instead of in
-`results` or `failures`. Applying it would have moved its own cover over the
-cover the earlier group kept. A paged client counts `superseded` toward a full
-page; otherwise a page that skipped one looks like the last page. The field was
-added with a default of `0`, so an older client that ignores it still works.
+`results` or `failures`. When it folds only part of a later group, so a member
+is still outside its stack, the later group is applied with that stack's current
+leader as its cover, and the cover the earlier group kept stays in front. A
+paged client counts `superseded` toward a full page; otherwise a page that
+skipped one looks like the last page. The field was added with a default of
+`0`, so an older client that ignores it still works.
 
 **A supplied `batch_id` must still be on top of History.** An applied run under
 a `batch_id` that already has applied operations is refused with **409**
