@@ -2237,7 +2237,8 @@ smart set; a filter with nothing that narrows the library is a 400. The server
 keeps only the filter keys that say which pictures and never `project_id`: the
 set's own `project_ids` scope the rule. Set reads carry `smart: {filter,
 summary, removed}` (null for an ordinary set and for a scoped token), and the
-set list adds `smart.custom`. `PATCH /picture_sets/{id}` with
+set list adds `smart.custom` and `smart.refused` (why the listing refused the
+set's filter on its last refresh, so the set stops changing; null otherwise). `PATCH /picture_sets/{id}` with
 `{"smart_reset": true}` is *Reset to automatic* (423 while locked). Members are
 ordinary members, so every other set route is unchanged; membership changes
 made by the refresh arrive as `CHANGED_PICTURES` with `source: "smart_set"` and

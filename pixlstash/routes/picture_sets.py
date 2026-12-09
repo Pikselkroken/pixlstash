@@ -77,7 +77,10 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
-from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
+from pixlstash.utils.service.smart_set_refresher import (
+    refresh_smart_sets,
+    refusal_reason,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
@@ -138,7 +141,9 @@ class PictureSetResponse(BaseModel):
             "its members come from), ``summary`` (that filter in words), "
             "``removed`` (pictures the owner took out, "
             "which the filter does not put back) and, on the set list, "
-            "``custom`` (the owner has edited its members by hand). Null for "
+            "``custom`` (the owner has edited its members by hand) and "
+            "``refused`` (why the listing refused its filter on the last "
+            "refresh, so the set no longer changes; null otherwise). Null for "
             "an ordinary set, and for a scoped caller."
         ),
     )
@@ -635,7 +640,15 @@ def create_router(server) -> APIRouter:
                 set_dict = safe_model_dict(s)
                 if s.smart:
                     # Custom: the owner's own rows or removals (#2148).
-                    set_dict["smart"] = {**s.smart, "custom": s.id in custom_ids}
+                    set_dict["smart"] = {
+                        **s.smart,
+                        "custom": s.id in custom_ids,
+                        # A rule saved before a check was added (#3190,
+                        # #3240) fails every refresh: the owner sees why.
+                        "refused": refusal_reason(
+                            server.vault.library_uuid, int(s.id), s.smart.get("filter")
+                        ),
+                    }
                 narrow_project_fields(
                     set_dict, project_ids_by_set.get(int(s.id), []), visible_projects
                 )
