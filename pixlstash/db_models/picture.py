@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from enum import Enum, auto, IntEnum
-from sqlalchemy import Float, Index, String, desc, func, or_, text
+from sqlalchemy import Float, Index, String, desc, false, func, or_, text
 from sqlalchemy.orm import aliased, load_only, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import LargeBinary
@@ -1591,7 +1591,8 @@ class Picture(LibraryScoped, table=True):
         )
         query = query.where(
             *unassigned_conditions,
-            Picture.deleted.is_(False),
+            # `=`, not `IS`, as in `PredicateFilter.predicates`.
+            Picture.deleted == false(),
         )
 
         if picture_ids is not None:
