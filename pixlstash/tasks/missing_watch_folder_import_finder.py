@@ -43,13 +43,13 @@ def watch_folder_missing(folder: str) -> bool:
     """
     try:
         return not stat.S_ISDIR(os.stat(folder).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except OSError as exc:
+    except PermissionError as exc:
         logger.debug(
             "Watch folder %s may be there but cannot be looked at: %s", folder, exc
         )
         return False
+    except OSError:
+        return True
 
 
 def _watch_folder_unreadable(resolved: str) -> bool:
