@@ -42,20 +42,12 @@
           }}</span>
           <span class="owp-badge">Built-in</span>
           <OperationFitStatus :fit="fitOf(card)" />
-          <span class="owp-act">
-            <AppButton
-              v-if="unsupported(card)"
-              size="sm"
-              variant="ghost"
-              icon-left="content-copy"
-              :disabled="!canOpenComfyui"
-              :tooltip="cloneTip"
-              @click="cloneAndEdit(card)"
-              >Clone &amp; edit</AppButton
-            >
-          </span>
+          <span class="owp-act"></span>
         </li>
       </ul>
+      <p v-else-if="shipped.length" class="owp-empty">
+        None of PixlStash's own fits here yet.
+      </p>
       <p v-else class="owp-empty">PixlStash ships no workflow for this yet.</p>
 
       <div class="owp-label">
@@ -222,9 +214,15 @@ const candidates = computed(() =>
   store.cards.filter((card) => !op.value.whyNot(card)),
 );
 
-/** PixlStash's own that fit: always on the page, ticked unless switched off. */
-const builtIns = computed(() =>
+/** PixlStash's own of the right kind, the ones checked first. */
+const shipped = computed(() =>
   candidates.value.filter((card) => card.built_in).sort(byName),
+);
+
+/** PixlStash's own on the page, ticked unless switched off: all but those a
+ * check found do not fit, which the dialog would not offer either. */
+const builtIns = computed(() =>
+  shipped.value.filter((card) => !unfit.value.has(card.id)),
 );
 
 /** The owner's ticked ones, in menu order. One that no longer fits stays,
@@ -259,6 +257,9 @@ const others = computed(() => {
 // the workflow changes: a new version or a change is a new key.
 
 const fits = ref({});
+/** Ids of PixlStash's own a check found do not fit. Kept through Check
+ * again, so a row does not come back while it is asked again. */
+const unfit = ref(new Set());
 const checkingId = ref(null);
 const checking = ref(false);
 let run = 0;
@@ -299,10 +300,14 @@ function fitOf(card) {
   return fits.value[card.id] || PENDING;
 }
 
+/** Whether a check answered that the workflow does not fit. */
+function isUnfit(fit) {
+  return fit.checked && !fit.fits;
+}
+
 /** Whether a row gets Clone & edit: it was found not to fit. */
 function unsupported(card) {
-  const fit = fitOf(card);
-  return fit.checked && !fit.fits;
+  return isUnfit(fitOf(card));
 }
 
 async function checkOne(card, cached) {
@@ -327,7 +332,7 @@ async function checkOne(card, cached) {
 /** Check every workflow that may fit, the menu's first, one at a time. */
 async function checkAll({ cached = true } = {}) {
   const mine = ++run;
-  const order = [...builtIns.value, ...listed.value, ...candidates.value];
+  const order = [...shipped.value, ...listed.value, ...candidates.value];
   const queue = [...new Map(order.map((card) => [card.id, card])).values()];
   const remembered = cached ? readCache() : {};
   const known = {};
@@ -336,6 +341,11 @@ async function checkAll({ cached = true } = {}) {
     if (hit) known[card.id] = hit;
   }
   fits.value = known;
+  if (cached) {
+    unfit.value = new Set(
+      Object.keys(known).filter((id) => isUnfit(known[id])),
+    );
+  }
   checking.value = true;
   try {
     for (const card of queue) {
@@ -356,6 +366,11 @@ async function checkAll({ cached = true } = {}) {
       }
       if (mine !== run) return;
       fits.value = { ...fits.value, [card.id]: fit };
+      // An outage brings the row back, so its "Not checked" is seen.
+      const next = new Set(unfit.value);
+      if (isUnfit(fit)) next.add(card.id);
+      else next.delete(card.id);
+      unfit.value = next;
       // Only a definite answer is remembered: an outage is asked again.
       if (fit.checked) {
         const all = readCache();
