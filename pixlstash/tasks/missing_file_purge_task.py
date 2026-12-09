@@ -163,6 +163,8 @@ class MissingFilePurgeTask(BaseTask):
         purged_ids = self._db.run_task(self._purge_pictures, missing, image_root)
         if self._revoke_removed is not None:
             self._revoke_removed("picture", purged_ids)
+        for picture_id in purged_ids:
+            self._db.unprocessable_images.discard(picture_id)
         purged = len(purged_ids)
         logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
         return {"purged": purged, "repaired": repaired, "deferred": deferred}

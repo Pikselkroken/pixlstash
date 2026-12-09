@@ -80,6 +80,8 @@ class MaintenanceMixin:
 
         deleted = self.vault.db.run_task(delete_rows, missing_ids)
         self.vault.revoke_share_links("picture", [pic_id for pic_id, _ in deleted])
+        for pic_id, _ in deleted:
+            self.vault.db.unprocessable_images.discard(pic_id)
 
         # Only the deleted rows' thumbnails: a kept row's file is gone, so its
         # thumbnail could not be rendered again.
