@@ -670,9 +670,8 @@ def select_pictures_for_listing(
 ):
     """List pictures for a request.
 
-    With `check_only`, it returns None once it has refused a key that may not
-    reach ``Picture.find``. The export routes call it so, before their task
-    lists, to refuse such a filter up front.
+    With `check_only`, it returns None right after the key check, which
+    raises 400 for a key that may not reach ``Picture.find``.
 
     When `stream_state` is a dict, the function operates in streaming mode:
     it over-fetches by one row at the SQL layer and records the pre-post-filter
