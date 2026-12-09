@@ -1,8 +1,10 @@
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from .base_task_finder import BaseTaskFinder
 from .likeness_task import LikenessTask
 from pixlstash.database import DBPriority
+from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.utils.likeness.likeness_utils import LikenessUtils, BulkCandidateArrays
 from pixlstash.pixl_logging import get_logger
@@ -46,18 +48,18 @@ class MissingLikenessFinder(BaseTaskFinder):
         if has_pending:
             return None
 
-        queue_count, candidate_count, pair_count = self._db.run_immediate_read_task(
+        has_queue, has_candidates, has_pairs = self._db.run_immediate_read_task(
             self._likeness_state
         )
         logger.debug(
-            "MissingLikenessFinder: queue=%d candidates=%d pairs=%d",
-            int(queue_count or 0),
-            int(candidate_count or 0),
-            int(pair_count or 0),
+            "MissingLikenessFinder: queue=%s candidates=%s pairs=%s",
+            has_queue,
+            has_candidates,
+            has_pairs,
         )
 
         # Require at least one fully-ready candidate (embedding + parameters +
-        # phash all set).  Queue count alone is not sufficient because
+        # phash all set).  A queued picture alone is not sufficient because
         # ImageEmbeddingTask enqueues pictures immediately after writing their
         # embeddings, before likeness_parameters or perceptual_hash are ready.
         # Without this guard, the finder spams "building bulk candidate cache…"
@@ -65,11 +67,10 @@ class MissingLikenessFinder(BaseTaskFinder):
         # two fields (build_bulk_arrays returns None → cache stays None → loop).
         # No pairs stands for "never swept", but a sweep can also find none:
         # start one sweep per stretch without pairs, not one per turn.
-        if int(pair_count or 0) > 0:
+        if has_pairs:
             self._seeded = False
-        has_work = int(candidate_count or 0) > 0 and (
-            int(queue_count or 0) > 0
-            or (int(pair_count or 0) == 0 and not self._seeded)
+        has_work = has_candidates and (
+            has_queue or (not has_pairs and not self._seeded)
         )
         if not has_work:
             # Sweep done - drop the cache so the next sweep gets fresh data.
@@ -97,9 +98,14 @@ class MissingLikenessFinder(BaseTaskFinder):
         return LikenessTask(database=self._db, bulk_arrays=self._bulk_cache)
 
     @staticmethod
-    def _likeness_state(session: Session):
+    def _likeness_state(session: Session) -> tuple[bool, bool, bool]:
+        """Whether the queue, the ready candidates and the pairs have a row."""
+
+        def any_row(statement) -> bool:
+            return session.exec(statement.limit(1)).first() is not None
+
         return (
-            LikenessTask.count_queue(session),
-            LikenessTask.count_total_candidates(session),
-            LikenessTask.count_total_pairs(session),
+            any_row(select(PictureLikenessQueue.picture_id)),
+            any_row(select(Picture.id).where(*LikenessTask.READY_CANDIDATE)),
+            any_row(select(PictureLikeness.picture_id_a)),
         )

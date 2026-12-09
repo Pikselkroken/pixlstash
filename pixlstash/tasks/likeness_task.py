@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.picture import Picture
-from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
+from pixlstash.db_models.picture_likeness import PictureLikenessQueue
 from pixlstash.utils.likeness.likeness_utils import LikenessUtils, BulkCandidateArrays
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.pixl_logging import get_logger
@@ -13,6 +13,13 @@ logger = get_logger(__name__)
 
 class LikenessTask(BaseTask):
     """Task that processes one likeness queue scoring cycle."""
+
+    # A picture likeness can compare: embedding, parameters and phash all set.
+    READY_CANDIDATE = (
+        Picture.image_embedding.is_not(None),
+        Picture.likeness_parameters.is_not(None),
+        Picture.perceptual_hash.is_not(None),
+    )
 
     @property
     def priority(self) -> TaskPriority:
@@ -92,17 +99,8 @@ class LikenessTask(BaseTask):
         result = session.exec(
             select(func.count())
             .select_from(Picture)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.likeness_parameters.is_not(None))
-            .where(Picture.perceptual_hash.is_not(None))
+            .where(*LikenessTask.READY_CANDIDATE)
         ).one()
-        if isinstance(result, (tuple, list)):
-            return result[0]
-        return result or 0
-
-    @staticmethod
-    def count_total_pairs(session: Session) -> int:
-        result = session.exec(select(func.count()).select_from(PictureLikeness)).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0

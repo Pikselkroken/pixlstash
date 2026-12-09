@@ -1037,3 +1037,20 @@ def test_likeness_parameters_wait_per_picture_for_quality(tmp_path):
             "the finder must not wait for the other two pictures' quality"
         )
         assert no_row not in _likeness_candidates(vault)
+
+
+def test_the_likeness_finder_reads_one_row_per_state_check(tmp_path):
+    """The finder only asks whether the queue, the ready pictures and the pairs
+    are empty, so each check stops at the first row instead of counting the
+    table. The vault is empty so the parameter check lets the finder reach
+    them."""
+    from pixlstash.tasks.missing_likeness_finder import MissingLikenessFinder
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        with _StatementRecorder(vault.db._engine, "likeness") as rec:
+            assert MissingLikenessFinder(vault.db).find_task() is None
+
+        assert len(rec.statements) == 3, rec.statements
+        for statement in rec.statements:
+            assert "count(" not in statement, statement
+            assert " limit " in statement, statement
