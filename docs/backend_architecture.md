@@ -7327,15 +7327,17 @@ It runs in two steps, and only the second is an index lookup:
   exact groups are created, and so their queue order at equal confidence; it
   does not depend on the plan SQLite picks.
 - **Members** (`build_exact_groups_for_keys_in_session`) are read per page of
-  keys with `pixel_sha IN (...)`; a scoped scan adds its scope predicate, and
-  nothing else is in the `WHERE`. PixlStash never runs `ANALYZE`, and without
-  statistics SQLite prefers a `deleted = 0` equality on `ix_picture_deleted` to
-  the `IN` list, which made each page a full read of the live table. `deleted`
-  is therefore selected and dropped in Python. The price is that the read
-  returns every scrapheaped copy, and every other file size, of the page's
-  hashes; no index yet bounds it to the page's live rows. Pinned
-  by `test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index`, which
-  reads the plan of the statement the build actually issues.
+  keys with `pixel_sha IN (...)`, and nothing else is in the `WHERE`. PixlStash
+  never runs `ANALYZE`, and without statistics SQLite prefers a `deleted = 0`
+  equality on `ix_picture_deleted` to the `IN` list, which made each page a full
+  read of the live table; from about ten keys a page it also prefers a set,
+  project or person scope's `id IN (...)`, a read of every picture in the scope.
+  `deleted` and the scope predicate are therefore selected and checked in
+  Python. The price is that the read returns every copy of the page's hashes
+  that is scrapheaped, of another file size or outside the scope; no index yet
+  bounds it to the page's live rows. Pinned by
+  `test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index`, which reads
+  the plan of the statement the build actually issues, unscoped and in a set.
 
 §22.8 covers how the background scan splits the two steps between a reader and
 the writer.

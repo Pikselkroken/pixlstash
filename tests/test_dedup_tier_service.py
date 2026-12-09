@@ -576,21 +576,39 @@ def test_paged_exact_groups_match_the_unpaged_result(server, monkeypatch):
     ]
 
 
-def test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index(server):
+@pytest.mark.parametrize("scoped", [False, True], ids=["library", "set"])
+def test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index(server, scoped):
     """The member lookup must stay an index probe, not a read of the live table.
 
     PixlStash never runs ``ANALYZE``, and without statistics SQLite prefers a
-    ``deleted`` equality to the ``pixel_sha IN (...)`` list, which made every
-    lookup one full pass over the library. The statement is captured as it is
+    ``deleted`` equality to the ``pixel_sha IN (...)`` list, and a scope's
+    ``id IN (...)`` too from about ten keys a page: one pass over the library,
+    or over the whole scope, per page. The statement is captured as it is
     executed and explained against the same database.
     """
-    _seed(
+    keys = [(f"key{index}", 100) for index in range(10)]
+    ids = _seed(
         server,
-        [
-            {"pixel_sha": "aaa", "size_bytes": 100},
-            {"pixel_sha": "aaa", "size_bytes": 100},
-        ],
+        [{"pixel_sha": sha, "size_bytes": size} for sha, size in keys for _ in "ab"],
     )
+    scope = None
+    if scoped:
+
+        def add_set(session):
+            picture_set = PictureSet(name="Scope")
+            session.add(picture_set)
+            session.commit()
+            session.refresh(picture_set)
+            for picture_id in ids:
+                session.add(
+                    PictureSetMember(set_id=int(picture_set.id), picture_id=picture_id)
+                )
+            session.commit()
+            return int(picture_set.id)
+
+        scope = DedupScope(
+            scope_type=ScopeType.SET, scope_id=str(_run(server, add_set))
+        )
 
     def explain_member_lookup(session):
         executed = []
@@ -602,9 +620,7 @@ def test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index(server):
         engine = session.get_bind()
         event.listen(engine, "before_cursor_execute", capture)
         try:
-            groups = tiers.build_exact_groups_for_keys_in_session(
-                session, [("aaa", 100)]
-            )
+            groups = tiers.build_exact_groups_for_keys_in_session(session, keys, scope)
         finally:
             event.remove(engine, "before_cursor_execute", capture)
         plans = [
@@ -619,10 +635,11 @@ def test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index(server):
         return len(groups), plans
 
     group_count, plans = _run(server, explain_member_lookup)
-    assert group_count == 1
+    assert group_count == len(keys)
     assert len(plans) == 1, plans
-    assert "ix_picture_pixel_sha" in plans[0], plans
+    assert "SEARCH picture USING INDEX ix_picture_pixel_sha" in plans[0], plans
     assert "ix_picture_deleted" not in plans[0], plans
+    assert "INTEGER PRIMARY KEY" not in plans[0], plans
 
 
 # ── tier 2: bucketed near ─────────────────────────────────────────────────────

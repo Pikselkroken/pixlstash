@@ -92,7 +92,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, NamedTuple, Optional
 
 import numpy as np
-from sqlalchemy import case, delete, func, update
+from sqlalchemy import case, delete, func, true, update
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack
@@ -1520,6 +1520,7 @@ def build_exact_groups_for_keys_in_session(
     """
     scope = scope or DedupScope()
     predicate = scope.picture_predicate()
+    in_scope = true() if predicate is None else predicate
     by_key: dict[tuple[str, Optional[int]], list[int]] = {}
     for key in keys:
         by_key.setdefault((str(key[0]), key[1]), [])
@@ -1529,22 +1530,27 @@ def build_exact_groups_for_keys_in_session(
     shas = sorted({sha for sha, _size in by_key})
     for start in range(0, len(shas), ID_CHUNK):
         chunk = shas[start : start + ID_CHUNK]
-        # ``deleted`` is selected and filtered in Python, never put in the WHERE.
-        # PixlStash never runs ``ANALYZE`` (the index rule in
+        # ``deleted`` and the scope are selected and filtered in Python, never
+        # put in the WHERE. PixlStash never runs ``ANALYZE`` (the index rule in
         # docs/backend_architecture.md), and without ``sqlite_stat1`` SQLite
         # prefers the ``deleted=?`` equality on ``ix_picture_deleted`` to this
-        # ``IN`` list: one full read of the live table per chunk, which made the
-        # lookup quadratic in library size. With ``pixel_sha IN (...)`` as the
-        # only indexed term the plan is ``ix_picture_pixel_sha``; the price is
-        # reading every scrapheaped copy, and every other file size, of the
-        # page's hashes, dropped here.
+        # ``IN`` list, and from about ten keys a set, project or person scope's
+        # ``id IN (...)``: one full read of the live table, or of the scope's
+        # pictures, per chunk. With ``pixel_sha IN (...)`` as the only indexed
+        # term the plan is ``ix_picture_pixel_sha``; the price is reading every
+        # copy of the page's hashes that is scrapheaped, of another file size
+        # or outside the scope, dropped here.
         member_query = select(
-            Picture.id, Picture.pixel_sha, Picture.size_bytes, Picture.deleted
+            Picture.id,
+            Picture.pixel_sha,
+            Picture.size_bytes,
+            Picture.deleted,
+            in_scope,
         ).where(Picture.pixel_sha.in_(chunk))
-        if predicate is not None:
-            member_query = member_query.where(predicate)
-        for picture_id, sha, size_bytes, deleted in session.exec(member_query).all():
-            if deleted:
+        for picture_id, sha, size_bytes, deleted, member in session.exec(
+            member_query
+        ).all():
+            if deleted or not member:
                 continue
             ids = by_key.get((sha, size_bytes))
             if ids is not None:
