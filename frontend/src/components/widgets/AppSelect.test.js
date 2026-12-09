@@ -42,6 +42,31 @@ describe("AppSelect with chip options", () => {
     expect(w.find("[role='combobox']").exists()).toBe(false);
   });
 
+  it("heads each group of a native select with its name", () => {
+    const w = mount(AppSelect, {
+      props: {
+        modelValue: "c",
+        options: [
+          { value: "a", label: "A" },
+          { value: "b", label: "B", group: "Sets" },
+          { value: "c", label: "C", group: "Characters" },
+        ],
+      },
+    });
+    const select = w.find("select");
+    expect(select.element.value).toBe("c");
+    // The ungrouped option sits outside any heading.
+    expect(select.element.children[0].tagName).toBe("OPTION");
+    const groups = select.findAll("optgroup").map((g) => [
+      g.attributes("label"),
+      g.findAll("option").map((o) => o.text()),
+    ]);
+    expect(groups).toEqual([
+      ["Sets", ["B"]],
+      ["Characters", ["C"]],
+    ]);
+  });
+
   it("shows the chosen name and only its first chip while closed", () => {
     const w = mountRich();
     expect(w.find("select").exists()).toBe(false);

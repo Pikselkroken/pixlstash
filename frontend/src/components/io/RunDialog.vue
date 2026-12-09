@@ -68,7 +68,16 @@
         </div>
         <dl class="rund-kv">
           <dt>Results go to</dt>
-          <dd v-if="!picksDestination">{{ destinationLine }}</dd>
+          <dd v-if="fromPerson">
+            <AppSelect
+              v-model="targetKey"
+              label="Results go to"
+              hide-label
+              compact
+              :options="targetOptions"
+            />
+          </dd>
+          <dd v-else-if="!picksDestination">{{ destinationLine }}</dd>
           <dd v-else>
             <AppSelect
               v-model="destinationSetId"
@@ -321,9 +330,14 @@
           </div>
           <div class="rund-f rund-f--3">
             <span class="rund-l">New pictures go to</span>
-            <span class="rund-task-value" data-testid="rund-face-destination">
-              <span class="rund-task-text">{{ destinationLine }}</span>
-            </span>
+            <AppSelect
+              v-model="targetKey"
+              label="New pictures go to"
+              hide-label
+              :options="targetOptions"
+              :disabled="submitting"
+              data-testid="rund-face-destination"
+            />
           </div>
         </template>
 
@@ -3697,13 +3711,46 @@ watch(
   settlePeople,
 );
 
+/** The sets a run can file into: a person's reference set is theirs, not one. */
+const ownSets = computed(() =>
+  entityLists.pictureSets.filter((row) => !row.reference_character),
+);
 const setOptions = computed(() => [
   { value: "", label: "No set" },
-  ...entityLists.pictureSets.map((row) => ({
+  ...ownSets.value.map((row) => ({
     value: String(row.id),
     label: row.name,
   })),
 ]);
+
+/**
+ * Opened on a person (Create with LoRA on them, Detail face): the output is
+ * filed to them unless another person or a set is picked instead, from one
+ * list headed Sets, then Characters. `targetKey` is `set:<id>` or
+ * `character:<id>`, never remembered: every opening is a new instance.
+ */
+const fromPerson = computed(() => loraSource.value?.entityType === "character");
+const targetKey = ref(fromPerson.value ? `character:${loraSource.value.entityId}` : "");
+const targetOptions = computed(() => {
+  const people = entityLists.characters.map((row) => ({ id: row.id, name: row.name }));
+  const own = Number(loraSource.value?.entityId);
+  // The person opened on is there before the list has loaded.
+  if (fromPerson.value && !people.some((row) => Number(row.id) === own)) {
+    people.unshift({ id: own, name: loraSource.value.name });
+  }
+  return [
+    ...ownSets.value.map((row) => ({
+      value: `set:${row.id}`,
+      label: row.name,
+      group: "Sets",
+    })),
+    ...people.map((row) => ({
+      value: `character:${row.id}`,
+      label: row.name,
+      group: "Characters",
+    })),
+  ];
+});
 
 /**
  * The people whose LoRA this run loads, `[{id, name}]` in id order, read off
@@ -3808,9 +3855,6 @@ function restorePerson(row) {
  * promising they will appear beside their source.
  */
 const destinationLine = computed(() => {
-  if (loraSource.value?.entityType === "character") {
-    return `${loraSource.value.name}'s reference pictures`;
-  }
   const setId = props.context?.set_id;
   const row = entityLists.pictureSets.find(
     (item) => String(item.id) === String(setId),
@@ -4793,12 +4837,14 @@ function runBody() {
     body.character_ids = ofPeopleIds.value;
   }
   const setId = picksDestination.value ? destinationSetId.value : props.context?.set_id;
-  if (loraSource.value?.entityType === "character") {
-    // The person the popup was opened on, never the view behind it.
+  if (fromPerson.value) {
+    // The person the popup was opened on, or what was picked instead; never
+    // the view behind it.
+    const [targetKind, targetId] = targetKey.value.split(":");
     body.destination = {
-      set_id: null,
+      set_id: targetKind === "set" ? Number(targetId) : null,
       project_id: null,
-      character_id: Number(loraSource.value.entityId),
+      character_id: targetKind === "character" ? Number(targetId) : null,
     };
     return body;
   }
