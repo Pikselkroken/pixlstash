@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
 from pixlstash.services import share_service
 from pixlstash.utils.image_processing.image_utils import (
@@ -624,8 +624,9 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
             stems[picture_id] for picture_id in searched
         )
 
-        # An export by ``id=`` or by search does not list, so the view's
-        # filter, sort and flags it carries are not read and not refused.
+        # An export by ``id=`` does not list, so the view's filter, sort and
+        # flags it carries are not read and not refused. A search export reads
+        # them through the search (#3048), so a malformed one is refused.
         unread = [
             ("favourite", "maybe"),
             ("set_mode", "maybe"),
@@ -633,7 +634,11 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
             ("descending", "maybe"),
         ]
         assert _exported_stems(client, [("id", lighthouse)] + unread) == ["Bad1"]
-        assert _exported_stems(client, [("query", "lighthouse")] + unread) == ["Bad1"]
+        for malformed in unread:
+            resp = client.get(
+                "/pictures/export", params=[("query", "lighthouse"), malformed]
+            )
+            assert resp.status_code in (400, 422), (malformed, resp.text)
         # Every export reads only_deleted, so a malformed one is still refused.
         for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
             resp = client.get(
@@ -643,6 +648,80 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
                 422,
                 "Invalid boolean 'maybe'",
             ), scope
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_returns(
+    monkeypatch,
+):
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
+        ids = [_upload_picture(client, name) for name in files]
+        stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
+        scored, in_person, in_library, unmatched = ids
+        for pid in (scored, in_person, in_library):
+            for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+                resp = client.post(f"/pictures/{pid}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+        for tag in ["whale", "ocean", "water", "splash"]:
+            resp = client.post(f"/pictures/{unmatched}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+
+        # A set of two matches and the picture that does not match.
+        set_id = client.post("/picture_sets", json={"name": "Coast"}).json()[
+            "picture_set"
+        ]["id"]
+        for pid in (scored, in_person, unmatched):
+            resp = client.post(f"/picture_sets/{set_id}/members/{pid}")
+            assert resp.status_code == 200, resp.text
+        project_id = _project_holding(client, scored)
+        resp = client.patch(f"/pictures/{scored}", json={"score": 5})
+        assert resp.status_code == 200, resp.text
+        char_id = client.post("/characters", json={"name": "Keeper"}).json()[
+            "character"
+        ]["id"]
+
+        def link_face(session):
+            # face_index away from 0, clear of an asynchronously detected face.
+            session.add(
+                Face(
+                    picture_id=in_person,
+                    frame_index=0,
+                    face_index=5,
+                    character_id=char_id,
+                    bbox=[0, 0, 64, 64],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(link_face)
+
+        # Each view, and what its search answers. Before #3048 the set view
+        # exported the whole set and the rest exported all three matches.
+        views = {
+            "set": ([("set_id", set_id)], [scored, in_person]),
+            "person": ([("character_id", char_id)], [in_person]),
+            "project": ([("project_id", project_id)], [scored]),
+            "min score": ([("min_score", 3)], [scored]),
+        }
+        for name, (view, expected) in views.items():
+            params = [("query", "lighthouse")] + view
+            resp = client.get("/pictures/search", params=params)
+            assert resp.status_code == 200, (name, resp.text)
+            searched = sorted(row["id"] for row in resp.json())
+            assert searched == sorted(expected), name
+            assert _exported_stems(client, params) == sorted(
+                stems[pid] for pid in searched
+            ), name
     finally:
         server.close()
         temp_dir.cleanup()
