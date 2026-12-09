@@ -882,6 +882,7 @@ class ImageUtils:
     def load_image_or_video(file_path):
         """Load an image or video (first frame) and return an RGB numpy array."""
         try:
+            require_regular_file(file_path)
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
@@ -914,6 +915,7 @@ class ImageUtils:
         The returned array has its longest side <= ``max_side``.
         """
         try:
+            require_regular_file(file_path)
             arr = None
             try:
                 with Image.open(file_path) as img:
@@ -1558,6 +1560,7 @@ class ImageUtils:
         Returns ``(None, 1.0)`` on failure.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # The full-size long edge, from the header (no pixel decode). A
                 # turn keeps the long edge, so this holds whether ``img.size``

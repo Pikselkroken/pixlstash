@@ -48,6 +48,7 @@ from pixlstash.vault import Vault
 from tests.utils import (
     MIGRATIONS_DIR,
     insert_minimal_row,
+    named_pipe,
     run_alembic,
     upload_pictures_and_wait,
 )
@@ -181,6 +182,23 @@ def test_a_loader_reads_no_frame_from_a_picture_pillow_refuses_as_too_large(
 
     assert load(str(refused)) is None
     assert load(str(clip)) is not None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_loader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
+    """Opening a named pipe to read waits for a writer, so one at a picture's
+    path would hold the thumbnail route or a background task for good."""
+    path = str(tmp_path / "picture.png")
+
+    with named_pipe(path) as freed:
+        loaded = [
+            ImageUtils.load_image_or_video(path),
+            ImageUtils.load_image_reduced(path, 256),
+            ImageUtils.load_image_bgr_reduced(path, 256)[0],
+        ]
+
+    assert freed == [], "a loader opened the named pipe"
+    assert loaded == [None, None, None]
 
 
 def _write_clip(path, side: int) -> str:
