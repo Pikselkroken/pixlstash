@@ -218,14 +218,22 @@ class DedupScanTask(BaseTask):
                     )
                 self._set_task_progress(total_phases - 1, total_phases)
 
+            # The obsolete groups are chosen on a reader and deleted in the
+            # finish slice, in one commit with the terminal status, so a cancel
+            # that arrives in between retires nothing.
+            obsolete_group_ids = self._db.run_immediate_read_task(
+                DedupScanTask._obsolete_groups_read,
+                self._scan_id,
+                signatures_by_tier,
+                incomplete_tiers,
+            )
             summary = self._run_low_slice(
                 DedupScanTask._finish_scan_slice,
                 self._scan_id,
                 total_pictures,
                 found,
                 scope.key,
-                signatures_by_tier,
-                incomplete_tiers,
+                obsolete_group_ids,
                 partial_reasons,
             )
             self._set_task_progress(self._total_count, self._total_count)
@@ -574,26 +582,38 @@ class DedupScanTask(BaseTask):
         }
 
     @staticmethod
+    def _obsolete_groups_read(
+        session: Session,
+        scan_id: int,
+        signatures_by_tier: dict[str, set[str]],
+        incomplete_tiers: set[str],
+    ) -> list[int]:
+        """Return the ids of this scan's groups that its complete tiers dropped."""
+        scan = session.get(DedupScan, scan_id)
+        if scan is None:
+            raise ValueError(f"DedupScan {scan_id} no longer exists")
+        return dedup_tier_service.obsolete_scan_group_ids_in_session(
+            session,
+            scan_id,
+            signatures_by_tier,
+            set(json.loads(scan.tiers or "[]")) - set(incomplete_tiers),
+        )
+
+    @staticmethod
     def _finish_scan_slice(
         session: Session,
         scan_id: int,
         total_pictures: int,
         found: int,
         scope_key: str,
-        signatures_by_tier: dict[str, set[str]],
-        incomplete_tiers: set[str],
+        obsolete_group_ids: list[int],
         partial_reasons: list[str],
     ) -> dict:
         scan = session.get(DedupScan, scan_id)
         if scan is None:
             raise ValueError(f"DedupScan {scan_id} no longer exists")
-        requested_tiers = set(json.loads(scan.tiers or "[]"))
-        complete_tiers = requested_tiers - set(incomplete_tiers)
-        retired = dedup_tier_service.retire_obsolete_scan_groups_in_session(
-            session,
-            scan_id,
-            signatures_by_tier,
-            complete_tiers,
+        retired = dedup_tier_service.delete_scan_groups_in_session(
+            session, scan_id, obsolete_group_ids
         )
         unique_reasons = list(dict.fromkeys(partial_reasons))
         scan.status = SCAN_PARTIAL if unique_reasons else SCAN_COMPLETE
@@ -790,11 +810,12 @@ class DedupScanTask(BaseTask):
 
         scan = session.get(DedupScan, scan_id)
         complete_tiers = set(json.loads(scan.tiers or "[]")) - incomplete_tiers
-        retired = dedup_tier_service.retire_obsolete_scan_groups_in_session(
+        retired = dedup_tier_service.delete_scan_groups_in_session(
             session,
             scan_id,
-            signatures_by_tier,
-            complete_tiers,
+            dedup_tier_service.obsolete_scan_group_ids_in_session(
+                session, scan_id, signatures_by_tier, complete_tiers
+            ),
         )
         unique_reasons = list(dict.fromkeys(partial_reasons))
         scan.status = SCAN_PARTIAL if unique_reasons else SCAN_COMPLETE

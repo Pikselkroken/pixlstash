@@ -2085,51 +2085,71 @@ def prune_stale_groups_in_session(session: Session) -> int:
     return removed
 
 
-def retire_obsolete_scan_groups_in_session(
+def obsolete_scan_group_ids_in_session(
     session: Session,
     scan_id: int,
     signatures_by_tier: dict[str, set[str]],
     complete_tiers: Iterable[str],
-) -> int:
-    """Retire evidence absent from one successfully completed scan generation.
+) -> list[int]:
+    """Return the ids of groups one completed scan generation no longer found.
 
     ``DedupScan`` rows are reused, so a schema generation column would be
     redundant: the running task carries this generation's final signatures and
     reconciles only at successful finalisation. ``DedupGroup.scan_id`` limits
-    deletion to evidence last produced by this same scope; a global or sibling
-    scoped scan that subsequently refreshed a row owns it and cannot be deleted
-    here. Failed/cancelled tasks never call this function, and partial tiers are
-    omitted from ``complete_tiers`` so their prior complete evidence survives.
+    the choice to evidence last produced by this same scope; a global or sibling
+    scoped scan that subsequently refreshed a row owns it. Failed/cancelled
+    tasks never call this function, and partial tiers are omitted from
+    ``complete_tiers`` so their prior complete evidence survives.
 
-    Deletions are left uncommitted so the caller can commit them atomically with
-    the terminal scan status.
+    Reads only ids, tiers and signatures, never the evidence, so it can run on
+    a reader; :func:`delete_scan_groups_in_session` deletes the result.
     """
     completed = {str(tier) for tier in complete_tiers}
     if not completed:
-        return 0
+        return []
     current = {
         tier: {str(signature) for signature in signatures_by_tier.get(tier, set())}
         for tier in completed
     }
     rows = session.exec(
-        select(DedupGroup).where(
+        select(DedupGroup.id, DedupGroup.tier, DedupGroup.signature).where(
             DedupGroup.scan_id == int(scan_id),
             DedupGroup.tier.in_(sorted(completed)),
         )
     ).all()
+    return [
+        int(group_id)
+        for group_id, tier, signature in rows
+        if signature not in current.get(tier, set())
+    ]
+
+
+def delete_scan_groups_in_session(
+    session: Session, scan_id: int, group_ids: list[int]
+) -> int:
+    """Delete the *group_ids* that scan *scan_id* still owns; return the count.
+
+    The ids may have been chosen on a reader, and a global or sibling scoped
+    scan that refreshed one of them since owns it now, so ``scan_id`` is
+    checked again here. Member rows follow through their ``ON DELETE CASCADE``
+    key. Left uncommitted so the caller can commit the deletions atomically
+    with the terminal scan status.
+    """
     removed = 0
-    for row in rows:
-        if row.signature in current.get(row.tier, set()):
-            continue
-        session.delete(row)
-        removed += 1
+    for start in range(0, len(group_ids), ID_CHUNK):
+        removed += int(
+            session.execute(
+                delete(DedupGroup).where(
+                    DedupGroup.id.in_(group_ids[start : start + ID_CHUNK]),
+                    DedupGroup.scan_id == int(scan_id),
+                )
+            ).rowcount
+        )
     if removed:
         logger.info(
-            "[dedup-scan] retiring %d obsolete group(s) from scan %s across "
-            "complete tiers %s",
+            "[dedup-scan] retiring %d obsolete group(s) from scan %s",
             removed,
             scan_id,
-            sorted(completed),
         )
     return removed
 
@@ -3299,6 +3319,7 @@ __all__ = [
     "counts_response",
     "cover_order_key",
     "decode_queue_cursor",
+    "delete_scan_groups_in_session",
     "encode_queue_cursor",
     "find_embedding_groups_in_session",
     "find_exact_groups_in_session",
@@ -3310,6 +3331,7 @@ __all__ = [
     "load_candidates",
     "load_stack_facts",
     "near_pairs_in_bucket",
+    "obsolete_scan_group_ids_in_session",
     "page_exact_keys",
     "page_queue",
     "page_queue_in_session",
@@ -3318,7 +3340,6 @@ __all__ = [
     "queue_response",
     "request_scan",
     "request_scan_in_session",
-    "retire_obsolete_scan_groups_in_session",
     "run_scan_now_in_session",
     "scan_progress",
     "scan_progress_in_session",

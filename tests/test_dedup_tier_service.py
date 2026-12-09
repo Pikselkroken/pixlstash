@@ -1691,7 +1691,7 @@ def test_legacy_exact_plus_embedding_scan_has_defined_phase_progress(monkeypatch
             raise AssertionError(f"unexpected slice {func.__name__}")
 
         def run_immediate_read_task(self, func, *args):
-            if func.__name__ == "find_exact_keys_in_session":
+            if func.__name__ in ("find_exact_keys_in_session", "_obsolete_groups_read"):
                 return []
             raise AssertionError(f"unexpected read {func.__name__}")
 
@@ -1723,7 +1723,7 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
             raise AssertionError(f"unexpected slice {func.__name__}")
 
         def run_immediate_read_task(self, func, *args):
-            if func.__name__ == "find_exact_keys_in_session":
+            if func.__name__ in ("find_exact_keys_in_session", "_obsolete_groups_read"):
                 return []
             raise AssertionError(f"unexpected read {func.__name__}")
 
@@ -2668,11 +2668,15 @@ def test_scan_retirement_covers_all_complete_tiers_but_not_sibling_evidence(serv
     scan_id = _run(server, seed_generations)
 
     def retire_and_commit(session):
-        removed = tiers.retire_obsolete_scan_groups_in_session(
+        removed = tiers.delete_scan_groups_in_session(
             session,
             scan_id,
-            {"exact": set(), "near": set(), "embedding": set()},
-            {"exact", "near", "embedding"},
+            tiers.obsolete_scan_group_ids_in_session(
+                session,
+                scan_id,
+                {"exact": set(), "near": set(), "embedding": set()},
+                {"exact", "near", "embedding"},
+            ),
         )
         session.commit()
         return removed
@@ -2705,11 +2709,15 @@ def test_incomplete_tier_is_omitted_from_generation_retirement(server):
     scan_id = _run(server, seed_partial_generation)
 
     def retire_complete_tiers(session):
-        removed = tiers.retire_obsolete_scan_groups_in_session(
+        removed = tiers.delete_scan_groups_in_session(
             session,
             scan_id,
-            {"exact": set(), "near": set()},
-            {"exact"},
+            tiers.obsolete_scan_group_ids_in_session(
+                session,
+                scan_id,
+                {"exact": set(), "near": set()},
+                {"exact"},
+            ),
         )
         session.commit()
         return removed
@@ -2718,6 +2726,95 @@ def test_incomplete_tier_is_omitted_from_generation_retirement(server):
     assert _run(
         server, lambda s: [row.signature for row in s.exec(select(DedupGroup)).all()]
     ) == ["prior-complete-near"]
+
+
+def test_a_group_another_scan_refreshed_after_the_choice_is_kept(server):
+    """Ids chosen on a reader are deleted only while this scan still owns them."""
+
+    def seed(session):
+        first = DedupScan(scope_key="set:1", scope_type="set", scope_id="1")
+        other = DedupScan(scope_key="global", scope_type="global")
+        session.add_all([first, other])
+        session.flush()
+        session.add_all(
+            DedupGroup(
+                signature=signature,
+                tier="exact",
+                confidence=1.0,
+                member_count=2,
+                scan_id=int(first.id),
+            )
+            for signature in ("stale", "refreshed")
+        )
+        session.commit()
+        return int(first.id), int(other.id)
+
+    scan_id, other_id = _run(server, seed)
+    chosen = server.vault.db.run_immediate_read_task(
+        tiers.obsolete_scan_group_ids_in_session,
+        scan_id,
+        {"exact": set()},
+        {"exact"},
+    )
+    assert len(chosen) == 2
+
+    def refresh(session):
+        group = session.exec(
+            select(DedupGroup).where(DedupGroup.signature == "refreshed")
+        ).one()
+        group.scan_id = other_id
+        session.add(group)
+        session.commit()
+
+    _run(server, refresh)
+
+    def delete_and_commit(session):
+        removed = tiers.delete_scan_groups_in_session(session, scan_id, chosen)
+        session.commit()
+        return removed
+
+    assert _run(server, delete_and_commit) == 1
+    assert _run(
+        server, lambda s: [row.signature for row in s.exec(select(DedupGroup)).all()]
+    ) == ["refreshed"]
+
+
+def test_a_cancel_after_the_obsolete_groups_are_chosen_retires_nothing(
+    server, monkeypatch
+):
+    """The deletion commits only with the terminal status, never on its own."""
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "same", "size_bytes": 100},
+            {"pixel_sha": "same", "size_bytes": 100},
+        ],
+    )
+    _run_requested_scan(server)
+
+    def make_distinct(session):
+        picture = session.get(Picture, ids[1])
+        picture.pixel_sha = "different"
+        session.add(picture)
+        session.commit()
+
+    _run(server, make_distinct)
+    scan_id = _run(server, tiers.request_scan_in_session, TierPolicy(), None)["scan_id"]
+    task = DedupScanTask(server.vault.db, scan_id)
+    chosen: list[int] = []
+    original_read = server.vault.db.run_immediate_read_task
+
+    def read_then_cancel(func, *args):
+        result = original_read(func, *args)
+        if func.__name__ == "_obsolete_groups_read":
+            chosen.extend(result)
+            task.on_cancel()
+        return result
+
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", read_then_cancel)
+    assert task._run_task()["status"] == "pending"
+    assert len(chosen) == 1
+    assert len(_run(server, lambda s: s.exec(select(DedupGroup)).all())) == 1
 
 
 def test_exact_only_scan_does_not_depend_on_embedding_work(server):
