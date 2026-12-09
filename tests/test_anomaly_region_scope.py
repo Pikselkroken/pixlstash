@@ -131,6 +131,11 @@ def _setup_server_with_pictures():
     return temp_dir, server, client, picture_ids
 
 
+def _cached_regions():
+    """The (picture, tag, tagger version) of each cached region."""
+    return {key[:3] for key in anomaly_module._anomaly_region_cache}
+
+
 def _assign_face_to_character(server, picture_id, character_id):
     """Insert a Face row on ``picture_id`` assigned to ``character_id``.
 
@@ -292,7 +297,7 @@ def test_anomaly_region_cache_hit_is_scope_gated():
         )
         assert r.status_code == 200, r.text
         # Confirm the entry is actually cached (version() == 1 from the fake).
-        assert (target, "malformed hand", 1) in anomaly_module._anomaly_region_cache
+        assert (target, "malformed hand", 1) in _cached_regions()
 
         # 2) A READ token scoped to a set that contains only `other` (NOT
         #    `target`) requests the same cached (picture, tag).
@@ -448,7 +453,8 @@ def test_anomaly_region_model_work_runs_on_the_gpu_worker():
 
 def test_anomaly_region_is_found_on_the_picture_as_shown():
     """The review card lays the region over the picture as shown, so a turned
-    picture is localised turned."""
+    picture is localised turned, and a region found before a rotate is not
+    served after it."""
     temp_dir, server, client, picture_ids = _setup_server_with_pictures()
     try:
         target = picture_ids[0]
@@ -458,19 +464,24 @@ def test_anomaly_region_is_found_on_the_picture_as_shown():
         with Image.open(path) as stored:
             width, height = stored.size
         assert width != height
+
+        def _localise():
+            r = client.get(
+                f"{API}/pictures/{target}/anomaly_region",
+                params={"tag": "malformed hand"},
+            )
+            assert r.status_code == 200, r.text
+
+        _localise()
         r = client.post(
             f"{API}/pictures/rotate",
             json={"picture_ids": [target], "direction": "cw"},
         )
         assert r.status_code == 200, r.text
         assert r.json()["rotated_picture_ids"] == [target], r.json()
-        r = client.get(
-            f"{API}/pictures/{target}/anomaly_region",
-            params={"tag": "malformed hand"},
-        )
-        assert r.status_code == 200, r.text
+        _localise()
         sizes = server.vault._engine.pixlstash_tagger_service.sizes
-        assert sizes == [(height, width)]
+        assert sizes == [(width, height), (height, width)]
     finally:
         server.__exit__(None, None, None)
         temp_dir.cleanup()
