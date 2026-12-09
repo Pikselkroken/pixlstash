@@ -1,0 +1,10 @@
+{
+  "id": "1-draw-moles-with-a-small-raised-bump-lit",
+  "number": 1,
+  "title": "Draw moles with a small raised bump lit by a light direction read from the photo",
+  "body": "In the earlier notebook, moles were drawn at half contrast with a softer edge, blurred to the photo's own softness, and given a dome-shaped bump whose highlight and shadow came from one light direction fitted to the face's brightness. This is the shading the shipped blemishes and moles still use.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-09T06:33:45.254Z",
+  "reopenings": []
+}

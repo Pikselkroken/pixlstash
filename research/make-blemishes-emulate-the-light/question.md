@@ -1,0 +1,1 @@
+Can PixlStash's procedurally drawn moles and blemishes (the Skin detail layers, drawn by a program with no image model) be shaded so that their small highlight and shadow follow the direction and strength of the light in each photo, so that the owner, judging blind one face at a time, no longer calls their lighting unnatural on faces lit from the side, from above or flatly?

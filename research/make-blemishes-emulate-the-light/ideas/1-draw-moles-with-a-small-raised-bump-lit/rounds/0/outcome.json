@@ -1,0 +1,12 @@
+{
+  "idea": "1-draw-moles-with-a-small-raised-bump-lit",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "The owner called the moles natural on 6 of 8 faces against 0 of 7 for flat moles, but the bump was barely visible at that size, so the round could not say whether the lighting did any of the work.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

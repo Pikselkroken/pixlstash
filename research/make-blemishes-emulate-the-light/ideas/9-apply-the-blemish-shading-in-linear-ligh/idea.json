@@ -1,0 +1,10 @@
+{
+  "id": "9-apply-the-blemish-shading-in-linear-ligh",
+  "number": 9,
+  "title": "Apply the blemish shading in linear light and in the colour of the light",
+  "body": "Today the highlight and shadow of a mark are applied by multiplying the picture's 8-bit sRGB values (the stored colour numbers, which are not proportional to light) by the same amount in all three colours. Everything else in the skin-detail drawing works in linear light, where numbers are proportional to the light that reaches the camera. A grey multiply on sRGB makes a shadow on dark skin and a shadow on bright skin come out differently from how real light would, and a warm or cool lamp would give a coloured highlight, not a grey one. The idea is to apply the same shading in linear light and tint the highlight by the colour of the light, estimated from the brightest skin. It is a small change, so the test is a blind side-by-side on faces with coloured or strong light: it counts if the owner prefers the new version on most of them and never calls it too colourful.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-09T06:33:45.255Z",
+  "reopenings": []
+}

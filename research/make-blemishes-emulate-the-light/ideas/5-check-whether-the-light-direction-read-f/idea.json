@@ -1,0 +1,10 @@
+{
+  "id": "5-check-whether-the-light-direction-read-f",
+  "number": 5,
+  "title": "Check whether the light direction read from the photo is right",
+  "body": "Before changing how a blemish is shaded, check the one number the shading depends on: the light direction that the code reads from each face. Today the code (the function light() in pixlstash/skin_detail/layers.py) fits a single straight-line rule over the whole face: how bright the blurred skin is against which way the skin faces. That fit can be pulled off course by things that are not light, such as redder cheeks, a shadow cast by the nose or hair, or a shiny forehead. If it points the wrong way, every bump is lit from the wrong side, which would look exactly like the unnatural shading the owner sees. The test takes 20 to 30 faces with a clear main light (for example light from the left, from the right, from above, and flat), has a person mark which side the light comes from on each, and compares that with the fitted direction. It works as a finding either way: if the fitted direction is more than about 45 degrees off on more than a few faces, the fit is the fault and the later ideas should fix the fit; if it is right on nearly all of them, the fault is in how the bump is drawn, not where the light comes from.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-09T06:33:45.255Z",
+  "reopenings": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "8-fit-the-light-with-a-smoother-model-of-l",
+  "number": 8,
+  "title": "Fit the light with a smoother model of light from all directions and ignore shine and shadow",
+  "body": "The current fit assumes the brightness of skin changes in a straight line with the way it faces. Real light on a face is better described by a small set of smooth patterns over all directions, called spherical harmonics, which is the usual way computer graphics describes soft light from a whole room in nine numbers. The idea is to fit those nine numbers instead of the four used now, and to leave out of the fit the brightest shiny spots and the darkest cast shadows, which are not the light falling on matte skin. This might give a light direction and strength that hold on faces lit from above or from behind, where a straight-line fit is weakest. Whether it worked is measured in two ways: on the faces from the light-direction check, the new fit should agree with the person's marked light side more often than the current fit, and in a blind judging the owner should call the shading natural on more faces.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-09T06:33:45.255Z",
+  "reopenings": []
+}

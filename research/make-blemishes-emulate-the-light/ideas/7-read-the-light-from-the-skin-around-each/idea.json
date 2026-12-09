@@ -1,0 +1,10 @@
+{
+  "id": "7-read-the-light-from-the-skin-around-each",
+  "number": 7,
+  "title": "Read the light from the skin around each mark instead of one fit for the whole face",
+  "body": "Today one light direction is fitted for the whole face and used for every mark. Real faces are lit unevenly: the side of the nose, the cheek under the eye and the jaw can each face the light differently, and a cast shadow can cover part of the face. The idea is to fit the same brightness-against-surface-direction rule only over the face-mesh points near each mark (for example within a fifth of the face width), so that a blemish on a shadowed cheek is lit like that cheek and not like the whole face. It might help most on faces lit from the side or with hard shadows. To test it, draw the same marks with the global fit and with the local fit on faces with strong, uneven light, and have the owner judge blind which looks lit naturally; it counts if the local version is preferred on clearly more faces and is never called wrong on flat-lit faces, where the two should look the same.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-09T06:33:45.255Z",
+  "reopenings": []
+}
