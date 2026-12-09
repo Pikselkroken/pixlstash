@@ -390,9 +390,6 @@ class WatchFolderImportTask(BaseTask):
                     subfolder=resolve_placement(self._db),
                 )
                 pic.imported_at = datetime.now(timezone.utc)
-                import_dedup_service.stamp_full_sha(
-                    pic, (pixel_sha, size_bytes, full_sha), self._db.image_root
-                )
                 import_source_folder = candidate.get("import_source_folder")
                 if isinstance(import_source_folder, str) and import_source_folder:
                     pic.import_source_folder = import_source_folder
