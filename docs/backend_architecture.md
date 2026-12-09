@@ -9932,8 +9932,8 @@ Three `OWNER_ONLY` routes (`pixlstash/routes/moves.py`), vault-wide like
 
 `EventType.EXTERNAL_MOVES_PENDING` is emitted from `Vault._on_task_completed`
 when a `ReferenceFolderScanTask` result carries a non-empty
-`external_moves_queued_for_review`, broadcast like `VRAM_OOM` (machine/vault
-fact, not a grid view a client's filters could exclude it from). It carries no
+`external_moves_queued_for_review`, and goes to every owner socket like every
+other broadcast event, whatever view the client has open. It carries no
 count — the payload is a "look again" nudge, and the client re-fetches
 `GET /moves/pending` for the real, live-classified numbers, the same reason
 the queue itself keeps no cached verdict.

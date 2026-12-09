@@ -356,24 +356,19 @@ def test_event_types_fully_classified():
             EventType.CLEARED_TAGS.name,
             EventType.CHANGED_CHARACTERS.name,
             EventType.CHANGED_FACES.name,
-            # The active library was replaced underneath every client. Sent to
-            # all of them regardless of grid filters, because their picture ids
-            # now name different pictures.
+            # The active library was replaced underneath every client, so their
+            # picture ids now name different pictures.
             EventType.LIBRARY_SWITCHED.name,
-            # The GPU ran out of memory. A fact about the machine, so it goes to
-            # every client regardless of grid filters.
+            # The GPU ran out of memory. A fact about the machine.
             EventType.VRAM_OOM.name,
             # A VRAM lease changed state or work was paused to make room: the
-            # machine's GPU again, so no grid filter applies.
+            # machine's GPU again.
             EventType.RESOURCE_LEASE.name,
-            # Vault-wide reconciliation queue nudge (v1.11 Phase 5), like
-            # VRAM_OOM: not a grid view a client's filters could exclude it from.
+            # Vault-wide reconciliation queue nudge (v1.11 Phase 5).
             EventType.EXTERNAL_MOVES_PENDING.name,
-            # A workflow card changed (v1.12 B4). A card is not a picture, so
-            # no grid filter says anything about whether a client wants it.
+            # A workflow card changed (v1.12 B4).
             EventType.CHANGED_WORKFLOWS.name,
-            # Models moved onto the shelf from the Downloads folder. The shelf
-            # is machine-wide, so no grid filter applies.
+            # Models moved onto the shelf from the Downloads folder.
             EventType.MODELS_ARRIVED.name,
             # Captions changed; carries the picture ids.
             EventType.CHANGED_DESCRIPTIONS.name,
