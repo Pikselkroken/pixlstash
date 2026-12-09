@@ -929,6 +929,7 @@ def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeyp
                         format=copy.format,
                         width=copy.width,
                         height=copy.height,
+                        size_bytes=copy.size_bytes,
                         original_file_name=os.path.basename(copy.file_path),
                         imported_at=datetime.now(timezone.utc),
                     )
@@ -1052,6 +1053,32 @@ def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
     assert ImageUtils.calculate_hash_from_file_path(
         str(watch / "first.png")
     ) == ImageUtils.calculate_hash_from_file_path(str(watch / "second.png"))
+
+    pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
+
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "first.png",
+        "second.png",
+    ]
+
+
+def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
+    tmp_path, monkeypatch
+):
+    """The library lookup confirms a sampled-hash match with the full hash.
+    Wrong if a new file that differs from a picture already in the library only
+    between the sampled chunks is skipped as its copy, or if the kept original
+    is added a second time when the folder is scanned again."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
+    padded = bytearray((watch / "first.png").read_bytes())
+    padded.extend(bytes(256 * 1024 - len(padded)))
+    (watch / "first.png").write_bytes(padded)
+    _import_watch_folder(tmp_path, monkeypatch, watch)
+    # Byte 20000 lies between the first two sampled chunks.
+    padded[20000] = 1
+    (watch / "second.png").write_bytes(padded)
 
     pictures = _import_watch_folder(tmp_path, monkeypatch, watch)
 
