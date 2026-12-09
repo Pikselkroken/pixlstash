@@ -105,6 +105,14 @@ describe("the main window", () => {
     expect(store.showCount).toBe(2);
   });
 
+  it("does not count a picture the browser refused to open a window for", () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const store = useLightboxWindowStore();
+    store.connect();
+    expect(store.show(LOCATION, HREF)).toBe(false);
+    expect(store.showCount).toBe(0);
+  });
+
   it("starts docked, and learns it is detached when a Lightbox window answers", () => {
     const store = useLightboxWindowStore();
     store.connect();

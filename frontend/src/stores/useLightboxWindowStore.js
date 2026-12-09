@@ -234,13 +234,14 @@ export const useLightboxWindowStore = defineStore("lightboxWindow", () => {
     // A plain open hands nothing over: only Detach does, after this.
     pendingHandoff = null;
     attachOnAnswer = false;
-    showCount.value += 1;
     if (live.value) {
       shownId.value = location?.query?.overlay ?? null;
       post({ type: "show", location, href });
+      showCount.value += 1;
       return true;
     }
     popup = window.open(href, LIGHTBOX_WINDOW_NAME, popupFeatures());
+    if (popup) showCount.value += 1;
     return Boolean(popup);
   }
 
