@@ -28,7 +28,11 @@ from pixlstash.utils.service.filter_helpers import (
     project_unassigned_clause,
     text_search_arguments,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    is_truthy_flag,
+    numeric_id,
+)
 
 from ._helpers import (
     MAX_LISTING_PAGINATION,
@@ -220,7 +224,7 @@ def register_routes(router, server):
                 candidate_ids = None
             elif character_id == "SCRAPHEAP":
                 candidate_ids = None
-            elif str(character_id).isdigit():
+            elif (person_id := numeric_id(str(character_id))) is not None:
 
                 def fetch_character_ids(session, character_id_value):
                     faces = session.exec(
@@ -239,7 +243,7 @@ def register_routes(router, server):
 
                 candidate_ids = set(
                     server.vault.db.run_immediate_read_task(
-                        fetch_character_ids, int(character_id)
+                        fetch_character_ids, person_id
                     )
                 )
         else:

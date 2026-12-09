@@ -412,6 +412,44 @@ def test_a_face_cluster_rule_is_refreshed(env):
     assert _members(client, set_id) == {a, b, c}
 
 
+@pytest.mark.parametrize(
+    "person",
+    [
+        "³",
+        pytest.param("1" * 5000, id="5000-digits"),
+        pytest.param(str(2**63), id="past-64-bits"),
+    ],
+)
+def test_a_person_id_that_is_no_number_is_answered_as_any_other(
+    env, monkeypatch, person
+):
+    """``isdigit()`` passes all three. The listing, a search and the likeness
+    groups each turned them into a number, which was a 500."""
+    server, client = env
+    # No text encoder, so the search needs no model.
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda _q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda _q: None)
+    for path, extra in (
+        ("/pictures", {"fields": "id"}),
+        ("/pictures/search", {"query": "picture"}),
+        ("/pictures/likeness-groups", {}),
+    ):
+        answers = []
+        for character_id in (person, "nobody"):
+            r = client.get(path, params={"character_id": character_id, **extra})
+            assert r.status_code == 200, (path, r.text)
+            answers.append(r.json())
+        assert answers[0] == answers[1], path
+
+
+def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
+    server, client = env
+    _pictures(server, "smart-no-person", [5])
+    set_id = _smart(client, "No person", "tag=smart-no-person&character_id=%C2%B3")
+    _refresh(server, caplog, set_id)
+    assert _members(client, set_id) == set()
+
+
 def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch, caplog):
     """A pass reads a set's projects before it runs the rule. When the set is
     moved to another project before the pass writes, what the rule matched in

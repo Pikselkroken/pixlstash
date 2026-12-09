@@ -60,7 +60,11 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    is_truthy_flag,
+    numeric_id,
+)
 
 from ._helpers import (
     _face_cluster_ids,
@@ -612,7 +616,7 @@ def register_routes(router, server):
                 candidate_ids = set(
                     server.vault.db.run_immediate_read_task(fetch_deleted_ids)
                 )
-            elif character_id.isdigit():
+            elif (person_id := numeric_id(character_id)) is not None:
 
                 def fetch_character_ids(session, character_id):
                     faces = session.exec(
@@ -631,7 +635,7 @@ def register_routes(router, server):
 
                 candidate_ids = set(
                     server.vault.db.run_immediate_read_task(
-                        fetch_character_ids, int(character_id)
+                        fetch_character_ids, person_id
                     )
                 )
 

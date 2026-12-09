@@ -57,6 +57,7 @@ from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
     inbox_cutoff,
     is_truthy_flag,
+    numeric_id,
     parse_colour_entry,
     parse_instant,
 )
@@ -770,9 +771,10 @@ def select_pictures_for_listing(
     def _character_id(value):
         if value == "ALL":
             return None
-        if value is not None and value != "" and str(value).isdigit():
-            return int(value)
-        return value
+        # Anything that is not a person's id ("UNASSIGNED", or a stray value
+        # such as "³") stays a string and matches no face.
+        person_id = numeric_id(value) if isinstance(value, str) else None
+        return value if person_id is None else person_id
 
     format, query_params = parse_request_params()
     if project_id is not None:
