@@ -164,7 +164,7 @@ async def run_plugin_on_pictures(
                 error_reporter=_emit_error,
                 stack=stack,
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             if not isinstance(exc, ValueError):
                 logger.warning("Plugin run failed for %r: %s", name, exc)
             vault.notify(
@@ -176,6 +176,10 @@ async def run_plugin_on_pictures(
                     "message": str(exc),
                 },
             )
+            if isinstance(exc, SystemExit):
+                # Raised out of this thread, the worker task would hand a
+                # SystemExit to the event loop and stop the server.
+                raise RuntimeError(str(exc)) from exc
             raise
 
         vault.notify(

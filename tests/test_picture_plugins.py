@@ -1366,6 +1366,29 @@ def test_a_cancelled_plugin_run_still_ends_its_progress(monkeypatch):
     ] == [[7]]
 
 
+def test_a_plugin_that_calls_sys_exit_fails_its_run_not_the_server(monkeypatch):
+    """A SystemExit leaving the worker thread stops the event loop."""
+    from pixlstash.event_types import EventType
+
+    def apply(*_args, **_kwargs):
+        sys.exit(3)
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    statuses = [
+        data["status"] for event, data in events if event == EventType.PLUGIN_PROGRESS
+    ]
+    assert statuses == ["started", "failed"]
+
+
 def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
     monkeypatch,
 ):
