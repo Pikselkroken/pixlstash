@@ -955,6 +955,11 @@ def run_recorded_metadata_task(
             )
 
         try:
+            # Before ``work``: a callback may change files (a rotate turns the
+            # original), and the rollback after a refused append restores only
+            # the database.
+            if undoable:
+                enforce_batch_is_latest(session, batch_id)
             ids = _normalize_ids(picture_ids)
             if resolve_picture_ids is not None:
                 ids = _normalize_ids([*ids, *(resolve_picture_ids(session) or ())])

@@ -516,6 +516,29 @@ def test_rotating_a_locked_picture_is_refused(client, server):
     assert _operations(server) == []
 
 
+def test_a_rotate_refused_for_its_batch_leaves_the_file_unturned(client, server):
+    """A rotate that may not join its batch is refused before the file is turned.
+
+    A rollback restores the database row but not the file, so a refusal after
+    the turn would leave the file and its recorded orientation disagreeing.
+    """
+    first, second, other = [_upload(client) for _ in range(3)]
+    headers = {"X-Operation-Batch-Id": "cli-rotate-buried1"}
+    body = {"picture_ids": [first], "direction": "cw"}
+    assert (
+        client.post(f"{API}/pictures/rotate", json=body, headers=headers).status_code
+        == 200
+    )
+    assert _rotate(client, [other], "cw").status_code == 200
+
+    body = {"picture_ids": [second], "direction": "cw"}
+    resp = client.post(f"{API}/pictures/rotate", json=body, headers=headers)
+
+    assert resp.status_code == 409, resp.text
+    assert read_orientation(_file_path(server, second)) == 1
+    assert _picture_row(server, second)["orientation"] == 1
+
+
 # ---------------------------------------------------------------------------
 # 3. Which pictures are eligible
 # ---------------------------------------------------------------------------
