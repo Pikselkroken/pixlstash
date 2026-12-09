@@ -846,7 +846,7 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
         written = []
-        real_create = ImageUtils.create_picture_from_file
+        real_create = ImageUtils.create_picture_from_bytes
         real_run_task = db.run_task
 
         def create_and_note(*args, **kwargs):
@@ -861,7 +861,7 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
 
         with monkeypatch.context() as patched:
             patched.setattr(
-                ImageUtils, "create_picture_from_file", staticmethod(create_and_note)
+                ImageUtils, "create_picture_from_bytes", staticmethod(create_and_note)
             )
             patched.setattr(db, "run_task", the_save_fails)
             with pytest.raises(sqlite3.OperationalError) as failed:
