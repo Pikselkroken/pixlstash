@@ -700,3 +700,55 @@ def test_a_lease_that_will_not_release_still_settles_the_task():
         assert runner.gpu_worker_alive()
     finally:
         runner.stop()
+
+
+class _HeldAdmission(ResourceArbiter):
+    """Holds the first admission until let through: its task is off the queue
+    but not yet registered as running."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.admitting = threading.Event()
+        self.let_through = threading.Event()
+
+    def try_light(self, *args, **kwargs):
+        if not self.admitting.is_set():
+            self.admitting.set()
+            assert self.let_through.wait(10)
+        return super().try_light(*args, **kwargs)
+
+
+@pytest.mark.parametrize("cancel", ["cancel_pending_tasks", "preempt_gpu", "stop"])
+def test_a_task_cancelled_between_its_queue_and_its_start_never_runs(cancel):
+    arbiter = _HeldAdmission(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="cancel-before-start", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    task = _QuickGpuTask()
+    stopper = threading.Thread(target=runner.stop)
+    try:
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        if cancel == "stop":
+            stopper.start()
+            assert _until(runner._stop.is_set, 5)
+        elif cancel == "preempt_gpu":
+            runner.preempt_gpu("preempted by ComfyUI 'Portrait'")
+        else:
+            runner.cancel_pending_tasks()
+        arbiter.let_through.set()
+        assert _until(lambda: endings)
+        assert task.started_at is None, "the cancelled task ran"
+        assert task.status.value == "cancelled"
+        assert len(endings) == 1 and type(endings[0]) is TaskCancelledError
+        if cancel != "stop":
+            later = _QuickGpuTask()
+            runner.submit(later)
+            assert _until(lambda: len(endings) == 2)
+            assert later.status.value == "completed", "the next task was refused"
+    finally:
+        arbiter.let_through.set()
+        if stopper.is_alive():
+            stopper.join(10)
+        runner.stop()
