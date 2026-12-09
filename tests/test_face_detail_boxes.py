@@ -163,3 +163,24 @@ def test_detected_boxes_are_kept_only_where_none_was_and_the_box_is_unchanged():
     with Session(engine) as session:
         kept = {f.id: f.detail_bbox for f in session.exec(select(Face)).all()}
     assert kept == {1: [5, 6, 50, 60], 2: None, 3: done}
+
+
+def test_a_face_no_detection_matches_keeps_its_stored_box_for_good():
+    """Kept on purpose: the detector answers the same next time, so leaving it
+    NULL would load the face models on every Detail face for that picture."""
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SQLModel.metadata.create_all(engine, tables=[Face.__table__])
+    drawn = [10, 10, 60, 70]
+    with Session(engine) as session:
+        session.add(Face(id=1, picture_id=1, face_index=0, library_id=1, bbox=drawn))
+        session.commit()
+    read = [_row(1, drawn, None)]
+    out = detail_boxes(read, [], WIDTH, HEIGHT, SCALE)
+    save_detail_boxes(_Db(engine), read, out)
+    with Session(engine) as session:
+        assert session.get(Face, 1).detail_bbox == drawn
+    assert stored_detail_boxes([_row(1, drawn, drawn)])[0]["detected"] is False

@@ -469,6 +469,26 @@ def test_undo_restores_the_boxes_without_ever_recording_them(client, server):
     assert read_orientation(_file_path(server, picture_id)) == 1
 
 
+def test_detail_face_reads_the_turned_box_without_detecting(
+    client, server, monkeypatch
+):
+    """Detail face answers the stored, turned box and never runs the detector."""
+    picture_id = _upload(client)
+    face_id = _seed_face(server, picture_id, [10, 5, 20, 15], [11, 6, 19, 14])
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+
+    def no_detection(*_args, **_kwargs):
+        raise AssertionError("Detail face ran face detection on a stored box")
+
+    monkeypatch.setattr(server.vault._task_runner, "submit_and_wait", no_detection)
+    resp = client.post(f"{API}/pictures/{picture_id}/faces/detail-boxes")
+    assert resp.status_code == 200, resp.text
+    (face,) = resp.json()["faces"]
+    assert face["face_id"] == face_id
+    assert face["bbox"] == _face_detail_bbox(server, face_id)
+    assert face["detected"] is True
+
+
 def test_applying_a_recorded_state_twice_is_a_no_op(client, server):
     """Idempotence - the property a stored delta could not have."""
     picture_id = _upload(client)

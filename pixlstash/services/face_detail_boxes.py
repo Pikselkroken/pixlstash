@@ -103,7 +103,9 @@ def save_detail_boxes(db, faces, boxes) -> None:
 
     Queued and not waited for: the answer is already made, and a write waits
     behind background work. A row whose box changed since it was read keeps
-    NULL and is detected again next time.
+    NULL and is detected again next time. A row no detection matched keeps
+    its stored box, on purpose: detection answers the same on the same
+    picture, so leaving it NULL would load the face models on every call.
     """
     stored = {face["id"]: face for face in faces if not face.get("detail_bbox")}
     todo = {
@@ -124,12 +126,12 @@ def save_detail_boxes(db, faces, boxes) -> None:
         session.commit()
 
     def done(future):
-        if future.exception() is not None:
+        if future.cancelled() or future.exception() is not None:
             logger.warning(
                 "Face detail boxes: could not keep the boxes of faces %s; they "
                 "are detected again next time: %s",
                 sorted(todo),
-                future.exception(),
+                "cancelled" if future.cancelled() else future.exception(),
             )
 
     db.submit_task(write).add_done_callback(done)
