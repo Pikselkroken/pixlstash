@@ -973,6 +973,28 @@ def test_a_rotated_png_is_SERVED_turned_because_no_browser_turns_it(client, serv
     )
 
 
+def test_a_cached_render_repeats_its_validator_on_a_304(client, server):
+    """A 304 carries the ETag and Cache-Control its 200 sends, so the next
+    revalidation still has a validator to send."""
+    picture_id = _upload(client, fmt="PNG", size=(64, 48))
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    url = f"{API}/pictures/{picture_id}.png"
+    # The first read renders the turned picture and caches the render; the
+    # second is served from that cache.
+    assert client.get(url).status_code == 200
+    cached = client.get(url)
+    assert cached.status_code == 200, cached.text
+    etag = cached.headers["etag"]
+
+    again = client.get(url, headers={"If-None-Match": etag})
+
+    assert again.status_code == 304
+    assert (again.headers.get("etag"), again.headers.get("cache-control")) == (
+        etag,
+        cached.headers["cache-control"],
+    )
+
+
 def test_a_rotated_jpeg_is_still_streamed_untouched(client, server):
     """The control, and the reason `BROWSER_ORIENTED_FORMATS` is not just empty.
 
