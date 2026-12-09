@@ -1181,6 +1181,108 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     assert refused["plain"] is None
 
 
+# A folder is locked with `chmod 000`. Windows does not honour it and root reads
+# through it, so the tests that need a folder the server cannot read skip there.
+_CANNOT_LOCK_A_FOLDER = os.name == "nt" or os.geteuid() == 0
+_LOCK_SKIP_REASON = "chmod 000 does not lock a folder on Windows or for root"
+_CANNOT_READ_REASON = (
+    "PixlStash cannot read this folder. Check that the account it runs as may "
+    "open this folder and every folder above it."
+)
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_a_watch_folder_the_server_cannot_read_is_said_once(
+    tmp_path, monkeypatch, caplog
+):
+    """A watch folder, or a folder in it, that the server may not list imports
+    nothing. Wrong if the scan says nothing about it, passes over a folder
+    behind a parent it may not enter as missing, says it again on every scan,
+    or stops importing the rest of the watch folder."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    part = tmp_path / "part"
+    for folder in (locked, behind, part / "sub"):
+        folder.mkdir(parents=True)
+    (part / "picture.png").write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [
+        ImportFolder(id=index, folder=str(folder), label=folder.name)
+        for index, folder in enumerate((locked, behind, part), 1)
+    ]
+    locks = (locked, behind.parent, part / "sub")
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    try:
+        for folder in locks:
+            folder.chmod(0)
+        with caplog.at_level(logging.WARNING, logger=logger_name):
+            finder._find_task_from_db(rows)
+            task = finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows)
+    finally:
+        for folder in locks:
+            folder.chmod(0o755)
+
+    said = {
+        folder.name: sum(str(folder) in r.getMessage() for r in caplog.records)
+        for folder in (locked, behind, part)
+    }
+    assert said == {"locked": 1, "watch": 1, "part": 1}
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(part), "picture.png")
+    ]
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_the_import_folder_list_says_the_server_cannot_read_a_folder(tmp_path):
+    """Wrong if a folder the server may not list reads as one with nothing new
+    in it, or one behind a parent the server may not enter reads as not
+    found."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    plain = tmp_path / "plain"
+    for folder in (locked, behind, plain):
+        folder.mkdir(parents=True)
+
+    # In its own folder, so the data folder does not contain the others.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+
+        def add_rows(session):
+            for folder in (locked, behind, plain):
+                session.add(ImportFolder(folder=str(folder), label=folder.name))
+            session.commit()
+
+        server.vault.db.run_task(add_rows)
+        locks = (locked, behind.parent)
+        try:
+            for folder in locks:
+                folder.chmod(0)
+            with TestClient(server.api) as client:
+                response = client.post(
+                    f"{API_PREFIX}/login",
+                    json={"username": "testuser", "password": "testpassword"},
+                )
+                assert response.status_code == 200, response.text
+                response = client.get(f"{API_PREFIX}/import-folders")
+                assert response.status_code == 200, response.text
+        finally:
+            for folder in locks:
+                folder.chmod(0o755)
+
+    listed = {
+        row["label"]: (row["missing"], row["refused"])
+        for row in response.json()["folders"]
+    }
+    assert listed == {
+        "locked": (False, _CANNOT_READ_REASON),
+        "watch": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
+
+
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
     tmp_path, monkeypatch
 ):
