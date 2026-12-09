@@ -2796,7 +2796,7 @@ def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     """
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 
-    _run_export(server, client, "a red bicycle")
+    _run_export(server, client, {"query": "a red bicycle"})
 
     assert [(name, text) for name, text, _, _ in encodes] == [
         ("sbert", "a red bicycle"),
@@ -2813,9 +2813,9 @@ def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     assert searches[0]["text_match_weight"] == OCR_TEXT_MATCH_WEIGHT
 
 
-def _run_export(server, client, query):
-    """Start an export by *query*, wait for it to settle and return its status."""
-    resp = client.get("/pictures/export", params={"query": query})
+def _run_export(server, client, params):
+    """Start an export with *params*, wait for it to settle and return its status."""
+    resp = client.get("/pictures/export", params=params)
     assert resp.status_code == 200, resp.text
     task_id = resp.json()["task_id"]
     try:
@@ -3207,3 +3207,33 @@ def test_person_listing_over_a_scope_beyond_the_sqlite_variable_limit(server, cl
         with _sqlite_variables_capped(server):
             capped = listed()
         assert capped == uncapped
+
+
+@pytest.mark.parametrize("variant", ["set", "set-faces"])
+def test_export_over_a_scope_beyond_the_sqlite_variable_limit(server, client, variant):
+    """Exporting a set of more pictures than SQLite will bind finishes.
+
+    A full export with a bounding-box sidecar reads every picture's
+    detections at once, and a face export every picture's faces. The export
+    runs once on the normal connection limit and once with every new
+    connection capped below the set size; both must finish with the same
+    count. The seeded pictures have no files, so the face export has nothing
+    to write.
+    """
+    with _background_work_stopped(server):
+        set_id, _, ranked, _ = _seed_large_scope(server, client, with_hidden_tags=False)
+        if variant == "set":
+            params = {"set_id": set_id, "bbox_mode": "coco-json"}
+            expected_total = len(ranked)
+        else:
+            params = {"set_id": set_id, "export_type": "face"}
+            expected_total = 0
+
+        uncapped = _run_export(server, client, params)
+        assert uncapped["status"] == "completed", uncapped
+        assert uncapped["total"] == expected_total, uncapped
+
+        with _sqlite_variables_capped(server):
+            capped = _run_export(server, client, params)
+        assert capped["status"] == "completed", capped
+        assert capped["total"] == expected_total, capped

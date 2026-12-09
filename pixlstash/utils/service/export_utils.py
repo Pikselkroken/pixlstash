@@ -29,6 +29,7 @@ from pixlstash.utils.service.caption_utils import CaptionUtils
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from sqlmodel import select
 
 
@@ -953,8 +954,11 @@ class ExportUtils:
             from pixlstash.db_models.detection import Detection
 
             def fetch_detections(session, ids):
+                id_scope = scope_id_subquery(
+                    session, ids, name="_pixlstash_export_detection_ids"
+                )
                 rows = session.exec(
-                    select(Detection).where(Detection.picture_id.in_(ids))
+                    select(Detection).where(Detection.picture_id.in_(id_scope))
                 ).all()
                 grouped: dict = {}
                 for det in rows:

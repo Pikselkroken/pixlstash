@@ -3,3 +3,5 @@
   error.
 - Fixed: sorting by likeness, face search and character sheets now work for a
   person in a very large number of pictures.
+- Fixed: exporting a very large set with bounding boxes, or as faces, now
+  finishes without an error.

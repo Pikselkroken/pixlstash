@@ -2125,7 +2125,8 @@ class Picture(LibraryScoped, table=True):
         Returns:
             faces_by_pic: dict[picture_id, list[Face]]
         """
-        faces = session.exec(select(Face).where(Face.picture_id.in_(picture_ids))).all()
+        id_scope = _picture_id_filter(session, picture_ids, repeated=False)
+        faces = session.exec(select(Face).where(Face.picture_id.in_(id_scope))).all()
 
         faces_by_pic = {}
         for face in faces:
