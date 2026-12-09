@@ -1909,13 +1909,15 @@ combined, 0 pixels different.
   a separate CPU-only detector + landmark `FaceAnalysis` (a GPU one would need the VRAM budget's cap, §7). Measured on CPU: about 0.2 s a face for the landmarks and
   about 0.7 s a face for all three layers on a 1 MP picture.
 - **Drawing only what changed.** `apply` draws each face on a crop: the grown mesh's box plus a quarter of the
-  face's width (`CROP_MARGIN`), so a large picture costs what its face costs. `apply_drop` and `compose`
+  face's width (`CROP_MARGIN`), so a large picture costs what its face costs. The margin is wider than the
+  largest mark's window (a test checks it), and the face's blur is still measured on the whole picture, since its
+  edge finder follows an edge past any crop. `apply_drop` and `compose`
   convert only the box where something changed, and `compose` reads linear light from a 256-entry table. All
   three give the bytes of the whole-picture drawing: the CIELAB and linear-light round trips give back every
   8-bit colour exactly, which the tests and a check of all 16.7 M colours confirm. `geometry.wrap_fixed` keeps
   the wraps of the fixed maps (the skin masks and the (u, v) grid) per face. `apply(..., cache=)` takes an
-  `ArrayCache`: each layer's drawing is kept under a digest of the crop's pixels and the fitted face, plus the
-  layer's dict and strength, so a change redraws only the layer it touched (on a 1 MP picture, about 20 ms for
+  `ArrayCache`: each layer's drawing is kept under a digest of the whole picture and the fitted face, the crop's
+  box, and the layer's dict and strength, so a change redraws only the layer it touched (on a 1 MP picture, about 20 ms for
   a mole or blemish slider and 0.4 s for a freckle one). The service keeps the picture as read (by its path,
   size and time), each face's landmarks (by a digest of the pixels and the box) and the freckle maps (by path,
   size, time and sha256), each in a bounded `ArrayCache`.

@@ -38,10 +38,12 @@ from pixlstash.skin_detail.colour import (
     lab_to_bgr255,
 )
 from pixlstash.skin_detail.layers import (
+    blemish_shape_record,
     default_rule,
     draw_blemishes,
     draw_moles,
     face_marks,
+    mole_shape_record,
 )
 
 SIZE = 420
@@ -226,8 +228,19 @@ def test_a_face_is_drawn_on_a_crop_to_the_bytes_of_the_whole_picture(scene):
     face = G.fit_face(moved.lm68, moved.lm106)
     x0, y0, x1, y1 = A._crop_box(face, img.shape)
     assert (x1 - x0) * (y1 - y0) < 0.6 * img.shape[0] * img.shape[1]
-    out, report = apply(img, [moved], scene["stack"])
+    measured = []
+    real = A.edge_sigma
+
+    def edge_sigma(picture, region, rule=None):
+        measured.append(picture.shape)
+        return real(picture, region, rule)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(A, "edge_sigma", edge_sigma)
+        out, report = apply(img, [moved], scene["stack"], cache=ArrayCache(1 << 30))
     assert report.skipped == []
+    # The blur is measured on the whole picture: its edge finder follows edges past any crop.
+    assert measured and set(measured) == {img.shape}
     assert np.array_equal(out, draw_face(img, face, scene["stack"])[0])
     outside = np.ones(img.shape[:2], bool)
     outside[y0:y1, x0:x1] = False
@@ -254,6 +267,42 @@ def test_a_drop_converts_only_its_box_and_gives_the_whole_pictures_bytes():
     assert np.array_equal(out, whole)
     assert (out != img).any(-1)[20:50, 30:75].all()
     assert np.array_equal(apply_drop(img, np.zeros_like(D), tint), img)
+
+
+def test_the_crop_margin_holds_the_largest_marks_window(scene):
+    """A mark whose drawing window runs off the picture is not drawn, so the crop must hold every window the
+    picture holds. Marks sit on the mesh, inside the grown mesh's box, so the margin past that box must be wider
+    than the largest window mark_layers opens: a mole or blemish of the largest size check_layer allows, at the
+    largest blur, with its outline grown by its harmonics. Raising the size cap or narrowing the margin fails here.
+    """
+    face = scene["face"]
+    margin = A.CROP_MARGIN * face.width + A.CROP_PAD
+    rho = 0.5 * 20.0 * face.px_per_mm  # check_layer allows d_mm up to 20
+    for kind in ("moles", "blemishes"):
+        r = default_rule(kind)
+        blur = max(r["face_blur"]["cal_true"])
+        if kind == "moles":
+            records = [mole_shape_record(f"m{i}", r) for i in range(50)]
+        else:
+            records = [blemish_shape_record(dict(kind=k, seed=i), r)
+                       for k in r["kinds"] for i in range(50)]  # fmt: skip
+        grow = max(1.0 + sum(abs(a) for a in rec["amps"]) for rec in records)
+        window = r["window"] * rho * grow + r["window_pad"] + 3 * blur + 2
+        assert window < margin, (kind, window, margin)
+
+
+def test_a_large_mole_on_the_jaw_draws_the_bytes_of_the_whole_picture(scene):
+    pad = 300
+    img = cv2.copyMakeBorder(scene["img"], pad, pad, pad, pad, cv2.BORDER_REFLECT)
+    lm = scene["lm"]
+    moved = FaceLandmarks(lm68=lm.lm68 + [pad, pad, 0], lm106=lm.lm106 + pad)
+    face = G.fit_face(moved.lm68, moved.lm106)
+    jaw = [dict(id=f"j{i}", u=float(G.UV_PX[v, 0]), v=float(G.UV_PX[v, 1]), d_mm=20.0)
+           for i, v in enumerate((172, 397))]  # fmt: skip
+    stack = [StackEntry(new_layer("moles", moles=jaw), 0.65)]
+    out, report = apply(img, [moved], stack)
+    assert report.drawn[0]["records"][0]["moles_drawn"] >= 1
+    assert np.array_equal(out, draw_face(img, face, stack)[0])
 
 
 def test_layer_order_does_not_change_the_picture(scene):

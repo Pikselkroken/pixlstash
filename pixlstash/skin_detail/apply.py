@@ -49,7 +49,9 @@ LAYER_SCHEMA = 1
 
 # A face is drawn on a crop of the picture: the grown mesh's box plus this share of the face's width, and CROP_PAD
 # px, on every side. Everything a layer draws lands inside the grown mesh; the margin holds the widest blur the
-# drawing reads around it (the light's, width / 40 at 4 sigma) and the window of a mark at the mesh's edge.
+# drawing reads around it (the light's, width / 40 at 4 sigma) and the window of a mark at the mesh's edge (a
+# window that runs off the picture drops its mark, so it must not run off the crop where it would not have run
+# off the picture; test_the_crop_margin_holds_the_largest_marks_window checks the largest one fits).
 CROP_MARGIN = 0.25
 CROP_PAD = 16
 
@@ -278,7 +280,7 @@ class ArrayCache:
     """A thread-safe least-recently-used cache of tuples holding arrays, bounded by the arrays' bytes.
 
     draw_face keeps each layer's drawing in one, so that a preview redraws only the layers that changed. Its keys
-    are made from the content drawn on (the crop's pixels and the fitted face) and the layer's full dict and
+    are made from the content drawn on (the picture and the fitted face) and the layer's full dict and
     strength, so an entry can never answer for a different picture, face or setting. A value larger than
     ``max_bytes`` is not kept.
     """
@@ -317,23 +319,20 @@ class ArrayCache:
 
 
 def _content_key(img, face):
-    """A digest of the pixels drawn on and of the fitted face."""
+    """A digest of the pixels drawn on and of everything the drawing reads of the fitted face."""
     h = hashlib.blake2b(digest_size=16)
     h.update(repr(img.shape).encode())
     h.update(np.ascontiguousarray(img).data)
-    h.update(np.ascontiguousarray(face.pts, np.float64).data)
-    h.update(np.ascontiguousarray(face.X, np.float64).data)
+    for a in (face.pts, face.z, face.X):
+        h.update(np.ascontiguousarray(a, np.float64).data)
+    h.update(repr((face.width, face.yaw, face.px_per_mm)).encode())
     return h.hexdigest()
 
 
-def draw_face(img, face, stack, cache=None):
-    """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records).
-
-    cache: an optional ArrayCache. A layer drawn before on the same pixels and face, with the same dict and
-    strength, is taken from it instead of drawn again; the result is the same bytes either way.
-    """
-    base = _content_key(img, face) if cache is not None else None
-    blur = {}  # (rounded region, rule) -> the face's measured blur
+def _measurer(img, face):
+    """The face's blur (edge_sigma) in its region of img, for a rounded or truncated region and a rule; each
+    measured once."""
+    blur = {}
 
     def face_blur(rounded, rule):
         key = (rounded, json.dumps(rule, sort_keys=True))
@@ -343,6 +342,23 @@ def draw_face(img, face, stack, cache=None):
             )
             blur[key] = edge_sigma(img, region, rule)[0]
         return blur[key]
+
+    return face_blur
+
+
+def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
+    """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records).
+
+    cache: an optional ArrayCache. A layer drawn before on the same pixels and face, with the same dict and
+    strength, is taken from it instead of drawn again; the result is the same bytes either way.
+    face_blur: how the face's blur is measured, (rounded, rule) -> sigma. None measures it on img.
+    base: the cache key of everything the drawing reads besides the layer (None: img and face). A caller that
+    measures the blur elsewhere names what it read there too.
+    """
+    if cache is not None and base is None:
+        base = _content_key(img, face)
+    if face_blur is None:
+        face_blur = _measurer(img, face)
 
     drawn, records = [], []
     for entry in stack:
@@ -373,8 +389,8 @@ def draw_face(img, face, stack, cache=None):
 
 
 def _crop_box(face, shape):
-    """(x0, y0, x1, y1) of the part of the picture a face's layers are drawn on. ValueError when none of it is
-    in the picture."""
+    """(x0, y0, x1, y1) of the part of the picture a face's layers are drawn on, or None when none of it is in
+    the picture."""
     pts = G.ExtFace(face).pts
     m = CROP_MARGIN * face.width + CROP_PAD
     H, W = shape[:2]
@@ -383,7 +399,7 @@ def _crop_box(face, shape):
     x1 = min(int(math.ceil(pts[:, 0].max() + m)) + 1, W)
     y1 = min(int(math.ceil(pts[:, 1].max() + m)) + 1, H)
     if x1 <= x0 or y1 <= y0:
-        raise ValueError("the face is outside the picture")
+        return None
     return x0, y0, x1, y1
 
 
@@ -398,10 +414,33 @@ def _moved(face, dx, dy):
 
 def draw_face_cropped(img, face, stack, cache=None):
     """draw_face on the part of the picture around the face, pasted back. The pixels outside it are unchanged,
-    as draw_face leaves them, and a large picture costs no more than its face does."""
-    x0, y0, x1, y1 = _crop_box(face, img.shape)
+    as draw_face leaves them, and a large picture costs no more than its face does.
+
+    The face's blur is still measured on the whole picture: its edge finder follows a connected edge however far
+    it runs, so an edge cut by the crop could change it. With a cache, the blur and each layer's drawing are kept
+    under a digest of the whole picture and the face, and the crop's box."""
+    box = _crop_box(face, img.shape)
+    if box is None:
+        return draw_face(img, face, stack, cache)
+    x0, y0, x1, y1 = box
+    measure = _measurer(img, face)
+    # The whole picture and the face: a layer's drawing reads the crop and the blur measured on the whole.
+    whole = _content_key(img, face) if cache is not None else None
+
+    def face_blur(rounded, rule):
+        if cache is None:
+            return measure(rounded, rule)
+        key = ("blur", whole, rounded, json.dumps(rule, sort_keys=True))
+        hit = cache.get(key)
+        if hit is None:
+            hit = (measure(rounded, rule),)
+            cache.put(key, hit)
+        return hit[0]
+
     part = np.ascontiguousarray(img[y0:y1, x0:x1])
-    drawn, records = draw_face(part, _moved(face, x0, y0), stack, cache)
+    drawn, records = draw_face(
+        part, _moved(face, x0, y0), stack, cache, face_blur, base=(whole, box)
+    )
     out = img.copy()
     out[y0:y1, x0:x1] = drawn
     return out, records
