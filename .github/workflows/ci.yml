@@ -708,6 +708,7 @@ jobs:
           tests/test_task_preemption.py
           tests/test_task_runner_submit_and_wait.py
           tests/test_temp_vault_first_import.py
+          tests/test_text_score_task.py
           tests/test_thumbnail_cache_headers.py
           tests/test_thumbnail_location.py
           tests/test_token_identity.py

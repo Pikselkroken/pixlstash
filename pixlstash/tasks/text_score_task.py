@@ -26,6 +26,9 @@ class TextScoreTask(BaseTask):
 
     BATCH_SIZE = 64
     SCAN_LIMIT = 512
+    # The thresholds in Quality._calculate_text_score were set on images whose
+    # longest side is 512 px.
+    MAX_SIDE = 512
 
     @property
     def priority(self) -> TaskPriority:
@@ -51,7 +54,7 @@ class TextScoreTask(BaseTask):
             file_path = ImageUtils.resolve_picture_path(
                 self._db.image_root, pic.file_path
             )
-            img = ImageUtils.load_image_or_video(str(file_path))
+            img = ImageUtils.load_image_reduced(str(file_path), self.MAX_SIDE)
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.
