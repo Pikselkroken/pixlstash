@@ -200,4 +200,25 @@ describe.each(kinds)("$name", (kind) => {
     kind.expectFinished(answers);
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
+
+  it("keeps following an export through a dropped connection", async () => {
+    await mountGrid();
+    const lost = Object.assign(new Error("Network Error"), {
+      code: "ERR_NETWORK",
+    });
+    exportStatus
+      .mockResolvedValueOnce(running(1))
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue(kind.completed(2));
+
+    const done = kind.start(wrapper.vm);
+    // The first poll answers at once, the second, a second later, does not.
+    await advanceSeconds(1);
+    expect(card().message).toBe("Reconnecting to the server…");
+
+    await advanceSeconds(2);
+    await done;
+    kind.expectFinished(2);
+    expect(posted.filter((n) => n.level === "error")).toEqual([]);
+  });
 });
