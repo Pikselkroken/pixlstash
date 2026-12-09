@@ -1,4 +1,5 @@
 import builtins
+import errno
 import logging
 import os
 import shutil
@@ -1239,27 +1240,30 @@ def test_a_watch_folder_the_server_cannot_read_is_said_once(
 @pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
 def test_the_import_folder_list_says_the_server_cannot_read_a_folder(tmp_path):
     """Wrong if a folder the server may not list reads as one with nothing new
-    in it, or one behind a parent the server may not enter reads as not
-    found."""
+    in it, one behind a parent the server may not enter reads as not found, or
+    one it may list but not enter (``r`` without ``x``) reads as healthy,
+    although no file in it can be opened."""
     locked = tmp_path / "locked"
     behind = tmp_path / "gate" / "watch"
+    unentered = tmp_path / "unentered"
     plain = tmp_path / "plain"
-    for folder in (locked, behind, plain):
+    for folder in (locked, behind, unentered, plain):
         folder.mkdir(parents=True)
 
     # In its own folder, so the data folder does not contain the others.
     with Server(str(tmp_path / "server" / "server-config.json")) as server:
 
         def add_rows(session):
-            for folder in (locked, behind, plain):
+            for folder in (locked, behind, unentered, plain):
                 session.add(ImportFolder(folder=str(folder), label=folder.name))
             session.commit()
 
         server.vault.db.run_task(add_rows)
-        locks = (locked, behind.parent)
+        locks = (locked, behind.parent, unentered)
         try:
-            for folder in locks:
+            for folder in (locked, behind.parent):
                 folder.chmod(0)
+            unentered.chmod(0o400)
             with TestClient(server.api) as client:
                 response = client.post(
                     f"{API_PREFIX}/login",
@@ -1279,6 +1283,58 @@ def test_the_import_folder_list_says_the_server_cannot_read_a_folder(tmp_path):
     assert listed == {
         "locked": (False, _CANNOT_READ_REASON),
         "watch": (False, _CANNOT_READ_REASON),
+        "unentered": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
+
+
+def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be_read(
+    tmp_path, monkeypatch
+):
+    """On Windows ``os.access`` reads only the read-only flag, not the folder's
+    access list, and on macOS it does not see a privacy (TCC) denial, so it
+    calls such a folder readable while listing it fails. Wrong if the row of a
+    folder whose listing is refused says nothing, or if a folder that lists is
+    refused."""
+    denied = tmp_path / "denied"
+    plain = tmp_path / "plain"
+    for folder in (denied, plain):
+        folder.mkdir()
+    refused_path = os.path.realpath(denied)
+    scandir = os.scandir
+
+    def refuse_listing(path="."):
+        if os.fspath(path) == refused_path:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+        return scandir(path)
+
+    # In its own folder, so the data folder does not contain the others.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+
+        def add_rows(session):
+            for folder in (denied, plain):
+                session.add(ImportFolder(folder=str(folder), label=folder.name))
+            session.commit()
+
+        server.vault.db.run_task(add_rows)
+        with TestClient(server.api) as client:
+            response = client.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": "testpassword"},
+            )
+            assert response.status_code == 200, response.text
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "scandir", refuse_listing)
+                assert os.access(refused_path, os.R_OK | os.X_OK)
+                response = client.get(f"{API_PREFIX}/import-folders")
+            assert response.status_code == 200, response.text
+
+    listed = {
+        row["label"]: (row["missing"], row["refused"])
+        for row in response.json()["folders"]
+    }
+    assert listed == {
+        "denied": (False, _CANNOT_READ_REASON),
         "plain": (False, None),
     }
 

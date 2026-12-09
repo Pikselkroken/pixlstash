@@ -52,6 +52,31 @@ def watch_folder_missing(folder: str) -> bool:
         return False
 
 
+def _watch_folder_unreadable(resolved: str) -> bool:
+    """Whether the server may not list or enter the folder at *resolved*.
+
+    The folder is opened for listing rather than asked about with
+    ``os.access``: on Windows that reads only the read-only flag, not the
+    folder's access list, and on macOS it does not see a privacy (TCC) denial,
+    so both call such a folder readable. Any error refuses the folder, as an
+    ``os.access`` that failed did. Whether the folder is there at all is
+    :func:`watch_folder_missing`'s answer, which both callers ask first; one
+    removed in between reads as unreadable until the next pass finds it
+    missing.
+
+    ``os.X_OK`` still applies: a folder the server may list but not enter
+    (POSIX ``r`` without ``x``) lists its names, but none of its files can be
+    opened.
+    """
+    try:
+        with os.scandir(resolved):
+            pass
+    except OSError as exc:
+        logger.debug("Watch folder %s cannot be listed: %s", resolved, exc)
+        return True
+    return not os.access(resolved, os.X_OK)
+
+
 def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | None:
     """The library folders and the reference folder roots, or None when they
     cannot be listed."""
@@ -93,7 +118,7 @@ def watch_folder_refusal(
         gives them for the path rules.
     """
     resolved, refusal = resolve_and_validate_folder_path(entry.folder)
-    if refusal is None and not os.access(resolved, os.R_OK | os.X_OK):
+    if refusal is None and _watch_folder_unreadable(resolved):
         refusal = UNREADABLE_WATCH_FOLDER_DETAIL
     if refusal is not None or overlap_roots is None:
         return resolved, refusal
