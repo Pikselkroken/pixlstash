@@ -199,6 +199,32 @@ def test_a_move_keeps_the_pictures_at_its_old_render_names(server):
     assert missing == []
 
 
+def test_a_move_keeps_a_picture_renamed_to_its_render_name_unfollowed(server):
+    """A rename the scan cannot follow, because the file has an identical
+    copy, still leaves the owner's file at the render name it was given."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "unfollowed")
+    a = _make_image(os.path.join(folder, "a.png"), (175, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (175, 2, 2))
+    _make_image(os.path.join(folder, "d.png"), (175, 2, 2))
+    _run_root_scan(server)
+    moved_id = {p.file_path: p.id for p in _managed(server, "unfollowed/")}[
+        "unfollowed/a.png"
+    ]
+    with open(c, "rb") as fh:
+        owners_bytes = fh.read()
+
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+    os.rename(a, os.path.join(folder, "b.png"))
+    os.rename(c, renamed)
+    result = _run_root_scan(server)
+
+    assert moved_id in result["moved_picture_ids"]
+    assert os.path.isfile(renamed)
+    with open(renamed, "rb") as fh:
+        assert fh.read() == owners_bytes
+
+
 def test_a_moved_pictures_renders_are_not_served_for_the_next_file_there(server):
     """A cached render is used while it is not older than the picture, so one
     left at a moved picture's old name is served for an older file put there."""

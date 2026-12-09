@@ -943,6 +943,35 @@ def test_a_move_and_its_undo_drop_the_renders_at_the_path_they_leave(library):
     assert os.path.isfile(os.path.join(root, renamed))
 
 
+def test_a_move_keeps_a_picture_renamed_to_its_render_name_before_a_scan(library):
+    """No row names a file the owner renamed since the last scan, but it holds
+    the picture's bytes, so it is not taken for a render."""
+    session, root = library["session"], library["root"]
+    renamed = os.path.join(
+        root, f"2024 Shoots/Mira/2026-08/0412{WATERMARK_CACHE_SUFFIX}.png"
+    )
+    with open(renamed, "wb") as fh:
+        fh.write(b"another picture")
+    session.add(
+        Picture(
+            file_path="2024 Shoots/Mira/2026-08/0413.png",
+            original_file_name="0413.png",
+            pixel_sha=ImageUtils.calculate_hash_from_file_path(renamed),
+            size_bytes=os.path.getsize(renamed),
+        )
+    )
+    session.commit()
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+
+    engine.apply_moves(session, plan, image_root=root)
+    session.commit()
+
+    moved = session.get(Picture, library["picture_id"]).file_path
+    assert moved != "2024 Shoots/Mira/2026-08/0412.png"
+    assert os.path.isfile(renamed)
+
+
 def test_renaming_a_project_renames_the_folder_and_moves_no_files(library):
     session, root = library["session"], library["root"]
     project = session.get(Project, library["project_id"])

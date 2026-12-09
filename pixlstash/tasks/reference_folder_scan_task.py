@@ -58,6 +58,7 @@ from pixlstash.utils.media_files import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
     claim_own_moves,
+    pictures_at_renders,
     prune_move_journal,
 )
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
@@ -652,11 +653,25 @@ class ReferenceFolderScanTask(BaseTask):
             # becomes NULL-width, which is what an in-flight
             # ThumbnailGenerationTask would otherwise be free to overwrite.
             # The renders cached beside each old path go, except a file there
-            # that is a picture: one indexed here, or one this pass moves there.
-            pictures = {
-                self._stored(path).casefold()
-                for path in (*existing_by_path, *moved_paths.values())
-            }
+            # that is a picture: one this pass moves there or imports, one a
+            # row names, or one holding an indexed picture's bytes. That last is
+            # an owner's rename this pass could not follow, whose row the
+            # removal below deletes and whose file is never imported. Read off
+            # the writer, since it hashes what sits at those names.
+            landing = (
+                *moved_paths.values(),
+                *(path for path in new_paths if not is_cached_render(path)),
+            )
+            pictures = (
+                self._db.run_immediate_read_task(
+                    pictures_at_renders,
+                    self._db.image_root,
+                    [self._stored(path) for path in moved_paths],
+                    [self._stored(path) for path in landing],
+                )
+                if self._is_root
+                else set()
+            )
             carried_thumbnails = {
                 old: self._carry_thumbnail(
                     self._stored(old),

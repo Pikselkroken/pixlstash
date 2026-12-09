@@ -394,8 +394,10 @@ class ImageUtils:
         name later is never served one. A file at a render's name may itself be
         a picture, the moved one or another moved there, so *is_picture* must
         answer ``True`` for every stored path a picture holds once the move is
-        made, *new_stored* included. Without it the renders stay: a caller
-        whose old path can have none passes nothing.
+        made, *new_stored* included, and for a file that holds a picture's
+        bytes (``layout_move_service.pictures_at_renders`` answers both).
+        Without it the renders stay: a caller whose old path can have none
+        passes nothing.
 
         Returns:
             ``True`` when the new path now has the thumbnail, so the caller can
@@ -546,6 +548,25 @@ class ImageUtils:
         return f"{stem}{suffix}{ext}"
 
     @staticmethod
+    def cached_renders(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> list[tuple[str, str]]:
+        """The renders the picture route cached for *file_path* that are on disk.
+
+        Each is ``(stored, path)``: the name in *file_path*'s stored form, which
+        is what a picture row at that name holds, and where the file is.
+        """
+        if not file_path:
+            return []
+        stem, ext = os.path.splitext(file_path)
+        found = []
+        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
+            path = ImageUtils.render_cache_path(image_root, file_path, suffix)
+            if path and os.path.isfile(path):
+                found.append((f"{stem}{suffix}{ext}", path))
+        return found
+
+    @staticmethod
     def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
@@ -585,12 +606,8 @@ class ImageUtils:
         Failures are logged, not raised, as :meth:`remove_thumbnail` does.
         """
         removed = 0
-        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
-            path = ImageUtils.render_cache_path(image_root, file_path, suffix)
-            if not path or not os.path.isfile(path):
-                continue
-            stem, ext = os.path.splitext(file_path)
-            if keep is not None and keep(f"{stem}{suffix}{ext}"):
+        for stored, path in ImageUtils.cached_renders(image_root, file_path):
+            if keep is not None and keep(stored):
                 continue
             try:
                 os.remove(path)

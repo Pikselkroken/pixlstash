@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -60,6 +60,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
     Facet,
@@ -688,9 +689,14 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
     returned, so only sidecars that genuinely arrived are written into the row.
     """
     moved: list = []
-    # A render name beside an old path may be where another picture of this
-    # batch lands, before its row is written; the rest are in the table.
-    destinations = {move.stored_path.casefold() for move, _ in landed}
+    # Every file has landed, so what sits at each old path's render names is
+    # final, and one lookup settles which of them are pictures.
+    pictures = pictures_at_renders(
+        session,
+        image_root,
+        [move.old_stored_path or move.source_path for move, _ in landed],
+        [move.stored_path for move, _ in landed],
+    )
     for move, carried in landed:
         picture = session.get(Picture, move.picture_id)
         if picture is None:
@@ -707,9 +713,7 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
             image_root,
             move.old_stored_path or move.source_path,
             move.stored_path,
-            lambda stored: (
-                stored.casefold() in destinations or _holds_picture(session, stored)
-            ),
+            lambda stored: stored.casefold() in pictures,
         ):
             # Nothing to carry, or it could not be carried. Point
             # MissingThumbnailFinder at the picture instead of leaving the
@@ -831,12 +835,86 @@ def _carry_thumbnail(
     return ImageUtils.carry_thumbnail(image_root, old_stored, new_stored, is_picture)
 
 
-def _holds_picture(session: Session, stored: str) -> bool:
-    """Whether a picture row names *stored*, ASCII letters compared caselessly."""
-    match = select(Picture.id).where(
-        func.lower(Picture.file_path) == func.lower(stored)
-    )
-    return session.exec(match.limit(1)).first() is not None
+def pictures_at_renders(
+    session: Session,
+    image_root: Optional[str],
+    old_paths: Iterable[str],
+    landing: Iterable[str] = (),
+) -> set[str]:
+    """Which renders cached beside *old_paths* are pictures; casefolded stored names.
+
+    A file at a render's name is a picture when one of this pass lands there
+    (*landing*, stored paths), when a row names it (ASCII letters compared
+    caselessly, as SQLite's ``lower`` does), or when it holds an indexed
+    picture's bytes: the owner renamed a picture there and no scan has followed
+    it, or the scan could not because the picture has a copy. The route
+    re-encodes what it caches, so a render never holds a picture's bytes. A
+    file that cannot be read is kept.
+
+    A caller passes a whole batch of old paths: ``lower(file_path)`` has no
+    index, so each query reads the whole table, and there is one query per
+    few hundred renders (three bound lists each, under SQLite's cap).
+    """
+    landing_names = {path.casefold() for path in landing}
+    pictures: set[str] = set()
+    candidates: list[tuple[str, str, int]] = []
+    for old_path in old_paths:
+        for stored, path in ImageUtils.cached_renders(image_root, old_path):
+            if stored.casefold() in landing_names:
+                pictures.add(stored.casefold())
+                continue
+            try:
+                key = ImageUtils.calculate_hash_from_file_path(path)
+                size = os.path.getsize(path)
+            except OSError as exc:
+                logger.warning(
+                    "Could not read %s to tell a cached render from a picture "
+                    "renamed there (%s); the file is kept.",
+                    path,
+                    exc,
+                )
+                pictures.add(stored.casefold())
+                continue
+            candidates.append((stored, key, size))
+    names: set[str] = set()
+    sized: set[tuple[str, int]] = set()
+    unsized: set[str] = set()
+    unhashed: set[int] = set()
+    for chunk in chunked(candidates, SQLITE_ID_CHUNK // 3):
+        rows = session.exec(
+            select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes).where(
+                or_(
+                    func.lower(Picture.file_path).in_(
+                        [func.lower(stored) for stored, _, _ in chunk]
+                    ),
+                    Picture.pixel_sha.in_(sorted({key for _, key, _ in chunk})),
+                    # A row not hashed yet could hold any file of its size.
+                    and_(
+                        Picture.pixel_sha.is_(None),
+                        Picture.size_bytes.in_(sorted({size for _, _, size in chunk})),
+                    ),
+                )
+            )
+        ).all()
+        for file_path, row_key, row_size in rows:
+            if file_path:
+                names.add(file_path.casefold())
+            if row_key is None:
+                if row_size is not None:
+                    unhashed.add(row_size)
+            elif row_size is None:
+                unsized.add(row_key)
+            else:
+                sized.add((row_key, row_size))
+    for stored, key, size in candidates:
+        if (
+            stored.casefold() in names
+            or (key, size) in sized
+            or key in unsized
+            or size in unhashed
+        ):
+            pictures.add(stored.casefold())
+    return pictures
 
 
 def describe_drift(
@@ -1754,14 +1832,14 @@ def restore_location(
     if applied is not None:
         applied.append(move)
     picture.file_path = move.stored_path
+    pictures = pictures_at_renders(
+        session, image_root, [move.old_stored_path or source], [move.stored_path]
+    )
     if not _carry_thumbnail(
         image_root,
         move.old_stored_path or source,
         move.stored_path,
-        lambda stored: (
-            stored.casefold() == move.stored_path.casefold()
-            or _holds_picture(session, stored)
-        ),
+        lambda stored: stored.casefold() in pictures,
     ):
         picture.thumbnail_width = None
         picture.thumbnail_height = None
