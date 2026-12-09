@@ -666,8 +666,13 @@ def select_pictures_for_listing(
     stream_state: dict | None = None,
     count_only: bool = False,
     only_deleted: bool = False,
+    check_only: bool = False,
 ):
     """List pictures for a request.
+
+    With `check_only`, it returns None once it has refused a key that may not
+    reach ``Picture.find``. The export routes call it so, before their task
+    lists, to refuse such a filter up front.
 
     When `stream_state` is a dict, the function operates in streaming mode:
     it over-fetches by one row at the SQL layer and records the pre-post-filter
@@ -893,6 +898,8 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail=f"Cannot filter pictures by '{key}'{hint}",
             )
+    if check_only:
+        return None
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
