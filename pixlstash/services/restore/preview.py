@@ -1020,6 +1020,8 @@ class PreviewMixin:
             "full_sha",
             "full_sha_stat",
             "drawn_faces_checked",
+            "likeness_parameters",
+            "size_bin_index",
             "metadata_hash",
         }
         changed: list[str] = []

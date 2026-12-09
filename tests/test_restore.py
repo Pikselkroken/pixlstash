@@ -42,6 +42,7 @@ from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
@@ -1850,6 +1851,40 @@ def test_compare_hashes_detects_mutation(server):
         f"Mutated picture must be reported as changed; got {result}"
     )
     assert result["identical_ids"] == []
+
+
+def test_a_likeness_recalculation_leaves_the_picture_identical_to_its_snapshot(
+    server,
+):
+    """The likeness pass writes its derived data with a bulk UPDATE that leaves
+    the stored hash alone; the next ORM write of the picture rehashes the row."""
+    _create_file(server, "cmp_likeness.jpg")
+    pic = _add_picture(server, filename="cmp_likeness.jpg", description="same")
+
+    def _write_aesthetic_score(score):
+        def _write(session):
+            session.get(Picture, pic.id).aesthetic_score = score
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    def _recalculate_likeness(session):
+        LikenessParameterUtils.write_blob_updates(
+            session,
+            [{"id": pic.id, "likeness_parameters": b"recalc", "size_bin_index": 7}],
+        )
+        session.commit()
+
+    # Hash the stored row before the snapshot, as any earlier write would.
+    _write_aesthetic_score(5.0)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_recalculate_likeness)
+    _write_aesthetic_score(7.5)
+
+    result = server.vault.restore_service.compare_hashes(cp.id, [pic.id])
+    assert result["identical_ids"] == [pic.id]
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    assert preview.resources[0].changed_fields == []
 
 
 # ---------------------------------------------------------------------------
