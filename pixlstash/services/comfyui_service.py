@@ -1024,7 +1024,8 @@ PIXLSTASH_LIBRARY_LOADERS: dict[str, tuple[str, str]] = {
 }
 # Allowed wherever they appear. The model loaders address a file by its
 # digest, which is the same on every hub; the searches and gates read the
-# library through ids wired from a loader above, and write nothing.
+# library through ids wired from a loader above, and write nothing. The image
+# and text nodes only transform their inputs and never touch the library.
 PIXLSTASH_ALLOWED_NODES = frozenset(
     {
         "PixlStashAdapterLoader",
@@ -1037,6 +1038,8 @@ PIXLSTASH_ALLOWED_NODES = frozenset(
         "PixlStashSemanticSearch",
         "PixlStashFaceLikenessGate",
         "PixlStashPictureLikenessGate",
+        "PixlStashLocalLightnessMatch",
+        "PixlStashLayoutTextEncode",
     }
 )
 # The picture loader sources its own input: baked ``picture_ids``, or its own
