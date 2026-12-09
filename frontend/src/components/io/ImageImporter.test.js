@@ -382,6 +382,25 @@ describe("ImageImporter staging", () => {
     expect(api.openStagingSession).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the Tasks row's Cancel once the grid has closed", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    api.cancelStaging.mockRejectedValue(unanswered());
+    pollAnswers(unanswered());
+    await startImport();
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    // Leaving for another view unmounts the grid and its importer.
+    wrapper.unmount();
+    wrapper = null;
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(api.cancelStaging).toHaveBeenCalled();
+    expect(importRow().status).toBe("failed");
+  });
+
   it("does not count a batch waiting for a connection as stalled", async () => {
     // Queued 20 s for one of the browser's connections to the host, sending
     // nothing, then sent whole.
