@@ -90,7 +90,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, NamedTuple, Optional
 
 import numpy as np
-from sqlalchemy import case, func, true, update
+from sqlalchemy import case, delete, func, true, update
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack
@@ -2062,21 +2062,23 @@ def prune_stale_groups_in_session(session: Session) -> int:
     Called after any verdict and at the start of a rescan. Without it a group
     whose members were soft-deleted would keep inflating the sidebar badge, and
     the badge is the whole reason the verdict memory exists.
+
+    One ``DELETE``: a group survives only while two of its members are live
+    pictures, so a group with no member rows goes too. Its member rows follow
+    through their ``ON DELETE CASCADE`` key.
     """
-    live_counts = dict(
-        session.exec(
-            select(DedupGroupMember.group_id, func.count(DedupGroupMember.picture_id))
-            .join(Picture, Picture.id == DedupGroupMember.picture_id)
-            .where(Picture.deleted.is_(False))
-            .group_by(DedupGroupMember.group_id)
-        ).all()
+    live_groups = (
+        select(DedupGroupMember.group_id)
+        .join(Picture, Picture.id == DedupGroupMember.picture_id)
+        .where(Picture.deleted.is_(False))
+        .group_by(DedupGroupMember.group_id)
+        .having(func.count(DedupGroupMember.picture_id) >= 2)
     )
-    removed = 0
-    for row in session.exec(select(DedupGroup)).all():
-        if live_counts.get(int(row.id), 0) >= 2:
-            continue
-        session.delete(row)
-        removed += 1
+    removed = int(
+        session.execute(
+            delete(DedupGroup).where(DedupGroup.id.not_in(live_groups))
+        ).rowcount
+    )
     if removed:
         session.commit()
         logger.info("[dedup] pruned %d stale group(s)", removed)

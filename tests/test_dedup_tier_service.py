@@ -1073,6 +1073,51 @@ def test_stale_groups_are_pruned_when_their_members_go_to_the_scrapheap(server):
     assert _run(server, tiers.count_unresolved_in_session, None, None) == 0
 
 
+def test_a_prune_keeps_exactly_the_groups_with_two_live_members(server):
+    """A group with fewer than two live members goes, and its member rows too."""
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "a"},
+            {"pixel_sha": "b", "deleted": True},
+            {"pixel_sha": "c"},
+            {"pixel_sha": "d"},
+            {"pixel_sha": "e"},
+            {"pixel_sha": "f"},
+            {"pixel_sha": "g", "deleted": True},
+        ],
+    )
+    layout = {
+        "no-members": [],
+        "one-live": [ids[0], ids[1]],
+        "two-live": [ids[2], ids[3]],
+        "two-of-three-live": [ids[4], ids[5], ids[6]],
+    }
+
+    def seed_groups(session):
+        for signature, picture_ids in layout.items():
+            group = DedupGroup(
+                signature=signature, tier="exact", member_count=len(picture_ids)
+            )
+            session.add(group)
+            session.flush()
+            for position, picture_id in enumerate(picture_ids):
+                session.add(
+                    tiers.DedupGroupMember(
+                        group_id=int(group.id), picture_id=picture_id, position=position
+                    )
+                )
+        session.commit()
+
+    _run(server, seed_groups)
+    assert _run(server, tiers.prune_stale_groups_in_session) == 2
+    signatures = _run(
+        server, lambda session: sorted(session.exec(select(DedupGroup.signature)))
+    )
+    assert signatures == ["two-live", "two-of-three-live"]
+    assert _stored_memberships(server) == [ids[2:4], ids[4:7]]
+
+
 def _soft_delete(server, picture_id):
     """Move one picture to the scrapheap, the way ``DELETE /pictures/{id}`` does."""
 
