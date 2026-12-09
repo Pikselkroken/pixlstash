@@ -641,7 +641,11 @@ class TaskRunner:
 
             try:
                 self._handle(task, work_queue)
-            except Exception as exc:
+            except (Exception, SystemExit) as exc:
+                # SystemExit too, as the plugin loader catches it: a plugin's
+                # stray sys.exit() would otherwise end this thread without a
+                # log line (the thread excepthook ignores it) and strand every
+                # task queued behind it. KeyboardInterrupt still goes through.
                 self._fail_unhandled(task, exc)
 
         logger.debug("TaskRunner %s stopped.", self._name)
@@ -690,7 +694,8 @@ class TaskRunner:
                 self._report_vram_oom(
                     task, task.attempts_used, final=False, recovered=True
                 )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
+            # SystemExit too: see _run.
             error = exc
             preempted_by = self._preempted.get(task.id)
             if preempted_by is not None:
@@ -791,7 +796,7 @@ class TaskRunner:
             )
             self._fire_task_complete_callbacks(task, error)
 
-    def _fail_unhandled(self, task: BaseTask, exc: Exception) -> None:
+    def _fail_unhandled(self, task: BaseTask, exc: Exception | SystemExit) -> None:
         """Fail a task the worker could not finish, and keep the worker going.
 
         Reached only when something raised while the runner was handling a

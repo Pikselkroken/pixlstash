@@ -143,7 +143,9 @@ class BaseTask(ABC):
                     )
                     if on_vram_oom is not None:
                         on_vram_oom(self, attempt, exc)
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
+            # SystemExit too: a plugin's stray sys.exit() fails the task like
+            # any other error instead of leaving it RUNNING.
             self.error = str(exc)
             self.status = TaskStatus.FAILED
             raise

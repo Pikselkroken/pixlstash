@@ -700,3 +700,50 @@ def test_a_lease_that_will_not_release_still_settles_the_task():
         assert runner.gpu_worker_alive()
     finally:
         runner.stop()
+
+
+class _ExitingTask(_QuickGpuTask):
+    """Calls ``sys.exit()`` while it works or while it is admitted.
+
+    A user tagger plugin runs in both places: its ``tag_images`` inside the
+    task, its ``estimated_vram_mb`` when the runner asks the task how much GPU
+    memory it needs.
+    """
+
+    def __init__(self, where):
+        super().__init__()
+        self._where = where
+
+    def estimated_vram_mb(self):
+        if self._where == "admission":
+            raise SystemExit("test-exit")
+        return 0
+
+    def _run_task(self):
+        if self._where == "work":
+            raise SystemExit("test-exit")
+        return "done"
+
+
+@pytest.mark.parametrize("where", ["work", "admission"])
+def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(where):
+    runner = TaskRunner(
+        name="system-exit",
+        resource_arbiter=ResourceArbiter(_NoCard(), usage=lambda: None),
+    )
+    endings = {}
+    runner.add_task_complete_callback(
+        lambda task, error: endings.setdefault(task.id, []).append(error)
+    )
+    runner.start()
+    try:
+        exiting, after = _ExitingTask(where), _QuickGpuTask()
+        runner.submit(exiting)
+        runner.submit(after)
+        assert _until(lambda: after.id in endings), "the GPU worker died with the task"
+        assert exiting.status.value == "failed"
+        assert len(endings[exiting.id]) == 1
+        assert isinstance(endings[exiting.id][0], SystemExit)
+        assert after.status.value == "completed"
+    finally:
+        runner.stop()
