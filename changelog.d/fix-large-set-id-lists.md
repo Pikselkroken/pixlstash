@@ -9,3 +9,5 @@
   large number of pictures.
 - Fixed: a very large picture set sorted by smart score now opens without an
   error.
+- Fixed: a very large picture set sorted by likeness now opens without an
+  error.

@@ -3227,6 +3227,84 @@ def test_person_listing_over_a_scope_beyond_the_sqlite_variable_limit(server, cl
         assert capped == uncapped
 
 
+@pytest.mark.parametrize("variant", ["grid", "count", "set", "set-unassigned"])
+def test_likeness_sort_over_a_set_beyond_the_sqlite_variable_limit(
+    server, client, variant
+):
+    """Sorting a set of more pictures than SQLite will bind by likeness succeeds.
+
+    The grid ranks the set's faces and keeps one picture per stack in one
+    query, and a count without a reference counts them the same way. The
+    set's own listing reads their faces and, sorted for unassigned faces,
+    which of those pictures are free. Each takes the set's ids at once. It is
+    run once on the normal connection limit and once with every new
+    connection capped below the set size; both must answer the same.
+    """
+    with _background_work_stopped(server):
+        set_id, character_id, ranked, _ = _seed_large_scope(
+            server, client, with_hidden_tags=False
+        )
+        features = np.ones(512, dtype=np.float32).tobytes()
+
+        def add_features(session):
+            session.execute(
+                text("UPDATE face SET features = :blob"), {"blob": features}
+            )
+            if variant == "set-unassigned":
+                # An unnamed second face on each picture. Each picture also has
+                # a named face and is in the set, so none of them is free.
+                session.execute(
+                    sa_insert(Face),
+                    [
+                        {"picture_id": pid, "face_index": 1, "features": features}
+                        for pid in ranked
+                    ],
+                )
+            session.commit()
+
+        server.vault.db.run_task(add_features)
+        likeness = {
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": character_id,
+        }
+        url = f"/picture_sets/{set_id}"
+        expected = sorted(ranked)
+        if variant == "grid":
+            url = "/pictures"
+            params = {**likeness, "set_ids": set_id, "fields": "grid"}
+        elif variant == "count":
+            url = "/pictures/count"
+            params = {
+                "sort": "CHARACTER_LIKENESS",
+                "set_ids": set_id,
+                "stack_leaders_only": "true",
+            }
+            expected = len(ranked)
+        elif variant == "set":
+            params = likeness
+        else:
+            params = {**likeness, "character_id": "UNASSIGNED"}
+            expected = []
+
+        def answer():
+            # The grid keeps its ranking for a while; each run must rank again.
+            server.vault.likeness_rankings.clear()
+            resp = client.get(url, params=params)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            if variant == "count":
+                return body["count"]
+            rows = body if variant == "grid" else body["pictures"]
+            return sorted(row["id"] for row in rows)
+
+        uncapped = answer()
+        assert uncapped == expected
+
+        with _sqlite_variables_capped(server):
+            capped = answer()
+        assert capped == uncapped
+
+
 @pytest.mark.parametrize("variant", ["set", "set-faces"])
 def test_export_over_a_scope_beyond_the_sqlite_variable_limit(server, client, variant):
     """Exporting a set of more pictures than SQLite will bind finishes.
