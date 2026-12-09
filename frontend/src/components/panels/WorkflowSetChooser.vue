@@ -527,23 +527,20 @@ function submit() {
 }
 
 function onKeydown(event) {
+  // Every key of a composition is the input method's.
+  if (isImeKey(event)) return;
   if (event.key === "ArrowDown") {
     event.preventDefault();
     move(1);
   } else if (event.key === "ArrowUp") {
     event.preventDefault();
     move(-1);
-  } else if (
-    event.key === " " &&
-    !isImeKey(event) &&
-    !props.pick &&
-    activeKey.value != null
-  ) {
+  } else if (event.key === " " && !props.pick && activeKey.value != null) {
     // Space ticks once the arrows have put a cursor down; before that it is a
     // space in the filter, since names have them.
     event.preventDefault();
     toggle(activeKey.value);
-  } else if (event.key === "Enter" && !isImeKey(event)) {
+  } else if (event.key === "Enter") {
     event.preventDefault();
     submit();
   }

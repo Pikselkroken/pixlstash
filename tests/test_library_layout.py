@@ -20,6 +20,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     Project,
+    Tag,
 )
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.library_settings import LibrarySettings
@@ -37,6 +38,11 @@ from pixlstash.services.operation_log_service import (
     capture_state_in_session,
     record_operation_in_session,
     undo_in_session,
+)
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
 )
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
@@ -897,6 +903,74 @@ def test_undo_puts_the_file_back(library):
     )
     picture = session.get(Picture, library["picture_id"])
     assert picture.file_path == "2024 Shoots/Mira/2026-08/0412.png"
+
+
+def test_a_move_and_its_undo_drop_the_renders_at_the_path_they_leave(library):
+    """A file at one of the picture's render names may be a picture renamed
+    there instead, and that one stays."""
+    session, root = library["session"], library["root"]
+    old = "2024 Shoots/Mira/2026-08/0412.png"
+    stale = ImageUtils.render_cache_path(root, old, WATERMARK_CACHE_SUFFIX)
+    with open(stale, "wb") as fh:
+        fh.write(b"a render")
+    renamed = f"2024 Shoots/Mira/2026-08/0412{ORIENTED_CACHE_SUFFIX}.png"
+    with open(os.path.join(root, renamed), "wb") as fh:
+        fh.write(b"a picture")
+    session.add(Picture(file_path=renamed, original_file_name="0412.png"))
+    session.commit()
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+
+    before = capture_state_in_session(session, [library["picture_id"]])
+    engine.apply_moves(session, plan, image_root=root)
+    after = capture_state_in_session(session, [library["picture_id"]])
+    operation = record_operation_in_session(
+        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
+    )
+    session.commit()
+
+    assert not os.path.exists(stale)
+    assert os.path.isfile(os.path.join(root, renamed))
+
+    moved = session.get(Picture, library["picture_id"]).file_path
+    cached = ImageUtils.render_cache_path(root, moved, ORIENTED_CACHE_SUFFIX)
+    with open(cached, "wb") as fh:
+        fh.write(b"a render")
+    undo_in_session(session, operation.id, image_root=root)
+    session.commit()
+
+    assert session.get(Picture, library["picture_id"]).file_path == old
+    assert not os.path.exists(cached)
+    assert os.path.isfile(os.path.join(root, renamed))
+
+
+def test_a_move_keeps_a_picture_renamed_to_its_render_name_before_a_scan(library):
+    """No row names a file the owner renamed since the last scan, but it holds
+    the picture's bytes, so it is not taken for a render."""
+    session, root = library["session"], library["root"]
+    renamed = os.path.join(
+        root, f"2024 Shoots/Mira/2026-08/0412{WATERMARK_CACHE_SUFFIX}.png"
+    )
+    with open(renamed, "wb") as fh:
+        fh.write(b"another picture")
+    session.add(
+        Picture(
+            file_path="2024 Shoots/Mira/2026-08/0413.png",
+            original_file_name="0413.png",
+            pixel_sha=ImageUtils.calculate_hash_from_file_path(renamed),
+            size_bytes=os.path.getsize(renamed),
+        )
+    )
+    session.commit()
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+
+    engine.apply_moves(session, plan, image_root=root)
+    session.commit()
+
+    moved = session.get(Picture, library["picture_id"]).file_path
+    assert moved != "2024 Shoots/Mira/2026-08/0412.png"
+    assert os.path.isfile(renamed)
 
 
 def test_renaming_a_project_renames_the_folder_and_moves_no_files(library):
@@ -1997,8 +2071,6 @@ def test_a_deleted_pictures_row_is_dropped_rather_than_crashing(library):
 
 def test_add_person_prefers_an_unassigned_face_and_never_steals_one(library):
     """An addition is supposed to be safe. Stealing Sara's face is not."""
-    from pixlstash.services.move_reconciliation_service import add_person
-
     session = library["session"]
     sara = Character(name="Sara (steal-test)")
     mira = Character(name="Mira (steal-test)")
@@ -2013,7 +2085,7 @@ def test_add_person_prefers_an_unassigned_face_and_never_steals_one(library):
     session.add_all([sara_face, free_face])
     session.commit()
 
-    changed = add_person(session, picture, mira.id)
+    changed = reconciliation.add_person(session, picture, mira.id)
     session.commit()
 
     assert changed is True
@@ -2025,8 +2097,6 @@ def test_add_person_prefers_an_unassigned_face_and_never_steals_one(library):
 
 def test_add_person_gives_the_first_of_two_equal_faces(library):
     """However the database returns them, the earlier face is taken."""
-    from pixlstash.services.move_reconciliation_service import add_person
-
     session = library["session"]
     mira = Character(name="Mira (tie)")
     picture = Picture(file_path="tie.png", original_file_name="tie.png")
@@ -2038,7 +2108,7 @@ def test_add_person_gives_the_first_of_two_equal_faces(library):
     session.commit()
 
     session.connection().exec_driver_sql("PRAGMA reverse_unordered_selects = ON")
-    assert add_person(session, picture, mira.id) is True
+    assert reconciliation.add_person(session, picture, mira.id) is True
     assert (first.character_id, second.character_id) == (mira.id, None)
 
 
@@ -2046,8 +2116,6 @@ def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(
     library, caplog
 ):
     """The person left out is logged."""
-    from pixlstash.services.move_reconciliation_service import add_person
-
     session = library["session"]
     sara = Character(name="Sara (no-room)")
     mira = Character(name="Mira (no-room)")
@@ -2062,12 +2130,12 @@ def test_add_person_is_a_safe_no_op_when_every_face_already_names_someone(
 
     name = "pixlstash.services.move_reconciliation_service"
     with caplog.at_level("INFO", logger=name):
-        assert add_person(session, picture, mira.id) is False
+        assert reconciliation.add_person(session, picture, mira.id) is False
     faces = session.exec(select(Face).where(Face.picture_id == picture.id)).all()
     assert [f.character_id for f in faces] == [sara.id]
     assert [r.getMessage() for r in caplog.records if r.name == name] == [
-        f"Picture {picture.id}: every face already names someone, so person "
-        f"{mira.id} is not added."
+        f"Picture {picture.id}: every face in the picture already names someone, "
+        f"so person {mira.id} is not added."
     ]
 
 
@@ -2086,14 +2154,13 @@ def test_add_person_logs_a_picture_with_no_face(library, caplog):
         assert reconciliation.add_person(session, picture, mira.id) is False
     assert picture.pending_character_id is None
     assert [r.getMessage() for r in caplog.records if r.name == name] == [
-        f"Picture {picture.id}: no face was found, so person {mira.id} is not added."
+        f"Picture {picture.id}: no face was found in the picture, so person "
+        f"{mira.id} is not added."
     ]
 
 
 def test_add_person_keeps_a_different_pending_person(library, caplog):
     """The person left out is logged; the pending person itself is not."""
-    from pixlstash.services.move_reconciliation_service import add_person
-
     session = library["session"]
     bob = Character(name="Bob (pending)")
     alice = Character(name="Alice (pending)")
@@ -2110,18 +2177,148 @@ def test_add_person_keeps_a_different_pending_person(library, caplog):
 
     name = "pixlstash.services.move_reconciliation_service"
     with caplog.at_level("INFO", logger=name):
-        assert add_person(session, picture, alice.id) is False
-        assert add_person(session, picture, bob.id) is False
+        assert reconciliation.add_person(session, picture, alice.id) is False
+        assert reconciliation.add_person(session, picture, bob.id) is False
     assert picture.pending_character_id == bob.id
     assert [r.getMessage() for r in caplog.records if r.name == name] == [
-        f"Picture {picture.id}: pending person {bob.id} keeps it, so person "
-        f"{alice.id} is not added."
+        f"Picture {picture.id}: the picture is waiting to be linked to another "
+        f"person, so person {alice.id} is not added."
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Applying a move: each change is made, already true, or reported with a reason
+# ---------------------------------------------------------------------------
+
+
+def _moved_reference_picture(
+    library, file_name, new_folder, layout=DEFAULT_LAYOUT, **fields
+):
+    """Queue a move of a "2024 Shoots" picture to *new_folder*.
+
+    Returns ``(picture_id, review_id)``. *fields* are set on the picture first.
+    """
+    session = library["session"]
+    folder_id, root = _reference_folder(library, layout=layout)
+    old_path = f"{root}/2024 Shoots/{file_name}"
+    new_path = f"{root}/{new_folder}/{file_name}"
+    picture_id = _reference_picture(
+        library, folder_id, new_path, project_ids=[library["project_id"]]
+    )
+    picture = session.get(Picture, picture_id)
+    for key, value in fields.items():
+        setattr(picture, key, value)
+    session.add(picture)
+    reconciliation.record_pending_reviews(session, [(picture_id, old_path, new_path)])
+    session.commit()
+    review = session.exec(
+        select(ExternalMoveReview).where(ExternalMoveReview.picture_id == picture_id)
+    ).one()
+    return picture_id, review.id
+
+
+def test_a_move_applied_in_part_reports_the_change_it_left_out(library, caplog):
+    """The project changes, the person has no face to take, and that is said.
+
+    It is said in the result, not in a log line per picture: an "Apply all"
+    over many pictures logs its refusals once, in :func:`apply_reviews`.
+    """
+    session = library["session"]
+    picture_id, review_id = _moved_reference_picture(
+        library, "part.png", "Client · Nordvik/Mira"
+    )
+    session.add(Face(picture_id=picture_id, face_index=-1))
+    session.commit()
+
+    name = "pixlstash.services.move_reconciliation_service"
+    with caplog.at_level("INFO", logger=name):
+        changed, skipped = reconciliation._apply_or_dismiss(
+            session, [review_id], apply_changes=True
+        )
+
+    assert [r.getMessage() for r in caplog.records if r.name == name] == []
+
+    assert changed == [picture_id]
+    assert session.get(Picture, picture_id).project_id == library["other_project_id"]
+    assert skipped == [
+        {
+            "review_id": review_id,
+            "reasons": [
+                'Person "Mira" was not added: no face was found in the picture.'
+            ],
+        }
+    ]
+
+
+def test_a_move_to_the_person_a_picture_already_waits_for_is_not_a_skip(library):
+    """Pending for Mira and moved into Mira's folder: nothing is left to do."""
+    session = library["session"]
+    picture_id, review_id = _moved_reference_picture(
+        library,
+        "waiting.png",
+        "2024 Shoots/Mira",
+        pending_character_id=library["person_id"],
+    )
+
+    changed, skipped = reconciliation._apply_or_dismiss(
+        session, [review_id], apply_changes=True
+    )
+
+    assert (changed, skipped) == ([], [])
+    assert (
+        session.get(Picture, picture_id).pending_character_id == (library["person_id"])
+    )
+
+
+def test_a_move_of_a_picture_in_the_scrapheap_gives_that_reason(library):
+    session = library["session"]
+    picture_id, review_id = _moved_reference_picture(
+        library, "scrapped.png", "Client · Nordvik", deleted=True
+    )
+
+    changed, skipped = reconciliation._apply_or_dismiss(
+        session, [review_id], apply_changes=True
+    )
+
+    assert changed == []
+    assert skipped == [
+        {
+            "review_id": review_id,
+            "reasons": ["Nothing was changed: the picture is in the Scrapheap."],
+        }
+    ]
+    assert session.get(Picture, picture_id).project_id == library["project_id"]
+
+
+def test_a_move_into_a_tag_folder_says_tags_are_not_changed(library):
+    """A layout may name tags, but a move only reconciles project, set and person."""
+    session = library["session"]
+    tagged = Picture(file_path="tagged.png", original_file_name="tagged.png")
+    session.add(tagged)
+    session.commit()
+    session.add(Tag(picture_id=tagged.id, tag="sunset"))
+    session.commit()
+    _, review_id = _moved_reference_picture(
+        library,
+        "tag.png",
+        "2024 Shoots/sunset",
+        layout=Layout(segments=((Facet.PROJECT,), (Facet.TAG,))),
+    )
+
+    changed, skipped = reconciliation._apply_or_dismiss(
+        session, [review_id], apply_changes=True
+    )
+
+    assert changed == []
+    assert skipped == [
+        {
+            "review_id": review_id,
+            "reasons": ['Tag "sunset" was not added: a move does not change tags.'],
+        }
     ]
 
 
 def test_remove_person_clears_only_that_characters_face(library):
-    from pixlstash.services.move_reconciliation_service import _remove_person
-
     session = library["session"]
     sara = Character(name="Sara (remove-test)")
     mira = Character(name="Mira (remove-test)")
@@ -2136,7 +2333,7 @@ def test_remove_person_clears_only_that_characters_face(library):
     session.add_all([sara_face, mira_face])
     session.commit()
 
-    assert _remove_person(session, picture, sara.id) is True
+    assert reconciliation._remove_person(session, picture, sara.id) is True
     session.commit()
     session.refresh(sara_face)
     session.refresh(mira_face)
@@ -2146,7 +2343,6 @@ def test_remove_person_clears_only_that_characters_face(library):
 
 def test_add_and_remove_set_membership(library):
     from pixlstash.db_models import PictureSetMember
-    from pixlstash.services.move_reconciliation_service import _add_set, _remove_set
 
     session = library["session"]
     picture_set = PictureSet(name="Summer (add-remove-test)")
@@ -2154,13 +2350,13 @@ def test_add_and_remove_set_membership(library):
     session.commit()
 
     picture = session.get(Picture, library["picture_id"])
-    assert _add_set(session, picture, picture_set.id) is True
+    assert reconciliation._add_set(session, picture, picture_set.id) is True
     session.commit()
-    assert _add_set(session, picture, picture_set.id) is False, (
+    assert reconciliation._add_set(session, picture, picture_set.id) is False, (
         "adding twice is a no-op"
     )
 
-    assert _remove_set(session, picture, picture_set.id) is True
+    assert reconciliation._remove_set(session, picture, picture_set.id) is True
     session.commit()
     members = session.exec(
         select(PictureSetMember).where(

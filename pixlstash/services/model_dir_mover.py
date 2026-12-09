@@ -564,11 +564,13 @@ def _copy(
     # Exactly the files just compared, never ``rmtree``: a file written after
     # the comparison is in no copy, so it and the directories holding it stay.
     try:
-        # Again, after the repoint: a folder on the way swapped for a link to the
-        # same files, such as the copy itself, passes the comparison above.
-        require_as_planned(plan.source_path)
         for relpath in source_files:
-            os.unlink(os.path.join(plan.source_path, relpath))
+            full = os.path.join(plan.source_path, relpath)
+            # Again, after the repoint and for each file: a folder on the way,
+            # the source or one below it, swapped for a link to the same files,
+            # such as the copy itself, passes the comparison above.
+            require_as_planned(os.path.dirname(full))
+            os.unlink(full)
     except OSError as exc:
         logger.error(
             "Moved %s to %s, but could not remove the original: %s. The rows name "
@@ -588,6 +590,9 @@ def _copy(
         if os.path.relpath(root, plan.source_path) not in copied_dirs:
             continue
         try:
+            # The walk listed it a moment ago; a folder on the way may be a link
+            # to the copy since then.
+            require_as_planned(root)
             os.rmdir(root)
         except OSError as exc:
             logger.debug("Left %s in place: %s", root, exc)

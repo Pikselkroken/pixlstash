@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Optional
 
 from sqlmodel import select
 
-from pixlstash.database import DBPriority, _compute_picture_metadata_hash
+from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
 from pixlstash.db_models import Character, Picture, PictureSet, Project
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
@@ -50,6 +50,11 @@ OPPORTUNISTIC_MIN_HOURS: float = 1.0
 
 # The vault folder holding the skin-detail freckle maps (see services/skin_detail_service.py).
 SKIN_DETAIL_DIR = "skin_detail"
+
+# Pictures per call when the manifest hashes rows whose ``metadata_hash`` is
+# NULL. The batched helper holds every picture it was asked for (embedding
+# blobs included) until it returns, so the batch bounds that memory.
+_NULL_HASH_BATCH = 500
 
 
 def _link_or_copy(src: str, dest: str) -> None:
@@ -780,14 +785,22 @@ class SnapshotService:
         # Pull id + metadata_hash together. The hash map lets the interactive
         # restore preview and hash-compare read hashes from the sidecar and
         # never decompress the snapshot archive. NULL hashes (legacy rows the
-        # after_flush hook hasn't stamped yet) are computed on the spot so the
-        # map is complete.
+        # after_flush hook hasn't stamped yet) are computed on the spot, in
+        # batches, so the map is complete.
         hash_rows = session.exec(select(Picture.id, Picture.metadata_hash)).all()
         picture_ids: list[int] = [row[0] for row in hash_rows]
+        null_ids = [pid for pid, h in hash_rows if h is None]
+        computed: dict[int, str] = {}
+        for start in range(0, len(null_ids), _NULL_HASH_BATCH):
+            computed.update(
+                _compute_picture_metadata_hashes(
+                    session, null_ids[start : start + _NULL_HASH_BATCH]
+                )
+            )
         picture_hashes: dict[str, str] = {}
         for pid, h in hash_rows:
             if h is None:
-                h = _compute_picture_metadata_hash(session, pid)
+                h = computed.get(pid)
             if h is not None:
                 picture_hashes[str(pid)] = h
         picture_set_count = session.exec(select(func.count(PictureSet.id))).one()

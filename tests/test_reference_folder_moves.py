@@ -754,6 +754,7 @@ def test_the_http_routes_round_trip_an_unambiguous_move(server, tmp_path):
     applied = client.post("/api/v1/moves/apply", json={"review_ids": review_ids})
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied_picture_ids"] == [picture_id]
+    assert applied.json()["skipped_moves"] == []
 
     picture = server.vault.db.run_task(lambda s: s.get(Picture, picture_id))
     assert picture.project_id == new_project
@@ -805,6 +806,14 @@ def test_applying_a_move_to_a_non_unique_set_name_is_skipped_not_guessed(
     result = move_reconciliation_service.apply_reviews(server.vault, [review.id])
     assert result["applied_picture_ids"] == []
     assert result["skipped_review_ids"] == [review.id]
+    assert result["skipped_moves"] == [
+        {
+            "review_id": review.id,
+            "reasons": [
+                'Set "Summer (skip)" was not added: more than one set has that name.'
+            ],
+        }
+    ]
 
     members = server.vault.db.run_task(
         lambda s: s.exec(
@@ -906,6 +915,13 @@ def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_pa
     assert sorted(result["skipped_review_ids"]) == sorted(
         review.id for name, review in reviews.items() if name != "into-open.png"
     )
+    assert {
+        entry["review_id"]: entry["reasons"] for entry in result["skipped_moves"]
+    } == {
+        review.id: ['Nothing was changed: set "Frozen (lock)" is locked.']
+        for name, review in reviews.items()
+        if name != "into-open.png"
+    }
 
 
 def test_a_reference_folder_cannot_be_given_a_layout_over_http(server, tmp_path):

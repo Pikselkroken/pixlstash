@@ -1098,8 +1098,10 @@ function onOutside() {
   closeMenu({ refocus: true });
 }
 
+// An input method's Escape in the menu's project search cancels its
+// composition, so it leaves the menu open.
 function onEscape(event) {
-  if (!cardMenu.value || event.key !== "Escape") return;
+  if (!cardMenu.value || event.key !== "Escape" || isImeKey(event)) return;
   event.stopImmediatePropagation();
   event.preventDefault();
   closeMenu({ refocus: true });

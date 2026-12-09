@@ -2719,7 +2719,7 @@ Browser-native `<img>` tags **cannot** use the axios interceptor, so the integra
 
 The client used to paper over this with a per-request `?cb=<Date.now()>`, which guaranteed freshness by re-downloading every character thumbnail on every sidebar refresh — against a route whose picture lookup is already expensive (issue #651).
 
-**Contract (both routes, via `pixlstash/utils/http_cache.py`):** the response carries `Cache-Control: private, no-cache` plus a weak `ETag`, and a matching `If-None-Match` is answered with a bodyless `304` that repeats the `ETag` and the policy. So the browser revalidates every time but transfers bytes only when they actually changed. **The frontend must therefore NOT cache-bust these URLs** — `SideBar.fetchCharacterThumbnail` calls `getCharacterThumbnail(id)` with no `cacheBuster`, and re-adding one would restore the download-per-refresh cost the header exists to remove.
+**Contract (both routes, via `pixlstash/utils/http_cache.py`):** the response carries `Cache-Control: private, no-cache` plus a weak `ETag`, and a matching `If-None-Match` is answered with a bodyless `304` that repeats the `ETag` and the policy. So the browser revalidates every time but transfers bytes only when they actually changed. **The frontend must therefore NOT cache-bust these URLs** — `getCharacterThumbnail(id)` (`frontend/src/api/characters.js`, called by `SideBar.fetchCharacterThumbnail`) exposes no cache-buster, and adding one would restore the download-per-refresh cost the header exists to remove.
 
 Note the contrast with `/pictures/thumbnails/{id}.webp`, which is *content-addressed* (`?v=WxH-<file digest>` changes when the bitmap is regenerated, and differs for a new picture given a deleted one's id) and may therefore be cached for a while: `private, max-age=3600, must-revalidate`. Stable-URL generated images get `no-cache`; version-tokened ones get a max-age.
 
@@ -4251,7 +4251,7 @@ boundable to a single resource-scoped grant.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | `GET` | `/api/v1/moves/pending` | — | `{unambiguous, ambiguous, off_layout}` |
-| `POST` | `/api/v1/moves/apply` | `{"review_ids": [int, ...]}` | `{applied_picture_ids, skipped_review_ids}` |
+| `POST` | `/api/v1/moves/apply` | `{"review_ids": [int, ...]}` | `{applied_picture_ids, skipped_review_ids, skipped_moves}` |
 | `POST` | `/api/v1/moves/dismiss` | `{"review_ids": [int, ...]}` | `{dismissed_review_ids}` |
 
 Each item in a bucket:
@@ -4296,15 +4296,22 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    and `removals`, not sent by the server — see
    `docs/frontend_architecture.md` §13.5 for why it must name the destination
    rather than a generic verb.
-4. **`applied_picture_ids` and `skipped_review_ids` are disjoint, and neither
-   implies the row is still in the queue.** Every `review_id` the caller sent
-   is cleared once acted on, whether or not anything changed. A `review_id`
-   lands in `skipped_review_ids` when it had a genuine removal or addition to
-   make but the entity name it needed could not be resolved uniquely, the
-   set it changes is locked (backend §24.5), or the picture has no face left
-   for the person it adds —
-   the client must not read an empty `applied_picture_ids` as "nothing was
-   asked for" without also checking whether anything was skipped.
+4. **Every row sent is cleared, and the response says what it could not
+   do.** Every `review_id` the caller sent is cleared once acted on, whether
+   or not anything changed. `skipped_moves` holds one
+   `{"review_id": int, "reasons": [str, ...]}` entry per row with a change
+   that could not be made. Each reason is one sentence meant for the owner,
+   such as `Person "Mira" was not added: no face was found in the picture.`
+   A change is refused when the name it needs matches no entity or more than
+   one, the picture has no face left for the person it adds or is already
+   waiting for another person, the folder names a tag, or the picture is in
+   the Scrapheap. A row that changes a locked set (backend §24.5) changes
+   nothing at all and says so. `skipped_review_ids` lists the same ids, for
+   clients that read only the ids. **The two lists can overlap:** a row whose
+   other changes were made also has its picture in `applied_picture_ids`. The
+   client must not read an empty `applied_picture_ids` as "nothing was asked
+   for", nor a non-empty one as "everything worked", without also reading
+   `skipped_moves`.
 
 **`off_layout` carries no decision.** Every item in it already has its path
 followed (the scan already updated `Picture.file_path`); the bucket exists so

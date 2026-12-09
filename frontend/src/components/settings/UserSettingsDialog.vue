@@ -408,7 +408,10 @@ watch(
         role="region"
         aria-labelledby="settings-nav-behaviour"
       >
-        <BehaviourSection :open="dialogOpen" />
+        <BehaviourSection
+          :open="dialogOpen"
+          :active="dialogOpen && settingsTab === 'behaviour'"
+        />
       </div>
       <div
         v-if="!isReadOnly"
