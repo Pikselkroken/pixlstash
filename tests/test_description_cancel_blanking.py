@@ -6,7 +6,8 @@ caption, those pictures are permanently uncaptionable: ``MissingDescriptionFinde
 selects only ``NULL`` or a ``__description::`` sentinel, and an empty string is
 neither. So a cancel must persist nothing for the pictures it skipped, while a
 genuine failure must still blank - that is what stops an uncaptionable picture
-being retried for ever.
+being retried for ever. Either write goes only over the description the batch
+read, so a caption a person writes while the batch runs is kept.
 
 Three tests cover the routing rather than the writes: the cancel event is the
 task's own (the workflow object running a batch is not always the one the task
@@ -26,7 +27,7 @@ import types
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Picture, make_description_sentinel
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks.description_task import DescriptionTask
@@ -191,6 +192,52 @@ def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
     (got,) = _descriptions(db, [failed])
     assert got == ""
     assert failed not in _selectable(db)
+
+
+@pytest.mark.parametrize(
+    ("persons_value", "model_gives_it"),
+    [
+        ("fake-person-caption", "fake-caption"),
+        ("fake-person-caption", None),
+        (make_description_sentinel("fake-engine"), "fake-caption"),
+    ],
+    ids=["caption-over-caption", "blank-over-caption", "caption-over-request"],
+)
+def test_a_description_a_person_writes_while_the_batch_runs_is_kept(
+    tmp_path, persons_value, model_gives_it
+):
+    """The batch reads the description before inference and writes after it,
+    minutes later on a slow model. A person who types a caption in between, or
+    asks for a caption from another engine, keeps what they did: the batch
+    writes only where the description is still the one it read."""
+    db = _StubDB()
+    edited, untouched = _seed(db, 2)
+    paths = [tmp_path / "edited.png", tmp_path / "untouched.png"]
+    for path in paths:
+        path.write_bytes(b"fake-picture-bytes")  # a folder that is there
+    handed = [
+        types.SimpleNamespace(id=pid, description=None, file_path=str(path))
+        for pid, path in zip([edited, untouched], paths)
+    ]
+
+    class _EditedMidBatchWorkflow:
+        def generate_batch(self, pictures, engine_override=None, stop_event=None):
+            def write(session):
+                pic = session.get(Picture, edited)
+                pic.description = persons_value
+                session.add(pic)
+                session.commit()
+
+            db.run_task(write)  # the person's edit lands during inference
+            return {edited: model_gives_it, untouched: "fake-caption"}
+
+        def estimate_vram_mb(self, image_count, plugin_name=None):
+            return 0
+
+    result = DescriptionTask(db, _EditedMidBatchWorkflow(), handed)._run_task()
+
+    assert _descriptions(db, [edited, untouched]) == [persons_value, "fake-caption"]
+    assert [pid for _, pid, _, _ in result["changed"]] == [untouched]
 
 
 def test_a_cancel_stops_the_florence_video_loop_before_the_next_video():
