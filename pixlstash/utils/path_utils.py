@@ -340,9 +340,12 @@ def open_within(path: str, folder: str) -> BinaryIO:
         except BaseException:
             os.close(fd)
             raise
-    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
         handle.close()
-        raise shutil.SpecialFileError(f"{path} is not a regular file")
-    if _NONBLOCK:
-        os.set_blocking(handle.fileno(), True)
+        raise
     return handle
