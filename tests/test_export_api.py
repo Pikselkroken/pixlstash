@@ -632,6 +632,7 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
             ("set_mode", "maybe"),
             ("sort", "maybe"),
             ("descending", "maybe"),
+            ("min_score", "abc"),
         ]
         assert _exported_stems(client, [("id", lighthouse)] + unread) == ["Bad1"]
         for malformed in unread:
@@ -639,6 +640,12 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
                 "/pictures/export", params=[("query", "lighthouse"), malformed]
             )
             assert resp.status_code in (400, 422), (malformed, resp.text)
+        # The search answers a likeness sort with no reference, unsorted, so a
+        # search export takes it too rather than refusing what the grid shows.
+        likeness = [("query", "lighthouse"), ("sort", "CHARACTER_LIKENESS")]
+        resp = client.get("/pictures/search", params=likeness)
+        assert [row["id"] for row in resp.json()] == [lighthouse], resp.text
+        assert _exported_stems(client, likeness) == ["Bad1"]
         # Every export reads only_deleted, so a malformed one is still refused.
         for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
             resp = client.get(
