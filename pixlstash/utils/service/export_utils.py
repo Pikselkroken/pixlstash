@@ -19,6 +19,7 @@ from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
 from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
+from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -456,10 +457,15 @@ class ExportUtils:
         Boxes are pixel ``xyxy``; when the export is downscaled the box
         coordinates and reported dimensions are scaled to match the exported
         image. Florence detections carry no confidence, so ``score`` defaults
-        to ``0.0``.
+        to ``0.0``. The dimensions are the picture's as shown, as the boxes
+        are.
         """
-        width = getattr(pic, "width", None)
-        height = getattr(pic, "height", None)
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (None, None)
         objects = []
         for det in detections:
             bbox = det.bbox
@@ -505,8 +511,14 @@ class ExportUtils:
 
         See docs/integration_architecture.md §11.1 for the contract.
         """
-        width = getattr(pic, "width", None) or 0
-        height = getattr(pic, "height", None) or 0
+        # The boxes are on the picture as shown, so they are normalised by
+        # its shown size.
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (0, 0)
 
         def _norm(value, size):
             return max(0, min(1000, int(round(value / size * 1000))))

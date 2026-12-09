@@ -7,3 +7,6 @@
   the wrong place.
 - Fixed: Segment on a photo taken with the camera on its side drew its boxes in
   the wrong place.
+- Fixed: for a photo taken with the camera on its side, an export's COCO box
+  file gave the width and height swapped, and its Ideogram caption file put
+  the boxes in the wrong place.

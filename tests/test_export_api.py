@@ -447,6 +447,26 @@ def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
         assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
 
 
+def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
+    """Detection boxes are on the picture as shown, so the sidecars give the
+    shown size and normalise the boxes by it."""
+    # Stored 2000x1000 with EXIF 6: shown 1000 wide and 2000 tall.
+    pic = SimpleNamespace(width=2000, height=1000, orientation=6, format="JPEG")
+    dets = [SimpleNamespace(bbox=[0, 0, 250, 1000], label="dog", score=None)]
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        ExportUtils._write_detection_sidecar(zf, "coco", "coco.jpg", pic, dets, 1.0)
+        ExportUtils._write_ideogram_sidecar(zf, "ideogram", pic, dets, None)
+
+    with zipfile.ZipFile(buf) as zf:
+        coco = json.loads(zf.read("coco.json"))
+        ideogram = json.loads(zf.read("ideogram.json"))
+    elements = ideogram["compositional_deconstruction"]["elements"]
+    assert (coco["width"], coco["height"]) == (1000, 2000)
+    # [ymin, xmin, ymax, xmax] on a 0-1000 grid of the shown picture.
+    assert elements[0]["bbox"] == [0, 0, 500, 250]
+
+
 # ---------------------------------------------------------------------------
 # Zip member names must not escape the extraction directory (zip slip, CWE-22)
 # ---------------------------------------------------------------------------
