@@ -84,8 +84,9 @@ vi.mock("../../api/recipes", () => ({
 }));
 // Opening the dialog refreshes the set names. Unmocked, that is a real request
 // still in flight when the environment tears down.
+const listPictureSets = vi.fn();
 vi.mock("../../api/pictureSets", () => ({
-  listPictureSets: vi.fn().mockResolvedValue([]),
+  listPictureSets: (...args) => listPictureSets(...args),
 }));
 // The person picker and "Pictures are of" read the people the same way.
 const listFavourites = vi.fn();
@@ -259,6 +260,7 @@ beforeEach(() => {
   listFavourites.mockResolvedValue({ model: [], workflow: [], set: [] });
   fetchWorkflowSets.mockResolvedValue({ hand_made: [] });
   listCharacters.mockResolvedValue([]);
+  listPictureSets.mockResolvedValue([]);
   setWorkflowInputs.mockResolvedValue({ inputs: [] });
   listSavedRecipes.mockResolvedValue([]);
   preflightWorkflowRun.mockResolvedValue({ ok: true, runs: 1, groups: [] });
@@ -3225,7 +3227,8 @@ describe("Create with LoRA", () => {
       project_id: null,
       character_id: 3,
     });
-    expect(wrapper.text()).toContain("Example's reference pictures");
+    // Filed to them, by name.
+    expect(wrapper.vm.targetKey).toBe("character:3");
     // And are theirs, which their LoRA says by itself.
     expect(ofRows(wrapper)).toEqual([["Example", "by their LoRA"]]);
     expect(body.character_ids).toEqual([3]);
@@ -7055,6 +7058,12 @@ describe("Detail face", () => {
     template: "<div><slot name='activator' :props='{}' /><slot /></div>",
   };
 
+  /** "New pictures go to": the AppSelect stub, read by its props. */
+  const faceTarget = (wrapper) =>
+    wrapper
+      .findAllComponents({ name: "AppSelect" })
+      .find((s) => s.attributes("data-testid") === "rund-face-destination");
+
   async function mountFace() {
     const wrapper = mount(RunDialog, {
       props: { source: fromFace, context: {} },
@@ -7185,11 +7194,53 @@ describe("Detail face", () => {
         .findAllComponents({ name: "AppSelect" })
         .filter((s) => s.attributes("data-testid") === "rund-param-choice"),
     ).toHaveLength(0);
-    // One Count, and where the pictures go is the person's.
+    // One Count, and where the pictures go is the person's, by name.
     expect(wrapper.findAll('[aria-label="How many to make"]')).toHaveLength(1);
-    expect(wrapper.find('[data-testid="rund-face-destination"]').text()).toBe(
-      "Example's reference pictures",
-    );
+    const target = faceTarget(wrapper);
+    expect(target.props("modelValue")).toBe("character:3");
+    expect(target.props("options")).toContainEqual({
+      value: "character:3",
+      label: "Example",
+      group: "Characters",
+    });
+  });
+
+  it("files to a set or another person picked instead, under labelled groups", async () => {
+    listPictureSets.mockResolvedValue([
+      { id: 7, name: "Portraits" },
+      // A person's reference set is theirs, never offered as a set.
+      { id: 8, name: "reference_pictures", reference_character: { id: 3 } },
+      // A locked set would take nothing.
+      { id: 9, name: "Archive", locked: true },
+    ]);
+    listCharacters.mockResolvedValue([
+      { id: 3, name: "Example" },
+      { id: 4, name: "Friend" },
+    ]);
+    const wrapper = await mountFace();
+    const target = faceTarget(wrapper);
+    // Sets first, then the people, each under its heading.
+    expect(target.props("options").map((o) => [o.group, o.label])).toEqual([
+      ["Sets", "Portraits"],
+      ["Characters", "Example"],
+      ["Characters", "Friend"],
+    ]);
+
+    target.vm.$emit("update:modelValue", "set:7");
+    await wrapper.vm.submit();
+    expect(runWorkflowCard.mock.calls[0][0].destination).toEqual({
+      set_id: 7,
+      project_id: null,
+      character_id: null,
+    });
+
+    target.vm.$emit("update:modelValue", "character:4");
+    await wrapper.vm.submit();
+    expect(runWorkflowCard.mock.calls[1][0].destination).toEqual({
+      set_id: null,
+      project_id: null,
+      character_id: 4,
+    });
   });
 
   it("folds the workflow's settings closed and counts what differs", async () => {
