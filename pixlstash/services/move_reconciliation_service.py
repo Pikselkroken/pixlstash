@@ -287,8 +287,22 @@ def pending_moves(vault: "Vault") -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_entity_id(session: Session, facet: Facet, name: str) -> Optional[int]:
-    """Return the one entity *name* names for *facet*, or ``None``.
+#: The models a move can change a membership of. Tag is not one: see the
+#: module docstring.
+_FACET_MODELS = {
+    Facet.PROJECT: Project,
+    Facet.SET: PictureSet,
+    Facet.PERSON: Character,
+}
+
+#: The reason a move of a picture in the Scrapheap changes nothing.
+_IN_SCRAPHEAP = "Nothing was changed: the picture is in the Scrapheap."
+
+
+def _resolve_entity_id(
+    session: Session, facet: Facet, name: str
+) -> tuple[Optional[int], Optional[str]]:
+    """Return ``(id, None)`` for the one entity *name* names, else ``(None, why)``.
 
     Project names are unique; set and character names are not
     (``docs/backend_architecture.md`` §24.4, "Renaming an entity renames its
@@ -297,25 +311,22 @@ def _resolve_entity_id(session: Session, facet: Facet, name: str) -> Optional[in
     here: guessing which one the folder meant risks reassigning the wrong
     entity's pictures, and leaving the change unapplied risks nothing.
     """
-    model = {
-        Facet.PROJECT: Project,
-        Facet.SET: PictureSet,
-        Facet.PERSON: Character,
-    }.get(facet)
+    model = _FACET_MODELS.get(facet)
     if model is None:
-        return None
+        return None, "a move does not change tags"
     rows = session.exec(select(model.id).where(model.name == name)).all()
-    if len(rows) != 1:
-        if len(rows) > 1:
-            logger.warning(
-                "External-move reconciliation: %r names %d %s rows; the name "
-                "is not unique, so this change is skipped.",
-                name,
-                len(rows),
-                facet.value,
-            )
-        return None
-    return int(rows[0])
+    if len(rows) == 1:
+        return int(rows[0]), None
+    if not rows:
+        return None, f"no {facet.value} has that name"
+    logger.warning(
+        "External-move reconciliation: %r names %d %s rows; the name "
+        "is not unique, so this change is skipped.",
+        name,
+        len(rows),
+        facet.value,
+    )
+    return None, f"more than one {facet.value} has that name"
 
 
 def _remove_project(session: Session, picture: Picture, project_id: int) -> bool:
@@ -436,6 +447,35 @@ def add_person(
     *faces*, when given, is every ``Face`` row of the picture, the no-face
     sentinel included, so a caller adding one person to many pictures reads
     them in one query instead of one per picture.
+
+    Returns ``True`` when the picture changed. A picture already waiting for
+    this person is unchanged, so it returns ``False`` without a refusal. A
+    refusal is logged here, once per picture; applying a move calls
+    :func:`_add_person` instead, and :func:`apply_reviews` logs every refusal
+    of the batch in one line.
+    """
+    changed, why = _add_person(session, picture, character_id, faces=faces)
+    if why is not None:
+        logger.info(
+            "Picture %s: %s, so person %s is not added.",
+            picture.id,
+            why,
+            character_id,
+        )
+    return changed
+
+
+def _add_person(
+    session: Session,
+    picture: Picture,
+    character_id: int,
+    *,
+    faces: list[Face] | None = None,
+) -> tuple[bool, Optional[str]]:
+    """:func:`add_person`, also returning why a person could not be added.
+
+    Returns ``(changed, reason)``. *reason* is ``None`` unless the person was
+    refused, so a picture already waiting for this person reads as done.
     """
     if faces is None:
         faces = session.exec(
@@ -448,41 +488,26 @@ def add_person(
             # Every real face already names someone. Nothing here is spare to
             # give to a new person, and an addition must not take one that is
             # already spoken for.
-            logger.info(
-                "Picture %s: every face already names someone, so person %s is "
-                "not added.",
-                picture.id,
-                character_id,
-            )
-            return False
+            return False, "every face in the picture already names someone"
         best = max(unassigned, key=lambda f: (f.width or 0) * (f.height or 0))
         best.character_id = character_id
         session.add(best)
-        return True
+        return True, None
     if faces:
         # Extraction ran and found no real face in this picture at all.
-        logger.info(
-            "Picture %s: no face was found, so person %s is not added.",
-            picture.id,
-            character_id,
-        )
-        return False
+        return False, "no face was found in the picture"
+    if picture.pending_character_id == character_id:
+        # Already waiting for this person: the addition is already true.
+        return False, None
     if picture.pending_character_id is not None:
         # The one face the pending id will name is already spoken for.
-        if picture.pending_character_id != character_id:
-            logger.info(
-                "Picture %s: pending person %s keeps it, so person %s is not added.",
-                picture.id,
-                picture.pending_character_id,
-                character_id,
-            )
-        return False
+        return False, "the picture is waiting to be linked to another person"
     # Extraction has not run yet: defer, the same way a drop-to-person import
     # and POST /characters/{id}/faces already do (Picture.pending_character_id
     # docstring; vault._process_pending_character_assignments consumes it).
     picture.pending_character_id = character_id
     session.add(picture)
-    return True
+    return True, None
 
 
 _REMOVERS = {
@@ -490,7 +515,11 @@ _REMOVERS = {
     Facet.SET: _remove_set,
     Facet.PERSON: _remove_person,
 }
-_ADDERS = {Facet.PROJECT: _add_project, Facet.SET: _add_set, Facet.PERSON: add_person}
+_ADDERS = {
+    Facet.PROJECT: _add_project,
+    Facet.SET: _add_set,
+    Facet.PERSON: _add_person,
+}
 
 
 def _apply_one(
@@ -498,24 +527,34 @@ def _apply_one(
     picture: Picture,
     removals: tuple[tuple[Facet, str], ...],
     additions: tuple[tuple[Facet, str], ...],
-) -> bool:
+) -> tuple[bool, list[str]]:
     """Apply one move's changes, or none of them when it changes a locked set.
 
     A move out of one set's folder into another's is one change of place:
     applying only the half the lock allows would leave the picture in both
     sets, or in neither.
+
+    Returns:
+        ``(changed, reasons)``: whether the picture changed, and one sentence
+        for each change that was refused. A change that is already true is
+        neither, so it is not reported.
     """
+    reasons: list[str] = []
     steps = []
-    for handlers, changes in ((_REMOVERS, removals), (_ADDERS, additions)):
+    for verb, handlers, changes in (
+        ("removed", _REMOVERS, removals),
+        ("added", _ADDERS, additions),
+    ):
         for facet, name in changes:
-            handler = handlers.get(facet)
-            if handler is None:
+            refused = f'{facet.value.capitalize()} "{name}" was not {verb}'
+            entity_id, why = _resolve_entity_id(session, facet, name)
+            if entity_id is None:
+                reasons.append(f"{refused}: {why}.")
                 continue
-            entity_id = _resolve_entity_id(session, facet, name)
-            if entity_id is not None:
-                steps.append((handler, facet, entity_id))
+            steps.append((handlers[facet], facet, name, entity_id, refused))
     locked = locked_set_ids(
-        session, [entity_id for _, facet, entity_id in steps if facet == Facet.SET]
+        session,
+        [entity_id for _, facet, _, entity_id, _ in steps if facet == Facet.SET],
     )
     if locked:
         logger.warning(
@@ -525,11 +564,26 @@ def _apply_one(
             picture.id,
             sorted(locked),
         )
-        return False
+        locked_names = sorted(
+            {
+                name
+                for _, facet, name, entity_id, _ in steps
+                if facet == Facet.SET and entity_id in locked
+            }
+        )
+        return False, [
+            f'Nothing was changed: set "{name}" is locked.' for name in locked_names
+        ]
     changed = False
-    for handler, _facet, entity_id in steps:
-        changed = handler(session, picture, entity_id) or changed
-    return changed
+    for handler, _facet, _name, entity_id, refused in steps:
+        if handler is _add_person:
+            step_changed, why = _add_person(session, picture, entity_id)
+        else:
+            step_changed, why = handler(session, picture, entity_id), None
+        changed = step_changed or changed
+        if why is not None:
+            reasons.append(f"{refused}: {why}.")
+    return changed, reasons
 
 
 def _resolve_review_picture_ids(session: Session, review_ids: list[int]) -> list[int]:
@@ -549,21 +603,22 @@ def _apply_or_dismiss(
     review_ids: list[int],
     apply_changes: bool,
     image_root: Optional[str] = None,
-) -> tuple[list[int], list[int]]:
+) -> tuple[list[int], list[dict]]:
     """The recorded work: reconcile fresh, optionally apply, always clear the rows.
 
     Returns:
-        ``(changed_picture_ids, skipped_review_ids)``. A review lands in
-        ``skipped_review_ids`` when it genuinely had a removal or addition to
-        make - not the harmless ``NONE``/``OFF_LAYOUT`` case, which has
-        nothing to apply and is never "skipped" - but every one of those
-        changes was refused, by :func:`_resolve_entity_id` declining a
-        non-unique ``Character``/``PictureSet`` name, by :func:`add_person`
-        finding no face left for the person, or because the move changes a
-        locked set, which refuses all of it. The row is
-        cleared from the queue either way, because it was explicitly acted on
-        by id; the caller reports the skip rather than letting an apply that
-        silently did nothing look identical to one that worked.
+        ``(changed_picture_ids, skipped)``. ``skipped`` holds one
+        ``{"review_id", "reasons"}`` for each review with a change that was
+        refused: by :func:`_resolve_entity_id` (a set or person name that is
+        not unique, or a tag), by :func:`_add_person` (no face left for the
+        person), because the move changes a locked set, which refuses all of
+        it, or because the picture is in the Scrapheap. A review that made
+        its other changes is in both lists. The harmless
+        ``NONE``/``OFF_LAYOUT`` case has nothing to apply and is never
+        skipped. The row is cleared from the queue either way, because it was
+        explicitly acted on by id; the caller reports the skip rather than
+        letting an apply that did only part of a move, or none of it, look
+        identical to one that worked.
     """
     reviews: list[ExternalMoveReview] = []
     for chunk in chunked(review_ids):
@@ -573,7 +628,7 @@ def _apply_or_dismiss(
             ).all()
         )
     changed_ids: list[int] = []
-    skipped_ids: list[int] = []
+    skipped: list[dict] = []
     if apply_changes and reviews:
         classified = _classify(session, reviews, image_root)
         pictures: dict = {}
@@ -585,19 +640,23 @@ def _apply_or_dismiss(
             reconciled, _facets = classified[review.id]
             if reconciled is None or not (reconciled.removals or reconciled.additions):
                 continue
-            picture = pictures.get(review.picture_id)
-            if picture is None or picture.deleted:
-                skipped_ids.append(review.id)
+            # _classify read this picture, or *reconciled* would be None.
+            picture = pictures[review.picture_id]
+            if picture.deleted:
+                skipped.append({"review_id": review.id, "reasons": [_IN_SCRAPHEAP]})
                 continue
-            if _apply_one(session, picture, reconciled.removals, reconciled.additions):
+            changed, reasons = _apply_one(
+                session, picture, reconciled.removals, reconciled.additions
+            )
+            if changed:
                 changed_ids.append(int(picture.id))
-            else:
-                skipped_ids.append(review.id)
+            if reasons:
+                skipped.append({"review_id": review.id, "reasons": reasons})
     for review in reviews:
         session.delete(review)
     if changed_ids or reviews:
         session.flush()
-    return sorted(set(changed_ids)), skipped_ids
+    return sorted(set(changed_ids)), skipped
 
 
 def apply_reviews(vault: "Vault", review_ids: list[int], **request_context) -> dict:
@@ -606,17 +665,25 @@ def apply_reviews(vault: "Vault", review_ids: list[int], **request_context) -> d
     Reconciliation is recomputed fresh inside the same DB-queue slot as the
     mutation, never trusted from an earlier GET - a picture whose memberships
     changed in between is applied against what is true now.
+
+    Returns ``applied_picture_ids``, ``skipped_moves`` (see
+    :func:`_apply_or_dismiss`) and ``skipped_review_ids``, the review ids of
+    ``skipped_moves``, kept for clients that read only the ids.
     """
     ids = sorted({int(r) for r in review_ids if r is not None})
     if not ids:
-        return {"applied_picture_ids": [], "skipped_review_ids": []}
+        return {
+            "applied_picture_ids": [],
+            "skipped_review_ids": [],
+            "skipped_moves": [],
+        }
 
-    def work(session: Session) -> tuple[list[int], list[int]]:
+    def work(session: Session) -> tuple[list[int], list[dict]]:
         return _apply_or_dismiss(
             session, ids, apply_changes=True, image_root=vault.image_root
         )
 
-    (changed_ids, skipped_ids), _ = operation_log_service.run_recorded_metadata_task(
+    (changed_ids, skipped), _ = operation_log_service.run_recorded_metadata_task(
         vault,
         work,
         op_type=OP_EXTERNAL_MOVE_RECONCILE,
@@ -625,16 +692,18 @@ def apply_reviews(vault: "Vault", review_ids: list[int], **request_context) -> d
         summary=f"Reconciled {len(ids)} move(s) made outside PixlStash",
         **request_context,
     )
-    if skipped_ids:
+    if skipped:
         logger.warning(
             "External-move reconciliation: %d review(s) were cleared from the "
-            "queue without applying - an entity name resolved to none or more "
-            "than one row, the set is locked, or the picture has no face left "
-            "for the person: %s",
-            len(skipped_ids),
-            skipped_ids,
+            "queue with changes not made, by review id: %s",
+            len(skipped),
+            {entry["review_id"]: entry["reasons"] for entry in skipped},
         )
-    return {"applied_picture_ids": changed_ids, "skipped_review_ids": skipped_ids}
+    return {
+        "applied_picture_ids": changed_ids,
+        "skipped_review_ids": [entry["review_id"] for entry in skipped],
+        "skipped_moves": skipped,
+    }
 
 
 def dismiss_reviews_in_session(session: Session, review_ids: list[int]) -> list[int]:
