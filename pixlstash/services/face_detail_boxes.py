@@ -144,8 +144,9 @@ def detail_boxes(faces, detections, width: int, height: int, inv_scale: float):
     ``character_id``, ``bbox``); *detections* the detector's boxes on the
     reduced copy of *width* x *height*. A row whose box no detection rounds
     to (a face drawn by hand, or one detected before the picture was turned)
-    keeps its stored box, marked ``detected: false``: a hand-drawn box was
-    never rounded.
+    keeps its stored ``detail_bbox`` if it has one (a drawn face this detector
+    cannot see), else its stored box, marked ``detected: false``: a
+    hand-drawn box was never rounded.
     """
     rounded = []
     for det in detections:
@@ -169,7 +170,7 @@ def detail_boxes(faces, detections, width: int, height: int, inv_scale: float):
                 face,
                 unrounded_box(detections[best], width, height, inv_scale)
                 if best is not None
-                else stored,
+                else face.get("detail_bbox") or stored,
                 best is not None,
             )
         )

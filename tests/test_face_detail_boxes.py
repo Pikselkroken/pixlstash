@@ -184,3 +184,18 @@ def test_a_face_no_detection_matches_keeps_its_stored_box_for_good():
     with Session(engine) as session:
         assert session.get(Face, 1).detail_bbox == drawn
     assert stored_detail_boxes([_row(1, drawn, drawn)])[0]["detected"] is False
+
+
+def test_an_unmatched_face_with_a_detail_box_keeps_it_on_a_mixed_picture():
+    """A drawn face added to an old picture: its stored detail box, not the
+    rounded one, while the old row beside it is detected."""
+    drawn_style = _stored(OTHER, 2, 1)
+    detail = [v * SCALE for v in [295.0, 111.25, 365.0, 198.75]]
+    faces = [
+        {**_stored(SMALL, 1, 0), "detail_bbox": None},
+        {**drawn_style, "detail_bbox": detail},
+    ]
+    out = detail_boxes(faces, [SMALL], WIDTH, HEIGHT, SCALE)
+    assert out[0]["detected"] is True
+    assert out[1]["bbox"] == [int(round(v)) for v in detail]
+    assert out[1]["detected"] is False
