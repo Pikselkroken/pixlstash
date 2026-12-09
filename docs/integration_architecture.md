@@ -1729,13 +1729,13 @@ address passes.
 
 ### 2.3c Each operation's workflow menu
 
-Character sheet, Object sheet, Inpaint, Outpaint and Face detailer each list
-workflows in a menu. The owner chooses what each lists on the operation's page
+Character sheet, Object sheet, Image to Image, Inpaint, Outpaint and Face
+detailer each list workflows in a menu. The owner chooses what each lists on the operation's page
 in the Workflows screen.
 
 - `GET /workflow-operations` answers `{operations: {<id>: {listed, off,
-  default_id}}}` for the five ids: `character_sheet`, `object_sheet`,
-  `inpaint`, `outpaint`, `face_detailer`. An operation never chosen for has empty lists.
+  default_id}}}` for the six ids: `character_sheet`, `object_sheet`,
+  `img2img`, `inpaint`, `outpaint`, `face_detailer`. An operation never chosen for has empty lists.
 - `PUT /workflow-operations/{operation}` replaces one operation's choice and
   answers every operation's. Ids are kept in order, with repeats dropped. An
   id that names no workflow today is kept, as a favourite's key is. An
