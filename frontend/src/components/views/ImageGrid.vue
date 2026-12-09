@@ -8936,6 +8936,10 @@ function scheduleSharedPictureFetch() {
     try {
       const body = await getSharedPictureIds(ids);
       const shared = new Set(body?.shared_ids ?? []);
+      // Every card reads this set, so replacing it repaints the whole window;
+      // after most scroll steps no badge has changed.
+      const current = sharedPictureIds.value;
+      if (ids.every((id) => shared.has(id) === current.has(id))) return;
       // Update: remove any id from the queried batch that is no longer shared,
       // and add any that are now shared. This keeps the set accurate when
       // tokens are later revoked.
