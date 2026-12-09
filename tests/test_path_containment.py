@@ -987,6 +987,75 @@ def test_an_unchanged_original_is_answered_304_for_the_owner_and_a_share_link(
     assert refused.status_code == 404
 
 
+def test_a_converted_original_is_answered_304_until_its_rendering_changes(
+    server, tmp_path
+):
+    """A HEIC is converted to JPEG on every request, so a matching
+    If-None-Match is answered 304; any other validator still gets the
+    converted file. A recorded turn changes what is sent without changing
+    the file, so it changes the validator too."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    folder_id = _add_reference_folder(server, str(folder))
+    heic = folder / "phone.heif"
+    Image.new("RGB", (16, 8), (200, 30, 30)).save(heic, format="HEIF")
+    heic_id = _add_picture(server, str(heic), folder_id)
+    # Stored on its side, with no turn recorded yet, so it is sent as stored.
+    png = folder / "sideways.png"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (16, 8), (200, 30, 30)).save(png, format="PNG", exif=exif)
+    png_id = _add_picture(server, str(png), folder_id)
+
+    def _set(pic_id, **fields):
+        def _do(session):
+            pic = session.get(Picture, pic_id)
+            for name, value in fields.items():
+                setattr(pic, name, value)
+            session.commit()
+
+        server.vault.db.run_task(_do)
+
+    _set(heic_id, format="HEIF")
+    owner = _log_in(server)
+    try:
+        url = f"/pictures/{heic_id}.heif"
+        first = owner.get(url)
+        assert (first.status_code, first.headers["content-type"]) == (
+            200,
+            "image/jpeg",
+        )
+        etag, policy = first.headers["etag"], first.headers["cache-control"]
+
+        again = owner.get(url, headers={"If-None-Match": etag})
+        assert (again.status_code, again.content) == (304, b"")
+        assert (again.headers["etag"], again.headers["cache-control"]) == (
+            etag,
+            policy,
+        )
+
+        stale = owner.get(url, headers={"If-None-Match": 'W/"0-0"'})
+        assert (stale.status_code, stale.content) == (200, first.content)
+
+        unturned = owner.get(f"/pictures/{png_id}.png")
+        assert unturned.status_code == 200, unturned.text
+        _set(png_id, orientation=6)
+        turned = owner.get(
+            f"/pictures/{png_id}.png",
+            headers={"If-None-Match": unturned.headers["etag"]},
+        )
+        assert turned.status_code == 200
+        assert turned.headers["etag"] != unturned.headers["etag"]
+        assert Image.open(BytesIO(turned.content)).size == (8, 16)
+        unchanged = owner.get(
+            f"/pictures/{png_id}.png", headers={"If-None-Match": turned.headers["etag"]}
+        )
+    finally:
+        owner.close()
+
+    assert unchanged.status_code == 304
+
+
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
     """Header values are Latin-1, so the suggested name is sent percent-encoded
     as ``filename*`` instead of failing the response."""

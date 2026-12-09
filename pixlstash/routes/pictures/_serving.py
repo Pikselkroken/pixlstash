@@ -238,7 +238,18 @@ def register_routes(router, server):
             wm_cache_path = None
 
         if is_heic or apply_wm or needs_transpose:
+            # The render follows from the file and its recorded turn, which can
+            # change without the file. A watermark can change without either,
+            # so a watermarked render gets no validator.
+            headers = {"Cache-Control": "no-cache, must-revalidate"}
             try:
+                if not apply_wm:
+                    st = os.stat(file_path)
+                    headers["ETag"] = (
+                        f'W/"{st.st_size}-{int(st.st_mtime)}-{orientation}"'
+                    )
+                    if request.headers.get("if-none-match") == headers["ETag"]:
+                        return Response(status_code=304, headers=headers)
                 with Image.open(file_path) as pil_img:
                     # ComfyUI provenance rides in the PNG's text chunks
                     # (`workflow` / `prompt`), and a PIL re-save drops every one
@@ -320,12 +331,11 @@ def register_routes(router, server):
                         exc,
                     )
 
-            response = Response(
+            return Response(
                 content=encoded_bytes,
                 media_type=out_mime,
+                headers=headers,
             )
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-            return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
         response = conditional_file_response(
