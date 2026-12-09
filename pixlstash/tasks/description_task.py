@@ -147,7 +147,8 @@ class DescriptionTask(BaseTask):
             for pic in pics:
                 if pic.id in locked:
                     continue
-                db_pic = session.get(Picture, pic.id)
+                with session.no_autoflush:
+                    db_pic = session.get(Picture, pic.id)
                 if db_pic is None:
                     continue
                 # Written only over the description the batch read. A batch can

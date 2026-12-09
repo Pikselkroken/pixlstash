@@ -97,7 +97,8 @@ class TextScoreTask(BaseTask):
         """Write text_score values directly to Picture rows in a single transaction."""
         changed = []
         for picture_id, score in updates:
-            pic = session.get(Picture, picture_id)
+            with session.no_autoflush:
+                pic = session.get(Picture, picture_id)
             if pic is None:
                 continue
             pic.text_score = score

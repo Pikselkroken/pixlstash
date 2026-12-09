@@ -708,7 +708,8 @@ class ReferenceFolderScanTask(BaseTask):
                 external: list[int] = []
                 external_moves: list[tuple[int, str, str]] = []
                 for pic_id, new_path, thumbnail_carried, old_path in pairs:
-                    pic = session.get(Picture, pic_id)
+                    with session.no_autoflush:
+                        pic = session.get(Picture, pic_id)
                     if pic is None:
                         # The row went between the scan's read and this write -
                         # the purge sweep is the likely author.  The pair has
@@ -870,7 +871,8 @@ class ReferenceFolderScanTask(BaseTask):
                 for pic_id, seen_path in decisions:
                     if pic_id in locked:
                         continue
-                    pic = session.get(Picture, pic_id)
+                    with session.no_autoflush:
+                        pic = session.get(Picture, pic_id)
                     if pic is None:
                         continue
                     if pic.file_path != seen_path:

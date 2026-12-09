@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event, inspect as sa_inspect, select as sa_select
 
 from pixlstash.database import (
@@ -54,6 +55,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.db_models.tag import Tag
 from pixlstash.server import Server
+from pixlstash.tasks.text_score_task import TextScoreTask
 from tests.utils import wipe_tables
 
 
@@ -535,3 +537,54 @@ def test_all_dirty_pictures_get_their_own_hash_in_one_flush(server):
         "pictures dirtied in one flush share a hash; the executemany UPDATE is "
         "not binding per-row values"
     )
+
+
+def _hash_writes_during(server, call) -> int:
+    """How many metadata-hash UPDATEs the writer thread issues while *call* runs."""
+    with _HashHookStatementCounter(server) as counter:
+        server.vault.db.run_task(lambda session: counter.bind_current_thread())
+        call()
+    return sum(
+        sql.startswith("update picture set metadata_hash") for sql in counter.statements
+    )
+
+
+def test_a_writer_job_rehashes_its_pictures_in_one_flush(server):
+    """A writer job changes a picture, then looks up the next one.
+
+    A lookup that flushed the change before it would run the hook once per
+    picture inside the write transaction, instead of once for the batch.
+    """
+    picture_ids = _create_pictures(server, 5)
+    scores = [(pid, 0.5) for pid in picture_ids]
+
+    def _score():
+        server.vault.db.run_task(TextScoreTask._persist_text_scores, scores)
+
+    assert _hash_writes_during(server, _score) == 1
+
+
+def test_a_bulk_edit_rehashes_its_pictures_in_one_flush(server):
+    """Adding a selection to a set looks up each picture after adding the one before."""
+    picture_ids = _create_pictures(server, 5)
+
+    def _create_set(session):
+        picture_set = PictureSet(name="hash batch")
+        session.add(picture_set)
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_create_set)
+    client = TestClient(server.api)
+    response = client.post(
+        "/login", json={"username": "testuser", "password": "testpassword"}
+    )
+    assert response.status_code == 200, response.text
+
+    def _add_to_set():
+        response = client.post(
+            f"/picture_sets/{set_id}/members", json={"picture_ids": picture_ids}
+        )
+        assert response.status_code == 200, response.text
+
+    assert _hash_writes_during(server, _add_to_set) == 1

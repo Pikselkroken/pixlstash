@@ -249,7 +249,8 @@ class ComfyUIExtractionTask(BaseTask):
                 clear_embedding,
                 write_comfyui,
             ) in rows:
-                db_pic = session.get(Picture, pid)
+                with session.no_autoflush:
+                    db_pic = session.get(Picture, pid)
                 if db_pic is None:
                     # Destroyed while its file was being read. Its delete queued
                     # the cascade already, but that may have run before the
@@ -312,7 +313,8 @@ class ComfyUIExtractionTask(BaseTask):
                             (db_pic.run_workflow_id, db_pic.workflow_structural_hash)
                         )
                     if db_pic.workflow_instance_hash is not None:
-                        generation = session.get(Generation, pid)
+                        with session.no_autoflush:
+                            generation = session.get(Generation, pid)
                         if generation is None:
                             session.add(Generation(picture_id=pid, seed=seed))
                         elif seed is not None:

@@ -112,7 +112,8 @@ class PixelShaTask(BaseTask):
         """Write the digests in one transaction."""
         changed = []
         for picture_id, digest in updates:
-            pic = session.get(Picture, picture_id)
+            with session.no_autoflush:
+                pic = session.get(Picture, picture_id)
             if pic is None:
                 continue
             pic.pixel_sha = digest

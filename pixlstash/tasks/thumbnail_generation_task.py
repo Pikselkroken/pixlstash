@@ -161,7 +161,8 @@ class ThumbnailGenerationTask(BaseTask):
         def _persist(session: Session, updates: dict[int, dict]):
             changed = 0
             for pic_id, columns in updates.items():
-                db_pic = session.get(Picture, pic_id)
+                with session.no_autoflush:
+                    db_pic = session.get(Picture, pic_id)
                 if db_pic is None:
                     continue
                 for key, value in columns.items():

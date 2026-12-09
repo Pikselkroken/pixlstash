@@ -1406,7 +1406,8 @@ def create_router(server) -> APIRouter:
                 source_folder_ids = set()
                 moved_ids = []
                 for move in move_records:
-                    pic = session.get(Picture, move["picture_id"])
+                    with session.no_autoflush:
+                        pic = session.get(Picture, move["picture_id"])
                     if pic is None:
                         continue
                     if pic.reference_folder_id is not None:

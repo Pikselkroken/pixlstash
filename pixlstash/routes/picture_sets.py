@@ -2155,7 +2155,8 @@ def create_router(server) -> APIRouter:
             for pic_id in picture_ids:
                 if pic_id in existing:
                     continue
-                pic = session.get(Picture, pic_id)
+                with session.no_autoflush:
+                    pic = session.get(Picture, pic_id)
                 if not pic or pic.deleted:
                     continue
                 session.add(PictureSetMember(set_id=set_id, picture_id=pic_id))

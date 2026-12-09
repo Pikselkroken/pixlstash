@@ -1179,7 +1179,8 @@ class FaceExtractionTask(BaseTask):
             for picture_id, crop in crops:
                 if picture_id not in still_faceless:
                     continue
-                picture = session.get(Picture, picture_id)
+                with session.no_autoflush:
+                    picture = session.get(Picture, picture_id)
                 if picture is None:
                     continue
                 if crop:

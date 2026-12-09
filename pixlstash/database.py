@@ -285,7 +285,9 @@ def _after_flush_hash_updater(session, flush_context) -> None:
     plus one UPDATE per dirty picture, which turned a 64-picture tag batch into
     ~384 extra statements before the lock could be released (#651). It is now a
     constant number of statements per flush - the batched hash read plus one
-    executemany UPDATE.
+    executemany UPDATE. Autoflushes count too, so a loop that changes a picture
+    and then looks up the next one with ``session.get`` does that lookup under
+    ``session.no_autoflush``; otherwise the hook runs once per picture.
 
     Uses Core SQL UPDATE so the change is committed with the same transaction
     without triggering a second ORM flush cycle.

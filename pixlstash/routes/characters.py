@@ -1149,7 +1149,8 @@ def create_router(server) -> APIRouter:
                         ]
                         locked_pics = locked_picture_ids(session, character_pic_ids)
                         for pic_id in character_pic_ids:
-                            pic = session.get(Picture, pic_id)
+                            with session.no_autoflush:
+                                pic = session.get(Picture, pic_id)
                             if pic:
                                 if pic.id not in locked_pics:
                                     pic.description = None

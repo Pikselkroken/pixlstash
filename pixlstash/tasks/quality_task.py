@@ -389,7 +389,8 @@ class QualityTask(BaseTask):
             session: Session, updates: list[tuple[int, str, int, int]]
         ):
             for pic_id, fmt, width, height in updates:
-                db_pic = session.get(Picture, pic_id)
+                with session.no_autoflush:
+                    db_pic = session.get(Picture, pic_id)
                 if db_pic is None:
                     continue
                 db_pic.format = fmt

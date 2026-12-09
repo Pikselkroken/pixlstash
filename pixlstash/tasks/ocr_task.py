@@ -181,7 +181,8 @@ class OcrTask(BaseTask):
         """Write ``ocr_text`` and ``ocr_words`` for each picture read."""
         changed = []
         for picture_id, lines in results.items():
-            pic = session.get(Picture, picture_id)
+            with session.no_autoflush:
+                pic = session.get(Picture, picture_id)
             if pic is None:
                 continue
             pic.ocr_text = "\n".join(

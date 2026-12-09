@@ -92,7 +92,8 @@ class TextEmbeddingTask(BaseTask):
         def update_pictures(session: Session, pics):
             changed = []
             for pic in pics:
-                db_pic = session.get(Picture, pic.id)
+                with session.no_autoflush:
+                    db_pic = session.get(Picture, pic.id)
                 if db_pic is not None:
                     db_pic.text_embedding = pic.text_embedding
                     session.add(db_pic)

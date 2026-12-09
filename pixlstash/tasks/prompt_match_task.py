@@ -155,7 +155,8 @@ def _persist(session: Session, updates: list[tuple[int, str, bytes, float]]) -> 
     """
     changed = []
     for picture_id, prompt, image_blob, score in updates:
-        pic = session.get(Picture, picture_id)
+        with session.no_autoflush:
+            pic = session.get(Picture, picture_id)
         if pic is None:
             continue
         if pic.comfyui_positive_prompt != prompt or (

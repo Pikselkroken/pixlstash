@@ -698,7 +698,8 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
         [move.stored_path for move, _ in landed],
     )
     for move, carried in landed:
-        picture = session.get(Picture, move.picture_id)
+        with session.no_autoflush:
+            picture = session.get(Picture, move.picture_id)
         if picture is None:
             logger.warning(
                 "Layout move: picture %d vanished before its move to %s could "

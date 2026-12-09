@@ -322,7 +322,8 @@ class MissingFilePurgeTask(BaseTask):
         repaired = 0
         came_back: list = []
         for picture_id, new_path, came_back_to_our_source in repairs:
-            picture = session.get(Picture, picture_id)
+            with session.no_autoflush:
+                picture = session.get(Picture, picture_id)
             if picture is None:
                 continue
             logger.info(

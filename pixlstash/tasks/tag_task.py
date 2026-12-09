@@ -1593,7 +1593,8 @@ class TagTask(BaseTask):
             # Compute tag_uncertainty from model confidences.
             confs = list(label_scores.values())
             uncertainty = float(max(min(c, 1.0 - c) for c in confs)) if confs else 0.0
-            pic = session.get(Picture, picture_id)
+            with session.no_autoflush:
+                pic = session.get(Picture, picture_id)
             if pic is not None:
                 pic.tag_uncertainty = uncertainty
 
