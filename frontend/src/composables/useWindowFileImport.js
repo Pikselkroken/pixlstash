@@ -8,6 +8,7 @@ import {
   isSupportedImportFile,
   isWorkflowFile,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../utils/media.js";
 import { addModelFile } from "../api/modelFiles";
 import { errorDetail } from "../utils/apiError";
@@ -120,7 +121,10 @@ export function useWindowFileImport({ sidebarRef }) {
   async function partitionDrop(dataTransfer) {
     const all = await extractSupportedImportFilesFromDataTransfer(
       dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(dataTransfer),
+      },
     );
     return {
       modelFiles: all.filter(isModelFile),

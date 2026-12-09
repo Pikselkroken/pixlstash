@@ -2771,6 +2771,16 @@ order the task decided it, `outcome` one of `new` / `duplicate` / `scrapheaped` 
 picture for the two match outcomes. `?outcomes_from=N` returns only the tail, so a poll costs what changed. A zip's
 entries share the zip's key; a cancelled run's unreached files have no entry.
 
+**Captions pair within one folder.** A `.txt` caption tags only the picture with the same stem in the same folder,
+on both import paths. On the staging path each `file` part may also carry a `relpath` form field (same order): the
+path the file had in the drop, such as `/holiday/x.png`. The server reads only its folder, as a label for this
+pairing; it is never joined to a path, opened or stored, and the staged file is still named by the server. A zip's
+members sit in the zip's own folder plus their folder inside the archive. The field is optional: a client that sends
+none (an older desktop app, the CLI) has every loose file at the top of the drop, which pairs as before. A `relpath`
+with a `..` segment, a NUL or more than 4096 characters answers `400` with `detail.code: "invalid_relpath"` before
+anything in the request is staged. The one-shot `POST /pictures/import` takes no `relpath`: its loose files are at the
+top, and its zip members in their folder inside the archive.
+
 **Cancelling after commit.** `DELETE /pictures/import/staging/{id}` on a committed session stops its
 `PictureImportTask` at the next file and answers `stage: "importing"`. The pictures it had already copied in
 are kept (inserted, and added to the drop's set, character and project); the files it never reached are counted

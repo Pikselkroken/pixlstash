@@ -376,7 +376,7 @@ Key endpoints (see the auto-generated index below for the full set):
 | POST | `/pictures/import` | Upload images → create Pictures (one-shot) |
 | GET | `/pictures/import/status?task_id=…` | Import progress |
 | POST | `/pictures/import/staging` | Open an async streaming-import session (#459) |
-| POST | `/pictures/import/staging/{staging_id}/files` | Stream files into a staging session (unsafe window) |
+| POST | `/pictures/import/staging/{staging_id}/files` | Stream files into a staging session (unsafe window). An optional `relpath` per file names the folder it sat in the drop, so a caption tags only the picture in its own folder |
 | POST | `/pictures/import/staging/{staging_id}/commit` | Safe handoff → background `PictureImportTask` |
 | DELETE | `/pictures/import/staging/{staging_id}` | Cancel a staging session; after commit, stop its import and keep what arrived |
 | GET | `/pictures/import/staging/{staging_id}/status` | Staging + background-import progress |

@@ -735,6 +735,212 @@ def test_staging_orphan_sidecar_is_skipped_gracefully(owner_server):
     assert {"alpha", "beta"} & _tags_for(srv, pic_id) == set()
 
 
+# A caption sidecar tags only the pictures in its own folder. A dropped folder
+# tree names each file's folder in a ``relpath`` field; a zip names it in the
+# member path. Two folders that both hold ``x.png`` and ``x.txt`` keep their own
+# captions.
+
+
+def _sized_png(side, color) -> bytes:
+    img = Image.new("RGB", (side, side), color=color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _two_folder_tree(stem) -> dict:
+    """``a/`` and ``b/`` each hold ``<stem>.png`` and its caption. The pictures
+    are sized apart (31 and 33 px) so a test can tell which one is which."""
+    return {
+        f"a/{stem}.png": _sized_png(31, (201, 1, 1)),
+        f"a/{stem}.txt": b"test-tag-a, test-folder-a",
+        f"b/{stem}.png": _sized_png(33, (201, 1, 2)),
+        f"b/{stem}.txt": b"test-tag-b, test-folder-b",
+    }
+
+
+def _pictures_by_width(srv, name) -> dict:
+    return dict(
+        srv.vault.db.run_task(
+            lambda s: [
+                (p.width, p.id)
+                for p in s.exec(
+                    select(Picture).where(Picture.original_file_name == name)
+                ).all()
+            ]
+        )
+    )
+
+
+def _assert_each_folder_kept_its_caption(srv, name):
+    by_width = _pictures_by_width(srv, name)
+    assert set(by_width) == {31, 33}, by_width
+    tags_a = _tags_for(srv, by_width[31])
+    tags_b = _tags_for(srv, by_width[33])
+    assert {"test-tag-a", "test-folder-a"} <= tags_a, tags_a
+    assert {"test-tag-b", "test-folder-b"} <= tags_b, tags_b
+    assert not {"test-tag-b", "test-folder-b"} & tags_a, tags_a
+    assert not {"test-tag-a", "test-folder-a"} & tags_b, tags_b
+
+
+def _stage_tree(client, staging_id, tree):
+    """Send a dropped folder tree as the browser does: one ``file`` part per
+    file, named by its basename, and one ``relpath`` field per file, in order,
+    holding the path the drop gave it."""
+    parts = [
+        ("file", (path.rsplit("/", 1)[-1], data, "application/octet-stream"))
+        for path, data in tree.items()
+    ]
+    return client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=parts,
+        data={"relpath": [f"/{path}" for path in tree]},
+    )
+
+
+def _open_stage_commit(client, upload):
+    """Open a session, stage ``upload(client, staging_id)``, commit and wait."""
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    r = upload(client, staging_id)
+    assert r.status_code == 200, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    return _wait_for_stage(client, staging_id, target=("completed",))
+
+
+def test_a_staged_zip_keeps_each_folders_caption_with_that_folders_picture(
+    owner_server,
+):
+    srv, client = owner_server
+    archive = _zip_bytes(_two_folder_tree("fd-staged-zip"))
+
+    status = _open_stage_commit(
+        client,
+        lambda c, sid: c.post(
+            f"{API}/pictures/import/staging/{sid}/files",
+            files=[("file", ("tree.zip", archive, "application/zip"))],
+        ),
+    )
+
+    assert status["imported_count"] == 2, status
+    _assert_each_folder_kept_its_caption(srv, "fd-staged-zip.png")
+
+
+def test_a_dropped_folder_tree_keeps_each_folders_caption(owner_server):
+    srv, client = owner_server
+    tree = _two_folder_tree("fd-staged-tree")
+
+    status = _open_stage_commit(client, lambda c, sid: _stage_tree(c, sid, tree))
+
+    assert status["imported_count"] == 2, status
+    _assert_each_folder_kept_its_caption(srv, "fd-staged-tree.png")
+
+
+def test_the_one_shot_import_keeps_each_zip_folders_caption(owner_server):
+    srv, client = owner_server
+    archive = _zip_bytes(_two_folder_tree("fd-one-shot-zip"))
+
+    r = client.post(
+        f"{API}/pictures/import",
+        files=[("file", ("tree.zip", archive, "application/zip"))],
+    )
+    assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+    _assert_each_folder_kept_its_caption(srv, "fd-one-shot-zip.png")
+
+
+def test_a_zip_dropped_in_a_folder_takes_captions_from_that_folder(owner_server):
+    srv, client = owner_server
+    tree = {
+        "shoot/fd-zipped.txt": b"test-tag-zipped, test-shoot",
+        "shoot/bundle.zip": _zip_bytes({"fd-zipped.png": _sized_png(37, (205, 1, 1))}),
+    }
+
+    status = _open_stage_commit(client, lambda c, sid: _stage_tree(c, sid, tree))
+
+    assert status["imported_count"] == 1, status
+    [picture_id] = _pictures_by_width(srv, "fd-zipped.png").values()
+    assert {"test-tag-zipped", "test-shoot"} <= _tags_for(srv, picture_id)
+
+
+def test_a_zip_in_a_dropped_folder_keeps_its_folders_apart_from_the_drops(
+    owner_server,
+):
+    srv, client = owner_server
+    tree = _two_folder_tree("fd-nested")
+    # The b/ half moves into a zip under shoot/ and is renamed a/ there, so the
+    # drop holds an a/ at the top and another inside shoot/tree.zip.
+    zipped = {
+        "a/fd-nested.png": tree.pop("b/fd-nested.png"),
+        "a/fd-nested.txt": tree.pop("b/fd-nested.txt"),
+    }
+    tree["shoot/tree.zip"] = _zip_bytes(zipped)
+
+    status = _open_stage_commit(client, lambda c, sid: _stage_tree(c, sid, tree))
+
+    assert status["imported_count"] == 2, status
+    _assert_each_folder_kept_its_caption(srv, "fd-nested.png")
+
+
+def test_a_relpath_that_climbs_is_refused_before_anything_is_staged(owner_server):
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    staging_dir = srv.staging_sessions[staging_id]["staging_dir"]
+
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[
+            ("file", ("ok.png", _png_bytes((211, 7, 1)), "image/png")),
+            ("file", ("bad.png", _png_bytes((211, 7, 2)), "image/png")),
+        ],
+        data={"relpath": ["/ok/ok.png", "/a/../../bad.png"]},
+    )
+
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"]["code"] == "invalid_relpath", r.json()
+    # Refused before a byte was written, the good file of the batch included.
+    assert srv.staging_sessions[staging_id]["staged_files"] == []
+    assert os.listdir(staging_dir) == []
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    [
+        "../../etc/x.png",
+        "/a/../../x.png",
+        "/a/\x00/x.png",
+        "/" + "a" * 4090 + "/x.png",  # 1 + 4090 + 6 == 4097
+    ],
+    ids=["climbs", "climbs-from-a-folder", "nul", "one-over-the-limit"],
+)
+def test_relpath_folder_refuses_a_climbing_or_malformed_value(relpath):
+    with pytest.raises(HTTPException) as caught:
+        import_routes._relpath_folder(relpath)
+    assert caught.value.status_code == 400
+    assert caught.value.detail["code"] == "invalid_relpath"
+
+
+@pytest.mark.parametrize(
+    ("relpath", "folder"),
+    [
+        ("/etc/x.png", "etc"),
+        ("..\\..\\etc\\x.png", ""),
+        ("//a//./b/x.png", "a/b"),
+        ("x.png", ""),
+        ("", ""),
+        ("/" + "a" * 4089 + "/x.png", "a" * 4089),  # 1 + 4089 + 6 == 4096
+    ],
+    ids=["absolute", "backslashes", "untidy", "bare-name", "empty", "at-the-limit"],
+)
+def test_relpath_folder_is_only_a_label(relpath, folder):
+    assert import_routes._relpath_folder(relpath) == folder
+
+
 # ---------------------------------------------------------------------------
 # Round 3 - project_id fail-fast (H2) and the staging-session reaper (H1)
 # ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import {
   isSupportedImportFile,
   IMPORT_FILE_ACCEPT,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { listProjects } from "../../api/projects.js";
@@ -160,7 +161,10 @@ async function handleLocalDrop(event) {
   if (isOwnShareCopyDrop(event?.dataTransfer)) return;
   const files = await extractSupportedImportFilesFromDataTransfer(
     event?.dataTransfer,
-    { accept: isImportOrModelFile },
+    {
+      accept: isImportOrModelFile,
+      onUnreadable: unreadableDropReporter(event?.dataTransfer),
+    },
   );
   if (!files.length) {
     // Said here: the window's importer leaves this drop to the dropzone.
