@@ -627,6 +627,13 @@ class _Response:
         return self._body
 
 
+class _StalledBody(io.BytesIO):
+    """An error answer's body that never comes: reading it times out."""
+
+    def read(self, *args):
+        raise TimeoutError("timed out")
+
+
 def test_every_read_tool_request_is_a_get_through_http_fetch(monkeypatch):
     seen = []
 
@@ -1130,6 +1137,8 @@ def test_a_wait_that_is_not_a_time_is_refused_before_anything_runs(wait):
         (10, [None], ["queued", "queued"], "read"),
         # The same, cut while connecting: urllib wraps that timeout in URLError.
         (10, [None], ["queued", "queued"], "connect"),
+        # An error's headers come at once and its body never does.
+        (10, [None], ["queued", "queued"], "error body"),
         # No wait is still one look at each run, held to the first look.
         (0, [None], ["queued", "queued"], "read"),
         # An answer that uses up the wait: the next run is not asked about.
@@ -1169,6 +1178,10 @@ def test_a_slow_pixlstash_does_not_hold_the_answer_past_the_wait(
             clock.now += timeout
             if cut == "connect":
                 raise urllib.error.URLError(TimeoutError("timed out"))
+            if cut == "error body":
+                raise urllib.error.HTTPError(
+                    request.full_url, 500, "busy", {}, _StalledBody()
+                )
             raise TimeoutError("timed out")
         clock.now += delay
         return _Response(json.dumps(RUNNING).encode())

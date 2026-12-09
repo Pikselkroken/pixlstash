@@ -707,15 +707,18 @@ def http_fetch(
             cut_by_wait = left < timeout
             timeout = min(timeout, left)
         try:
-            with opener.open(request, timeout=timeout) as response:
-                return (
-                    response.status,
-                    response.headers.get("Content-Type", ""),
-                    response.read(),
-                )
-        except urllib.error.HTTPError as exc:
-            logger.warning("[mcp] %s answered %s", path, exc.code)
-            return exc.code, exc.headers.get("Content-Type", ""), exc.read()
+            try:
+                with opener.open(request, timeout=timeout) as response:
+                    return (
+                        response.status,
+                        response.headers.get("Content-Type", ""),
+                        response.read(),
+                    )
+            except urllib.error.HTTPError as exc:
+                # An error's body is read here, inside the outer try, so a
+                # timeout while reading it is handled like any other below.
+                logger.warning("[mcp] %s answered %s", path, exc.code)
+                return exc.code, exc.headers.get("Content-Type", ""), exc.read()
         except urllib.error.URLError as exc:
             # A connect the timeout ends arrives wrapped, its reason the
             # TimeoutError: when the wait set that timeout, the wait is over.
