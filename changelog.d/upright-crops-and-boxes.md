@@ -10,3 +10,5 @@
 - Fixed: for a photo taken with the camera on its side, an export's COCO box
   file gave the width and height swapped, and its Ideogram caption file put
   the boxes in the wrong place.
+- Fixed: a set's cover showed a photo taken with the camera on its side
+  sideways.
