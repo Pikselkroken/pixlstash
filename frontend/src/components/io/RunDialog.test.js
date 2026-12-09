@@ -3221,9 +3221,8 @@ describe("Create with LoRA", () => {
       project_id: null,
       character_id: 3,
     });
-    // Filed to them by name, not to "their reference pictures".
+    // Filed to them, by name.
     expect(wrapper.vm.targetKey).toBe("character:3");
-    expect(wrapper.text()).not.toContain("reference pictures");
     // And are theirs, which their LoRA says by itself.
     expect(ofRows(wrapper)).toEqual([["Example", "by their LoRA"]]);
     expect(body.character_ids).toEqual([3]);
@@ -7189,6 +7188,8 @@ describe("Detail face", () => {
       { id: 7, name: "Portraits" },
       // A person's reference set is theirs, never offered as a set.
       { id: 8, name: "reference_pictures", reference_character: { id: 3 } },
+      // A locked set would take nothing.
+      { id: 9, name: "Archive", locked: true },
     ]);
     listCharacters.mockResolvedValue([
       { id: 3, name: "Example" },

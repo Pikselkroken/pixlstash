@@ -75,6 +75,7 @@
               hide-label
               compact
               :options="targetOptions"
+              :disabled="submitting"
             />
           </dd>
           <dd v-else-if="!picksDestination">{{ destinationLine }}</dd>
@@ -3711,13 +3712,9 @@ watch(
   settlePeople,
 );
 
-/** The sets a run can file into: a person's reference set is theirs, not one. */
-const ownSets = computed(() =>
-  entityLists.pictureSets.filter((row) => !row.reference_character),
-);
 const setOptions = computed(() => [
   { value: "", label: "No set" },
-  ...ownSets.value.map((row) => ({
+  ...entityLists.pictureSets.map((row) => ({
     value: String(row.id),
     label: row.name,
   })),
@@ -3727,7 +3724,9 @@ const setOptions = computed(() => [
  * Opened on a person (Create with LoRA on them, Detail face): the output is
  * filed to them unless another person or a set is picked instead, from one
  * list headed Sets, then Characters. `targetKey` is `set:<id>` or
- * `character:<id>`, never remembered: every opening is a new instance.
+ * `character:<id>`, never remembered: every opening is a new instance. A
+ * person's reference set is theirs, not a set, and a locked set would take
+ * nothing (the server skips it), so neither is offered.
  */
 const fromPerson = computed(() => loraSource.value?.entityType === "character");
 const targetKey = ref(fromPerson.value ? `character:${loraSource.value.entityId}` : "");
@@ -3739,11 +3738,9 @@ const targetOptions = computed(() => {
     people.unshift({ id: own, name: loraSource.value.name });
   }
   return [
-    ...ownSets.value.map((row) => ({
-      value: `set:${row.id}`,
-      label: row.name,
-      group: "Sets",
-    })),
+    ...entityLists.pictureSets
+      .filter((row) => !row.reference_character && !row.locked)
+      .map((row) => ({ value: `set:${row.id}`, label: row.name, group: "Sets" })),
     ...people.map((row) => ({
       value: `character:${row.id}`,
       label: row.name,
