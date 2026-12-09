@@ -471,6 +471,23 @@ class TaskRunner:
             return self._preempt_reason
         return None
 
+    def _release_lease(self, task: BaseTask, lease: Lease) -> None:
+        """Give back *task*'s lease, logging rather than raising a failure.
+
+        The completion callbacks that follow must still fire, or the finder
+        never releases its claims.
+        """
+        try:
+            lease.release()
+        except Exception as exc:
+            logger.error(
+                "Task %s (%s) could not give back its GPU lease: %s",
+                task.id,
+                task.type,
+                exc,
+                exc_info=True,
+            )
+
     def _take_requeued(self, task_id: str) -> Optional[BaseTask]:
         with self._active_task_lock:
             entry = self._requeued.pop(task_id, None)
@@ -723,7 +740,7 @@ class TaskRunner:
                     self._leased_on_gpu.add(task.id)
         if refusal is not None:
             if lease is not None:
-                lease.release()
+                self._release_lease(task, lease)
             self._cancel_queued_task(task, refusal)
             return
         try:
@@ -776,18 +793,7 @@ class TaskRunner:
                 self._leased_on_gpu.discard(task.id)
                 self._preempted.pop(task.id, None)
             if lease is not None:
-                try:
-                    lease.release()
-                except Exception as exc:
-                    # Logged, not raised: the completion callbacks below must
-                    # still fire, or the finder never releases its claims.
-                    logger.error(
-                        "Task %s (%s) could not give back its GPU lease: %s",
-                        task.id,
-                        task.type,
-                        exc,
-                        exc_info=True,
-                    )
+                self._release_lease(task, lease)
             # Always flush PyTorch's CUDA allocator cache after a GPU-queue
             # task so that activation tensors (data, not models) are returned
             # promptly.  CPU-queue tasks only flush when they held a VRAM
