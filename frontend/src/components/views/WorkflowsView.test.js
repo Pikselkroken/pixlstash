@@ -585,6 +585,37 @@ describe("an operation's page", () => {
     expect(wrapper.find(".owp").exists()).toBe(true);
   });
 
+  it("clears the Type and Base model facets when an operation is picked", async () => {
+    const operations = useWorkflowOperationsStore();
+    const store = useWorkflowsStore();
+    mountView();
+    await flush();
+    store.setFilters({
+      type: "inpaint",
+      baseModel: "sdxl",
+      name: "keep",
+      favouritesOnly: true,
+    });
+    await flush();
+
+    // The sidebar's pickOperation changes only the store.
+    operations.shown = "outpaint";
+    await flush();
+    expect(store.filters.type).toBe(null);
+    expect(store.filters.baseModel).toBe(null);
+    expect(store.filters.name).toBe("keep");
+    expect(store.filters.favouritesOnly).toBe(true);
+  });
+
+  it("clears a facet left set when a page is opened from another screen", async () => {
+    const store = useWorkflowsStore();
+    store.setFilters({ type: "inpaint" });
+    route.query = { operation: "outpaint" };
+    mountView();
+    await flush();
+    expect(store.filters.type).toBe(null);
+  });
+
   it("keeps a page picked in the sidebar, which has no link", async () => {
     const operations = useWorkflowOperationsStore();
     operations.shown = "outpaint";
