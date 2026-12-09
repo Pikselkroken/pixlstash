@@ -21,6 +21,7 @@ which is the accepted behaviour above. Keeping it in memory is deliberate: it
 needs no schema change and no migration.
 """
 
+import errno
 import os
 import threading
 import time
@@ -28,6 +29,14 @@ import time
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
+
+# Read failures that can clear without the file changing, so the picture is
+# retried rather than held. Windows refuses a file another program has open
+# with EACCES, and tells it apart only by winerror 32 (a sharing violation).
+_TRANSIENT_READ_ERRNOS = frozenset(
+    {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN, errno.EINTR}
+)
+_ERROR_SHARING_VIOLATION = 32
 
 #: Stands in for the (mtime, size) of an entry that has no signature because
 #: its file could not be stat'd at all. Its own object, not ``None``: ``None``
@@ -50,6 +59,14 @@ def _location_is_unreachable(file_path: str) -> bool:
     from pixlstash.services.scrapheap_service import file_location_is_unreachable
 
     return file_location_is_unreachable(file_path, ())
+
+
+def read_error_is_transient(exc: BaseException) -> bool:
+    """True when *exc* is one of the read failures above."""
+    return (
+        getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
+        or getattr(exc, "winerror", None) == _ERROR_SHARING_VIOLATION
+    )
 
 
 class UnprocessableImageRegistry:
@@ -115,7 +132,9 @@ class UnprocessableImageRegistry:
         re-logged), so repeated sweeps of the same corrupt file do not spam the log.
         A picture whose file can no longer be stat'd is left unmarked - there is
         nothing to pin the suppression to, and the missing-file purge finder owns
-        that case.
+        that case. So is one whose file cannot be opened for a reason that clears
+        by itself (:func:`read_error_is_transient`): the load failed because of the
+        machine, not the file.
 
         Args:
             picture_id: The picture that failed to decode.
@@ -137,6 +156,28 @@ class UnprocessableImageRegistry:
                 file_path,
             )
             return False
+        # Most loaders return None for any failure, so the reason is read here:
+        # a file the machine cannot open just now is not held.
+        try:
+            with open(file_path, "rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            if read_error_is_transient(exc):
+                logger.warning(
+                    "UnprocessableImageRegistry: not marking picture id=%s - "
+                    "%s cannot be read for now (%s); it will be retried.",
+                    pid,
+                    file_path,
+                    exc,
+                )
+                return False
+            logger.debug(
+                "UnprocessableImageRegistry: %s cannot be read (%s); marking "
+                "picture id=%s.",
+                file_path,
+                exc,
+                pid,
+            )
         mtime_ns, size = signature
         with self._lock:
             existing = self._entries.get(pid)

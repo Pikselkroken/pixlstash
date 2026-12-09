@@ -30,7 +30,10 @@ import sqlite3
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
+from PIL import Image
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -62,6 +65,7 @@ from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
@@ -669,6 +673,128 @@ def test_a_hash_read_refused_for_permission_holds_the_picture(tmp_path, monkeypa
         MissingPixelShaFinder(vault.db).find_task().run()
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def _locked_by_another_program() -> OSError:
+    """What Windows raises for a file another program holds open."""
+    exc = PermissionError(errno.EACCES, "The file is being used by another process")
+    exc.winerror = 32
+    return exc
+
+
+@pytest.mark.parametrize(
+    ("failure", "held"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), False),
+        (MemoryError(), False),
+        (_locked_by_another_program(), False),
+        (PermissionError(errno.EACCES, "Permission denied"), True),
+    ],
+    ids=["out-of-file-handles", "out-of-memory", "locked-file", "permission-denied"],
+)
+def test_an_embedding_read_is_retried_only_when_the_machine_failed(
+    tmp_path, monkeypatch, failure, held
+):
+    """A read that fails for want of file handles or memory, or on a file another
+    program has locked, says nothing about the file. The picture is not held, so
+    it stays similarity work and is read again. A file the server may not read is
+    held, as the hash stage holds it."""
+    path = tmp_path / "a.png"
+    path.write_bytes(b"a")
+    real_open = Image.open
+
+    def _open(fp, *args, **kwargs):
+        if str(fp) == str(path):
+            raise failure
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", _open)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(path))
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, str(path))]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        registry = vault.db.unprocessable_images
+        assert registry.is_suppressed(pic_id) is held
+        work = _fetch_work_ids(vault, registry.active_suppressed_ids())
+        assert (pic_id in work) is not held
+
+
+@pytest.mark.parametrize(
+    ("failure", "held"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), False),
+        (_locked_by_another_program(), False),
+        (PermissionError(errno.EACCES, "Permission denied"), True),
+    ],
+    ids=["out-of-file-handles", "locked-file", "permission-denied"],
+)
+def test_a_failed_load_holds_the_picture_only_when_the_file_can_be_read(
+    tmp_path, monkeypatch, failure, held
+):
+    """The thumbnail, quality, drawn-face and colour stages get only a None back
+    from their loader, so they cannot tell why it failed. The registry reads the
+    file before it holds the picture. A file the machine cannot open just now is
+    tried again by every stage instead of being held for the session."""
+    corrupt_path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise failure
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, corrupt_path)
+        finder = MissingThumbnailFinder(vault.db, vault.library_picture_path)
+        task = finder.find_task()
+
+        assert task._run_task() == {"changed_count": 0}
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id) is held
+        finder.on_task_complete(task, None)
+        assert (finder.find_task() is None) is held
+
+
+def _write_mkv_without_duration(path) -> str:
+    """A Matroska clip with no Duration element, as a browser's recorder
+    writes one. The Duration (element 0x4489, an 8-byte float) is overwritten
+    with a Void element of the same length, so no other offset moves."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    for i in range(20):
+        writer.write(np.full((48, 64, 3), i * 10, dtype=np.uint8))
+    writer.release()
+    data = bytearray(path.read_bytes())
+    at = data.index(b"\x44\x89\x88")
+    data[at : at + 11] = b"\xec\x89" + bytes(9)
+    path.write_bytes(bytes(data))
+    return str(path)
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_still_gets_an_embedding(tmp_path):
+    """OpenCV gives a clip with no duration no frame count, so the sampler
+    found no frame to read. The similarity stage then wrote nothing for it and
+    picked it up again on every pass. Its first frame reads like any other."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    frames = VideoUtils.extract_representative_video_frames(path, count=3)
+    assert [frame.size for frame in frames] == [(64, 48)]
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(1, "recorded.mkv")]
+        )
+        task._preload_images_task()
+        assert [entry[2].size for entry in task._preloaded_images] == [(64, 48)]
 
 
 def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
