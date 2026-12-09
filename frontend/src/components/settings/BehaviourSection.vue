@@ -164,6 +164,15 @@ watch(
   },
   { immediate: true },
 );
+
+// The poll skips its ticks while another tab is shown, so coming back to
+// this one reads at once instead of showing the state from before.
+watch(
+  () => props.active,
+  (isActive) => {
+    if (isActive && props.open) refreshTaggerLoaded();
+  },
+);
 </script>
 
 <template>

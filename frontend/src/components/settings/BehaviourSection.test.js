@@ -420,9 +420,12 @@ describe("the loaded-state poll reads only while the pane can be seen", () => {
     await vi.advanceTimersByTimeAsync(15000);
     expect(listTaggers).toHaveBeenCalledTimes(1);
 
+    // Coming back to the tab reads at once, then on the next tick.
     await wrapper.setProps({ active: true });
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(0);
     expect(listTaggers).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(listTaggers).toHaveBeenCalledTimes(3);
   });
 
   it("does not read while the page is hidden", async () => {
