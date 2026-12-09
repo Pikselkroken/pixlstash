@@ -250,6 +250,7 @@ def create_router(server) -> APIRouter:
                         select(GuestSession)
                         .where(GuestSession.token_public_id == token_public_id)
                         .order_by(GuestSession.created_at)
+                        .limit(1)
                     ).first()
                     if oldest is not None:
                         session.delete(oldest)
