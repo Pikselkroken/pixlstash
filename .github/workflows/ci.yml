@@ -511,6 +511,7 @@ jobs:
           tests/test_backend_order_stability.py
           tests/test_batch_character_likeness_scope.py
           tests/test_builtin_models.py
+          tests/test_bulk_tag_remove.py
           tests/test_camera_filter_plugin.py
           tests/test_character_face_assignment.py
           tests/test_character_sheet.py
@@ -553,6 +554,7 @@ jobs:
           tests/test_except_hygiene_guardrail.py
           tests/test_export_api.py
           tests/test_face_clusters.py
+          tests/test_face_detail_boxes.py
           tests/test_face_score_aggregation.py
           tests/test_facial_features_worker.py
           tests/test_find_orphaned_files.py
@@ -563,6 +565,7 @@ jobs:
           tests/test_folder_structure_commit.py
           tests/test_folder_structure_read.py
           tests/test_frame_count.py
+          tests/test_grid_set_ids.py
           tests/test_hub_bootstrap.py
           tests/test_hub_engine.py
           tests/test_hub_model_shelf_schema.py
@@ -674,6 +677,10 @@ jobs:
           tests/test_share_copies.py
           tests/test_share_link_library_pin.py
           tests/test_sidebar_counts_query_cost.py
+          tests/test_skin_detail.py
+          tests/test_skin_detail_api.py
+          tests/test_skin_detail_build.py
+          tests/test_skin_detail_plugin.py
           tests/test_smart_score_consistency.py
           tests/test_smart_score_face_resolution.py
           tests/test_smart_sets.py

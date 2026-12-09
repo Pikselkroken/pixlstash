@@ -58,8 +58,11 @@
              changes. -->
         <template v-if="paint">
           <PaintToolbox :paint="paint" />
-          <div class="section-label section-label--on-dark edit-sec">
-            <span>{{ hasSelection ? "Refine selection" : "Where" }}</span>
+          <div
+            v-if="hasSelection || hasExtension || extending"
+            class="section-label section-label--on-dark edit-sec"
+          >
+            <span>{{ hasSelection ? "Refine selection" : "Extend" }}</span>
             <span v-if="hasSelection" class="edit-sec-end">
               <button
                 class="edit-sec-act"
@@ -161,11 +164,7 @@
               Zoom stays at fit while Extend is in hand.
             </p>
           </template>
-          <p v-else-if="!hasSelection" class="edit-note edit-note--lead">
-            Mark where with the tools above. Without a selection the whole
-            picture changes.
-          </p>
-          <template v-else>
+          <template v-else-if="hasSelection">
             <label
               v-for="row in refineRows"
               :key="row.key"
@@ -287,7 +286,7 @@
                   @keydown.enter.stop.prevent="
                     !isImeKey($event) && chooseFirstFound()
                   "
-                  @keydown.down.prevent="focusRow(0)"
+                  @keydown.down.prevent="!isImeKey($event) && focusRow(0)"
                 />
               </div>
             </div>
@@ -333,6 +332,20 @@
                 </button>
               </div>
               <div class="ctx-sep" role="separator"></div>
+              <!-- Opens the operation's page in Workflows, where the owner
+                   chooses which Inpaint or Outpaint workflows are listed. -->
+              <button
+                class="ctx-item edit-choose"
+                type="button"
+                role="menuitem"
+                @click="operations.openPage(router, chooseOperation)"
+              >
+                <v-icon size="16" aria-hidden="true">mdi-playlist-edit</v-icon>
+                <span class="ctx-label-text"
+                  >Choose {{ chooseOperation === "outpaint" ? "Outpaint" : "Inpaint" }}
+                  workflows…</span
+                >
+              </button>
               <p class="edit-menu-note">
                 Upscalers are not listed here. Use More settings… for those.
               </p>
@@ -382,11 +395,6 @@
         <div v-show="helpOpen" :id="helpId" class="edit-help">
           <p v-for="(tip, index) in promptHelp.tips" :key="index">{{ tip }}</p>
         </div>
-
-        <label class="edit-check">
-          <input v-model="stack" type="checkbox" />
-          Stack with the original
-        </label>
 
         <slot name="quick-changes" />
 
@@ -468,6 +476,10 @@
           Cropping. Set the frame on the picture and press Crop to a new
           picture there, or press Crop again to stop.
         </p>
+        <p v-else-if="facePicking" class="edit-note">
+          Picking a face. Click one on the picture and press Detail face…
+          there, or press Detail face here again to stop.
+        </p>
         <p v-else-if="needsExtension" id="edit-run-extend-why" class="edit-note">
           Drag an edge out to say where.
         </p>
@@ -477,7 +489,7 @@
           size="sm"
           block
           :loading="submitting"
-          :disabled="!!chosenMissing || cropping"
+          :disabled="!!chosenMissing || cropping || facePicking"
           :aria-disabled="needsExtension ? 'true' : undefined"
           :aria-describedby="needsExtension ? 'edit-run-extend-why' : undefined"
           key-hint="ctrl+enter"
@@ -490,18 +502,23 @@
         </AppButton>
         <!-- Run's Ctrl+Enter is handled by the lightbox, so it works wherever
              focus is while this tab is on screen. -->
-        <AppButton
-          on-dark
-          variant="ghost"
-          size="sm"
-          block
-          icon-left="cog-outline"
-          tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
-          :disabled="cropping"
-          @click="onMoreOptions()"
-        >
-          More settings…
-        </AppButton>
+        <div class="edit-foot-row">
+          <label class="edit-check">
+            <input v-model="stack" type="checkbox" />
+            Stack with the original
+          </label>
+          <AppButton
+            on-dark
+            variant="ghost"
+            size="sm"
+            icon-left="cog-outline"
+            tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
+            :disabled="cropping || facePicking"
+            @click="onMoreOptions()"
+          >
+            More settings…
+          </AppButton>
+        </div>
         <!-- The selection's undo, which the floating toolbox used to hold. -->
         <button
           v-if="hasSelection"
@@ -576,6 +593,7 @@ import { pictureThumbnailUrl } from "../../api/pictures";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { errorMessage } from "../../utils/apiError";
 import {
   MISSING_MODELS,
@@ -606,6 +624,8 @@ const props = defineProps({
   comfyuiProgressPercent: { type: Number, default: 0 },
   /** The lightbox's Paint selection (`usePaintSelection`), or null. */
   paint: { type: Object, default: null },
+  /** Detail face's pick mode is on: Run edit waits, as it does for Crop. */
+  facePicking: { type: Boolean, default: false },
   /** Every picture the grid's *Edit…* named, when it named several. */
   applyToIds: { type: Array, default: () => [] },
   /**
@@ -617,11 +637,14 @@ const props = defineProps({
 
 const emit = defineEmits(["show-picture", "more-options", "running"]);
 const router = useRouter();
+const operations = useWorkflowOperationsStore();
+/** The operation the menu's last row opens: Outpaint while extending. */
+const chooseOperation = computed(() =>
+  extending.value ? "outpaint" : "inpaint",
+);
 
-/** The card types this tab lists, as `workflow_type` spells them. */
-const EDIT_TYPES = new Set(["img2img", "inpaint", "outpaint"]);
 /**
- * The ones whose graph reads a mask (`workflow_type` says so by its nodes).
+ * The edit card types whose graph reads a mask (`workflow_type` says so by its nodes).
  * Not outpaint: it makes its own mask from the padding it adds.
  */
 const MASK_TYPES = new Set(["inpaint"]);
@@ -658,7 +681,7 @@ const LAST_EXTEND_KEY_PREFIX = "pixlstash:editTabExtendWorkflow:";
  */
 const PROMPT_HELP = {
   masked: {
-    label: "What goes there?",
+    label: "Prompt",
     placeholder: "A red knitted scarf, soft window light",
     tips: [
       "Describe what should be there, not the change: “a red knitted scarf”, not “add a scarf”.",
@@ -668,7 +691,7 @@ const PROMPT_HELP = {
     ],
   },
   edit: {
-    label: "What should change?",
+    label: "Prompt",
     placeholder: "Make the sky stormy",
     tips: [
       "Say the change in plain words, one at a time: “make the sky stormy”, “turn the jacket red”.",
@@ -678,7 +701,7 @@ const PROMPT_HELP = {
     ],
   },
   extend: {
-    label: "What goes in the new area?",
+    label: "Prompt",
     placeholder: "The rest of the room, same light",
     tips: [
       "Describe what surrounds the picture, not the change: “the rest of the beach, the sea to the horizon”, not “make it wider”.",
@@ -1057,8 +1080,23 @@ async function loadCards({ cached = true } = {}) {
     // The Workflows grid's own list: one card per workflow, and no
     // one-offs. Every variant and every pulled experiment made the picker too
     // long to be any use.
-    const { cards: all } = await listWorkflowCards();
-    const edits = all.filter((card) => EDIT_TYPES.has(card.type));
+    const [{ cards: all }] = await Promise.all([
+      listWorkflowCards(),
+      operations.load(),
+    ]);
+    // Image to Image as before. Inpaint and Outpaint only what their
+    // operations' menus list (their pages in Workflows): each type keeps the
+    // places it has in the grid's order, filled in its menu's order.
+    const menus = {
+      inpaint: operations.menu("inpaint", all),
+      outpaint: operations.menu("outpaint", all),
+    };
+    const ticked = new Set(
+      [...menus.inpaint, ...menus.outpaint].map((card) => card.id),
+    );
+    const edits = all
+      .filter((card) => card.type === "img2img" || ticked.has(card.id))
+      .map((card) => menus[card.type]?.shift() || card);
     const landed = tasksStore.downloadsLanded;
     const runs = await Promise.all(
       edits.map((card) => wouldRun(card, { cached })),
@@ -1381,8 +1419,8 @@ function openInWorkflows() {
  */
 function onMoreOptions(key = workflowId.value, edit = false) {
   // The Run popup is a run too: not while crop is in hand (the picker's
-  // fill-in cards come through here).
-  if (cropping.value) return;
+  // fill-in cards come through here), nor while a face is being picked.
+  if (cropping.value || props.facePicking) return;
   const id = Number(props.pictureId);
   if (!Number.isFinite(id) || id <= 0) return;
   emit("more-options", {
@@ -1402,7 +1440,7 @@ function onMoreOptions(key = workflowId.value, edit = false) {
 async function submit() {
   const id = Number(props.pictureId);
   if (submitting.value || !workflowId.value || chosenMissing.value) return;
-  if (cropping.value) return;
+  if (cropping.value || props.facePicking) return;
   if (needsExtension.value) return;
   if (!Number.isFinite(id) || id <= 0) return;
   submitting.value = true;
@@ -1499,7 +1537,14 @@ watch(
   },
 );
 
-defineExpose({ submit });
+// The typed instruction travels with the Lightbox between windows (#3331).
+defineExpose({
+  submit,
+  instruction: () => instruction.value,
+  setInstruction: (text) => {
+    instruction.value = text;
+  },
+});
 </script>
 
 <style scoped>
@@ -1752,10 +1797,6 @@ defineExpose({ submit });
   margin-top: var(--space-2);
 }
 
-.edit-note--lead {
-  margin-top: 0;
-}
-
 /* Extend's margin box: Top above a drawing of the new canvas, Left and Right
    beside it, Bottom below. */
 .edit-extend {
@@ -1994,6 +2035,19 @@ defineExpose({ submit });
 
 .edit-foot .edit-note {
   margin: 0;
+}
+
+/* Stack with the original sits beside More settings…, under Run. */
+.edit-foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.edit-foot-row .edit-check {
+  margin-top: 0;
 }
 
 .edit-undo {

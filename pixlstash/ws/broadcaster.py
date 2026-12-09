@@ -18,6 +18,7 @@ this rule.
 
 import asyncio
 import json
+import logging
 import secrets
 from datetime import datetime, timezone
 
@@ -84,8 +85,6 @@ class WsBroadcasterMixin:
         refresher = getattr(self, "smart_set_refresher", None)
         if refresher is not None:
             refresher.on_event(event_type, data)
-        if event_type == EventType.RESTORE_STARTED and data["resource_type"] == "full":
-            self._updates_epoch = secrets.token_hex(8)
         if not self._ws_loop:
             return
         coro = self._broadcast_ws_event(event_type, data)
@@ -99,6 +98,17 @@ class WsBroadcasterMixin:
         future.add_done_callback(
             lambda done: self._log_broadcast_failure(event_type, done)
         )
+
+    def _roll_updates_epoch(self) -> None:
+        """Give every socket opened from now on a new epoch.
+
+        A full restore calls this once its drain has closed every socket (the
+        auth service's ``on_restore_drained``), not when it starts. A tab
+        that reconnects between the two keeps the old epoch, and reloads once,
+        when the drain closes its socket. No socket can open while the gate is
+        closed, so none reads the new epoch before the restore is done.
+        """
+        self._updates_epoch = secrets.token_hex(8)
 
     async def _close_all_websockets(self) -> None:
         """Close and forget every connection after publishing a new library."""
@@ -472,7 +482,9 @@ class WsBroadcasterMixin:
         # Encoded once, as a socket's send would encode it, because a send that
         # fails below drops its socket as dead. A plugin fills the progress
         # payload, so a value it cannot carry fails the broadcast here instead.
-        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # NaN and infinities fail here too: the send would carry them, but the
+        # tab's JSON parser refuses the frame.
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         stale = []
 
         async def send(client) -> None:
@@ -500,7 +512,19 @@ class WsBroadcasterMixin:
                     if registered:
                         self._ws_clients.remove(client)
                 if registered:
-                    logger.warning(
+                    # A tab that closed is the ordinary case: Starlette raises
+                    # WebSocketDisconnect on a send to a peer that went away,
+                    # and RuntimeError on one to a socket already closed here.
+                    ws = client["ws"]
+                    gone = isinstance(exc, WebSocketDisconnect) or (
+                        WebSocketState.DISCONNECTED
+                        in (
+                            getattr(ws, "application_state", None),
+                            getattr(ws, "client_state", None),
+                        )
+                    )
+                    logger.log(
+                        logging.DEBUG if gone else logging.WARNING,
                         "Dropped a websocket client: sending %s failed: %s",
                         event_type.name,
                         exc,
@@ -692,19 +716,34 @@ class WsBroadcasterMixin:
                         self._ws_clients.remove(client)
                 self.auth.unregister_authenticated_websocket(admission_lease)
 
-    @staticmethod
-    def _log_broadcast_failure(event_type: EventType, future) -> None:
+    def _log_broadcast_failure(self, event_type: EventType, future) -> None:
         """Log what a broadcast raised, since nothing reads its future.
 
         A broadcast cancelled with its loop, as at shutdown, is not a failure.
+        A payload that cannot be built fails every event of its kind, so its
+        traceback is logged once per event and exception class, and later
+        failures of the same pair at DEBUG.
         """
         if future.cancelled():
             return
         exc = future.exception()
-        if exc is not None:
-            logger.error(
-                "Broadcasting websocket event %s failed: %s",
+        if exc is None:
+            return
+        seen = self.__dict__.setdefault("_broadcast_failures_logged", set())
+        key = (event_type, type(exc))
+        if key in seen:
+            logger.debug(
+                "Broadcasting websocket event %s failed again: %s",
                 event_type.name,
                 exc,
-                exc_info=exc,
             )
+            return
+        seen.add(key)
+        logger.error(
+            "Broadcasting websocket event %s failed: %s. Later failures of"
+            " this event with %s are logged at DEBUG.",
+            event_type.name,
+            exc,
+            type(exc).__name__,
+            exc_info=exc,
+        )

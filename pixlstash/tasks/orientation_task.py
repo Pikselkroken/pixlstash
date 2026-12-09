@@ -18,6 +18,7 @@ orientation at all and for one whose tag is unreadable. That is deliberate: the
 column has to describe what the renderers do, not what the container says.
 """
 
+import os
 import time
 
 from sqlmodel import Session, select
@@ -25,9 +26,11 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -58,6 +61,14 @@ class OrientationTask(BaseTask):
                 self._db.image_root, pic.file_path
             )
             if not file_path:
+                continue
+            # Held, not stored as 1, while its drive is unplugged: the finder
+            # looks only for a NULL orientation. Another stage may have held it
+            # first.
+            if not os.path.exists(file_path) and (
+                self._db.unprocessable_images.mark_unreachable(pic.id, file_path)
+                or file_location_is_unreachable(file_path, ())
+            ):
                 continue
             # read_orientation never raises: an unreadable or orientation-less
             # file reports 1, which is what the decoders assume anyway. Writing
@@ -99,13 +110,19 @@ class OrientationTask(BaseTask):
         return changed
 
     @staticmethod
-    def find_pictures_missing_orientation(session: Session, limit: int) -> list:
-        """Return non-deleted pictures with a file but no stored orientation."""
-        return session.exec(
+    def find_pictures_missing_orientation(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
+        """Return non-deleted pictures with a file but no stored orientation,
+        leaving out *suppressed_ids*."""
+        stmt = (
             select(Picture)
             .where(Picture.orientation.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-            .order_by(Picture.id)
-            .limit(limit)
-        ).all()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        return session.exec(stmt.order_by(Picture.id).limit(limit)).all()

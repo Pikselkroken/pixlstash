@@ -70,3 +70,66 @@ describe("the flyout near the bottom of the window", () => {
     expect(style.maxHeight).toBe("740px");
   });
 });
+
+// Sideways: the flyout opens right when the whole 320px menu fits, otherwise on
+// the roomier side, and is capped to the room there when neither side fits.
+describe("the flyout's side in a narrow window", () => {
+  const original = window.innerWidth;
+  afterAll(() => {
+    window.innerWidth = original;
+  });
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  /** Opens the flyout on a row spanning `left`..`right` in a window `innerWidth` wide. */
+  async function openSideways(left, right, innerWidth) {
+    window.innerWidth = innerWidth;
+    const wrapper = mount(AddToEntityControl, {
+      props: { type: "set", subjectIds: ["10"], placement: "right" },
+      global: { stubs: { "v-icon": true, Tooltip: true, teleport: true } },
+      attachTo: document.body,
+    });
+    wrapper.element.getBoundingClientRect = () => ({
+      top: 100,
+      bottom: 132,
+      left,
+      right,
+      width: right - left,
+      height: 32,
+    });
+    await wrapper.find(".ate-btn").trigger("click");
+    await flushPromises();
+    return {
+      flipped: wrapper.classes("ate--flip"),
+      maxWidth: wrapper.find(".ate-menu").element.style.maxWidth,
+    };
+  }
+
+  it("opens right, uncapped, when the whole menu fits there", async () => {
+    expect(await openSideways(100, 300, 1200)).toEqual({
+      flipped: false,
+      maxWidth: "",
+    });
+  });
+
+  it("opens left, uncapped, when only the left side fits it", async () => {
+    expect(await openSideways(700, 900, 1000)).toEqual({
+      flipped: true,
+      maxWidth: "",
+    });
+  });
+
+  it("takes the roomier side and caps the width when neither fits", async () => {
+    // 600px window, row 220..420: 212px on the left, 172px on the right.
+    expect(await openSideways(220, 420, 600)).toEqual({
+      flipped: true,
+      maxWidth: "212px",
+    });
+    // The same row nearer the left: 132px left, 252px right.
+    expect(await openSideways(140, 340, 600)).toEqual({
+      flipped: false,
+      maxWidth: "252px",
+    });
+  });
+});

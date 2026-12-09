@@ -237,6 +237,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | POST | `/api/v1/pictures/{id}/face` | picture_scoped | id=id |  |
 | DELETE | `/api/v1/pictures/{id}/face/{index}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/faces` | picture_scoped | id=id | Projected face list (`id`, `picture_id`, `character_id`, `frame_index`, `face_index`, `bbox`); replaced serving the `faces` relationship through `/{id}/{field}` (#721) |
+| POST | `/api/v1/pictures/{id}/faces/detail-boxes` | picture_scoped | id=id | Each stored face's box without the 64 px round-up, from a fresh detection; nothing written, but it queues GPU work, hence POST (no READ token) |
 | GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/text` | picture_scoped | id=id | Words read out of the picture with their boxes (#1197) |
 | POST | `/api/v1/pictures/{id}/text/read` | picture_scoped | id=id | Re-reads the picture's text; derived data only (#1197) |
@@ -249,6 +250,8 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
 | POST | `/api/v1/pictures/tags/bulk_fetch` | scoped_list |  |  |
+| POST | `/api/v1/pictures/tags/bulk_remove` | picture_scoped | body=picture_ids |  |
+| POST | `/api/v1/pictures/tags/summary` | scoped_list |  |  |
 | GET | `/api/v1/pictures/{id}/tags` | picture_scoped | id=id |  |
 | POST | `/api/v1/pictures/{id}/tags` | picture_scoped | id=id |  |
 | DELETE | `/api/v1/pictures/{id}/tags` | picture_scoped | id=id |  |
@@ -398,9 +401,6 @@ listing to suppress.
 | PUT | `/api/v1/studio/items/{set_id}` | owner_only |  | Use a set as an outfit, location or prop; PUT blocked for READ tokens; owner only |
 | DELETE | `/api/v1/studio/items/{set_id}` | owner_only |  | Stop using a set in the Studio; DELETE blocked for READ tokens; owner only |
 | PUT | `/api/v1/studio/favourites` | owner_only |  | Star a Studio item; PUT blocked for READ tokens; owner only |
-| GET | `/api/v1/studio/workbench` | owner_only |  | A project's Workbench set and its pictures; owner only. Under READ_BLOCKED_GET_PATHS too |
-| POST | `/api/v1/studio/workbench` | owner_only |  | Put pictures on a Workbench; POST blocked for READ tokens; owner only |
-| POST | `/api/v1/studio/workbench/remove` | owner_only |  | Take pictures off a Workbench; POST blocked for READ tokens; owner only |
 | GET | `/api/v1/characters/{id}` | character_scoped | id=id |  |
 | PATCH | `/api/v1/characters/{id}` | owner_only |  | Update character; PATCH blocked for READ tokens; owner only |
 | DELETE | `/api/v1/characters/{id}` | owner_only |  | Delete character; DELETE blocked for READ tokens; owner only |
@@ -641,6 +641,8 @@ and the declarations themselves are pinned by
 | PUT | `/api/v1/models/workflow-sets/hidden` | owner_only |  | Hide or show workflow sets in the active library (#1869); returns every set the library now hides. Per-library view of the set grid: hub `workflow_set_hidden` rows keyed by the set's own key (`model:<head id>`, or `hand:<id>`; `missing:<filename>` when the head is off the shelf), which no share token is ever scoped to. Writes those rows only, never a member, a file or a `model` row; the grid's tier, the owner's own view of their shelf, and the same hub-row class as the verdicts and declines beside it. |
 | GET | `/api/v1/favourites` | owner_only |  | Every favourite on the hub (#1578), per kind: model sha256s, workflow card keys, workflow set keys. Hub `favourite` rows the owner wrote, keyed by identities no share token is ever scoped to; reads nothing from the vault. Untemplated, so `READ_BLOCKED_GET_PATHS` refuses READ tokens ahead of the gate. |
 | PUT | `/api/v1/favourites` | owner_only |  | Mark or unmark favourites of one kind (#1578); returns every favourite after the call. Writes `favourite` rows only, never a file, a `model` row, a workflow or a set member, and keeps a key that names nothing today so a favourite comes back with its model. |
+| GET | `/api/v1/workflow-operations` | owner_only |  | Which workflows each operation's menu lists (Character sheet, Object sheet, Inpaint, Outpaint): the owner's own in menu order, PixlStash's own switched off, the default. Hub `workflow_operation_choice` rows keyed by workflow ids no share token is ever scoped to; reads nothing from the vault. Untemplated, so `READ_BLOCKED_GET_PATHS` refuses READ tokens ahead of the gate. |
+| PUT | `/api/v1/workflow-operations/{operation}` | owner_only |  | Replace one operation's menu; returns every operation's menu after the call. Writes one `workflow_operation_choice` row only, never a workflow, and keeps an id that names nothing today. |
 | PUT | `/api/v1/models/workflow-sets/verdicts/{combo_key}` | owner_only |  | Record the set verdict (`yes`/`no`); returns the previous one for an undo. The owner's verdicts on a workflow set (docs/ideas/workflow-set-verdicts.md): hub `model_set_verdict` / `model_set_member_verdict` rows keyed by `combo_key`, a combination of `model.id`s no share token is ever scoped to. Writes those rows only, never a file, a `model` row or a picture, and reads nothing back but the shelf ids a PUT validates; the grid's tier, because the verdict is the owner's judgement about the machine's models and the check it sits beside is the whole-library read of `GET /api/v1/models/workflow-sets`. |
 | DELETE | `/api/v1/models/workflow-sets/verdicts/{combo_key}` | owner_only |  | Clear the set verdict; returns the previous one. The owner's verdicts on a workflow set (docs/ideas/workflow-set-verdicts.md): hub `model_set_verdict` / `model_set_member_verdict` rows keyed by `combo_key`, a combination of `model.id`s no share token is ever scoped to. Writes those rows only, never a file, a `model` row or a picture, and reads nothing back but the shelf ids a PUT validates; the grid's tier, because the verdict is the owner's judgement about the machine's models and the check it sits beside is the whole-library read of `GET /api/v1/models/workflow-sets`. |
 | PUT | `/api/v1/models/workflow-sets/verdicts/{combo_key}/members/{model_id}` | owner_only |  | Record whether a member is a problem in the set (`problem`/`not_problem`); `model_id` must be one of the key's ids. The owner's verdicts on a workflow set (docs/ideas/workflow-set-verdicts.md): hub `model_set_verdict` / `model_set_member_verdict` rows keyed by `combo_key`, a combination of `model.id`s no share token is ever scoped to. Writes those rows only, never a file, a `model` row or a picture, and reads nothing back but the shelf ids a PUT validates; the grid's tier, because the verdict is the owner's judgement about the machine's models and the check it sits beside is the whole-library read of `GET /api/v1/models/workflow-sets`. |
@@ -763,6 +765,23 @@ and the declarations themselves are pinned by
 | DELETE | `/api/v1/recipes/{recipe_id}` | owner_only |  | Forgets one recipe. The pictures it made are untouched — credit is computed on read from the picture rows, so there is nothing else to unlink |
 | GET | `/api/v1/recipes/{recipe_id}/export` | owner_only |  | The recipe as a file, whole (v1.12 B8): prompt, negative, LoRA names with strengths, settings and seed. It withholds nothing — a recipe with those taken out makes nothing — so the response also carries `shares`, the plain list the export dialog shows before the owner agrees, including a line naming any model the shelf cannot vouch for, which is the same forgotten-name check the workflow export enforces by blanking. The row's id, its position in the tab and the picture it was saved from are dropped: they are this library's bookkeeping and mean nothing elsewhere. **It is also the first templated owner-class GET in `recipes.py`**, so this change adds `/api/v1/recipes/` to `auth.READ_BLOCKED_GET_PREFIXES` — the belt that keeps it closed if `AUTHZ_GATE_ENFORCING` is ever rolled back. Every other route in the module is a write, which the READ-token middleware refuses on the verb whatever the gate is doing; a GET returning the owner's prompt verbatim is not |
 | POST | `/api/v1/recipes/{recipe_id}/extract-workflow` | owner_only |  | Makes a saved recipe a manual workflow of its own: the graph the run planner builds for it (`_plan`, the one way a recipe becomes a graph, with ComfyUI not asked), stored as a `workflow_document` row with the recipe's name and the workflow it came from. The graph is resolved out of the whole library as `POST /workflows/run` resolves it, and a recipe id is a vault row id with no scope of its own, so the gate's owner check is the whole of its authorization; POST is also refused to READ tokens by method |
+
+### skin_detail.py (added 2026-12-07 — skin detail: a person's layers and sets)
+
+The reads of a person's skin detail are character-scoped, so a share token for that person can read them. Every write is owner only, like the character writes beside them. The preview and the face map read a picture and are picture-scoped; they are POST only because they carry a body, so the READ-token middleware refuses them to share tokens by method. A layer or set id is always looked up under the person in the path: another person's id is a 404, or a 422 when it is named in a body.
+
+| Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
+|---|---|---|---|---|
+| GET | `/api/v1/characters/{character_id}/skin-detail` | character_scoped | id=character_id | The person's layers, sets and the dial limits. Reads rows only; no map file is read |
+| POST | `/api/v1/characters/{character_id}/skin-detail/sets` | owner_only |  | Makes a set, optionally copying another of the person's sets; POST blocked for READ tokens |
+| PATCH | `/api/v1/characters/{character_id}/skin-detail/sets/{set_id}` | owner_only |  | Changes a set's name, colour or layer list; every layer must be this person's (422 otherwise); PATCH blocked for READ tokens |
+| DELETE | `/api/v1/characters/{character_id}/skin-detail/sets/{set_id}` | owner_only |  | Deletes a set; with `delete_layers=true` also the layers used by no other set, and their map files; DELETE blocked for READ tokens |
+| POST | `/api/v1/characters/{character_id}/skin-detail/layers` | owner_only |  | Makes a freckle, mole or blemish layer; a freckle layer's map is made on the CPU from stored numbers and a seed and saved under the vault. A picture point is fitted to this person's face on the picture; POST blocked for READ tokens |
+| PATCH | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Changes a layer's name, dials, moles or blemishes; a layer of another person is a 404; PATCH blocked for READ tokens |
+| POST | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | owner_only |  | Copies a layer, with its own map file for a freckle layer, and optionally moves a set's reference to the copy; POST blocked for READ tokens |
+| DELETE | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Deletes a layer, its set memberships and its map file; DELETE blocked for READ tokens |
+| POST | `/api/v1/pictures/{picture_id}/skin-detail/preview` | picture_scoped | id=picture_id | Draws the picture with the chosen sets, saves nothing. Reads the picture and the person's maps. POST is refused to READ tokens by method |
+| POST | `/api/v1/pictures/{picture_id}/skin-detail/face-map` | picture_scoped | id=picture_id | Maps points between the picture and the person's face map, saves nothing. POST is refused to READ tokens by method |
 
 ### other
 

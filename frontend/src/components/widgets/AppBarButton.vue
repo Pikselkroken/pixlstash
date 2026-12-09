@@ -11,7 +11,7 @@
       'bar-btn',
       `bar-btn--${shape}`,
       {
-        'bar-btn--icon': iconOnly && !chevron,
+        'bar-btn--icon': iconOnly() && !chevron,
         'bar-btn--active': active,
         'bar-btn--open': open,
         'bar-btn--danger': danger,
@@ -21,7 +21,7 @@
     ]"
     :disabled="disabled || loading"
     :aria-busy="loading ? 'true' : undefined"
-    :aria-label="iconOnly && tooltip ? tooltip : undefined"
+    :aria-label="iconOnly() && tooltip ? tooltip : undefined"
   >
     <!-- Same contract as AppButton: an icon-only bar button's tooltip is also
          its name; an explicit `aria-label` still wins. -->
@@ -30,13 +30,13 @@
       :text="tooltip"
       activator="parent"
       :location="tooltipLocation"
-      :describe="!iconOnly"
+      :describe="!iconOnly()"
     />
     <span v-if="loading || icon" class="bar-icon-badge-wrap">
       <!-- 24px when the glyph is the whole control, 18px beside a label: MDI
            is drawn on a 24-unit grid, and a labelled glyph tracks its text. -->
       <v-icon
-        :size="iconSize || (iconOnly ? 24 : 18)"
+        :size="iconSize || (iconOnly() ? 24 : 18)"
         :class="{
           'mdi-spin': loading,
           'bar-btn-glyph--cornered': createMark === true && !loading,
@@ -76,8 +76,9 @@ import Tooltip from "./Tooltip.vue";
 const props = defineProps({
   // An mdi glyph, with or without the `mdi-` prefix.
   icon: { type: String, default: "" },
-  // Only for the one stated exception: the dialog close button stays 20px
-  // beside an 18px title. Everything else takes the component's size.
+  // Only for the stated exceptions: the dialog close button stays 20px beside
+  // an 18px title, and the title bar's icon-only buttons take its labelled
+  // 18px (buttons.md). Everything else takes the component's size.
   iconSize: { type: [Number, String], default: 0 },
   // boxed (a strip) | round (the selection pill)
   shape: { type: String, default: "boxed" },
@@ -103,7 +104,9 @@ const props = defineProps({
 });
 
 const slots = useSlots();
-const iconOnly = computed(() => !slots.default && !props.prefix);
+// Read on every render, not cached: slots are not reactive, and a caller that
+// drops its label (the title bar's fold) must get the icon-only button.
+const iconOnly = () => !slots.default && !props.prefix;
 const iconName = computed(() =>
   props.icon.startsWith("mdi-") ? props.icon : `mdi-${props.icon}`,
 );

@@ -33,7 +33,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
+from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
 from pixlstash.utils.system_utils import child_process_env
 
 logger = get_logger(__name__)
@@ -158,12 +158,17 @@ def h264_encoder() -> Optional[str]:
 
 
 def _input(source: str) -> list[str]:
-    """``-i source`` behind the protocol and demuxer whitelists."""
+    """``-i source`` behind the protocol and demuxer whitelists and the frame
+    pixel limit."""
+    # ffmpeg takes a max_pixels of at most INT_MAX, which is its default.
+    max_pixels = min(VideoUtils.frame_pixel_limit(), 2**31 - 1)
     return [
         "-protocol_whitelist",
         "file",
         "-format_whitelist",
         _FORMAT_WHITELIST,
+        "-max_pixels",
+        str(max_pixels),
         "-i",
         source,
     ]

@@ -1,0 +1,206 @@
+// A rating or heart given in the lightbox is still there after stepping to
+// another picture and back (#3339). The stack case is the one reported: the
+// members of a folded stack come from their own read, not the grid list.
+// Harness as in LightboxFilmstripScroll.test.js.
+
+import { afterEach, describe, it, expect, vi } from "vitest";
+
+vi.mock("vuetify/components", async () => {
+  const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
+  return vuetifyComponentStubs();
+});
+
+import { enableAutoUnmount, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+
+import Lightbox from "./Lightbox.vue";
+
+vi.mock("../../utils/apiClient", async () => ({
+  API_BASE_URL: "/api/v1",
+  onSessionReset: () => () => {},
+  sessionContext: { value: null },
+  apiClient: {
+    get: vi.fn(async (url) => {
+      if (typeof url === "string" && url.includes("/workflow")) {
+        const notFound = new Error("no workflow");
+        notFound.response = { status: 404 };
+        throw notFound;
+      }
+      return { data: url.includes("/metadata") ? { tags: [] } : [] };
+    }),
+    post: vi.fn(async () => ({ data: {} })),
+    delete: vi.fn(),
+  },
+  appendShareToken: (u) => u,
+  isReadOnly: (await import("vue")).ref(false),
+}));
+
+// The folded stack's members, as the server reads them: none rated yet.
+const MEMBERS = [
+  { id: 2, tags: [], stack_id: 5, stack_position: 0, stack_count: 3 },
+  { id: 3, tags: [], stack_id: 5, stack_position: 1, stack_count: 3 },
+  { id: 4, tags: [], stack_id: 5, stack_position: 2, stack_count: 3 },
+];
+
+vi.mock("../../api/stacks", () => ({
+  listStackPictures: vi.fn(async () => MEMBERS.map((m) => ({ ...m }))),
+}));
+
+enableAutoUnmount(afterEach);
+
+const STUBS = {
+  RailTags: true,
+  LightboxDescriptionPanel: {
+    template: "<div></div>",
+    methods: { cancelEditDescription() {}, resetCopyState() {} },
+  },
+  AddToEntityControl: true,
+  CharacterEditor: true,
+  StarRatingOverlay: true,
+  PluginParametersUI: true,
+  ProgressOverlay: true,
+  RailPicture: {
+    name: "RailPicture",
+    props: ["score", "card"],
+    template: "<div></div>",
+  },
+  LightboxFilmstrip: {
+    name: "LightboxFilmstrip",
+    props: ["items"],
+    emits: ["select"],
+    methods: { reveal() {} },
+    template: "<div></div>",
+  },
+};
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function openOn(id, allImages, extra = {}) {
+  setActivePinia(createPinia());
+  const wrapper = mount(Lightbox, {
+    props: {
+      open: false,
+      initialImageId: id,
+      allImages,
+      backendUrl: "http://test",
+      tagUpdate: { key: 0, pictureIds: [] },
+      descriptionUpdate: { key: 0, pictureIds: [] },
+      smartScoreUpdate: { key: 0, pictureIds: [] },
+      ...extra,
+    },
+    global: { stubs: STUBS },
+    attachTo: document.body,
+  });
+  await wrapper.setProps({ open: true });
+  await flush();
+  await flush();
+  await flush();
+  return wrapper;
+}
+
+const press = async (key) => {
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+  );
+  await flush();
+};
+
+const rail = (wrapper) => wrapper.findComponent({ name: "RailPicture" });
+const strip = (wrapper) => wrapper.findComponent({ name: "LightboxFilmstrip" });
+
+/** Click the filmstrip thumb of picture `id`, as the reader would. */
+async function selectInStrip(wrapper, id) {
+  const index = strip(wrapper)
+    .props("items")
+    .findIndex((item) => item.id === id);
+  expect(index).toBeGreaterThanOrEqual(0);
+  strip(wrapper).vm.$emit("select", index);
+  await flush();
+  await flush();
+}
+
+describe("Lightbox rating and heart survive stepping away and back", () => {
+  it("in a folded stack opened from its tile", async () => {
+    // The grid holds only the cover; the other two members are read for the
+    // filmstrip when the stack opens.
+    const wrapper = await openOn(
+      2,
+      [{ id: 1, tags: [] }, { ...MEMBERS[0] }, { id: 9, tags: [] }],
+      { initialExpandedStackIds: [5] },
+    );
+    await selectInStrip(wrapper, 3);
+    expect(rail(wrapper).props("card").id).toBe(3);
+
+    await press("4");
+    await press("h");
+    expect(rail(wrapper).props("score")).toBe(4);
+    expect(rail(wrapper).props("card").favourite).toBe(true);
+
+    await selectInStrip(wrapper, 4);
+    expect(rail(wrapper).props("card").id).toBe(4);
+    await selectInStrip(wrapper, 3);
+
+    expect(rail(wrapper).props("card").id).toBe(3);
+    expect(rail(wrapper).props("score")).toBe(4);
+    expect(rail(wrapper).props("card").favourite).toBe(true);
+  });
+
+  it("for a picture outside any stack", async () => {
+    const wrapper = await openOn(1, [
+      { id: 1, tags: [] },
+      { id: 2, tags: [] },
+    ]);
+    await press("3");
+    await press("h");
+    await selectInStrip(wrapper, 2);
+    await selectInStrip(wrapper, 1);
+    expect(rail(wrapper).props("score")).toBe(3);
+    expect(rail(wrapper).props("card").favourite).toBe(true);
+  });
+});
+
+// A save the server refused is put back by the grid through `restoreRating`,
+// usually after the reader has moved on (#3353).
+describe("Lightbox rating and heart the server refused", () => {
+  it("are put back on a stack member the reader has left", async () => {
+    const wrapper = await openOn(
+      2,
+      [{ id: 1, tags: [] }, { ...MEMBERS[0] }, { id: 9, tags: [] }],
+      { initialExpandedStackIds: [5] },
+    );
+    await selectInStrip(wrapper, 3);
+    await press("4");
+    await press("h");
+    const [, score, previous] = wrapper.emitted("apply-score").at(-1);
+    expect([score, previous]).toEqual([4, undefined]);
+
+    await selectInStrip(wrapper, 4);
+    wrapper.vm.restoreRating(3, "score", 4, previous);
+    wrapper.vm.restoreRating(3, "favourite", true, false);
+    await selectInStrip(wrapper, 3);
+
+    expect(rail(wrapper).props("card").id).toBe(3);
+    expect(rail(wrapper).props("score")).toBeFalsy();
+    expect(rail(wrapper).props("card").favourite).toBe(false);
+  });
+
+  it("are put back on the picture on screen, but not over a newer change", async () => {
+    const wrapper = await openOn(1, [
+      { id: 1, tags: [] },
+      { id: 2, tags: [] },
+    ]);
+    await press("3");
+    await press("5");
+    // The 3 failed after the 5 was given: the 5 stays.
+    wrapper.vm.restoreRating(1, "score", 3, undefined);
+    await flush();
+    expect(rail(wrapper).props("score")).toBe(5);
+    // The 5 failed: it goes back to the 3 it replaced.
+    wrapper.vm.restoreRating(1, "score", 5, 3);
+    await flush();
+    expect(rail(wrapper).props("score")).toBe(3);
+    await selectInStrip(wrapper, 2);
+    await selectInStrip(wrapper, 1);
+    expect(rail(wrapper).props("score")).toBe(3);
+  });
+});

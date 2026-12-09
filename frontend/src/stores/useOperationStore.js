@@ -102,6 +102,7 @@ const OP_ICONS = {
   "pictures.tags.add": "mdi-tag-plus-outline",
   "pictures.tags.remove": "mdi-tag-minus-outline",
   "pictures.tags.remove_all": "mdi-tag-off-outline",
+  "pictures.tags.bulk_remove": "mdi-tag-off-outline",
   "pictures.tags.clear": "mdi-tag-off-outline",
   "pictures.tags.replace": "mdi-tag-multiple-outline",
   "pictures.score": "mdi-star-outline",

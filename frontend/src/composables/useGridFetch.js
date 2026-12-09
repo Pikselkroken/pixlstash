@@ -27,6 +27,7 @@ import {
   VIDEO_EXTENSIONS,
 } from "../utils/media.js";
 import { debounce } from "../utils/utils";
+import { captureScrollAnchor, resolveScrollAnchor } from "../utils/scrollAnchor";
 import {
   useFilterStore,
   workflowFilterParams,
@@ -117,6 +118,7 @@ export function useGridFetch(
     onGridFetchStart,
     onGridVisibleMetadataReady,
     onGridFetchDone,
+    gridItemTopOffset,
   },
 ) {
   const sortStore = useSortStore();
@@ -687,6 +689,7 @@ export function useGridFetch(
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
     const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    let scrollAnchor = null;
     const fetchKey = buildGridFetchKey();
     if (
       fetchStartedWithPreserveScroll &&
@@ -968,7 +971,7 @@ export function useGridFetch(
           searchStore.textMatchesOnly === true
             ? rows.filter((row) => row?.text_match === true)
             : rows;
-      } else {
+      } else stream: {
         fetchMode = "stream";
         // Lightbox open: the streaming path rebuilds a placeholder grid and
         // re-fills allGridImages from the (now possibly narrower) filter query,
@@ -1241,6 +1244,39 @@ export function useGridFetch(
           _filterP.set("apply_tag_filter", "true");
         const _filterSuffix = _filterP.size ? `&${_filterP.toString()}` : "";
         const streamQuery = `fields=grid&grid_lite=true&stack_leaders_only=true${_charSuffix}${_sortSuffix}${_formatSuffix}${_filterSuffix}`;
+
+        // A refetch that keeps the person's place (after a stack, a score, a
+        // tag) reads the whole list first and swaps it in at once below, by
+        // picture id, so the grid neither drops to blank tiles nor refills
+        // from the top while the person waits (#3337). `break stream` hands
+        // the rows to the shared path after this branch. The pictures on
+        // screen now count as already seen, so nothing flashes as new.
+        // ponytail: whole-list read, so only up to IN_PLACE_MAX cards; a
+        // larger grid keeps the placeholder stream and its first-page speed.
+        const IN_PLACE_MAX = 20000;
+        if (
+          fetchStartedWithPreserveScroll &&
+          allGridImages.value.length <= IN_PLACE_MAX &&
+          allGridImages.value.some((img) => img?.id != null)
+        ) {
+          fetchMode = "stream-in-place";
+          for (const img of allGridImages.value) {
+            const id = getPictureId(img?.id);
+            if (id !== null) previousImageIds.add(id);
+          }
+          const STREAM_BATCH = 5000; // the API's batch_limit cap
+          for (let offset = 0; ; offset += STREAM_BATCH) {
+            const body = await streamPictures(streamQuery, {
+              offset,
+              batchLimit: STREAM_BATCH,
+            });
+            if (fetchAllGridImages.lastRequestId !== requestId) return;
+            const pictures = body?.pictures ?? [];
+            images.push(...pictures);
+            if (pictures.length < STREAM_BATCH) break;
+          }
+          break stream;
+        }
 
         // Wraps a resource-module call (which resolves to the response BODY,
         // not the Axios envelope) so the grid can report per-batch timings.
@@ -1565,6 +1601,20 @@ export function useGridFetch(
       hasLoadedOnce.value = true;
       const newImages = mapGridImages(images);
       resetThumbnailState();
+      // Taken from the grid as it is right before the swap, so a scroll made
+      // while the list was loading is the place that is kept.
+      if (
+        fetchStartedWithPreserveScroll &&
+        !lightboxOpen.value &&
+        scrollWrapper.value &&
+        typeof gridItemTopOffset === "function"
+      ) {
+        scrollAnchor = captureScrollAnchor(
+          allGridImages.value,
+          gridItemTopOffset,
+          scrollWrapper.value.scrollTop,
+        );
+      }
       if (lightboxOpen.value) {
         // Don't replace allGridImages while the lightbox is open - the filmstrip
         // and prev/next navigation read from it directly. Store the fetched
@@ -1653,8 +1703,9 @@ export function useGridFetch(
       console.warn("[useGridFetch] Grid fetch failed", { fetchKey, fetchMode }, e);
       imagesError.value = e.message || String(e);
       // Don't wipe the grid on a transient error while the lightbox is open -
-      // the user would see the grid flash empty behind the lightbox.
-      if (!lightboxOpen.value) {
+      // the user would see the grid flash empty behind the lightbox. An
+      // in-place reread keeps the cards it never replaced.
+      if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
         allGridImages.value = [];
       }
       lastFetchError.value = { key: fetchKey, at: Date.now() };
@@ -1687,10 +1738,17 @@ export function useGridFetch(
     if (place !== null && place.key !== fetchKey) {
       pendingScrollTop.value = null;
     } else if (place !== null && scrollWrapper.value) {
-      const targetTop = place.top;
       pendingScrollTop.value = null;
       nextTick(() => {
         if (!scrollWrapper.value) return;
+        // Back to the same picture where possible: a stack or a removal above
+        // the view moves every later picture, so the old pixel shows others.
+        const targetTop =
+          resolveScrollAnchor(
+            scrollAnchor,
+            allGridImages.value,
+            gridItemTopOffset,
+          ) ?? place.top;
         const maxScroll =
           scrollWrapper.value.scrollHeight - scrollWrapper.value.clientHeight;
         const clamped = Math.max(0, Math.min(targetTop, maxScroll));

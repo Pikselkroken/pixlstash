@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS user (
     show_format                 INTEGER,
     show_resolution             INTEGER,
     show_problem_icon           INTEGER,
+    show_set_tabs               INTEGER,
     show_stacks                 INTEGER,
     show_keyboard_hint          INTEGER,
     grid_open_gesture           TEXT,
@@ -676,6 +677,21 @@ CREATE TABLE IF NOT EXISTS favourite (
     key         TEXT NOT NULL,
     created_at  TEXT NOT NULL,
     PRIMARY KEY (kind, key)
+)
+"""
+
+# Which workflows each operation's menu lists (Character sheet, Inpaint, ...):
+# see ``routes/workflow_operations.py``. Per hub, because workflow ids are. No
+# row means the default: PixlStash's own workflows that fit, nothing else.
+# ``listed`` and ``off`` are JSON arrays of workflow ids; ``listed`` is in the
+# owner's menu order.
+_V2_WORKFLOW_OPERATION_CHOICE = """
+CREATE TABLE IF NOT EXISTS workflow_operation_choice (
+    operation    TEXT PRIMARY KEY,
+    listed       TEXT NOT NULL,
+    off          TEXT NOT NULL,
+    default_id   TEXT,
+    changed_at   TEXT NOT NULL
 )
 """
 
@@ -1836,12 +1852,14 @@ CREATE TABLE IF NOT EXISTS user_vram_preference (
 )
 """
 
-# The owner's tag chip size (#2139); see ``services/tag_preferences.py``.
-# No row means the default size.
-_V2_USER_TAG_PREFERENCE = """
-CREATE TABLE IF NOT EXISTS user_tag_preference (
+# The owner's font size; see ``services/display_preferences.py``. No row
+# means the default size. It replaced ``user_tag_preference`` (the tag chip
+# size of #2139), which a hub opened by v2.0 still holds. Nothing reads that
+# table now; it is not worth a migration to drop.
+_V2_USER_DISPLAY_PREFERENCE = """
+CREATE TABLE IF NOT EXISTS user_display_preference (
     user_id    INTEGER PRIMARY KEY,
-    chip_size  TEXT
+    font_size  TEXT
 )
 """
 
@@ -1960,13 +1978,15 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_LAYOUT,
     _V2_WORKFLOW_THUMBNAIL,
     _V2_SHELF_IDENTITY,
+    # Each operation's workflow menu.
+    _V2_WORKFLOW_OPERATION_CHOICE,
     # VRAM orchestration, in v2 for the same reason as every table above.
     _V2_WORKFLOW_VRAM_PEAK,
     _V2_WORKFLOW_VRAM_POLICY,
     _V2_USER_VRAM_PREFERENCE,
     _V2_WORKFLOW_RUN_LOG,
-    # Tag chip size (#2139).
-    _V2_USER_TAG_PREFERENCE,
+    # Font size.
+    _V2_USER_DISPLAY_PREFERENCE,
     *_V2_WORKFLOW_INDEXES,
 )
 
@@ -2143,6 +2163,9 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     for column in ("grid_open_gesture", "viewer_wheel_action"):
         if column not in user_columns:
             conn.execute(f"ALTER TABLE user ADD COLUMN {column} TEXT")
+    # Set tabs on grid cards (#3320): NULL reads as the model default, on.
+    if "show_set_tabs" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN show_set_tabs INTEGER")
     # An export keeps the workflow (#2417): NULL reads as strip.
     if "keep_workflow_on_export" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN keep_workflow_on_export INTEGER")

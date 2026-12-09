@@ -288,6 +288,18 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                 self._pending_stats.pop(path, None)
                 self._dispatched_stats.pop(path, None)
 
+    def on_task_complete(self, task, error) -> None:
+        """Forget every path of an import that ended in an error.
+
+        The task gives back the paths it did not import only at the end of its
+        run. One cancelled off the queue never runs, and one that raises never
+        gets that far. A path it did import is found by its hash on the retry
+        and skipped.
+        """
+        super().on_task_complete(task, error)
+        if error is not None:
+            self.discard_seen_paths(task.candidate_paths)
+
     @staticmethod
     def _stat_signature(file_path: str) -> tuple[int, float, float] | None:
         """Return ``(size, mtime, ctime)`` for *file_path*, or None if unreadable.

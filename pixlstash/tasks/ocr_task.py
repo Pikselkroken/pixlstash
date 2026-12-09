@@ -14,10 +14,12 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tagger_plugins.florence2 import FLORENCE_OCR_NUM_BEAMS
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 if TYPE_CHECKING:
     from pixlstash.inference.engine import InferenceEngine
@@ -42,8 +44,9 @@ class OcrTask(BaseTask):
     """Reads the text in a batch of pictures and stores it with word boxes.
 
     Every picture handed in gets ``ocr_text`` written, ``""`` when nothing was
-    read or its file could not be opened, so it is not selected again. When the
-    reader returns nothing for the whole batch the task fails and writes
+    read or its file could not be opened, so it is not selected again. A picture
+    on an unplugged drive is held instead, and read once the drive is back. When
+    the reader returns nothing for the whole batch the task fails and writes
     nothing: that is the model, not the pictures.
 
     Args:
@@ -134,7 +137,18 @@ class OcrTask(BaseTask):
             if path in path_to_id:
                 results[path_to_id[path]] = lines
         skipped = [pid for pid in results if pid not in path_to_id.values()]
-        failed = [pid for path, pid in path_to_id.items() if path not in lines_by_path]
+        failed = []
+        for path, pid in path_to_id.items():
+            if path in lines_by_path:
+                continue
+            # Held, not stored as having no text: the finder looks only for an
+            # unread picture. Another stage may have held it first.
+            if self._db.unprocessable_images.mark_unreachable(
+                pid, path
+            ) or file_location_is_unreachable(path, ()):
+                del results[pid]
+            else:
+                failed.append(pid)
         if skipped or failed:
             logger.warning(
                 "OcrTask: stored as having no text: %s (not a still image or no "
@@ -177,31 +191,43 @@ class OcrTask(BaseTask):
         )
 
     @staticmethod
-    def find_unread_pictures(session: Session, limit: int) -> list:
-        """Return pictures that look like they carry text and have not been read.
+    def find_unread_pictures(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
+        """Return pictures that look like they carry text and have not been read,
+        leaving out *suppressed_ids*.
 
         Loads only what the task reads: the planner runs this probe continuously,
         and a whole row drags the embedding blobs along (§7, probe cost).
         ``ix_picture_ocr_unread`` serves both the filter and the order.
         """
+        stmt = OcrTask._unread_query(
+            select(Picture).options(load_only(Picture.id, Picture.file_path))
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         # Most text first, so a batch holds pages of similar length: batched
         # generation runs every picture until the longest one finishes.
-        return session.exec(
-            OcrTask._unread_query(
-                select(Picture).options(load_only(Picture.id, Picture.file_path))
-            )
-            .order_by(Picture.text_score.desc())
-            .limit(limit)
-        ).all()
+        return session.exec(stmt.order_by(Picture.text_score.desc()).limit(limit)).all()
 
     @staticmethod
-    def count_progress(session: Session) -> tuple[int, int]:
-        """Return ``(qualifying, unread)``: pictures worth reading, and those not yet read."""
-        qualifying, read = session.exec(
+    def count_progress(
+        session: Session, suppressed_ids: set[int] | None = None
+    ) -> tuple[int, int]:
+        """Return ``(qualifying, unread)``: pictures worth reading, and those not
+        yet read, leaving out *suppressed_ids*."""
+        stmt = (
             select(func.count(), func.count(Picture.ocr_text))
             .select_from(Picture)
             .where(Picture.text_score >= OCR_MIN_TEXT_SCORE)
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-        ).one()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        qualifying, read = session.exec(stmt).one()
         return int(qualifying or 0), int((qualifying or 0) - (read or 0))

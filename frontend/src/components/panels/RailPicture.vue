@@ -5,8 +5,10 @@
        Properties. The grid rail's one-picture view and the lightbox's Info
        tab are both this; `on-dark` is the lightbox's pane. -->
   <div
+    ref="rootRef"
     class="rail-picture"
     :class="onDark ? 'rail-picture--on-dark' : 'dark-inks-on-theme'"
+    :style="heldHeight ? { minHeight: `${heldHeight}px` } : null"
   >
     <!-- In the lightbox (`pinnable`) the faces stand beside the title and
          stars, as tall as them, with no thumbnail: the picture is beside the
@@ -512,6 +514,28 @@ watch(
   },
 );
 
+// A step to another picture keeps the pane where it was scrolled (#3341). The
+// next picture's details and tags are cleared while they are read, and the
+// shorter column would pull the scroll back to the top, so the column keeps
+// its height until both have landed.
+// ponytail: a failed details read keeps the hold until the next picture; it is
+// only blank room below Properties.
+const rootRef = ref(null);
+const heldHeight = ref(0);
+watch(
+  () => props.pictureId,
+  () => {
+    heldHeight.value = rootRef.value?.offsetHeight ?? 0;
+  },
+  { flush: "pre" },
+);
+watch(
+  () => Boolean(props.image) && !tagsRef.value?.loading,
+  (settled) => {
+    if (settled) heldHeight.value = 0;
+  },
+);
+
 function replaceFace(pictureId, faceId, patch) {
   if (pictureId === props.pictureId) {
     emit(
@@ -993,7 +1017,8 @@ button.rail-face-edit:hover,
   width: 100%;
   height: auto;
   padding: var(--space-1);
-  font-size: var(--text-2xs);
+  /* A caption, not a section label: 11px is for uppercase labels and counts. */
+  font-size: var(--text-xs);
   line-height: 1;
 }
 
@@ -1083,6 +1108,9 @@ button.rail-face-edit:hover,
 
 .rail-picture__props dd {
   margin: 0;
+  /* The value is what you came to read; its name stays at the rail's caption
+     size. */
+  font-size: var(--text-sm);
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;

@@ -1,0 +1,1008 @@
+<template>
+  <!-- The Edit tab's Skin detail section (design D v2): a person, then one of
+       their sets, then that set's layers with a visibility each. Preview and Apply
+       use the chosen set for this picture only. -->
+  <div ref="root" class="skin-detail" data-testid="skin-detail">
+    <div class="section-label section-label--on-dark">
+      <span>Skin detail</span>
+    </div>
+
+    <p v-if="peopleLoading" class="skin-detail__note">Reading the people on this picture…</p>
+    <p v-else-if="!people.length" class="skin-detail__note">
+      No one with a face on this picture has skin detail yet.
+    </p>
+
+    <template v-else-if="person">
+      <!-- A native select answers in text; person ids are numbers. -->
+      <AppSelect
+        v-if="people.length > 1"
+        :model-value="personId"
+        label="Person"
+        hide-label
+        :options="personOptions"
+        data-testid="skin-detail-person"
+        @update:model-value="(value) => (personId = Number(value))"
+      />
+
+      <SkinDetailSetBand
+        ref="band"
+        :sets="skin.sets.value"
+        :current-id="selectedSet?.id ?? null"
+        @choose="chooseSet"
+        @act="onSetAct"
+      />
+
+      <p v-if="skin.loadError.value" class="skin-detail__note" role="alert">
+        {{ skin.loadError.value }}
+      </p>
+
+      <template v-else-if="!skin.sets.value.length">
+        <p class="skin-detail__note">
+          {{ person.name }} has no skin detail sets. Any layers already made are kept and can go into a new one.
+        </p>
+        <button
+          type="button"
+          class="skin-detail__action"
+          data-testid="skin-detail-new-set"
+          @click="openSetDialog('new', null)"
+        >
+          New set…
+        </button>
+      </template>
+
+      <template v-else-if="selectedSet">
+        <ul class="skin-detail__rows" aria-label="Layers in this set">
+          <li
+            v-for="layer in members"
+            :key="layer.id"
+            class="skin-detail__row"
+            data-testid="skin-detail-layer"
+          >
+            <div class="skin-detail__head">
+              <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
+                kindIcon(layer.kind)
+              }}</v-icon>
+              <span class="skin-detail__name">{{ layer.name }}</span>
+              <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
+                <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
+                also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
+              </span>
+              <button
+                type="button"
+                class="skin-detail__edit"
+                :aria-expanded="editor?.layer.id === layer.id ? 'true' : 'false'"
+                :aria-label="`Edit ${layer.name}`"
+                :data-testid="`skin-detail-edit-${layer.id}`"
+                @click="toggleEditor(layer)"
+              >
+                <v-icon size="16" aria-hidden="true">mdi-pencil-outline</v-icon>
+                Edit
+              </button>
+              <v-menu location="bottom end" :offset="4">
+                <template #activator="{ props: menuProps }">
+                  <button
+                    v-bind="menuProps"
+                    type="button"
+                    class="skin-detail__more"
+                    :aria-label="`More for ${layer.name}`"
+                    aria-haspopup="menu"
+                  >
+                    <v-icon size="18" aria-hidden="true">mdi-dots-vertical</v-icon>
+                  </button>
+                </template>
+                <div class="ctx-menu" role="menu" :aria-label="layer.name" @keydown="onMenuKeydown">
+                  <button
+                    v-if="otherSetsOf(layer).length"
+                    type="button"
+                    class="ctx-item"
+                    role="menuitem"
+                    @click="copyForSet(layer)"
+                  >
+                    <span class="ctx-icon" aria-hidden="true"></span>
+                    <span class="ctx-label-text">Make a copy for {{ selectedSet.name }} only</span>
+                  </button>
+                  <button type="button" class="ctx-item" role="menuitem" @click="removeFromSet(layer)">
+                    <span class="ctx-icon" aria-hidden="true"></span>
+                    <span class="ctx-label-text">Remove from set</span>
+                  </button>
+                  <div class="ctx-sep" role="separator"></div>
+                  <button
+                    type="button"
+                    class="ctx-item ctx-item--danger"
+                    role="menuitem"
+                    @click="deleteLayer(layer)"
+                  >
+                    <span class="ctx-icon" aria-hidden="true"></span>
+                    <span class="ctx-label-text">Delete…</span>
+                  </button>
+                </div>
+              </v-menu>
+            </div>
+            <!-- The whole layer's slider: how much of it shows (for moles, their darkness). -->
+            <label class="skin-detail__strength">
+              <v-icon size="16" class="skin-detail__glyph" aria-hidden="true">mdi-eye-outline</v-icon>
+              <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
+              <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
+              <input
+                type="range"
+                :min="rangeOf(layer.kind).min"
+                :max="rangeOf(layer.kind).max"
+                step="0.01"
+                :value="drafts[layer.id] ?? layer.strength"
+                :aria-valuetext="fmt(drafts[layer.id] ?? layer.strength)"
+                :data-testid="`skin-detail-strength-${layer.id}`"
+                @input="setDraft(layer.id, Number($event.target.value))"
+              />
+              <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
+            </label>
+            <SkinDetailLayerEditor
+              v-if="editor?.layer.id === layer.id"
+              :key="editor.key"
+              :layer="editor.layer"
+              :kind="editor.layer.kind"
+              :character-id="person.id"
+              :picture-id="picture?.id ?? null"
+              :picture-src="pictureSrc"
+              :set-name="selectedSet.name"
+              :other-sets="otherSetsOf(editor.layer)"
+              :limits="skin.limits.value"
+              :saving="saving"
+              @draft="onEditorDraft"
+              @save="saveEditor"
+              @copy="copyForSet(editor.layer)"
+              @reshuffle="reshuffleEditor"
+              @cancel="closeEditor"
+            />
+          </li>
+        </ul>
+        <p v-if="!members.length" class="skin-detail__note">
+          {{ selectedSet.name }} has no layers yet. Add one below.
+        </p>
+
+        <div v-if="changed" class="skin-detail__changed" role="status">
+          <span>Changed for this run.</span>
+          <button type="button" class="skin-detail__action" data-testid="skin-detail-save-set" @click="saveDraftsToSet">
+            Save to {{ selectedSet.name }}
+          </button>
+        </div>
+
+        <div class="skin-detail__toolbar">
+          <v-menu location="bottom start" :offset="4">
+            <template #activator="{ props: menuProps }">
+              <button
+                v-bind="menuProps"
+                type="button"
+                class="skin-detail__action"
+                aria-haspopup="menu"
+                data-testid="skin-detail-add-layer"
+              >
+                Add layer
+              </button>
+            </template>
+            <div class="ctx-menu skin-detail__menu" role="menu" aria-label="Add layer" @keydown="onMenuKeydown">
+              <span class="section-label" role="none">New layer in {{ selectedSet.name }}</span>
+              <button type="button" class="ctx-item" role="menuitem" @click="startMoles">
+                <span class="ctx-icon" aria-hidden="true"></span>
+                <span class="ctx-label-text">Moles: circle them on this picture</span>
+              </button>
+              <button type="button" class="ctx-item" role="menuitem" @click="startFreckles">
+                <span class="ctx-icon" aria-hidden="true"></span>
+                <span class="ctx-label-text">Freckles: a new map</span>
+              </button>
+              <button type="button" class="ctx-item" role="menuitem" @click="startBlemishes">
+                <span class="ctx-icon" aria-hidden="true"></span>
+                <span class="ctx-label-text">Blemishes: a new placement</span>
+              </button>
+              <template v-if="otherSetLayers.length">
+                <div class="ctx-sep" role="separator"></div>
+                <span class="section-label" role="none">From other sets</span>
+                <button
+                  v-for="layer in otherSetLayers"
+                  :key="`o-${layer.id}`"
+                  type="button"
+                  class="ctx-item"
+                  role="menuitem"
+                  @click="addExisting(layer)"
+                >
+                  <span class="ctx-icon" aria-hidden="true"></span>
+                  <span class="ctx-label-text">{{ layer.name }}</span>
+                  <span class="ctx-meta">in {{ layer.set_ids.length }} {{ layer.set_ids.length === 1 ? "set" : "sets" }}</span>
+                </button>
+              </template>
+              <template v-if="unsetLayers.length">
+                <div class="ctx-sep" role="separator"></div>
+                <span class="section-label" role="none">Not in a set</span>
+                <div v-for="layer in unsetLayers" :key="`u-${layer.id}`" class="skin-detail__unset">
+                  <button type="button" class="ctx-item" role="menuitem" @click="addExisting(layer)">
+                    <span class="ctx-icon" aria-hidden="true"></span>
+                    <span class="ctx-label-text">{{ layer.name }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="skin-detail__bin"
+                    :aria-label="`Delete ${layer.name} for good`"
+                    @click="deleteLayer(layer)"
+                  >
+                    <v-icon size="16" aria-hidden="true">mdi-delete-outline</v-icon>
+                  </button>
+                </div>
+              </template>
+            </div>
+          </v-menu>
+        </div>
+
+        <p v-if="previewing" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
+          Previewing {{ selectedSet.name }} · not applied
+        </p>
+
+        <AppButton
+          variant="primary"
+          size="sm"
+          block
+          icon-left="auto-fix"
+          :disabled="!members.length"
+          data-testid="skin-detail-apply"
+          @click="apply"
+        >
+          Apply
+        </AppButton>
+      </template>
+
+    </template>
+
+    <SkinDetailSetDialog
+      v-if="setDialog.open"
+      :open="setDialog.open"
+      :mode="setDialog.mode"
+      :character-name="person?.name ?? ''"
+      :set="setDialog.set"
+      :copy="setDialog.copy"
+      :sets="skin.sets.value"
+      @close="closeSetDialog"
+      @save="saveSetDialog"
+      @delete="openDeleteFromEdit"
+    />
+    <SkinDetailDeleteSetDialog
+      v-if="deleteDialog.open"
+      :open="deleteDialog.open"
+      :set="deleteDialog.set"
+      :plan="deleteDialog.plan"
+      @close="closeDeleteDialog"
+      @confirm="confirmDeleteSet"
+    />
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { VIcon, VMenu } from "vuetify/components";
+import AppButton from "../widgets/AppButton.vue";
+import AppSelect from "../widgets/AppSelect.vue";
+import Tooltip from "../widgets/Tooltip.vue";
+import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
+import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
+import SkinDetailSetBand from "./SkinDetailSetBand.vue";
+import SkinDetailSetDialog from "./SkinDetailSetDialog.vue";
+import { useConfirm } from "../../composables/useConfirm.js";
+import { useSkinDetail } from "../../composables/useSkinDetail.js";
+import { listPictureFaces, pictureMediaUrl } from "../../api/pictures.js";
+import { getCharacterName } from "../../api/characters.js";
+import {
+  copySkinLayer,
+  getSkinDetail,
+  previewSkinDetail,
+} from "../../api/skinDetail.js";
+import { onMenuKeydown } from "../../utils/menuKeyboard.js";
+import {
+  changedLayerIds,
+  deletePlan,
+  kindIcon,
+  layersOfSet,
+  otherSetsOf as otherSetsOfPure,
+  peopleParam,
+  strengthRange,
+  strengthsOf,
+} from "../../utils/skinDetail.js";
+import { errorMessage } from "../../utils/apiError.js";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
+
+/**
+ * @prop picture - the open picture `{id, format}`.
+ * @emits run-plugin - the Lightbox's plugin request (`skin_detail`, compare).
+ * @emits preview - `{url, label}` while a set is previewed, or null. The
+ *   Lightbox draws it over the picture; the URL is an object URL from the api.
+ */
+const props = defineProps({
+  picture: { type: Object, default: null },
+});
+const emit = defineEmits(["run-plugin", "preview"]);
+
+const { confirm } = useConfirm();
+const noticeStore = useNoticeStore();
+
+const band = ref(null);
+const people = ref([]);
+const peopleLoading = ref(false);
+const personId = ref(null);
+const person = computed(() => people.value.find((p) => p.id === personId.value) ?? null);
+const personOptions = computed(() => people.value.map((p) => ({ label: p.name, value: p.id })));
+
+const skin = useSkinDetail(computed(() => personId.value));
+const selectedSetId = ref(null);
+const selectedSet = computed(() => skin.sets.value.find((s) => s.id === selectedSetId.value) ?? null);
+const members = computed(() => layersOfSet(selectedSet.value, skin.layers.value));
+const otherSetLayers = computed(() =>
+  skin.layers.value.filter(
+    (l) => l.set_ids.length && !l.set_ids.includes(selectedSetId.value),
+  ),
+);
+const unsetLayers = computed(() => skin.layers.value.filter((l) => !l.set_ids.length));
+const pictureSrc = computed(() =>
+  props.picture?.id ? pictureMediaUrl(props.picture.id, props.picture.format || "jpg") : "",
+);
+const saving = ref(false);
+const root = ref(null);
+/** The layer open for editing: {key, layer, fresh}. `fresh` is a layer just added, which Cancel takes back. */
+const editor = ref(null);
+/** The open layer's unsaved settings, drawn by the preview: {layerId, settings}. */
+const layerDraft = ref(null);
+const setDialog = ref({ open: false, mode: "new", set: null, copy: false });
+const deleteDialog = ref({ open: false, set: null, plan: { surviving: [], onlyHere: [] } });
+
+/** Strength drafts for the selected set, changed for this run only. */
+const drafts = ref({});
+const changed = computed(
+  () => !!selectedSet.value && changedLayerIds(strengthsOf(selectedSet.value), drafts.value).length > 0,
+);
+const previewing = ref(false);
+
+function rangeOf(kind) {
+  return strengthRange(skin.limits.value, kind) ?? { min: 0, max: 1, default: 1 };
+}
+function fmt(v) {
+  return v == null ? "" : Number(v).toFixed(2);
+}
+function otherSetsOf(layer) {
+  return otherSetsOfPure(layer, selectedSetId.value, skin.sets.value);
+}
+function setDraft(layerId, value) {
+  drafts.value = { ...drafts.value, [layerId]: value };
+}
+
+// ---- people on the picture ------------------------------------------------
+
+// Only the newest reading of the picture's people may set them or end the loading state.
+let peopleSeq = 0;
+
+async function loadPeople() {
+  const seq = (peopleSeq += 1);
+  const id = props.picture?.id;
+  people.value = [];
+  personId.value = null;
+  if (!id) {
+    peopleLoading.value = false;
+    return;
+  }
+  peopleLoading.value = true;
+  try {
+    const faces = await listPictureFaces(id);
+    const list = Array.isArray(faces) ? faces : (faces?.faces ?? []);
+    const ids = [...new Set(list.map((f) => f.character_id).filter((c) => c != null))];
+    const named = await Promise.all(
+      ids.map(async (cid) => {
+        try {
+          const data = await getCharacterName(cid);
+          return { id: cid, name: data?.name || `Person ${cid}` };
+        } catch (e) {
+          console.error(`Couldn't read the name of person ${cid}`, e);
+          return { id: cid, name: `Person ${cid}` };
+        }
+      }),
+    );
+    if (seq !== peopleSeq) return;
+    people.value = named;
+    personId.value = named[0]?.id ?? null;
+  } catch (e) {
+    if (seq !== peopleSeq) return;
+    console.error("Couldn't list the faces of this picture", e);
+    people.value = [];
+  } finally {
+    if (seq === peopleSeq) peopleLoading.value = false;
+  }
+}
+
+watch(() => props.picture?.id, () => loadPeople(), { immediate: true });
+
+// The selected set follows the person's sets: the first one when the chosen
+// set is gone (deleted, or another person's).
+watch(
+  () => skin.sets.value,
+  (sets) => {
+    if (!sets.some((s) => s.id === selectedSetId.value)) {
+      selectedSetId.value = sets[0]?.id ?? null;
+    }
+  },
+  { deep: true },
+);
+
+watch(personId, () => {
+  selectedSetId.value = null;
+  drafts.value = {};
+  editor.value = null;
+  layerDraft.value = null;
+});
+
+watch(selectedSetId, () => {
+  drafts.value = {};
+  editor.value = null;
+  layerDraft.value = null;
+});
+
+// ---- set choice ------------------------------------------------------------
+
+function chooseSet(set) {
+  selectedSetId.value = set.id;
+}
+
+// ---- preview and apply -----------------------------------------------------
+
+/** The people map for a preview or an apply: every person with a set on this
+ * picture. The one in view uses its drafts; the others use their first set at
+ * its saved strengths. */
+async function buildPeople() {
+  const picks = [];
+  if (person.value && selectedSet.value) {
+    picks.push({
+      characterId: person.value.id,
+      set: { ...selectedSet.value, layers: membersWithDrafts() },
+    });
+  }
+  for (const p of people.value) {
+    if (p.id === person.value?.id) continue;
+    const data = await getSkinDetail(p.id);
+    const first = data.sets?.[0];
+    if (first) picks.push({ characterId: p.id, set: first });
+  }
+  return peopleParam(picks);
+}
+
+function membersWithDrafts() {
+  return (selectedSet.value?.layers ?? []).map((ref) => ({
+    layer_id: ref.layer_id,
+    strength: drafts.value[ref.layer_id] ?? ref.strength,
+  }));
+}
+
+let previewUrl = null;
+let previewSeq = 0;
+let previewTimer = null;
+
+function clearPreview() {
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  previewing.value = false;
+  emit("preview", null);
+}
+
+async function refreshPreview() {
+  const seq = (previewSeq += 1);
+  if (!props.picture?.id || !selectedSet.value || !members.value.length) {
+    clearPreview();
+    return;
+  }
+  // Read now: the answer is labelled with what was asked, not with what is chosen when it lands.
+  const pictureId = props.picture.id;
+  const label = selectedSet.value.name;
+  const draft = layerDraft.value;
+  try {
+    const people = await buildPeople();
+    // The open layer's sliders are drawn before they are saved.
+    const mine = people[String(person.value?.id)];
+    if (draft && mine) mine.layers = { [String(draft.layerId)]: draft.settings };
+    const answer = await previewSkinDetail(pictureId, people);
+    if (seq !== previewSeq) return;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(answer.blob);
+    previewing.value = true;
+    emit("preview", { url: previewUrl, label });
+  } catch (e) {
+    if (seq !== previewSeq) return;
+    console.error("Couldn't preview the skin detail set", e);
+    noticeStore.error(`Couldn't preview ${selectedSet.value?.name ?? "the set"}. ${errorMessage(e, "Please try again.")}`, {
+      key: "skin-detail-preview",
+    });
+    clearPreview();
+  }
+}
+
+watch(
+  () => [
+    props.picture?.id,
+    personId.value,
+    selectedSetId.value,
+    JSON.stringify(drafts.value),
+    JSON.stringify(layerDraft.value),
+    skin.layers.value,
+  ],
+  () => {
+    clearTimeout(previewTimer);
+    // An answer still out was asked for what is no longer chosen: it must not land.
+    previewSeq += 1;
+    previewTimer = setTimeout(refreshPreview, 120);
+  },
+  { deep: true },
+);
+
+async function apply() {
+  if (!props.picture?.id || !members.value.length) return;
+  let people;
+  try {
+    people = await buildPeople();
+  } catch (e) {
+    console.error("Couldn't read the skin detail sets to apply", e);
+    noticeStore.error(`Couldn't apply ${selectedSet.value?.name ?? "the set"}. ${errorMessage(e, "Please try again.")}`, {
+      key: "skin-detail-apply",
+    });
+    return;
+  }
+  emit("run-plugin", {
+    pluginName: "skin_detail",
+    pictureIds: [props.picture.id],
+    parameters: { people: JSON.stringify(people) },
+    stack: true,
+    compare: true,
+  });
+}
+
+onUnmounted(() => {
+  clearTimeout(previewTimer);
+  // A preview still in flight must not land (and leak its object URL) after this.
+  previewSeq += 1;
+  clearPreview();
+});
+
+// ---- strengths -------------------------------------------------------------
+
+async function saveDraftsToSet() {
+  const set = selectedSet.value;
+  if (!set) return;
+  const ok = await runSave(() =>
+    skin.saveSet(set.id, {
+      layers: members.value.map((l) => ({
+        layer_id: l.id,
+        strength: drafts.value[l.id] ?? l.strength,
+      })),
+    }),
+  );
+  if (ok) drafts.value = {};
+}
+
+/** Saves a membership change, keeping the user's message on failure. */
+async function runSave(run) {
+  saving.value = true;
+  try {
+    await run();
+    return true;
+  } catch (e) {
+    console.error("Couldn't save the skin detail change", e);
+    noticeStore.error(errorMessage(e, "Couldn't save that. Please try again."), { key: "skin-detail-save" });
+    return false;
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** The set's saved membership with `change(layer)` as each strength; order kept. Unsaved drafts stay drafts. */
+function savedMembership(change = (l) => l.strength) {
+  return members.value.map((l) => ({ layer_id: l.id, strength: change(l) }));
+}
+
+// ---- layer editor ----------------------------------------------------------
+
+function openEditor(layer, fresh = false) {
+  editor.value = { key: `layer-${layer.id}-${Date.now()}`, layer, fresh };
+  layerDraft.value = null;
+}
+
+/** Edit again folds the sliders away without saving. It never takes a just-added layer back: only Cancel does. */
+function toggleEditor(layer) {
+  if (editor.value?.layer.id !== layer.id) {
+    openEditor(layer);
+    return;
+  }
+  editor.value = null;
+  layerDraft.value = null;
+}
+
+function onEditorDraft(settings) {
+  const layer = editor.value?.layer;
+  if (layer) layerDraft.value = { layerId: layer.id, settings };
+}
+
+function focusEdit(layerId) {
+  nextTick(() => {
+    const button = root.value?.querySelector(`[data-testid="skin-detail-edit-${layerId}"]`);
+    if (button) button.focus();
+    else focusBand();
+  });
+}
+
+/** Cancel: a layer just added goes again, so Add then Cancel leaves the set as it was. */
+async function closeEditor() {
+  const current = editor.value;
+  editor.value = null;
+  layerDraft.value = null;
+  if (!current) return;
+  if (current.fresh) {
+    await runSave(() => skin.removeLayer(current.layer.id));
+    focusBand();
+  } else {
+    focusEdit(current.layer.id);
+  }
+}
+
+/** Saves the layer's settings, and its visibility in this set where the slider moved it. Other rows keep
+ * their drafts and their place. */
+async function saveEditor({ body }) {
+  const current = editor.value;
+  const set = selectedSet.value;
+  if (!current || !set || saving.value) return;
+  const id = current.layer.id;
+  const strength = drafts.value[id];
+  const ok = await runSave(async () => {
+    await skin.saveLayer(id, body);
+    if (strength != null && strength !== strengthsOf(set)[id]) {
+      await skin.saveSet(set.id, {
+        layers: savedMembership((l) => (l.id === id ? strength : l.strength)),
+      });
+    }
+  });
+  if (ok) {
+    const { [id]: _saved, ...rest } = drafts.value;
+    drafts.value = rest;
+    editor.value = null;
+    layerDraft.value = null;
+    focusEdit(id);
+  }
+}
+
+async function reshuffleEditor() {
+  const layer = editor.value?.layer;
+  if (!layer) return;
+  await runSave(() => skin.saveLayer(layer.id, { reshuffle: true }));
+}
+
+async function copyForSet(layer) {
+  const set = selectedSet.value;
+  if (!layer || !set) return;
+  let copy = null;
+  const ok = await runSave(async () => {
+    copy = await copySkinLayer(personId.value, layer.id, { replaceInSet: set.id });
+    await skin.load();
+  });
+  if (ok && copy) openEditor(copy);
+}
+
+// ---- membership ------------------------------------------------------------
+
+async function removeFromSet(layer) {
+  const set = selectedSet.value;
+  if (!set || saving.value) return;
+  if (editor.value?.layer.id === layer.id) {
+    editor.value = null;
+    layerDraft.value = null;
+  }
+  const ok = await runSave(() =>
+    skin.saveSet(set.id, {
+      layers: savedMembership().filter((m) => m.layer_id !== layer.id),
+    }),
+  );
+  if (ok) focusBand();
+}
+
+async function addExisting(layer) {
+  const set = selectedSet.value;
+  if (!set || saving.value) return;
+  const ok = await runSave(() =>
+    skin.saveSet(set.id, {
+      layers: [...savedMembership(), { layer_id: layer.id, strength: rangeOf(layer.kind).default }],
+    }),
+  );
+  if (ok) focusEdit(layer.id);
+}
+
+/** Adds a layer to the set (the server files it there at the kind's default strength) and opens its
+ * sliders at once. */
+async function addAndEdit(body) {
+  const set = selectedSet.value;
+  if (!set || saving.value) return;
+  let layer = null;
+  const ok = await runSave(async () => {
+    layer = await skin.addLayer({ ...body, set_id: set.id });
+  });
+  if (ok && layer?.id != null) openEditor(layer, true);
+}
+
+const startMoles = () => addAndEdit({ kind: "moles", moles: [] });
+// The server makes a freckle map from stored numbers in about a second.
+const startFreckles = () => addAndEdit({ kind: "freckles" });
+const startBlemishes = () => addAndEdit({ kind: "blemishes" });
+
+// ---- set dialogs and delete ------------------------------------------------
+
+/** Focus goes back to the set band when a dialog or the editor closes. */
+function focusBand() {
+  nextTick(() => band.value?.focusTrigger?.());
+}
+
+/** `copy` true: the new set starts as a copy of `set`. */
+function openSetDialog(mode, set, copy = false) {
+  setDialog.value = { open: true, mode, set, copy };
+}
+
+function closeSetDialog() {
+  setDialog.value = { ...setDialog.value, open: false };
+  focusBand();
+}
+
+async function saveSetDialog(body) {
+  if (saving.value) return;
+  const { mode, set } = setDialog.value;
+  let created = null;
+  const ok = await runSave(async () => {
+    if (mode === "new") {
+      created = await skin.createSet(body);
+    } else {
+      await skin.saveSet(set.id, body);
+    }
+  });
+  if (!ok) return;
+  setDialog.value = { ...setDialog.value, open: false };
+  if (created?.id) selectedSetId.value = created.id;
+  focusBand();
+}
+
+function openDeleteFromEdit() {
+  const set = setDialog.value.set;
+  setDialog.value = { ...setDialog.value, open: false };
+  openDelete(set);
+}
+
+function openDelete(set) {
+  deleteDialog.value = {
+    open: true,
+    set,
+    plan: deletePlan(set, skin.layers.value),
+  };
+}
+
+function closeDeleteDialog() {
+  deleteDialog.value = { ...deleteDialog.value, open: false };
+  focusBand();
+}
+
+async function confirmDeleteSet({ deleteLayers }) {
+  if (saving.value || !deleteDialog.value.open) return;
+  const set = deleteDialog.value.set;
+  const ok = await runSave(() => skin.removeSet(set.id, { deleteLayers }));
+  if (!ok) return;
+  deleteDialog.value = { ...deleteDialog.value, open: false };
+  if (selectedSetId.value === set.id) {
+    selectedSetId.value = skin.sets.value[0]?.id ?? null;
+  }
+  focusBand();
+}
+
+function onSetAct(verb, set) {
+  if (verb === "new") openSetDialog("new", null);
+  else if (verb === "duplicate") openSetDialog("new", set, true);
+  else if (verb === "edit") openSetDialog("edit", set);
+  else if (verb === "delete") openDelete(set);
+}
+
+async function deleteLayer(layer) {
+  const ok = await confirm({
+    title: `Delete “${layer.name}”?`,
+    message: "It leaves every set. Pictures already drawn with it keep it.",
+    confirmLabel: "Delete layer",
+    danger: true,
+  });
+  if (ok && (await runSave(() => skin.removeLayer(layer.id)))) focusBand();
+}
+
+// Keep the list's deep watcher from holding a stale editor.
+watch(
+  () => skin.layers.value,
+  () => {
+    if (editor.value?.layer && !skin.layers.value.some((l) => l.id === editor.value.layer.id)) {
+      editor.value = null;
+      layerDraft.value = null;
+    }
+  },
+);
+
+defineExpose({ apply, chooseSet, buildPeople, drafts });
+</script>
+
+<!-- Not scoped: the preview is drawn by the Lightbox, over its picture. -->
+<style>
+.skin-detail-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  object-fit: contain;
+}
+</style>
+
+<style scoped>
+.skin-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  /* Section spacing from the Quick changes above it. */
+  margin-top: var(--space-6);
+}
+
+.skin-detail__note,
+.skin-detail__preview {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+  color: rgb(var(--v-theme-on-surface));
+  opacity: var(--opacity-text-secondary);
+}
+
+.skin-detail__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* The set's colour, worn quietly over its layers (a 3 % wash). */
+.skin-detail__rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: color-mix(in srgb, var(--set-colour, transparent) var(--set-row-wash), transparent);
+}
+
+/* A layer: its head (what it is, Edit, more), its visibility, and its own sliders when open. */
+.skin-detail__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.skin-detail__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.skin-detail__glyph {
+  flex-shrink: 0;
+  opacity: var(--opacity-text-secondary);
+}
+
+.skin-detail__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.skin-detail__shared {
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  opacity: var(--opacity-text-secondary);
+}
+
+.skin-detail__shared {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.skin-detail__strength {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  font-size: var(--text-xs);
+}
+
+.skin-detail__strength input {
+  flex: 1;
+}
+
+.skin-detail__strength output {
+  width: 2.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.skin-detail__edit {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: rgb(var(--v-theme-on-surface));
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.skin-detail__edit:hover,
+.skin-detail__edit[aria-expanded="true"] {
+  background: var(--hover-wash);
+}
+
+.skin-detail__more,
+.skin-detail__bin {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.skin-detail__changed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.skin-detail__toolbar {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.skin-detail__action {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--v-theme-on-surface));
+  font: inherit;
+  font-size: var(--text-xs);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.skin-detail__menu {
+  min-width: 260px;
+}
+
+.skin-detail__unset {
+  display: flex;
+  align-items: center;
+}
+
+.skin-detail__unset .ctx-item {
+  flex: 1;
+}
+
+.skin-detail__action:focus-visible,
+.skin-detail__edit:focus-visible,
+.skin-detail__more:focus-visible,
+.skin-detail__bin:focus-visible {
+  box-shadow: var(--focus-ring-inset);
+  outline: none;
+}
+</style>

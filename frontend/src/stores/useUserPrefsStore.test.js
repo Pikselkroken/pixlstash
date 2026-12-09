@@ -59,3 +59,24 @@ describe("useUserPrefsStore consent persistence", () => {
     expect(prefs.telemetryConsentPrompted).toBe(false);
   });
 });
+
+describe("font size", () => {
+  it("is hydrated, saved and set as the root font size", async () => {
+    patchUserConfig.mockResolvedValue({});
+    const prefs = useUserPrefsStore();
+    prefs.hydrateFontSize({ font_size: "small" });
+    await Promise.resolve();
+    expect(document.documentElement.style.fontSize).toBe("82.5%");
+    await prefs.setFontSize("large");
+    expect(patchUserConfig).toHaveBeenCalledWith({ font_size: "large" });
+    expect(document.documentElement.style.fontSize).toBe("125%");
+    await prefs.setFontSize("medium");
+    expect(document.documentElement.style.fontSize).toBe("");
+  });
+
+  it("falls back to medium on an unknown value", () => {
+    const prefs = useUserPrefsStore();
+    prefs.hydrateFontSize({ font_size: "huge" });
+    expect(prefs.fontSize).toBe("medium");
+  });
+});

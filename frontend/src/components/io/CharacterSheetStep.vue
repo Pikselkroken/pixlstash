@@ -844,6 +844,8 @@ import {
   sheetCopyWorkflow,
 } from "../../api/workflows";
 import { useTasksStore } from "../../stores/useTasksStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
+import { operationById, sheetEngineKey } from "../../utils/workflowOperations";
 import { proportionsFromDescription } from "../../utils/trainingSetBuild";
 import { API_BASE_URL, appendShareToken } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
@@ -1022,8 +1024,13 @@ const HEIGHT_WORDS = /\b(tall|short|petite|height|legs?|leggy|long-legged)\b/i;
 const RECENT_FIELDS = ["top", "trousers", "shoes", "background"];
 
 const tasks = useTasksStore();
+const operations = useWorkflowOperationsStore();
 /** The item kind's words and fields, or null for a character's sheets. */
 const item = computed(() => ITEM_KINDS[props.kind] || null);
+/** The operation whose menu lists this step's workflows. */
+const sheetOperation = computed(() =>
+  item.value ? "object_sheet" : "character_sheet",
+);
 const name = computed(() => props.character?.name || "");
 /** What an item's panels are filed as: the set it names. */
 // Left blank, an item is named from what its sheets are drawn of.
@@ -1355,6 +1362,11 @@ const usableCards = computed(() =>
 
 const workflowOptions = computed(() =>
   usableCards.value.map((card) => ({ value: card.id, label: card.name })),
+);
+// The parents' button beside the select, which opens the operation's page
+// in Workflows, where the owner chooses what the select lists.
+const chooseLabel = computed(
+  () => `Choose workflows for ${operationById(sheetOperation.value).label}…`,
 );
 
 // The chosen workflow's sizes and picture inputs, as its pre-flight named them.
@@ -2464,6 +2476,17 @@ function startOver() {
   rankedAgainst.value = 0;
 }
 
+/** A sheet copy is made to draw sheets: it goes on the operation's menu,
+ * after what the owner ticked, or the menu would not list it. */
+async function listCopy(copy) {
+  if (!copy?.workflow_id) return;
+  const listed = operations.choiceOf(sheetOperation.value).listed;
+  if (listed.includes(copy.workflow_id)) return;
+  await operations.save(sheetOperation.value, {
+    listed: [...listed, copy.workflow_id],
+  });
+}
+
 /** Store a copy of *card*, an edit workflow, that draws at the sheet's size,
  * and offer the mode it makes possible: the library's convertible card, or
  * a reference card that draws at its picture's size. */
@@ -2472,7 +2495,8 @@ async function makeSheetWorkflow(card = convertible.value) {
   working.value = true;
   error.value = "";
   try {
-    await sheetCopyWorkflow(card.id);
+    const copy = await sheetCopyWorkflow(card.id);
+    await listCopy(copy);
     const { cards } = await listWorkflowCards();
     if (!alive) return;
     sortCards(cards);
@@ -2498,6 +2522,7 @@ async function makeTextSheetWorkflow(card) {
   error.value = "";
   try {
     const copy = await sheetCopyWorkflow(card.id);
+    await listCopy(copy);
     const { cards } = await listWorkflowCards();
     if (!alive) return;
     sortCards(cards);
@@ -2732,15 +2757,7 @@ const footer = computed(() => {
  * model only: a Krea 2, MOSS-Image or Z-Image graph loads a Qwen text
  * encoder, and matching on that is how Krea 2's style reference got listed. */
 function cardEngine(card) {
-  const model = (card?.models || []).find((m) =>
-    ["unet", "checkpoint"].includes(m.kind),
-  );
-  const family = model?.base_model_family;
-  if (family === "flux2") {
-    const klein = KLEIN.test(`${model.base_model || ""} ${model.filename || ""}`);
-    return klein ? ENGINES.klein : null;
-  }
-  return Object.values(ENGINES).find((e) => e.family === family) || null;
+  return ENGINES[sheetEngineKey(card)] || null;
 }
 
 /** The engine *card* draws a sheet from a reference picture with, or null:
@@ -2764,28 +2781,11 @@ function sortCards(cards) {
   const recent = (a, b) =>
     String(b.last_used || "").localeCompare(String(a.last_used || ""));
   cardRows = cards;
-  // An item sheet is prose only. MiniMax H3 Image is the model it starts on
-  // (no item sheet has been probed on any model yet), so it is listed first,
-  // and a shipped workflow ahead of the owner's own: one of theirs may run
-  // several samplers and save each.
-  const itemFirst = (a, b) =>
-    item.value
-      ? Number(cardEngine(b) === ENGINES.minimaxImage) -
-          Number(cardEngine(a) === ENGINES.minimaxImage) ||
-        Number(!!b.built_in) - Number(!!a.built_in)
-      : 0;
-  workflows.value = cards
-    .filter(
-      (card) =>
-        card.type === "txt2img" &&
-        !card.reference_inputs &&
-        (item.value
-          ? !card.sheet_layout &&
-            !!cardEngine(card) &&
-            cardEngine(card) !== ENGINES.moss
-          : card.sheet_layout || cardEngine(card)),
-    )
-    .sort((a, b) => itemFirst(a, b) || recent(a, b));
+  // What the operation's menu lists, in its order: PixlStash's own sheet
+  // workflows and the ones the owner ticked on its page in Workflows. Only
+  // these are checked, not every workflow in the library.
+  const menu = operations.menu(sheetOperation.value, cards);
+  workflows.value = menu.filter((card) => !card.reference_inputs);
   textConvertibles.value = cards
     .filter(
       (card) =>
@@ -2798,9 +2798,7 @@ function sortCards(cards) {
   // An item is drawn from words alone.
   referenceCards.value = item.value
     ? []
-    : cards
-        .filter((card) => card.reference_inputs > 0 && referenceEngine(card))
-        .sort(recent);
+    : menu.filter((card) => card.reference_inputs > 0);
   // An edit workflow that draws on its picture's own canvas: a sheet copy of
   // it is what the reference mode runs.
   convertible.value =
@@ -2839,8 +2837,9 @@ async function load() {
     id == null ? none : getCharacter(id),
     id == null ? Promise.resolve([]) : listAdapters({ characterId: id }),
     // The shipped sheet workflows are cards already: start-up lists every
-    // built-in the owner has not removed.
-    listWorkflowCards(),
+    // built-in the owner has not removed. Which of them the menu lists is
+    // the operation's choice, read beside them.
+    Promise.all([listWorkflowCards(), operations.load()]).then(([c]) => c),
     id == null ? none : getReferencePictures(id),
   ]);
   if (!alive) return;
@@ -3175,6 +3174,8 @@ defineExpose({
   }),
   workflowOptions,
   workflowsPending,
+  sheetOperation,
+  chooseLabel,
   footer,
   error,
   working,

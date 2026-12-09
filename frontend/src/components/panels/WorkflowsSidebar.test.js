@@ -23,6 +23,11 @@ vi.mock("../../api/comfyui", () => ({
   addTemplates: (...args) => addTemplates(...args),
 }));
 
+const listOperationChoices = vi.fn();
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: (...args) => listOperationChoices(...args),
+}));
+
 import WorkflowsSidebar from "./WorkflowsSidebar.vue";
 import ModelMark from "../widgets/ModelMark.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
@@ -30,6 +35,7 @@ import { useFilterStore } from "../../stores/useFilterStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useWorkflowsStore, RECENT_DAYS } from "../../stores/useWorkflowsStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { sessionContext } from "../../utils/apiClient";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -150,6 +156,44 @@ beforeEach(() => {
   listTemplates.mockReset();
   listTemplates.mockResolvedValue(listing(["a", "b"]));
   addTemplates.mockReset();
+  listOperationChoices.mockReset();
+  listOperationChoices.mockResolvedValue({
+    operations: {
+      inpaint: { listed: ["auto:mine"], off: ["auto:shipped-off"], default_id: null },
+    },
+  });
+});
+
+describe("operations", () => {
+  it("counts what each menu lists, and shows an operation's page in place of the grid", async () => {
+    listWorkflowCards.mockResolvedValue({
+      cards: [
+        ...CARDS,
+        card({ id: "auto:shipped", name: "Fill", type: "inpaint", built_in: true }),
+        card({ id: "auto:shipped-off", name: "Fill 2", type: "inpaint", built_in: true }),
+        card({ id: "auto:mine", name: "Mine", type: "inpaint" }),
+        card({ id: "auto:unticked", name: "Other", type: "inpaint" }),
+      ],
+      one_offs: 0,
+      hidden: 0,
+    });
+    const { wrapper } = await mountSidebar();
+    const operations = useWorkflowOperationsStore();
+    expect(listOperationChoices).toHaveBeenCalled();
+    const inpaint = row(wrapper, "Inpaint");
+    // PixlStash's own less the one switched off, and the one ticked.
+    expect(inpaint.find(".sidebar-list-count").text()).toBe("2");
+    expect(row(wrapper, "Outpaint").find(".sidebar-list-count").text()).toBe("0");
+
+    await inpaint.trigger("click");
+    expect(operations.shown).toBe("inpaint");
+    expect(inpaint.classes()).toContain("active");
+    expect(row(wrapper, "All workflows").classes()).not.toContain("active");
+
+    await row(wrapper, "All workflows").trigger("click");
+    expect(operations.shown).toBe(null);
+    expect(row(wrapper, "All workflows").classes()).toContain("active");
+  });
 });
 
 describe("frame", () => {
@@ -215,7 +259,7 @@ describe("places", () => {
     await row(wrapper, "flux1-dev.safetensors").trigger("click");
     await row(wrapper, "Recently used").trigger("click");
     expect(store.filters.type).toBeNull();
-    expect(store.filters.checkpoint).toBeNull();
+    expect(store.filters.baseModel).toBeNull();
     expect(store.filters.recent).toBe(true);
   });
 });
@@ -257,10 +301,10 @@ describe("facets", () => {
     await row(wrapper, "Favourites").trigger("click");
     await row(wrapper, "flux1-dev.safetensors").trigger("click");
     expect(store.filters.favouritesOnly).toBe(false);
-    expect(store.filters.checkpoint).toBe("flux1-dev.safetensors");
+    expect(store.filters.baseModel).toBe("flux1-dev.safetensors");
     await row(wrapper, "Text to Image").trigger("click");
     expect(store.filters.type).toBe("txt2img");
-    expect(store.filters.checkpoint).toBeNull();
+    expect(store.filters.baseModel).toBeNull();
     expect(wrapper.findAll(".sidebar-list-item.active").map((el) => el.text())).toEqual([
       expect.stringContaining("Text to Image"),
     ]);
@@ -294,7 +338,7 @@ describe("facets", () => {
     await row(wrapper, "flux1-dev.safetensors").trigger("click", { ctrlKey: true });
     await row(wrapper, "Text to Image").trigger("click");
     expect(store.filters.type).toBe("txt2img");
-    expect(store.filters.checkpoint).toBeNull();
+    expect(store.filters.baseModel).toBeNull();
   });
 
   it("Ctrl or Cmd-click adds a row to what is lit, and takes it off again", async () => {
@@ -305,7 +349,7 @@ describe("facets", () => {
     expect(store.filters).toMatchObject({
       favouritesOnly: true,
       type: "txt2img",
-      checkpoint: "flux1-dev.safetensors",
+      baseModel: "flux1-dev.safetensors",
     });
     const lit = wrapper.findAll(".sidebar-list-item.active").map((el) => el.text());
     expect(lit).toHaveLength(3);
@@ -315,17 +359,17 @@ describe("facets", () => {
       favouritesOnly: false,
       recent: true,
       type: "txt2img",
-      checkpoint: "flux1-dev.safetensors",
+      baseModel: "flux1-dev.safetensors",
     });
     await row(wrapper, "Text to Image").trigger("click", { ctrlKey: true });
     expect(store.filters.type).toBeNull();
-    expect(store.filters.checkpoint).toBe("flux1-dev.safetensors");
+    expect(store.filters.baseModel).toBe("flux1-dev.safetensors");
   });
 
   it("toggles the Base model facet by its file name, shown by its label", async () => {
     const { wrapper, store } = await mountSidebar();
     await row(wrapper, "flux1-dev.safetensors").trigger("click");
-    expect(store.filters.checkpoint).toBe("flux1-dev.safetensors");
+    expect(store.filters.baseModel).toBe("flux1-dev.safetensors");
     expect(row(wrapper, "flux1-dev.safetensors").attributes("aria-current")).toBe("page");
   });
 
@@ -377,6 +421,32 @@ describe("facets", () => {
     });
     // The release tile itself, not the generated initials it falls back to.
     expect(glyph.find(".mmark-named--release").exists()).toBe(true);
+  });
+
+  // Fine-tunes and variants are files OF a base model: one row for the base
+  // model, counting each card once, and picking it finds all of them.
+  it("lists one row per base model, not per file", async () => {
+    const qwen = (name) => ({ name, kind: "unet", base_model_canonical: "Qwen-Image" });
+    listWorkflowCards.mockResolvedValue({
+      cards: [
+        card({ id: "auto:1", models: [qwen("qwen image 2.1")] }),
+        card({ id: "auto:2", models: [qwen("qwen image 2512")] }),
+        card({ id: "auto:3", models: [qwen("qwen image layered"), qwen("qwen image 2.1")] }),
+        card({ id: "auto:4", models: [{ name: "mystery_mix", kind: "checkpoint" }] }),
+      ],
+    });
+    const { wrapper, store } = await mountSidebar();
+    const labels = wrapper.findAll(".sidebar-list-label").map((label) => label.text());
+    expect(labels).toContain("Qwen-Image");
+    expect(labels).toContain("mystery_mix");
+    expect(labels.filter((label) => label.startsWith("qwen image"))).toEqual([]);
+    expect(row(wrapper, "Qwen-Image").find(".sidebar-list-count").text()).toBe("3");
+    await row(wrapper, "Qwen-Image").trigger("click");
+    expect(store.filters.baseModel).toBe("Qwen-Image");
+    expect(store.filteredCards.map((c) => c.id)).toEqual(["auto:1", "auto:2", "auto:3"]);
+    expect(store.viewName).toBe("Qwen-Image");
+    // The Filters menu's Checkpoint list still names each file.
+    expect(store.filterOptions.checkpoints.map((c) => c.id)).toContain("qwen image 2512");
   });
 
   it("picking a facet while Templates is on goes back to the grid", async () => {
@@ -622,7 +692,7 @@ describe("viewName", () => {
 
   it("is the base model's display label when a Base model facet is set", async () => {
     const { store } = await mountSidebar();
-    store.setFilters({ checkpoint: "flux1-dev.safetensors" });
+    store.setFilters({ baseModel: "flux1-dev.safetensors" });
     expect(store.viewName).toBe("flux1-dev.safetensors");
   });
 

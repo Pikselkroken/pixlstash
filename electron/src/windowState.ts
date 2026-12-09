@@ -32,3 +32,25 @@ export function restoredWindowSize(
     maximized: saved?.maximized === true,
   };
 }
+
+interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Where the detached Lightbox window opens (#3331): the work area of the first
+ * display other than the one the main window is on, so it lands on display 2.
+ * With one display, the main window's own unmaximized bounds. Left to the OS,
+ * it opened at Electron's 800x600 default.
+ */
+export function lightboxWindowBounds(
+  displays: { id: number; workArea: Rect }[],
+  mainDisplayId: number,
+  mainBounds: Rect,
+): Rect {
+  const other = displays.find((display) => display.id !== mainDisplayId);
+  return { ...(other ? other.workArea : mainBounds) };
+}

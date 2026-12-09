@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { detectHardware, gpuUpgrades, Hardware } from './backend/HardwareDetector';
 import { BackendManager, OVERLAY_ACCELS, launchWithOverlayFallback } from './backend/BackendManager';
 import { uniqueDownloadPath } from './downloads';
-import { restoredWindowSize } from './windowState';
+import { lightboxWindowBounds, restoredWindowSize } from './windowState';
 import { ipcBytes, pngClipboardPayload, safeMediaFilename } from './mediaIpc';
 import {
   WINDOWS_COPY_FILES_SCRIPT,
@@ -32,6 +32,7 @@ import {
   requireShareCopyPaths,
 } from './fileClipboard';
 import {
+  changesOrigin,
   comfyuiOpenTarget,
   isAllowedNavigation,
   isBackendOrigin,
@@ -167,6 +168,8 @@ app.setPath(
 const manager = new BackendManager();
 let serverProcess: ServerProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
+// The detached Lightbox windows (#3331) the main window opened.
+const lightboxWindows = new Set<BrowserWindow>();
 let tray: Tray | null = null;
 // The URL currently loaded in the window, so we can jump straight back to the
 // running backend when reopening from the tray (no full re-boot needed).
@@ -289,18 +292,57 @@ function saveWindowState(win: BrowserWindow): void {
   }
 }
 
+/**
+ * The detached Lightbox window (#3331): frameless like the main window (it
+ * draws the same title bar), filling the display the main window is not on,
+ * or at the main window's size and place when there is only one display.
+ */
+function lightboxWindowOptions(): Electron.BrowserWindowConstructorOptions {
+  const bounds = mainWindow
+    ? lightboxWindowBounds(
+        screen.getAllDisplays(),
+        screen.getDisplayMatching(mainWindow.getBounds()).id,
+        mainWindow.getNormalBounds(),
+      )
+    : null;
+  return {
+    ...(bounds ?? {}),
+    minWidth: 800,
+    minHeight: 600,
+    backgroundColor: '#1b1f24',
+    icon: APP_ICON,
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { height: 39 } }
+      : { frame: false }),
+    webPreferences: {
+      preload: join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  };
+}
+
+/**
+ * The main window's smallest size. The title bar folds Tasks and the Guide to
+ * glyphs below 1280px (TitleBar.vue, NARROW_QUERY). With a Lightbox open the
+ * folded switch and end group take 744px, which leaves the library picker
+ * 280px of the ~200px it needs, so the window controls never leave the
+ * screen. Change the two together.
+ */
+const MAIN_WINDOW_MIN = { width: 1024, height: 600 };
+
 function createMainWindow(): void {
   const size = restoredWindowSize(
     existsSync(windowStatePath()) ? readJsonFile(windowStatePath()) : null,
     screen.getPrimaryDisplay().workAreaSize,
-    { width: 800, height: 600 },
+    MAIN_WINDOW_MIN,
     { width: 1280, height: 860 },
   );
   mainWindow = new BrowserWindow({
     width: size.width,
     height: size.height,
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: MAIN_WINDOW_MIN.width,
+    minHeight: MAIN_WINDOW_MIN.height,
     backgroundColor: '#1b1f24',
     icon: APP_ICON,
     show: true,
@@ -341,13 +383,20 @@ function createMainWindow(): void {
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
+    // The detached Lightbox (#3331) goes with the window it belongs to, so
+    // closing the app's window still quits when there is no tray to hide in.
+    for (const win of BrowserWindow.getAllWindows()) win.close();
   });
   // Open external links in the user's browser, not inside the app window. A
   // child window is only allowed for content we load ourselves, decided by the
   // same parsed-origin policy as in-window navigation - a string prefix test
   // would classify http://127.0.0.1.example.com/ as loopback (#1020).
-  const openHandler = ({ url }: { url: string }): { action: 'allow' | 'deny' } => {
-    if (isAllowedTarget(url)) return { action: 'allow' };
+  const openHandler = ({ url, frameName }: { url: string; frameName: string }): Electron.WindowOpenHandlerResponse => {
+    if (isAllowedTarget(url)) {
+      return frameName === 'pixlstash-lightbox'
+        ? { action: 'allow', overrideBrowserWindowOptions: lightboxWindowOptions() }
+        : { action: 'allow' };
+    }
     openExternalSafely(url);
     return { action: 'deny' };
   };
@@ -382,11 +431,25 @@ function createMainWindow(): void {
   // A child window inherits the parent's webPreferences (preload included), so
   // its navigation must be governed too: validating only the URL it opened with
   // would let it navigate off-origin one hop later, bridge and all.
-  mainWindow.webContents.on('did-create-window', (child) => {
+  mainWindow.webContents.on('did-create-window', (child, { frameName }) => {
+    if (frameName === 'pixlstash-lightbox') {
+      lightboxWindows.add(child);
+      child.on('closed', () => lightboxWindows.delete(child));
+    }
     child.webContents.setWindowOpenHandler(openHandler);
     child.webContents.on('will-navigate', guardNavigation);
     child.webContents.on('will-redirect', guardNavigation);
     child.webContents.on('will-frame-navigate', guardFrameNavigation);
+  });
+  // A backend restart (a new port) or a setup page moves the main window to
+  // another origin. A Lightbox window left on the old one has its own channel
+  // and storage, so it could neither follow nor attach, and it would sit on a
+  // dead backend. It goes, as it does when the main window closes. A reload on
+  // the same origin keeps it: the reloaded main window finds it again.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    if (!changesOrigin(mainWindow?.webContents.getURL() ?? '', details.url)) return;
+    for (const win of lightboxWindows) win.close();
   });
 }
 
@@ -2054,8 +2117,10 @@ function registerIpc(): void {
           }
         : {}),
     };
-    const result = mainWindow
-      ? await dialog.showSaveDialog(mainWindow, options)
+    // The window that asked: Save as… from the detached Lightbox (#3331).
+    const owner = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    const result = owner
+      ? await dialog.showSaveDialog(owner, options)
       : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return { canceled: true };
     const saveId = randomUUID();
@@ -2228,13 +2293,17 @@ function registerIpc(): void {
   });
 
   // Custom title-bar window controls (the window is frameless).
-  ipcMain.handle('window:minimize', () => mainWindow?.minimize());
-  ipcMain.handle('window:toggleMaximize', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    else mainWindow.maximize();
+  // They act on the window that asked: the detached Lightbox has them too.
+  const senderWindow = (event: Electron.IpcMainInvokeEvent): BrowserWindow | null =>
+    BrowserWindow.fromWebContents(event.sender);
+  ipcMain.handle('window:minimize', (event) => senderWindow(event)?.minimize());
+  ipcMain.handle('window:toggleMaximize', (event) => {
+    const win = senderWindow(event);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
   });
-  ipcMain.handle('window:close', () => mainWindow?.close());
+  ipcMain.handle('window:close', (event) => senderWindow(event)?.close());
 
   ipcMain.handle('accel:list', async (event) => {
     requireAppRenderer(event, 'accel:list');

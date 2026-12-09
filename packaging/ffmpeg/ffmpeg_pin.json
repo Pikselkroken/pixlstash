@@ -1,25 +1,25 @@
 {
-  "release": "PLACEHOLDER-release-tag-ffmpeg-lgpl-X.Y.Z",
+  "release": "ffmpeg-lgpl-n9.1-12-g79619c55e3",
   "licenses": {
     "file": "THIRD_PARTY_LICENSES.txt",
-    "sha256": "PLACEHOLDER-sha256"
+    "sha256": "3600833e9756bc18b5df3bbe8c7adce3a5adc063b73669908825fda936d7be91"
   },
   "assets": {
     "linux-x64": {
       "file": "ffmpeg-linux-x64.xz",
-      "sha256": "PLACEHOLDER-sha256"
+      "sha256": "cfa618cc0de49a3e7df33e2802bc9b0e874bd99d9476557f1bd796223a7db682"
     },
     "linux-arm64": {
       "file": "ffmpeg-linux-arm64.xz",
-      "sha256": "PLACEHOLDER-sha256"
+      "sha256": "dcc6488de3a9b466d8c7b9c33b9c6f3b2a57f268dafec40f48b4b0f0b85abb99"
     },
     "win-x64": {
       "file": "ffmpeg-win-x64.xz",
-      "sha256": "PLACEHOLDER-sha256"
+      "sha256": "dd97447719ca59610d2caf19f69aa9095c6cabd08f80e3462f1d46f25fd8f57c"
     },
     "mac-arm64": {
       "file": "ffmpeg-mac-arm64.xz",
-      "sha256": "PLACEHOLDER-sha256"
+      "sha256": "a9ca87792433df217aa8f344fcdb14397cbcbca8e8a0bb089d0dcfde038239dc"
     }
   }
 }

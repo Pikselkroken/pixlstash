@@ -548,6 +548,16 @@ class WorkflowSlotModel(BaseModel):
             "the workflows it fits."
         ),
     )
+    base_model_canonical: str | None = Field(
+        None,
+        description=(
+            "The known base model this file was identified as, as the model "
+            "shelf's Base model column names it (`Qwen-Image`, `SDXL 1.0`), "
+            "filename guesses included; null where nothing names one. Fine-"
+            "tunes and variants of one base model share it, so it is what "
+            "the Workflows sidebar's Base model list groups by."
+        ),
+    )
     mark: list[str] | None = Field(
         None,
         description=(
@@ -4259,6 +4269,8 @@ _TYPE_LABELS = {
     "outpaint": "Outpaint",
     "upscale": "Upscale",
     "video": "Video",
+    # Declared by the file, never read off the nodes (`declared_workflow_type`).
+    "detailer": "Face Detailer",
 }
 
 # What a set is matched to a workflow by (`match_type`), in the same words: a
@@ -4574,6 +4586,7 @@ def _slot_models(slots) -> list[WorkflowSlotModel]:
             base_model_folded=slot.base_model_folded,
             sha256=slot.sha256,
             base_model_family=slot.base_model_family,
+            base_model_canonical=slot.base_model_canonical,
             mark=slot.mark,
             mark_tab=slot.mark_tab,
             mark_colors=slot.mark_colors,

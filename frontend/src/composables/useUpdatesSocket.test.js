@@ -90,6 +90,7 @@ import { useInboxStore } from "../stores/useInboxStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 // The real ones: the apiClient mock below spreads `importOriginal`, so a test
 // can drive an actual session transition rather than a stand-in for one.
 import {
@@ -367,6 +368,34 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     vi.useRealTimers();
   });
 
+  it("closes the detached Lightbox window on a library switch, and reloads the main one", async () => {
+    const reload = vi.fn();
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      connect();
+      useLightboxWindowStore().isLightboxWindow = true;
+      socket.onclose({ code: 1012, reason: "Library switched" });
+      expect(close).toHaveBeenCalledOnce();
+      expect(reload).not.toHaveBeenCalled();
+
+      useLightboxWindowStore().isLightboxWindow = false;
+      socket.onclose({ code: 1012, reason: "Library switched" });
+      expect(reload).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+      close.mockRestore();
+    }
+  });
+
   it("re-reads the grid and sidebar once a socket that missed updates reopens", async () => {
     vi.useFakeTimers();
     const reload = vi.fn();
@@ -484,10 +513,17 @@ describe("useUpdatesSocket: connection lifecycle", () => {
       socket.onclose({ code: 1006 });
       await vi.advanceTimersByTimeAsync(2000);
       isFullRestoreRequestInFlight.mockReturnValue(true);
+      const close = vi.spyOn(socket, "close");
 
       receive({ type: "connected", epoch: "test-epoch-b" });
+      await vi.advanceTimersByTimeAsync(2500);
 
       expect(reload).not.toHaveBeenCalled();
+      // The library changed under it, so even a failed request reloads it,
+      // and until then it hears nothing about the restored library.
+      expect(markFullRestoreSocketClosed).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(socketCount).toBe(2);
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

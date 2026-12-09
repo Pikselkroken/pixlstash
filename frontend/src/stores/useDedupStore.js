@@ -429,6 +429,9 @@ export const useDedupStore = defineStore("dedup", () => {
   // request still in flight from before the rebase must discard its result
   // rather than append rows from one window into another.
   let windowEpoch = 0;
+  // Set by the first first-page load. A tab that never loaded the queue has
+  // no window to refill, so a reconnect or a restore fetches nothing for it.
+  let windowLoaded = false;
   const total = ref(0);
   const nextOffset = ref(0);
   // The opaque keyset cursor for the next page, when the server publishes one.
@@ -1346,6 +1349,7 @@ export const useDedupStore = defineStore("dedup", () => {
    * @returns {Promise<void>}
    */
   async function loadFirstPage() {
+    windowLoaded = true;
     loading.value = true;
     error.value = null;
     // The window is being rebuilt (scope change, tier change, rescan, Home
@@ -2099,6 +2103,9 @@ export const useDedupStore = defineStore("dedup", () => {
     }
     if (groups.value.length || loading.value) {
       return { action: "ignored", reason: `${reason}-mid-triage` };
+    }
+    if (!windowLoaded) {
+      return { action: "ignored", reason: `${reason}-never-loaded` };
     }
     // loadFirstPage owns its own error handling and never rejects.
     loadFirstPage();
@@ -3461,6 +3468,7 @@ export const useDedupStore = defineStore("dedup", () => {
     groups.value = [];
     windowStart.value = 0;
     total.value = 0;
+    windowLoaded = false;
     nextOffset.value = 0;
     nextCursor.value = null;
     hasMore.value = false;

@@ -12,18 +12,23 @@
     <template #activator="{ props: menuProps }">
       <AppBarButton
         v-bind="menuProps"
-        class="ttp-pill"
+        :class="[
+          'ttp-pill',
+          {
+            'ttp-pill--busy': tasksStore.hasActiveTasks,
+            [`ttp-pill--pulse-${pulse}`]: pulse,
+          },
+        ]"
+        icon="format-list-checks"
+        :icon-size="18"
+        :tooltip="compact ? 'Tasks' : ''"
         chevron
         :open="open"
         :aria-label="label"
         aria-haspopup="dialog"
         data-testid="titlebar-tasks"
+        @animationend="onPulseEnd"
       >
-        <span
-          v-if="tasksStore.hasActiveTasks"
-          class="ttp-dot"
-          aria-hidden="true"
-        ></span>
         {{ text }}
       </AppBarButton>
     </template>
@@ -59,6 +64,9 @@ import { useTasksStore } from "../stores/useTasksStore";
 import TasksPanel from "./panels/TasksPanel.vue";
 import AppBarButton from "./widgets/AppBarButton.vue";
 
+// A narrow window folds the pill to its glyph and the bare count (TitleBar).
+const props = defineProps({ compact: { type: Boolean, default: false } });
+
 const tasksStore = useTasksStore();
 const sidebarStore = useSidebarStore();
 const open = ref(false);
@@ -70,8 +78,26 @@ watch(
   },
 );
 
+// The glyph's one-shot landing pulse, replayed each time the count changes:
+// a task started or finished. Two identical keyframes, swapped on each change,
+// so a change that lands mid-pulse starts it again (as TbGlobalActions' nudge).
+const pulse = ref("");
+watch(
+  () => tasksStore.activeCount,
+  () => {
+    pulse.value = pulse.value === "a" ? "b" : "a";
+  },
+);
+
+// Scoped keyframe names carry a hash suffix, so match the prefix. Other
+// animations inside the button (a tooltip) bubble here too.
+function onPulseEnd(event) {
+  if (event.animationName?.startsWith("ttp-glyph-land")) pulse.value = "";
+}
+
 const text = computed(() => {
   const n = tasksStore.activeCount;
+  if (props.compact) return n ? String(n) : "";
   if (!n) return "Tasks";
   return `${n} task${n === 1 ? "" : "s"}`;
 });
@@ -84,14 +110,55 @@ const label = computed(() => {
 </script>
 
 <style scoped>
-/* The attention dot: amber, because running work is what it points at. */
-.ttp-dot {
-  width: var(--badge-size-dot);
-  height: var(--badge-size-dot);
-  flex-shrink: 0;
-  border-radius: var(--radius-pill);
-  background: rgb(var(--v-theme-accent));
+/* Running work turns the glyph amber, the attention colour (visual-language
+   §12). It stays still while tasks run, which can be hours; it pulses once
+   when the count changes, the landing pulse (§10, gridNewPulse). */
+.ttp-pill--busy :deep(.v-icon) {
+  color: rgb(var(--v-theme-accent));
 }
+
+.ttp-pill--pulse-a :deep(.v-icon) {
+  animation: ttp-glyph-land-a 2.2s ease-out;
+}
+
+.ttp-pill--pulse-b :deep(.v-icon) {
+  animation: ttp-glyph-land-b 2.2s ease-out;
+}
+
+@keyframes ttp-glyph-land-a {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+}
+
+@keyframes ttp-glyph-land-b {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+}
+
+/* Reduced motion: the global reset in design-tokens.css cuts the pulse to an
+   instant, so the glyph simply turns amber, and animationend still clears it. */
 
 .ttp-panel {
   display: flex;

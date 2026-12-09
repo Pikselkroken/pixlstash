@@ -290,6 +290,14 @@
       @open-settings="(section) => emit('open-settings', section)"
     />
 
+    <!-- An operation's page (the sidebar's Operations): which workflows its
+         menu lists. -->
+    <OperationWorkflowsPanel
+      v-else-if="onOperation"
+      :key="onOperation"
+      :operation="onOperation"
+    />
+
     <template v-else>
       <p v-if="store.error" class="wfv-error" role="alert">{{ store.error }}</p>
 
@@ -638,6 +646,7 @@ import { errorMessage } from "../../utils/apiError";
 import { saveJsonAs } from "../../utils/downloadFile";
 import { isInternalImageDrag, isWorkflowFile } from "../../utils/media";
 import { outputNoun } from "../../utils/workflowCard";
+import { operationById } from "../../utils/workflowOperations";
 import FilterStrip from "../panels/FilterStrip.vue";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import TbOverflowMenu from "../panels/TbOverflowMenu.vue";
@@ -646,6 +655,8 @@ import WorkflowRecipesTab from "../panels/WorkflowRecipesTab.vue";
 import WorkflowSelectionBar from "../panels/WorkflowSelectionBar.vue";
 import WorkflowTemplateFilterMenu from "../panels/WorkflowTemplateFilterMenu.vue";
 import WorkflowTemplatesPanel from "../panels/WorkflowTemplatesPanel.vue";
+import OperationWorkflowsPanel from "../panels/OperationWorkflowsPanel.vue";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import ActionReceipt from "../widgets/ActionReceipt.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -758,6 +769,12 @@ const sortOptions = SORT_KEYS.map((key) => ({
 // The left sidebar chooses it (`shown`); this view only reads it.
 const templates = useWorkflowTemplatesStore();
 const onTemplates = computed(() => templates.shown);
+// An operation's page shows in place of the grid, chosen in the sidebar or
+// by a dialog's "Choose workflows for …" (`?operation=`).
+const operations = useWorkflowOperationsStore();
+const onOperation = computed(() =>
+  onTemplates.value ? null : operations.shown,
+);
 const templateSortOptions = TEMPLATE_SORT_KEYS.map((key) => ({
   id: key,
   label: TEMPLATE_SORT_LABELS[key].label,
@@ -844,9 +861,39 @@ function setSearchName(name) {
 watch(
   () => route.query?.workflow || route.query?.topology,
   (linked) => {
-    if (linked) templates.shown = false;
+    if (linked) {
+      templates.shown = false;
+      operations.shown = null;
+    }
   },
   { immediate: true },
+);
+// A link names a page; taking the link away (the title bar's Workflows from
+// `?operation=`) goes back to the grid. A page picked in the sidebar has no
+// link and stays across visits, as Templates does.
+watch(
+  () => route.query?.operation,
+  (operation, was) => {
+    if (operationById(operation)) {
+      templates.shown = false;
+      operations.shown = operation;
+    } else if (operationById(was)) {
+      operations.shown = null;
+    }
+  },
+  { immediate: true },
+);
+// The other way round: leaving the linked page from the sidebar changes the
+// link too, or a reload, a copied link or Back would open the page that was
+// left. Another operation takes the link over; a place, a facet or Templates
+// drops it.
+watch(
+  () => operations.shown,
+  (shown) => {
+    const { operation, ...query } = route.query ?? {};
+    if (!operation || shown === operation) return;
+    router.replace({ query: shown ? { ...query, operation: shown } : query });
+  },
 );
 if (templates.shown) templates.fetchTemplates();
 watch(
@@ -2234,8 +2281,8 @@ onBeforeUnmount(() => {
 }
 
 /* The retired workflow shelf's box recipe, carried over so the screen that
-   replaced it sits at the same height beside the model shelf: a fixed 36
-   with the hairline INSIDE it and no vertical padding. `--bar-height` is 48
+   replaced it sits at the same height beside the model shelf:
+   `--toolbar-height` with the hairline INSIDE it and no vertical padding. `--bar-height` is 48
    and would not. `container-name` carries the names the shared chrome's own
    `@container` rules are written against — the class attribute alone does
    nothing, they are container names and not classes. */
@@ -2253,7 +2300,7 @@ onBeforeUnmount(() => {
   z-index: var(--z-sticky);
   box-sizing: border-box;
   flex: none;
-  height: 36px;
+  height: var(--toolbar-height);
   padding: 0 var(--space-3) 0 var(--space-5);
   background: rgb(var(--v-theme-toolbar));
   border-bottom: 1px solid rgb(var(--v-theme-divider));

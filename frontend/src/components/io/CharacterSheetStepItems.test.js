@@ -1,6 +1,6 @@
 // The sheet step drawing an item (an outfit here) rather than a character:
-// prose workflows only, MiniMax H3 Image first and a shipped one ahead of the
-// owner's own; a form of description, name and count alone; its sheets rank
+// prose workflows only, what the Object sheet menu lists (MiniMax H3 Image
+// first, the owner's own only when ticked); a form of description, name and count alone; its sheets rank
 // without faces; and using one makes a set of its panels under the person.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +32,7 @@ const api = vi.hoisted(() => ({
   runWorkflowCard: vi.fn(),
   sheetCopyWorkflow: vi.fn(),
   listSetInStudio: vi.fn(),
+  listOperationChoices: vi.fn(),
 }));
 vi.mock("../../api/studio", () => ({ listSetInStudio: api.listSetInStudio }));
 vi.mock("../../api/characterSheets", () => ({
@@ -64,7 +65,18 @@ vi.mock("../../api/workflows", () => ({
   sheetCopyWorkflow: api.sheetCopyWorkflow,
 }));
 
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: api.listOperationChoices,
+}));
+
 import CharacterSheetStep from "./CharacterSheetStep.vue";
+
+/** The Object sheet menu as the owner ticked it on its page. */
+function objectMenu(listed) {
+  api.listOperationChoices.mockResolvedValue({
+    operations: { object_sheet: { listed, off: [], default_id: null } },
+  });
+}
 
 const MOSS = {
   id: "auto:moss",
@@ -104,6 +116,7 @@ beforeEach(() => {
   api.listWorkflowCards.mockResolvedValue({
     cards: [MOSS, QWEN, MINIMAX_OWN, MINIMAX],
   });
+  objectMenu([MINIMAX_OWN.id, QWEN.id, MOSS.id]);
   api.getWorkflowCard.mockResolvedValue({
     card: {
       name: "sheet",
@@ -183,6 +196,7 @@ describe("CharacterSheetStep: an outfit", () => {
     expect(api.getCharacter).not.toHaveBeenCalled();
     expect(api.listAdapters).not.toHaveBeenCalled();
     const offered = wrapper.vm.workflowOptions.map((o) => o.value);
+    // The menu's order, MOSS left out though ticked.
     expect(offered).toEqual(["auto:h3", "manual:own", "auto:qwen"]);
     expect(wrapper.vm.workflowId).toBe("auto:h3");
     // Description, name and count: none of a character's controls, no size,
@@ -253,6 +267,16 @@ describe("CharacterSheetStep: an outfit", () => {
       [51, 52, 53, 54],
       { id: 8, name: "Mustard raincoat" },
     ]);
+    wrapper.unmount();
+  });
+
+  it("offers only PixlStash's own until the owner ticks one of theirs", async () => {
+    objectMenu([]);
+    const wrapper = mountOutfit();
+    await flushPromises();
+    expect(wrapper.vm.workflowOptions.map((o) => o.value)).toEqual(["auto:h3"]);
+    // Only the listed one is checked, not every workflow in the library.
+    expect(api.preflightWorkflowRun).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 

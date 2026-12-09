@@ -1140,8 +1140,10 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
 
 
 def test_a_full_restore_gives_the_next_socket_a_new_epoch(server, owner_client):
-    """A tab that reconnects after a full restore can tell it missed it, and
-    a restore of one resource does not make every tab reload."""
+    """A tab that reconnects after a full restore's drain can tell it missed
+    the restore. One that reconnects after the restore started, but before
+    its drain, keeps the epoch: the drain closes that socket and reloads the
+    tab, and a new epoch as well would reload it twice."""
 
     def epoch():
         with owner_client.websocket_connect(WS_UPDATES) as websocket:
@@ -1150,13 +1152,16 @@ def test_a_full_restore_gives_the_next_socket_a_new_epoch(server, owner_client):
         return frame["epoch"]
 
     first = epoch()
-    server.handle_vault_event(
-        EventType.RESTORE_STARTED, {"snapshot_id": 1, "resource_type": "tags"}
-    )
-    assert epoch() == first
-    server.handle_vault_event(
-        EventType.RESTORE_STARTED, {"snapshot_id": 1, "resource_type": "full"}
-    )
+    for started in (
+        {"snapshot_id": 1, "resource_type": "tags"},
+        {"snapshot_id": 1, "resource_type": "full"},
+        # A payload without the key is broadcast, not refused.
+        {"snapshot_id": 1},
+    ):
+        server.handle_vault_event(EventType.RESTORE_STARTED, started)
+        assert epoch() == first
+    server.auth.close_auth_for_restore()
+    server.auth.reopen_auth_after_restore()
     assert epoch() != first
 
 

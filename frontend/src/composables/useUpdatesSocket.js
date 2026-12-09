@@ -26,6 +26,8 @@ import { patchWorkflowCard } from "../api/workflows";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
   markFullRestoreSocketClosed,
@@ -387,8 +389,14 @@ export function useUpdatesSocket({
           // A library switch or a full restore happened while the socket was
           // down, so every id this tab holds may be gone. The tab's own full
           // restore is left to its request, which reloads the tab once it
-          // settles.
-          if (isFullRestoreRequestInFlight()) return;
+          // settles, a failure with an answer included.
+          if (isFullRestoreRequestInFlight()) {
+            // Its events are about the restored library, which this tab does
+            // not show yet, so it stops listening until the request settles.
+            markFullRestoreSocketClosed();
+            disconnectUpdatesSocket();
+            return;
+          }
           disconnectUpdatesSocket();
           window.location.reload();
         } else {
@@ -521,6 +529,8 @@ export function useUpdatesSocket({
       } else if (payload?.type === "characters_changed") {
         // A face auto-assignment arrives as two of these back to back.
         refreshSidebarDebounced();
+        // The open Skin detail section re-reads its person (useSkinDetail).
+        window.dispatchEvent(new Event(SKIN_DETAIL_CHANGED_EVENT));
       } else if (payload?.type === "tags_changed") {
         const pictureIds = Array.isArray(payload.picture_ids)
           ? payload.picture_ids
@@ -778,7 +788,14 @@ export function useUpdatesSocket({
         clearTimeout(updatesReconnectTimer);
       }
       handleUpdatesSocketClose(event, {
-        reload: () => window.location.reload(),
+        // The detached Lightbox window closes instead: its URL names a picture
+        // by an id from the old library, which in the new one is some other
+        // picture or none. The main window reloads and opens a new one on
+        // the next picture shown.
+        reload: () =>
+          useLightboxWindowStore().isLightboxWindow
+            ? window.close()
+            : window.location.reload(),
         reconnect: () => {
           // After a credential close this runs once the session check
           // answers, and the tab may have been torn down by then.

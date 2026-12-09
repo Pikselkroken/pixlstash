@@ -2256,6 +2256,22 @@ class TestResourceScopedReadTokenIsolation:
             f"bulk_fetch tags returned unexpected ids {returned_ids}"
         )
 
+    def test_tag_summary_cannot_count_out_of_scope_pictures(self, env):
+        # The owner sees both pictures counted; the set-A token sees only A.
+        body = {"picture_ids": [env.pic_a, env.pic_b]}
+        owner = env.owner_client.post(f"{API}/pictures/tags/summary", json=body)
+        assert owner.status_code == 200, owner.text
+        assert owner.json()["total"] == 2
+        r = TestClient(env.server.api).post(
+            f"{API}/pictures/tags/summary",
+            json=body,
+            headers={"Authorization": f"Bearer {env.token_a}"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == 1, (
+            "the tag summary counted out-of-scope picture B for a set-A token"
+        )
+
     def test_thumbnails_batch_cannot_leak_out_of_scope_pictures(self, env):
         r = TestClient(env.server.api).post(
             f"{API}/pictures/thumbnails",

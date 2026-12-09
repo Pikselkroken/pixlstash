@@ -500,7 +500,7 @@ export function activeAccelPath(): string {
   return join(app.getPath('userData'), 'active-accel.json');
 }
 
-/** Per-launch log file for the spawned Python server. */
+/** Log file for the spawned Python server, appended to across launches. */
 export function serverLogPath(): string {
   return join(app.getPath('logs'), 'pixlstash-server.log');
 }

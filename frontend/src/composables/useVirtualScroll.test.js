@@ -144,6 +144,35 @@ describe("useVirtualScroll justified layout", () => {
       layout.rowOffsets[row] + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
     expect(scrollWrapper.value.scrollTop + VIEWPORT_H).toBe(ringBottom);
   });
+
+  // #3321: back from the lightbox the picture is centred, not left flush
+  // against an edge where it reads as "somewhere off screen".
+  it("centres the cursor row when asked to", async () => {
+    const { vs, aspectRatios, scrollWrapper } = makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 120 }, () => 1.5);
+    await nextTick();
+
+    const layout = vs.justifiedLayout.value;
+    const row = 8;
+    vs.scrollCursorIntoView(layout.rowStarts[row], { center: true });
+    const top = layout.rowOffsets[row];
+    const bottom = top + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
+    const above = top - scrollWrapper.value.scrollTop;
+    const below = scrollWrapper.value.scrollTop + VIEWPORT_H - bottom;
+    expect(above).toBeGreaterThan(0);
+    expect(above).toBeCloseTo(below, 6);
+  });
+
+  it("does not scroll above the top to centre the first row", async () => {
+    const { vs, aspectRatios, scrollWrapper } = makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 120 }, () => 1.5);
+    await nextTick();
+
+    vs.scrollCursorIntoView(0, { center: true });
+    expect(scrollWrapper.value.scrollTop).toBe(0);
+  });
 });
 
 // The grid geometry now comes from the store rather than from props, and the
@@ -171,7 +200,7 @@ describe("useVirtualScroll render window (square mode)", () => {
       getBoundingClientRect: () => ({ width: CONTAINER_W }),
     });
     const length = computed(() => itemCount);
-    return useVirtualScroll(
+    const vs = useVirtualScroll(
       scrollWrapper,
       gridContainer,
       reactive({}),
@@ -182,6 +211,7 @@ describe("useVirtualScroll render window (square mode)", () => {
         getAspectRatios: () => [],
       },
     );
+    return Object.assign(vs, { scrollWrapper });
   }
 
   it("renders a non-empty window for a non-empty grid", () => {
@@ -204,11 +234,120 @@ describe("useVirtualScroll render window (square mode)", () => {
     expect(Number.isFinite(vs.bottomSpacerHeight.value)).toBe(true);
   });
 
+  it("centres an off-screen cursor row on request, and scrolls minimally by default", () => {
+    // #3321. Arrow keys keep the minimal scroll: centring on every step
+    // would move the whole grid under the reader.
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    expect(rowH).toBeGreaterThan(0);
+    const cols = useGridStore().columns;
+    const idx = 30 * cols;
+    const top = 30 * rowH;
+
+    vs.scrollCursorIntoView(idx);
+    expect(vs.scrollWrapper.value.scrollTop).toBe(top + rowH - VIEWPORT_H);
+
+    // Already fully on screen after the minimal scroll: left alone.
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(top + rowH - VIEWPORT_H);
+
+    vs.scrollWrapper.value.scrollTop = 0;
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(
+      top - (VIEWPORT_H - rowH) / 2,
+    );
+  });
+
+  it("shows a row taller than the viewport from its top when centring", () => {
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    vs.scrollWrapper.value.clientHeight = Math.floor(rowH / 2);
+    const idx = 30 * useGridStore().columns;
+
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(30 * rowH);
+  });
+
   it("still yields an empty window for an empty grid", () => {
     const vs = squareHarness(0);
     vs.visibleStart.value = 0;
     vs.visibleEnd.value = 0;
 
     expect(vs.renderEnd.value).toBe(0);
+  });
+});
+
+// #3333: with a row only just showing at the top, the square grid shook up and
+// down for as long as it was left there. The top spacer must change by exactly
+// the height of the rows a window shift removes, or every card on screen moves
+// when the window moves, and the browser's scroll anchoring answers by moving
+// scrollTop back across the row boundary, which moves the window back.
+describe("useVirtualScroll square row pitch", () => {
+  // A row of 1000px / 6 columns: card, padding, info row and gap together.
+  // Fractional on purpose, as the real pitch usually is.
+  const REAL_PITCH = 197.328125;
+
+  function measuredHarness() {
+    const gridStore = useGridStore();
+    gridStore.sizeLevel = 3; // the 6-column step
+    gridStore.thumbnailMode = "square";
+    gridStore.thumbnailSize = 256;
+    gridStore.compactMode = false;
+    const cols = gridStore.columns;
+    // Rendered cards, laid out REAL_PITCH px apart row to row.
+    const cards = Array.from({ length: cols * 4 }, (_, i) => ({
+      getBoundingClientRect: () => ({ top: Math.floor(i / cols) * REAL_PITCH }),
+    }));
+    const scrollWrapper = ref({
+      scrollTop: 0,
+      clientHeight: VIEWPORT_H,
+      clientWidth: CONTAINER_W,
+    });
+    const gridContainer = ref({
+      clientWidth: CONTAINER_W,
+      getBoundingClientRect: () => ({ width: CONTAINER_W }),
+      querySelectorAll: (selector) => (selector === ".image-card" ? cards : []),
+    });
+    const vs = useVirtualScroll(
+      scrollWrapper,
+      gridContainer,
+      reactive({}),
+      computed(() => 600),
+      { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
+    );
+    return { vs, cols };
+  }
+
+  it("takes the row height from the rendered grid, not from an estimate", async () => {
+    const { vs } = measuredHarness();
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+
+    expect(vs.rowHeight.value).toBe(REAL_PITCH);
+  });
+
+  it("moves the top spacer by exactly the rows a window shift removes", async () => {
+    const { vs, cols } = measuredHarness();
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+
+    // initialRender keeps the buffer at 0, so renderStart is visibleStart.
+    vs.visibleStart.value = 0;
+    vs.visibleEnd.value = cols * 4;
+    const spacerAtTop = vs.topSpacerHeight.value;
+    // The spacer is a grid item with a gap after it. Dropped at the top, it
+    // takes that gap with it, and every row moves on the first window shift.
+    expect(spacerAtTop).toBeGreaterThan(0);
+
+    for (const rowsAbove of [1, 2, 37]) {
+      vs.visibleStart.value = rowsAbove * cols;
+      vs.visibleEnd.value = (rowsAbove + 4) * cols;
+      expect(
+        vs.topSpacerHeight.value - spacerAtTop,
+        `spacer for ${rowsAbove} rows above`,
+      ).toBe(rowsAbove * REAL_PITCH);
+    }
   });
 });

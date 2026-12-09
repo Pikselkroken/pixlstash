@@ -3359,28 +3359,41 @@ def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
     client = _client(server)
     started = set(server.export_tasks)
 
+    flag = (422, "Invalid boolean 'maybe'")
     resp = client.get("/pictures/export", params={"favourite": "maybe"})
-    assert resp.status_code == 422, resp.text
+    assert (resp.status_code, resp.json().get("detail")) == flag
     resp = client.post(
         "/pictures/export/folder",
         params={"destination": str(tmp_path), "unscored": "maybe"},
     )
-    assert resp.status_code == 422, resp.text
+    assert (resp.status_code, resp.json().get("detail")) == flag
     # Read by the listing and by the task, not by the PredicateFilter.
-    for bad, status in (
-        ({"set_mode": "maybe"}, 400),
-        ({"only_deleted": "maybe"}, 422),
-        ({"sort": "maybe"}, 400),
-        ({"descending": "maybe"}, 422),
-        ({"shared_only": "maybe"}, 422),
-        ({"apply_tag_filter": "maybe"}, 422),
+    for bad, refusal in (
+        ({"set_mode": "maybe"}, (400, "Invalid set_mode")),
+        ({"only_deleted": "maybe"}, flag),
+        ({"sort": "maybe"}, (400, "'maybe' is not a valid SortMechanism")),
+        ({"descending": "maybe"}, flag),
+        ({"shared_only": "maybe"}, flag),
+        ({"apply_tag_filter": "maybe"}, flag),
+        (
+            {"face_cluster": "1"},
+            (422, "face_cluster needs one person's character_id"),
+        ),
+        (
+            {"inbox": "7d", "character_id": "3", "face_cluster": "1"},
+            (422, "face_cluster needs one person's character_id"),
+        ),
+        (
+            {"sort": "CHARACTER_LIKENESS"},
+            (400, "reference_character_id is required for CHARACTER_LIKENESS sort"),
+        ),
     ):
         resp = client.get("/pictures/export", params=bad)
-        assert resp.status_code == status, resp.text
+        assert (resp.status_code, resp.json().get("detail")) == refusal
         resp = client.post(
             "/pictures/export/folder", params={"destination": str(tmp_path), **bad}
         )
-        assert resp.status_code == status, resp.text
+        assert (resp.status_code, resp.json().get("detail")) == refusal
     assert set(server.export_tasks) == started
 
 

@@ -1,9 +1,5 @@
 <template>
-  <div
-    class="studio-pane studio-view"
-    :style="dockShown ? { '--wb-dock-h': `${workbench.dockHeight}px` } : undefined"
-    data-testid="studio-view"
-  >
+  <div class="studio-pane studio-view" data-testid="studio-view">
     <StudioScene
       v-if="openKind === 'scene'"
       :key="`scene-${openId}`"
@@ -14,7 +10,7 @@
       @renaming="go({ rename: null }, { replace: true })"
       @close="closeLightbox"
       @go="openItem"
-      @changed="onSceneChanged"
+      @changed="store.refresh()"
       @item-sheets="emit('item-sheets', $event)"
       @new-person="(project, done) => emit('new-person', project, done)"
     />
@@ -303,9 +299,6 @@
       />
     </div>
 
-    <!-- The Workbench, docked under whichever section is open. -->
-    <StudioWorkbenchDock v-if="dockShown" />
-
     <Teleport to="body">
       <div
         v-if="cardMenu"
@@ -455,7 +448,6 @@ import DrawProgress from "../widgets/DrawProgress.vue";
 import DrawPlaceholder from "../widgets/DrawPlaceholder.vue";
 import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
 import StudioScene from "./StudioScene.vue";
-import StudioWorkbenchDock from "./StudioWorkbenchDock.vue";
 import { characterThumbnailUrl } from "../../api/characters";
 import { pictureThumbnailUrl } from "../../api/pictures";
 import { listPictureSets } from "../../api/pictureSets";
@@ -469,8 +461,6 @@ import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import { isReadOnly } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
@@ -503,7 +493,6 @@ const emit = defineEmits(["item-sheets", "new-person"]);
 const route = useRoute();
 const router = useRouter();
 const store = useStudioStore();
-const workbench = useWorkbenchStore();
 const noticeStore = useNoticeStore();
 const { confirm } = useConfirm();
 const locationDraw = useLocationDrawStore();
@@ -565,18 +554,6 @@ const openId = computed(() => Number(String(route.query.open || "").split(":")[1
 function go(patch, { replace = false } = {}) {
   const to = { path: "/studio", query: studioQuery(route.query, patch) };
   return replace ? router.replace(to) : router.push(to);
-}
-
-// The owner's alone: a share link has no Workbench.
-const dockShown = computed(() => workbench.docked && !isReadOnly.value);
-
-// A scene changed, its shoots ending among it: their takes land on the
-// Workbench server-side, so the dock reads it again and names the scene.
-function onSceneChanged() {
-  store.refresh();
-  if (isReadOnly.value) return;
-  const scene = (store.overview.scenes || []).find((s) => s.id === openId.value);
-  workbench.refresh({ from: scene?.name || "" });
 }
 
 // The route says the scope on the way in (a reload, a link, the title bar);
@@ -1318,8 +1295,7 @@ const setOptions = computed(() => {
   return [
     { label: "Pick a set", value: "", disabled: true },
     ...allSets.value
-      // Not the Workbench: listed, it would stop being one.
-      .filter((s) => !used.has(s.id) && s.id !== workbench.setId)
+      .filter((s) => !used.has(s.id))
       .map((s) => ({ label: s.name, value: String(s.id) })),
   ];
 });
@@ -1342,18 +1318,6 @@ async function addSet() {
 <style scoped>
 .studio-view {
   position: relative;
-}
-
-/* An item's or a scene's lightbox shares the column with the Workbench dock
-   (StudioWorkbenchDock), so it takes what the dock leaves. */
-.studio-view > .studio-lightbox {
-  flex: 1;
-  height: auto;
-}
-
-/* The selection pill floats over the end of the grid, above the dock. */
-.studio-view > .selbar-float {
-  bottom: calc(var(--wb-dock-h, 0px) + var(--space-5));
 }
 
 .studio-filter {

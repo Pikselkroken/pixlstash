@@ -21,6 +21,7 @@ import { useFilterStore } from "./stores/useFilterStore";
 import { useGridStore } from "./stores/useGridStore";
 import { useSidebarStore } from "./stores/useSidebarStore";
 import { useWorkflowTemplatesStore } from "./stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "./stores/useWorkflowOperationsStore";
 import { useStudioStore } from "./stores/useStudioStore";
 import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useTrainingStore } from "./stores/useTrainingStore";
@@ -35,6 +36,7 @@ import { useSnapshotsStore } from "./stores/useSnapshotsStore";
 import { useTasksStore } from "./stores/useTasksStore";
 import { useOperationStore } from "./stores/useOperationStore";
 import { useEntityListsStore } from "./stores/useEntityListsStore";
+import { useLightboxWindowStore } from "./stores/useLightboxWindowStore";
 import { createPictureSet } from "./api/pictureSets";
 import { errorDetail } from "./utils/apiError";
 import { buildingSetOf, freeTrainingSetName } from "./utils/trainingSetBuild";
@@ -134,6 +136,9 @@ const GuideView = defineAsyncComponent(
 const StudioView = defineAsyncComponent(
   () => import("./components/views/StudioView.vue"),
 );
+const OperationInspector = defineAsyncComponent(
+  () => import("./components/panels/OperationInspector.vue"),
+);
 const TemplateInspector = defineAsyncComponent(
   () => import("./components/panels/TemplateInspector.vue"),
 );
@@ -169,6 +174,7 @@ const filterStore = useFilterStore();
 const gridStore = useGridStore();
 const sidebarStore = useSidebarStore();
 const workflowTemplatesStore = useWorkflowTemplatesStore();
+const workflowOperationsStore = useWorkflowOperationsStore();
 const studioStore = useStudioStore();
 const trainingStore = useTrainingStore();
 const userPrefsStore = useUserPrefsStore();
@@ -887,6 +893,14 @@ watch(
 // modifier there so a white card does not read as foreign chrome (§2.5).
 const lightboxOpen = ref(false);
 const noticeOnDark = computed(() => lightboxOpen.value);
+// The detached Lightbox (#3331). In its own window the grid's sidebar is not
+// drawn: the Lightbox covers the rest. In the main window the rail is told
+// which picture is out there, so it does not show that picture twice.
+const lightboxWindow = useLightboxWindowStore();
+function attachLightbox() {
+  if (lightboxWindow.isLightboxWindow) gridContainer.value?.attachLightboxToMain();
+  else lightboxWindow.attach();
+}
 
 // ── The grid's closed stats rail (visual-language "Closed inspector") ─────
 //
@@ -1134,10 +1148,14 @@ defineExpose({
         :install-type="installType"
         :check-for-updates="userPrefsStore.checkForUpdates"
         :active-library-name="activeLibraryName"
+        :lightbox-open="lightboxOpen"
         @open-settings="openSettingsDialog"
+        @detach-lightbox="gridContainer?.detachLightbox()"
+        @attach-lightbox="attachLightbox"
       />
       <div
         class="file-manager"
+        :class="{ 'file-manager--lightbox-window': lightboxWindow.isLightboxWindow }"
         :inert="librarySwitchOverlayOpen"
         :aria-hidden="librarySwitchOverlayOpen ? 'true' : undefined"
       >
@@ -1376,6 +1394,7 @@ defineExpose({
                 @update:lightbox-open="lightboxOpen = $event"
                 @open-duplicates="handleSelectDuplicates({})"
                 @face-clusters="faceClustersCharacter = $event"
+                @open-set="handleSelectSet({ id: $event.id, label: $event.name })"
                 @open-settings="openSettingsDialog"
                 @open-import="openImportDialog"
                 @local-import="handleLocalImport"
@@ -1422,8 +1441,12 @@ defineExpose({
         <!-- The Studio draws its inspector inside its own lightboxes. -->
         <template v-else-if="isStudioView || isGuideView"></template>
         <template v-else>
+        <!-- An operation's page has its own too: what its menu lists. -->
         <TemplateInspector
           v-if="isWorkflowsView && workflowTemplatesStore.shown"
+        />
+        <OperationInspector
+          v-else-if="isWorkflowsView && workflowOperationsStore.shown"
         />
         <WorkflowTab v-else-if="isWorkflowsView" />
         <ModelsRail v-else-if="isModelsView" />
@@ -1433,6 +1456,11 @@ defineExpose({
           :view-name="activeCategoryLabel"
           :pictures="railPictures"
           :covered="lightboxOpen"
+          :detached-picture-id="
+            lightboxWindow.detached && lightboxWindow.live
+              ? lightboxWindow.shownId
+              : null
+          "
           :score-of="(card) => gridContainer?.scoreOf(card) ?? card.score ?? 0"
           @set-score="(card, n) => gridContainer?.setScore(card, n)"
           @toggle-favourite="(ids) => gridContainer?.toggleFavourite(ids)"
@@ -1440,7 +1468,6 @@ defineExpose({
             (id, text) => gridContainer?.updateDescriptionForImage(id, text)
           "
           @lightbox-change="(change) => gridContainer?.handleLightboxChange(change)"
-          @tags-applied="(change) => gridContainer?.handleTagsApplied(change)"
         />
         </template>
         <!-- Lightbox teleports here: it lies over the centre column and

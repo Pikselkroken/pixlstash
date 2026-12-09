@@ -45,7 +45,12 @@ const push = vi.fn();
 // produces `from: undefined` — which is a link that does not come back.
 const route = reactive({ name: "workflows", path: "/workflows", query: {} });
 vi.mock("vue-router", () => ({
-  useRouter: () => ({ push }),
+  useRouter: () => ({
+    push,
+    replace: ({ query }) => {
+      route.query = query;
+    },
+  }),
   useRoute: () => route,
 }));
 
@@ -136,6 +141,7 @@ import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useOperationStore } from "../../stores/useOperationStore";
 
@@ -532,6 +538,60 @@ describe("the empty state", () => {
     // Everything the folder brought in: the library, Imported from it.
     expect(useFilterStore().importedFromFilter).toBe("/srv/incoming");
     expect(push).toHaveBeenCalledWith({ name: "all-pictures" });
+  });
+});
+
+// ── An operation's page ───────────────────────────────────────────────────
+describe("an operation's page", () => {
+  it("opens from ?operation=, and taking the link away goes back to the grid", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint" };
+    const wrapper = mountView();
+    await flush();
+    expect(operations.shown).toBe("inpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
+
+    route.query = {};
+    await flush();
+    expect(operations.shown).toBe(null);
+    expect(wrapper.find(".owp").exists()).toBe(false);
+  });
+
+  it("drops the link when the sidebar leaves the linked page", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint", keep: "1" };
+    mountView();
+    await flush();
+    expect(operations.shown).toBe("inpaint");
+
+    // The sidebar's "All workflows" (pickPlace) changes only the store.
+    operations.shown = null;
+    await flush();
+    expect(route.query).toEqual({ keep: "1" });
+    expect(operations.shown).toBe(null);
+  });
+
+  it("moves the link to another operation picked in the sidebar", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint" };
+    const wrapper = mountView();
+    await flush();
+
+    // The sidebar's pickOperation changes only the store.
+    operations.shown = "outpaint";
+    await flush();
+    expect(route.query).toEqual({ operation: "outpaint" });
+    expect(operations.shown).toBe("outpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
+  });
+
+  it("keeps a page picked in the sidebar, which has no link", async () => {
+    const operations = useWorkflowOperationsStore();
+    operations.shown = "outpaint";
+    const wrapper = mountView();
+    await flush();
+    expect(operations.shown).toBe("outpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
   });
 });
 
@@ -1348,7 +1408,7 @@ describe("the browse toolbar", () => {
       "utf8",
     );
     expect(source).toMatch(/\.wfv-search \{[^}]*flex: 0 1 260px;[^}]*min-width: 96px;/);
-    expect(source).toMatch(/\.wfv-toolbar \{[^}]*height: 36px;/);
+    expect(source).toMatch(/\.wfv-toolbar \{[^}]*height: var\(--toolbar-height\);/);
   });
 });
 

@@ -29,6 +29,7 @@ function makeHarness() {
       (img) => !drop.has(String(img.id)),
     );
   });
+  const skipNextWsRefresh = ref(false);
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -41,7 +42,7 @@ function makeHarness() {
     lightboxOpen: ref(false),
     pendingLightboxGridRefresh: ref(false),
     preserveScrollOnNextFetch: ref(false),
-    skipNextWsRefresh: ref(false),
+    skipNextWsRefresh,
     gridContainer: ref(null),
     guestSessionId: ref(null),
     guestConsentState: ref(null),
@@ -56,7 +57,7 @@ function makeHarness() {
     updateVisibleThumbnails: vi.fn(),
     removeImagesById,
   });
-  return { scoring, allGridImages, removeImagesById };
+  return { scoring, allGridImages, removeImagesById, skipNextWsRefresh };
 }
 
 beforeEach(() => {
@@ -106,5 +107,17 @@ describe("scoring while the unscored filter is on", () => {
     await h.scoring.applyScoresByEntries([["2", 4]]);
     expect(h.removeImagesById).not.toHaveBeenCalled();
     expect(h.allGridImages.value.map((i) => i.score)).toEqual([0, 4, null]);
+  });
+});
+
+// The lightbox puts its own copy back when applyScore says nothing was stored.
+describe("a rating the server refuses", () => {
+  it("says so, and leaves the next live refresh alone", async () => {
+    const h = makeHarness();
+    expect(await h.scoring.applyScore({ id: 1 }, 3)).toBe(true);
+    applyScores.mockRejectedValueOnce(new Error("refused"));
+    expect(await h.scoring.applyScore({ id: 2 }, 4)).toBe(false);
+    expect(h.skipNextWsRefresh.value).toBe(false);
+    expect(h.allGridImages.value.find((i) => i.id === 2).score).toBe(0);
   });
 });

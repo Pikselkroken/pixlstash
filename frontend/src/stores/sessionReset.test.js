@@ -64,7 +64,6 @@ import { useOperationStore } from "./useOperationStore";
 import { useLibrariesStore } from "./useLibrariesStore";
 import { useModelShelfStore } from "./useModelShelfStore";
 import { useStudioStore } from "./useStudioStore";
-import { useWorkbenchStore } from "./useWorkbenchStore";
 import { useGuideStore } from "./useGuideStore";
 import { useModelFoldersStore } from "./useModelFoldersStore";
 import { useFolderMappingStore } from "./useFolderMappingStore";
@@ -74,6 +73,7 @@ import { useImportFoldersStore } from "./useImportFoldersStore";
 import { useInboxStore } from "./useInboxStore";
 import { useWorkflowsStore } from "./useWorkflowsStore";
 import { useWorkflowTemplatesStore } from "./useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "./useWorkflowOperationsStore";
 import { useRunDialogStore } from "./useRunDialogStore";
 import { useFilterStore } from "./useFilterStore";
 import { useFavouritesStore } from "./useFavouritesStore";
@@ -132,17 +132,6 @@ const STORES = [
       s.loaded = true;
     },
     isEmpty: (s) => s.overview.scenes.length === 0 && !s.loaded,
-  },
-  {
-    // The pictures on the owner's Workbench: owner-only, like the Studio.
-    name: "useWorkbenchStore",
-    use: useWorkbenchStore,
-    seed: (s) => {
-      s.setId = 4;
-      s.pictureIds = [1];
-      s.loaded = true;
-    },
-    isEmpty: (s) => s.pictureIds.length === 0 && s.setId == null && !s.loaded,
   },
   {
     // The model rows are hub-side facts about this machine, but each one
@@ -246,6 +235,25 @@ const STORES = [
       !s.loaded &&
       s.comfyuiUrl === "" &&
       s.selectedKeys.length === 0,
+  },
+  {
+    // Which workflows each operation's menu lists: owner-only hub rows, so
+    // none of it survives a credential change.
+    name: "useWorkflowOperationsStore",
+    use: useWorkflowOperationsStore,
+    seed: (s) => {
+      s.choices = {
+        ...s.choices,
+        inpaint: { listed: ["manual:a"], off: [], default_id: "manual:a" },
+      };
+      s.loaded = true;
+      s.shown = "inpaint";
+    },
+    isEmpty: (s) =>
+      s.choices.inpaint.listed.length === 0 &&
+      s.choices.inpaint.default_id === null &&
+      !s.loaded &&
+      s.shown === null,
   },
   {
     // Filter form state otherwise, but it also carries the owner's ComfyUI
@@ -727,6 +735,8 @@ describe("the store matrix is complete", () => {
     "useExportStore.js": "export dialog form state",
     "useGenStackPrefsStore.js": "localStorage view preference",
     "useGridStore.js": "grid layout and display toggles",
+    "useLightboxWindowStore.js":
+      "whether the Lightbox is detached, and the picture id it shows",
     "useNoticeStore.js": "transient toast queue",
     "useScrapheapRetentionStore.js":
       "server-level policy from server-config.json, identical for every " +

@@ -5,7 +5,6 @@ import { clearGuestScoreSession } from "../../api/pictures";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
-import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
 import { VSwitch } from "vuetify/components";
 import AppSelect from "../widgets/AppSelect.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -76,12 +75,11 @@ const WHEEL_ACTION_OPTIONS = [
   { id: "browse", label: "Browse pictures" },
 ];
 
-// Tag chip size (#2139): one CSS variable on the root, set by the store. The
-// three steps are the type ramp's 11, 12 and 13px.
-const tagClipboard = useTagClipboardStore();
-const CHIP_SIZE_OPTIONS = [
-  { id: "compact", label: "Compact" },
-  { id: "comfortable", label: "Comfortable" },
+// Font size: the root font size, set by the store. Every type token is in
+// rem, so all text scales with it: 82.5%, as today, or 125%.
+const FONT_SIZE_OPTIONS = [
+  { id: "small", label: "Small" },
+  { id: "medium", label: "Medium" },
   { id: "large", label: "Large" },
 ];
 
@@ -187,7 +185,7 @@ async function clearGuestSession() {
 <template>
   <div>
     <!-- Grid: two pairs. Thumbnail layout + Sidebar width, then the sidebar
-         thumbnail slider + Chip size. Each pair's grid flows by column, so a
+         thumbnail slider + Font size. Each pair's grid flows by column, so a
          setting's title, desc and control line up with its neighbour's. -->
     <SettingsSection title="Grid" class="pair-section" first>
       <div class="pair-set">
@@ -261,15 +259,15 @@ async function clearGuestSession() {
           />
         </div>
 
-        <div class="pair-title">Chip size</div>
+        <div class="pair-title">Font size</div>
         <div class="pair-body">
-          <!-- Not `full`: equal thirds of a half-width column cut
-               "Comfortable" short, so each option takes its own label's width. -->
           <Segmented
-            :model-value="tagClipboard.chipSize"
-            :options="CHIP_SIZE_OPTIONS"
-            aria-label="Chip size"
-            @update:model-value="(id) => tagClipboard.setChipSize(id)"
+            class="pair-seg"
+            full
+            :model-value="userPrefs.fontSize"
+            :options="FONT_SIZE_OPTIONS"
+            aria-label="Font size"
+            @update:model-value="(id) => userPrefs.setFontSize(id)"
           />
         </div>
       </div>

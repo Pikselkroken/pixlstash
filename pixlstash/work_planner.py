@@ -41,8 +41,9 @@ class WorkPlanner:
     MIN_INTERVAL_S = 0.05
     MAX_INTERVAL_S = 10.0
     BACKOFF_FACTOR = 1.8
-    # How long stop() waits for the loop thread, and how long start() waits for
-    # a previous thread that is still winding down.
+    # How long stop() waits for the loop thread, how long start() waits for a
+    # previous thread that is still winding down, and how long detach_finders()
+    # waits for a find_task() of a finder it removes.
     STOP_JOIN_TIMEOUT_S = 5.0
 
     @staticmethod
@@ -353,14 +354,19 @@ class WorkPlanner:
         so a finder that `depends_on()` one of them is not blocked for ever
         waiting for a report that will never come again.
 
-        It returns once no `find_task()` of theirs is running, and a cycle
-        under way gives them no further turn. Tasks they already found are
-        left alone.
+        It returns once no `find_task()` of theirs is running. A task such a
+        call found is handed back to its finder rather than submitted, and a
+        cycle under way gives them no further turn. Tasks already submitted
+        are left alone.
 
         The `_finder_name_by_task_type` entry is deliberately kept: it is how
         `depends_on()` resolves a TaskType to the name `_finder_exhausted` is
         keyed by. Popping it made the exhausted flag written below unreachable,
         so the dependent finder blocked for ever anyway.
+
+        Raises:
+            RuntimeError: A `find_task()` of theirs is still running
+                `STOP_JOIN_TIMEOUT_S` later. The finders stay detached.
         """
         removed = set()
         with self._lock:
@@ -378,8 +384,16 @@ class WorkPlanner:
             self._finder_order_idx = 0
             # A cycle under way may be in one of their find_task() calls, which
             # could read what the caller changes once this returns.
-            while any(name in removed for name in self._finding):
-                self._finding_done.wait()
+            if not self._finding_done.wait_for(
+                lambda: not removed.intersection(self._finding),
+                timeout=self.STOP_JOIN_TIMEOUT_S,
+            ):
+                searching = ", ".join(sorted(removed.intersection(self._finding)))
+                raise RuntimeError(
+                    f"WorkPlanner detached {searching}, but its find_task() is "
+                    f"still running {self.STOP_JOIN_TIMEOUT_S}s later. A finder "
+                    "is blocked."
+                )
         return removed
 
     def registered_finder_names(self) -> set:
@@ -625,22 +639,31 @@ class WorkPlanner:
 
             task_id = getattr(task, "id", None)
             with self._lock:
-                current_inflight = int(self._inflight_by_finder.get(finder_name, 0))
-                self._inflight_by_finder[finder_name] = current_inflight + 1
-                self._finder_exhausted[finder_name] = False
-                # Armed *before* submit, because a runner that completes the
-                # task synchronously calls back before submit() returns and the
-                # flag has to be visible by then. Captured so the failure path
-                # can put it back: see the rollback below.
-                previous_all_done_pending = self._all_done_pending.get(
-                    finder_name, False
-                )
-                self._all_done_pending[finder_name] = True
-                if finder_name not in self._pass_stats:
-                    self._pass_stats[finder_name] = _PassStats(
-                        started_at=time.perf_counter()
+                # detach_finders() may have removed the finder while
+                # find_task() ran. It returns once that call ends, and its
+                # caller may then cancel the queue. Checked under the lock
+                # that guards the writes below, so no detach lands between.
+                detached = finder not in self._task_finders
+                if not detached:
+                    current_inflight = int(self._inflight_by_finder.get(finder_name, 0))
+                    self._inflight_by_finder[finder_name] = current_inflight + 1
+                    self._finder_exhausted[finder_name] = False
+                    # Armed *before* submit, because a runner that completes the
+                    # task synchronously calls back before submit() returns and the
+                    # flag has to be visible by then. Captured so the failure path
+                    # can put it back: see the rollback below.
+                    previous_all_done_pending = self._all_done_pending.get(
+                        finder_name, False
                     )
-                stalled_since = self._stalled_since.pop(finder_name, None)
+                    self._all_done_pending[finder_name] = True
+                    if finder_name not in self._pass_stats:
+                        self._pass_stats[finder_name] = _PassStats(
+                            started_at=time.perf_counter()
+                        )
+                    stalled_since = self._stalled_since.pop(finder_name, None)
+            if detached:
+                self._release_unsubmitted(finder, task, "its finder was detached")
+                break
             if stalled_since is not None:
                 logger.warning(
                     "[PIPELINE_STALL] %s refilled after %.2fs",

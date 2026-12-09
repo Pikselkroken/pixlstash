@@ -190,11 +190,11 @@
 }
 
 .grid-content-area {
-  /* Offset for the absolutely-positioned 36px toolbar. Set 2px under the toolbar
+  /* Offset for the absolutely-positioned toolbar. Set 2px under the toolbar
      height so the grid content tucks right beneath the toolbar's bottom border
      with no dark seam (the toolbar overlays the 2px, so nothing is clipped).
      This is the band's offset, not a control height: it is not --control-h-bar. */
-  --selbar-height: 34px;
+  --selbar-height: calc(var(--toolbar-height) - 2px);
   /* Container context for the floating SelectionBar's `@container selbar`
      query. The bar itself is `width: max-content` and cannot host the
      container (inline-size containment collapses the pill - see the note in
@@ -234,8 +234,8 @@
   border: 1px solid rgba(var(--v-theme-on-surface), 0.14);
   border-radius: var(--radius-pill);
   color: rgb(var(--v-theme-on-surface));
-  font-size: 0.72em;
-  font-weight: 600;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
   line-height: 1;
   padding: var(--space-2) var(--space-4);
   white-space: nowrap;
@@ -265,8 +265,8 @@
   border: 1px solid rgba(var(--v-theme-on-surface), 0.14);
   border-radius: var(--radius-pill);
   color: rgb(var(--v-theme-on-surface));
-  font-size: 0.74em;
-  font-weight: 600;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
   line-height: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -605,6 +605,43 @@
   height: 100%;
   position: relative;
   aspect-ratio: 1 / 1;
+}
+/* A set dragged over a card (#3320): a ring in the set's colour and a tip
+   naming what the drop does. A refused drop gets a neutral ring and the
+   reason. Pointer-inert: the drop lands on the container under it. */
+.set-drop-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 var(--space-1) var(--set-drop-color),
+    0 0 0 var(--space-1) var(--set-drop-color);
+  pointer-events: none;
+  z-index: var(--z-dropdown);
+}
+.set-drop-ring--refused {
+  box-shadow: 0 0 0 var(--space-1) rgba(var(--v-theme-on-surface), 0.25);
+}
+.set-drop-tip {
+  position: absolute;
+  left: var(--space-2);
+  bottom: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-2));
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--elevation-3);
+}
+.set-drop-ring--refused .set-drop-tip {
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 /* Justified mode: width/height come from the packed layout's inline styles;
    the square aspect ratio must not fight them. object-fit: cover stays on the
@@ -1185,7 +1222,7 @@
   display: flex;
   align-items: center;
   gap: 0;
-  height: 36px;
+  height: var(--toolbar-height);
   background: rgb(var(--v-theme-surface-variant));
   border-top: 1px solid rgba(var(--v-theme-on-surface), 0.12);
   color: rgb(var(--v-theme-on-surface-variant));

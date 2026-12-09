@@ -9,13 +9,15 @@ so this test guards against it directly.
 """
 
 import asyncio
+import concurrent.futures
 import logging
 import threading
 import time
 from pathlib import Path
 
 import pytest
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.websockets import WebSocketState
 
 from pixlstash.event_types import EventType
 from pixlstash.utils.request_origin import origin_client_id_var
@@ -368,6 +370,57 @@ def test_a_client_whose_send_fails_is_dropped_with_a_log(caplog):
     assert "example-send-refused" in record.getMessage()
 
 
+@pytest.mark.parametrize(
+    ("raised", "state"),
+    [
+        (WebSocketDisconnect(1006), WebSocketState.CONNECTED),
+        (RuntimeError("example-closed"), WebSocketState.DISCONNECTED),
+    ],
+    ids=["peer-gone", "closed-here"],
+)
+def test_a_tab_that_closed_is_dropped_at_debug(caplog, raised, state):
+    """A send to a tab that closed is ordinary, so it adds no warning."""
+
+    class _Ws:
+        application_state = state
+
+        async def send_json(self, payload):
+            raise raised
+
+    hub = _hub_with(_Ws())
+    with caplog.at_level(logging.DEBUG, logger="pixlstash.ws.broadcaster"):
+        asyncio.run(hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [7]))
+
+    assert hub._ws_clients == []
+    dropped = [r for r in caplog.records if "Dropped" in r.getMessage()]
+    assert [r.levelno for r in dropped] == [logging.DEBUG]
+
+
+def test_a_payload_that_cannot_be_built_logs_its_traceback_once(caplog):
+    """A builder bug fails every event of its kind; one traceback says so."""
+    hub = WsBroadcasterMixin()
+
+    def failed(exc):
+        future = concurrent.futures.Future()
+        future.set_exception(exc)
+        return future
+
+    with caplog.at_level(logging.DEBUG, logger="pixlstash.ws.broadcaster"):
+        for _ in range(3):
+            hub._log_broadcast_failure(
+                EventType.MODELS_ARRIVED, failed(ValueError("example-bad-id"))
+            )
+        hub._log_broadcast_failure(
+            EventType.MODELS_ARRIVED, failed(TypeError("example-bad-type"))
+        )
+
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [type(r.exc_info[1]) for r in errors] == [ValueError, TypeError]
+    repeats = [r for r in caplog.records if r.levelno == logging.DEBUG]
+    assert len(repeats) == 2
+    assert all(r.exc_info is None for r in repeats)
+
+
 def test_a_client_whose_sends_fail_together_is_logged_once(caplog):
     class _Ws:
         async def send_json(self, payload):
@@ -391,12 +444,13 @@ def test_a_client_whose_sends_fail_together_is_logged_once(caplog):
 
 @pytest.mark.parametrize(
     "value",
-    [Path("example-output.png"), "example-\udcff.png"],
-    ids=["path", "surrogate"],
+    [Path("example-output.png"), "example-\udcff.png", float("nan"), float("inf")],
+    ids=["path", "surrogate", "nan", "infinity"],
 )
 def test_a_plugin_value_a_socket_cannot_send_drops_no_tab(value):
-    """A plugin fills the progress payload. A value the socket cannot send
-    fails that broadcast, and the tab still gets the next event."""
+    """A plugin fills the progress payload. A value the socket cannot send,
+    or the tab cannot parse, fails that broadcast, and the tab still gets the
+    next event."""
     frames = []
 
     async def receive():

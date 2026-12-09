@@ -129,22 +129,6 @@
             </div>
           </template>
         </Tooltip>
-        <!-- On the Workbench (W): olive while this picture is on the
-             Workbench of the project on show; a press puts it on or takes it
-             off. The band's wrench shows the Workbench itself. -->
-        <AppBarButton
-          v-if="image && !isReadOnly"
-          icon="wrench-outline"
-          :active="onWorkbench"
-          :aria-pressed="onWorkbench ? 'true' : 'false'"
-          aria-keyshortcuts="W"
-          :tooltip="onWorkbench ? 'Take off the Workbench (W)' : 'Put on the Workbench (W)'"
-          data-testid="lightbox-workbench"
-          @click.stop="toggleWorkbench"
-        >
-          On the Workbench
-          <kbd class="fm-kbd" aria-hidden="true">W</kbd>
-        </AppBarButton>
         <span class="lightbox-topbar-spacer"></span>
 
         <!-- Set and Project float their menus (`float-menu`): the topbar
@@ -230,10 +214,10 @@
           aria-keyshortcuts="F"
           @click.stop="toggleFullscreen"
         />
-        <!-- Narrow windows have no rail, so the rating comes back here as a
-             menu. -->
+        <!-- Windows of 720px or less have no rail, so the rating comes back
+             here as a menu. -->
         <v-menu
-          v-if="image && isMobile"
+          v-if="image && railDropped"
           v-model="starMenuOpen"
           location="bottom end"
           origin="top end"
@@ -474,6 +458,29 @@
                    one is being drawn, and a face's box for as long as its crop
                    is clicked on. Out of the way while a selection is being
                    painted. -->
+              <!-- Detail face's pick mode: every face, the picked one ringed. -->
+              <template v-if="lightboxReady && facePick.state.active">
+                <button
+                  v-for="face in facePick.state.faces"
+                  :key="`pick-${face.face_id}`"
+                  type="button"
+                  class="face-pick-box"
+                  :class="{
+                    'face-pick-box--picked':
+                      face.face_id === facePick.state.pickedId,
+                    'face-pick-box--blocked': !!facePick.blockedReason(face),
+                  }"
+                  :style="facePickBoxStyle(face)"
+                  :aria-pressed="
+                    face.face_id === facePick.state.pickedId ? 'true' : 'false'
+                  "
+                  :aria-label="`Pick ${facePick.label(face)}`"
+                  @pointerdown.stop
+                  @click.stop="facePick.pick(face)"
+                >
+                  <span class="face-pick-label">{{ facePick.label(face) }}</span>
+                </button>
+              </template>
               <template v-if="lightboxReady && !paintActive">
                 <div
                   v-if="
@@ -569,6 +576,14 @@
                 class="lightbox-draw-rect"
                 :style="drawRectStyle"
               ></div>
+              <!-- A skin detail set drawn over the picture, not saved (Edit tab). -->
+              <img
+                v-if="skinPreview && sidebarTab === 'edit'"
+                class="skin-detail-preview"
+                :src="skinPreview.url"
+                alt=""
+                :style="wordLayerStyle(lightboxDims)"
+              />
               <!-- The Edit tab's selection and crop frame (Paint tools). -->
               <PaintLayer
                 v-if="paintActive && lightboxReady"
@@ -829,6 +844,37 @@
         <!-- The tools themselves are in the Edit tab; the options of the one
              in hand that act on the picture (combine mode, tolerance, crop
              framings) float above it. Brush size is in the tab too. -->
+        <div
+          v-if="facePick.state.active && !chromeHidden"
+          class="face-pick-bar"
+          role="toolbar"
+          aria-label="Detail face"
+        >
+          <span class="face-pick-bar-text" role="status">
+            {{ facePickBarText }}
+          </span>
+          <AppButton
+            size="sm"
+            variant="ghost"
+            on-dark
+            key-hint="esc"
+            @click.stop="facePick.stop()"
+          >
+            Cancel
+          </AppButton>
+          <AppButton
+            size="sm"
+            variant="primary"
+            on-dark
+            key-hint="enter"
+            data-testid="face-pick-confirm"
+            :tooltip="facePick.confirmReason.value"
+            :aria-disabled="facePick.confirmReason.value ? 'true' : undefined"
+            @click.stop="facePick.confirm()"
+          >
+            Detail face…
+          </AppButton>
+        </div>
         <PaintOptionsBar
           v-if="paintActive && !chromeHidden && paintOptionsShown"
           :paint="paint"
@@ -905,13 +951,7 @@
           />
         </template>
         <template v-if="band !== 'pictures'" #clip>
-          <LightboxWorkbenchShelf
-            v-if="band === 'workbench'"
-            :current-id="image?.id ?? null"
-            @show="(id) => showEditResult(id)"
-          />
           <VideoStoryboard
-            v-else
             :src="storyboardSrc"
             :duration="videoMeta.duration"
             :media="videoRef"
@@ -977,7 +1017,7 @@
             @tags-applied="onTagsApplied"
             @lightbox-change="(payload) => emit('lightbox-change', payload)"
           >
-            <template v-if="!isMobile" #faces-footer>
+            <template v-if="!railDropped" #faces-footer>
               <AppButton
                 size="sm"
                 on-dark
@@ -1038,6 +1078,7 @@
           :comfyui-progress="comfyuiProgress"
           :comfyui-progress-percent="comfyuiProgressPercent"
           :paint="paint"
+          :face-picking="facePick.state.active"
           :apply-to-ids="applyToIds"
           :comfyui-configured="comfyuiConfigured"
           @show-picture="showEditResult"
@@ -1210,8 +1251,34 @@
                     </div>
                   </div>
                 </v-menu>
+                <!-- Detail face: a pick mode on the picture, as Crop is, that
+                     opens the Run popup on the face-detailer built-in. -->
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  on-dark
+                  icon-left="face-recognition"
+                  data-testid="lightbox-detail-face"
+                  :tooltip="detailFaceTitle"
+                  :aria-pressed="facePick.state.active ? 'true' : 'false'"
+                  :aria-disabled="detailFaceBlocked ? 'true' : undefined"
+                  :aria-label="
+                    detailFaceBlocked
+                      ? `Detail face: ${detailFaceTitle}`
+                      : undefined
+                  "
+                  @click.stop="detailFaceBlocked || toggleFacePick()"
+                >
+                  Detail face
+                </AppButton>
               </div>
             </div>
+            <SkinDetailSection
+              v-if="image?.id"
+              :picture="image"
+              @run-plugin="(request) => emit('run-plugin', request)"
+              @preview="skinPreview = $event"
+            />
           </template>
         </LightboxEditPanel>
       </AppInspector>
@@ -1325,11 +1392,12 @@ import InspectorEdgeTab from "../widgets/InspectorEdgeTab.vue";
 import CharacterEditor from "../editors/CharacterEditor.vue";
 import LightboxDescriptionPanel from "./LightboxDescriptionPanel.vue";
 import LightboxFilmstrip from "./LightboxFilmstrip.vue";
-import LightboxWorkbenchShelf from "./LightboxWorkbenchShelf.vue";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
+import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
 import PaintOptionsBar from "./PaintOptionsBar.vue";
+import { useFacePick } from "../../composables/useFacePick";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import {
   MODE_TOOLS,
@@ -1348,7 +1416,6 @@ import VideoStoryboard from "../widgets/VideoStoryboard.vue";
 import { isDescriptionSentinel } from "../../utils/descriptions";
 import { videoCopyNotice } from "../../utils/videoCopy";
 import { FAVOURITE_KEY } from "../../stores/useFavouritesStore";
-import { WORKBENCH_KEY, useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import Tooltip from "../widgets/Tooltip.vue";
 import ViewBackButton from "../widgets/ViewBackButton.vue";
 import {
@@ -1470,6 +1537,10 @@ const props = defineProps({
   // The view the picture was opened from ("All Pictures", a set's name): the
   // toolbar's way back names where it goes.
   viewLabel: { type: String, default: "Back" },
+  // False in the detached Lightbox window (#3331): a window on another screen
+  // is not an overlay, so Escape, a click on the dark area and a middle click
+  // leave it up. The back button still closes it.
+  dismissable: { type: Boolean, default: true },
 });
 
 const {
@@ -1990,7 +2061,8 @@ function setLightboxImageById(nextId) {
         ? { smartScore: existingSmartScore }
         : {}),
       // Preserve the locally-edited score. `target` here is the frozen navigation
-      // snapshot captured on open, so it carries the pre-edit score. Re-applying it
+      // snapshot captured on open; the score/heart write-back watcher keeps it
+      // in step, but only once the edit's own reactive flush has run. Re-applying it
       // for the same image would clobber an optimistic rating change (a 0 toggle is a
       // valid edit, hence the != null guard rather than a truthiness check).
       ...(isSameImage && existingScore != null ? { score: existingScore } : {}),
@@ -3077,18 +3149,9 @@ function setScore(n) {
   }
   // Score is label/curation data: a locked picture can't be re-scored.
   if (isCurrentLocked.value) return;
-  image.value.score = toggleScore(image.value.score, n);
-  emit("apply-score", image.value, image.value.score);
-}
-
-// The Workbench of the project on show (useWorkbenchStore).
-const workbench = useWorkbenchStore();
-if (!isReadOnly.value && !workbench.loaded) workbench.refresh();
-const onWorkbench = computed(() =>
-  image.value ? workbench.has(image.value.id) : false,
-);
-function toggleWorkbench() {
-  if (image.value) workbench.toggle([image.value.id]);
+  const previous = image.value.score;
+  image.value.score = toggleScore(previous, n);
+  emit("apply-score", image.value, image.value.score, previous);
 }
 
 // The owner's heart is not label data, so a locked picture can still take one.
@@ -3096,6 +3159,82 @@ function toggleFavourite() {
   if (!image.value || isReadOnly.value || !props.favouritable) return;
   image.value.favourite = !image.value.favourite;
   emit("apply-favourite", image.value, image.value.favourite);
+}
+
+// A rating or heart changed here lives on `image.value`, a copy. Moving to
+// another picture and back rebuilds that copy from the snapshot frozen on open
+// or, for a stack member, from the members read for the filmstrip - both
+// still holding the old values, and the metadata merge lets them win (#3339).
+// So write the change back into both. Watching rather than patching in
+// setScore/toggleFavourite also carries back a refused heart's revert that
+// lands while the reader is still on the picture (one that lands after they
+// moved on mutates the old copy, which this cannot see).
+watch(
+  [
+    () => image.value?.id,
+    () => image.value?.score,
+    () => image.value?.favourite,
+  ],
+  ([id, score, favourite], [previousId] = []) => {
+    if (id == null || String(id) !== String(previousId ?? "")) return;
+    const key = String(id);
+    const patch = (item) =>
+      String(item?.id) === key &&
+      (item.score !== score || item.favourite !== favourite)
+        ? { ...item, score, favourite }
+        : item;
+    const frozen = frozenAllImages.value;
+    if (Array.isArray(frozen) && frozen.some((item) => patch(item) !== item)) {
+      frozenAllImages.value = frozen.map(patch);
+    }
+    let membersChanged = false;
+    const nextMembers = new Map();
+    for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+      const images = entry?.images;
+      if (Array.isArray(images) && images.some((m) => patch(m) !== m)) {
+        membersChanged = true;
+        nextMembers.set(stackId, { ...entry, images: images.map(patch) });
+      } else {
+        nextMembers.set(stackId, entry);
+      }
+    }
+    if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
+  },
+);
+
+/**
+ * Put back a rating or heart the server refused, wherever this Lightbox holds
+ * the picture: on screen, in the frozen snapshot, in a stack's members. Only
+ * where it still shows the refused value, so a later change the reader made
+ * on top is kept. The grid calls this once the save has failed, which is
+ * often after the reader has moved on to another picture.
+ *
+ * @param {number|string} id - the picture.
+ * @param {"score"|"favourite"} field
+ * @param {*} refused - the value the save tried to store.
+ * @param {*} previous - the value to put back.
+ */
+function restoreRating(id, field, refused, previous) {
+  const key = String(id);
+  const restore = (item) =>
+    String(item?.id) === key && item[field] === refused
+      ? { ...item, [field]: previous }
+      : item;
+  if (String(image.value?.id) === key && image.value[field] === refused) {
+    image.value[field] = previous;
+  }
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(restore);
+  const nextMembers = new Map();
+  for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+    nextMembers.set(
+      stackId,
+      Array.isArray(entry?.images)
+        ? { ...entry, images: entry.images.map(restore) }
+        : entry,
+    );
+  }
+  lightboxExpandedStackMembers.value = nextMembers;
 }
 
 function showPrevImage() {
@@ -3305,6 +3444,18 @@ function handleKeydown(e) {
   if (filmstripMenu.value) {
     if (e.key === "Escape") closeFilmstripMenu();
     return;
+  }
+  if (facePick.state.active && !isEditableElement(e.target)) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      facePick.stop();
+      return;
+    }
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.repeat) {
+      e.preventDefault();
+      facePick.confirm();
+      return;
+    }
   }
 
   // Ctrl+Enter is the Edit tab's Run wherever focus is while the tab is on
@@ -3585,7 +3736,7 @@ function handleKeydown(e) {
       // The Faces panel, not the lightbox, wherever focus was left.
       namingFaces.value = false;
       railPictureRef.value?.focusPencil();
-    } else {
+    } else if (props.dismissable) {
       emit("close");
     }
   } else if (["ArrowLeft", "Left", "ArrowUp", "Up"].includes(e.key)) {
@@ -3671,21 +3822,16 @@ function handleKeydown(e) {
     !e.altKey
   ) {
     toggleFavourite();
-  } else if (
-    e.key.toLowerCase() === WORKBENCH_KEY &&
-    !e.ctrlKey &&
-    !e.metaKey &&
-    !e.altKey &&
-    !isReadOnly.value
-  ) {
-    // On the Edit tab W is the Colour wand (handlePaintKey, above).
-    e.preventDefault();
-    toggleWorkbench();
   }
 }
 
 const isMobile = ref(false);
 const MOBILE_BREAKPOINT = 900;
+// The rail (and its toggle) goes only below the desktop app's smallest window
+// (800 px), so a small desktop window keeps its inspector. Lightbox.css drops
+// the rail at the same width.
+const railDropped = ref(false);
+const RAIL_BREAKPOINT = 720;
 // Teleport target, found on mount (see `onMounted`); null in a test that
 // mounts the lightbox on its own, which then draws it in place.
 const lightboxHost = ref(null);
@@ -3701,6 +3847,7 @@ let lastTouchEndTime = 0;
 function updateViewportMetrics() {
   if (typeof window !== "undefined") {
     isMobile.value = window.innerWidth <= MOBILE_BREAKPOINT;
+    railDropped.value = window.innerWidth <= RAIL_BREAKPOINT;
   }
 }
 
@@ -3777,7 +3924,7 @@ function handleMiddleClick(event) {
   if (middleClickKept(event)) return;
   if (menuWasOpenOnPointerDown) return;
   event.preventDefault();
-  emit("close");
+  if (props.dismissable) emit("close");
 }
 
 // ── Media context menu (right-click / keyboard) ────────────────────────────
@@ -3909,7 +4056,7 @@ function handleLightboxClick(event) {
   // Ahead of the chrome branches: the dark area closes whether the chrome is
   // shown or hidden.
   if (isDarkAreaClick(event, target)) {
-      emit("close");
+    if (props.dismissable) emit("close");
     return;
   }
   if (chromeHidden.value) {
@@ -3971,7 +4118,7 @@ function isEditKey(e) {
  * `display: none` - opening the tab there would arm the Paint layer over the
  * picture with no toolbox in sight. */
 const editTabOffered = computed(
-  () => editTabShown.value && !paintActive.value && !isMobile.value,
+  () => editTabShown.value && !paintActive.value && !railDropped.value,
 );
 
 /** E and the canvas's Edit chip: the Edit tab, in a pane opened for it if the
@@ -3992,7 +4139,7 @@ function toggleSidebar() {
 }
 
 const edgeTabShown = computed(
-  () => !!image.value && !inspectorShown.value && !isMobile.value,
+  () => !!image.value && !inspectorShown.value && !railDropped.value,
 );
 /** What the closed inspector's edge tab names: the tab it reopens on. */
 const edgeTabLabel = computed(
@@ -4544,19 +4691,12 @@ const videoError = ref(null); // set to MediaError when browser can't play the v
 // one switch away from the set's pictures. The choice holds while the
 // lightbox steps: pictures always show the filmstrip, videos what was last
 // chosen. A clip whose storyboard cannot be made keeps the filmstrip.
-// The Workbench shelf is the band's third view, on pictures and videos alike,
-// and the owner's alone: a share link has no Workbench.
 const BAND_PICTURES = {
   id: "pictures",
   label: "Pictures in this view",
   icon: "image-multiple",
 };
 const BAND_CLIP = { id: "clip", label: "Frames of this clip", icon: "movie" };
-const BAND_WORKBENCH = {
-  id: "workbench",
-  label: "The Workbench",
-  icon: "wrench-outline",
-};
 const bandShows = ref("clip");
 const storyboardMissingId = ref(null);
 const storyboardShown = computed(
@@ -4576,12 +4716,10 @@ const storyboardSrc = computed(() => {
 const bandOptions = computed(() => [
   BAND_PICTURES,
   ...(storyboardShown.value ? [BAND_CLIP] : []),
-  ...(isReadOnly.value ? [] : [BAND_WORKBENCH]),
 ]);
 /** What the band shows now: the choice, where this picture offers it. */
 const band = computed({
   get: () => {
-    if (bandShows.value === "workbench" && !isReadOnly.value) return "workbench";
     if (bandShows.value === "clip" && storyboardShown.value) return "clip";
     return "pictures";
   },
@@ -4931,6 +5069,77 @@ const paint = usePaintSelection({
 const paintActive = computed(
   () =>
     editTabShown.value && inspectorShown.value && sidebarTab.value === "edit",
+);
+// ── Detail face: pick a face, then the Run popup on the face detailer ─────
+const facePick = useFacePick({
+  pictureId: computed(() => image.value?.id ?? null),
+  pictureUrl: fullImageSrc,
+  runDialogStore,
+});
+const detailFaceBlocked = computed(
+  () =>
+    !image.value ||
+    isSupportedVideoFile(getLightboxFormat(image.value)) ||
+    paint.hasSelection.value,
+);
+const detailFaceTitle = computed(() => {
+  if (image.value && isSupportedVideoFile(getLightboxFormat(image.value))) {
+    return "Detail face works on still pictures";
+  }
+  if (paint.hasSelection.value) return SELECTION_BLOCKS_REASON;
+  return facePick.state.active
+    ? "Stop picking a face"
+    : "Redraw a face with its person's LoRA, keeping its expression";
+});
+const facePickBarText = computed(() => {
+  const face = facePick.picked.value;
+  if (facePick.state.loading) return "Finding the faces…";
+  if (!face) return facePick.confirmReason.value;
+  const who = facePick.nameOf(face);
+  const whose = who ? `${who}'s face` : "This face";
+  return facePick.state.faces.length > 1
+    ? `${whose} · click another face to switch`
+    : whose;
+});
+function toggleFacePick() {
+  // One mode at a time: the paint tools are put down, as Crop puts them down.
+  if (!facePick.state.active) paint.setTool(null);
+  facePick.toggle();
+}
+/** A face's box on the media, in the space the face overlays use. */
+function facePickBoxStyle(face) {
+  const { width, height } = facePick.state;
+  const dims = lightboxDims.value;
+  if (!width || !height || !dims?.naturalWidth) return { display: "none" };
+  // The detail boxes are in the picture as shown; the overlay maps pixels of
+  // the natural size, which is the same picture at another scale.
+  const sx = dims.naturalWidth / width;
+  const sy = dims.naturalHeight / height;
+  const [x1, y1, x2, y2] = face.bbox;
+  const { left, top, width: w, height: h, display } = getOverlayBoxStyle(
+    [x1 * sx, y1 * sy, x2 * sx, y2 * sy],
+    "",
+  );
+  return { left, top, width: w, height: h, display };
+}
+// Another picture, or the Edit tab off screen, puts the mode down.
+watch(
+  () => [image.value?.id, paintActive.value],
+  () => {
+    if (facePick.state.active) facePick.stop();
+  },
+);
+watch(
+  () => paint.tool.value,
+  (tool) => {
+    if (tool && facePick.state.active) facePick.stop();
+  },
+);
+watch(
+  () => runDialogStore.facePickAgain,
+  () => {
+    if (paintActive.value) toggleFacePick();
+  },
 );
 // ── Extend: the view holds the extended canvas ─────────────────────────────
 // The layout already fits the picture to the stage, so the canvas is fitted
@@ -5614,6 +5823,15 @@ function onTouchEnd(event) {
 }
 
 const faceBboxes = ref([]);
+// The Edit tab's skin detail preview ({url, label}), drawn over the picture.
+const skinPreview = ref(null);
+// A preview belongs to the picture it was drawn for; another picture starts without one.
+watch(
+  () => image.value?.id,
+  () => {
+    skinPreview.value = null;
+  },
+);
 const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
@@ -6567,9 +6785,42 @@ function extractFrame(target = null) {
   });
 }
 
+/**
+ * What travels with the Lightbox between windows (#3331): the inspector's
+ * tab and the Edit tab's typed instruction. A description being typed is not
+ * here: the field drops its draft on blur, which clicking Detach or Attach
+ * already is.
+ */
+function handoffState() {
+  return {
+    tab: chosenSidebarTab.value,
+    instruction: editPanelRef.value?.instruction?.() ?? "",
+  };
+}
+
+// The Edit tab may mount after the handoff lands (the picture still loading).
+let pendingInstruction = "";
+watch(editPanelRef, (panel) => {
+  if (!panel || !pendingInstruction) return;
+  panel.setInstruction(pendingInstruction);
+  pendingInstruction = "";
+});
+
+function restoreHandoff(state) {
+  if (!state) return;
+  if (state.tab) chosenSidebarTab.value = state.tab;
+  pendingInstruction = state.instruction || "";
+  if (editPanelRef.value && pendingInstruction) {
+    editPanelRef.value.setInstruction(pendingInstruction);
+    pendingInstruction = "";
+  }
+}
+
 defineExpose({
   // The picture on screen, which the grid selects when the reader closes.
   currentPicture: () => image.value,
+  handoffState,
+  restoreHandoff,
   saveMedia,
   saveMediaAs,
   copyMedia,
@@ -6585,6 +6836,7 @@ defineExpose({
   showSegmentation: () => {
     showDetections.value = true;
   },
+  restoreRating,
 });
 </script>
 <style scoped src="./Lightbox.css"></style>

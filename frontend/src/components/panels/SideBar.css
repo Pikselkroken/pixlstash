@@ -49,15 +49,15 @@
    visual-language.md §5.1, "Child rows".
 
    Geometry, all from the row's padding edge: `--tree-row-start` is where a
-   top-level person or set row's content (its mark) begins, two section
-   steps in; a child's spacer (`--tree-spacer`) puts its
+   top-level person or set row's content (its mark) begins, one and a half
+   section steps in (36px; two read as too deep); a child's spacer (`--tree-spacer`) puts its
    mark under its parent's name; `--tree-x` is where its guide falls inside
    that spacer. The template computes both per level (utils/setTree.js).
    --------------------------------------------------------------------------- */
 .sidebar-media-list .sidebar-section-scroll {
   --sidebar-thumb-size: var(--sidebar-entity-thumb, 20px);
   --tree-row-start: calc(
-    var(--row-pad, var(--space-3)) + 2 * var(--indent-step)
+    var(--row-pad, var(--space-3)) + 1.5 * var(--indent-step)
   );
 }
 
@@ -155,12 +155,31 @@
   display: none;
 }
 
-/* With a caret in the slot the line runs into the slot until it meets the
-   chevron, which an MDI glyph draws from about 5px into its 16px box. Ending
-   at the slot's edge left the line hanging short of the caret. */
-.sidebar-tree-kid--parent .sidebar-tree-spacer::after,
+/* The three-quarter step (utils/setTree.js) puts a child's caret on its
+   parent's guide line, so a parent child draws no tick and its line stops at
+   the caret's box: it resumes below unless the row is the last, whose elbow
+   would sit under the caret. A mask, not a fill behind the caret: the row
+   under it may be hovered or selected. Each gradient is measured over the
+   pseudo-element's own box, which for the last row ends at the row's middle. */
+.sidebar-tree-kid--parent .sidebar-tree-spacer::after {
+  display: none;
+}
+
+.sidebar-tree-kid--parent .sidebar-tree-spacer::before {
+  --caret-gap: linear-gradient(
+    #000 calc(50% - var(--gutter-glyph) / 2),
+    transparent 0 calc(50% + var(--gutter-glyph) / 2),
+    #000 0
+  );
+  -webkit-mask-image: var(--caret-gap);
+  mask-image: var(--caret-gap);
+}
+
 .sidebar-tree-kid--parent.sidebar-tree-kid--last .sidebar-tree-spacer::before {
-  right: calc(var(--gutter-glyph) - var(--space-2));
+  --caret-gap: linear-gradient(
+    #000 calc(100% - var(--gutter-glyph) / 2),
+    transparent 0
+  );
 }
 
 /* The line from an open parent's mark down to its row's bottom edge, where
@@ -218,7 +237,7 @@
   /* Restated here, not inherited: a custom property is computed where it is
      declared, so the section's --tree-row-start was built from the section's
      own padding and put every stub and caret in a group 5px off its line. */
-  --tree-row-start: calc(var(--row-pad) + 2 * var(--indent-step));
+  --tree-row-start: calc(var(--row-pad) + 1.5 * var(--indent-step));
   --sidebar-right-edge: calc(var(--space-3) - var(--tree-group-inset));
   /* Not the 100% `.sidebar-character-group` carries: with the margin that
      pushes the counts past the rail's edge. */
@@ -936,10 +955,11 @@
   z-index: var(--z-raised);
 }
 
-/* Items within People/Sets sit two section steps in: their caret under the
-   head's label, their mark one step past it. */
+/* Items within People/Sets sit one and a half section steps in (36px): their
+   mark half a step past the head's label, their caret a step before the mark.
+   Must match --tree-row-start above. */
 .sidebar-section-scroll .sidebar-list-item {
-  --depth: 2;
+  --depth: 1.5;
 }
 
 .sidebar-section-block .sidebar-section-header {

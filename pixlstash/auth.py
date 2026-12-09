@@ -211,6 +211,9 @@ READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
+        # Tag counts over a selection - a pure GROUP BY that scope-filters its
+        # ids (see tags.tag_summary).
+        "/api/v1/pictures/tags/summary",
         "/api/v1/pictures/guest-scores",
         "/api/v1/pictures/guest-scores/session",
         # Membership lookup endpoints use POST for body size but are semantically read-only.
@@ -274,11 +277,9 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # (Open with). LOOPBACK_OWNER_ONLY at the gate; untemplated (the picture
         # is a query parameter) precisely so it can sit on this belt.
         "/api/v1/open-with",
-        # The Studio's scenes, cast and items (#2819), and the pictures on a
-        # Workbench; its templated reads sit under the /api/v1/studio/ prefix
-        # below.
+        # The Studio's scenes, cast and items (#2819); its templated reads sit
+        # under the /api/v1/studio/ prefix below.
         "/api/v1/studio/overview",
-        "/api/v1/studio/workbench",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path
@@ -386,6 +387,7 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/users/me/shared-resource-ids",
         "/api/v1/users/me/token",
         "/api/v1/workflows",
+        "/api/v1/workflow-operations",
         # The looks the owner's pictures were made with (v1.12 F6): their
         # prompts verbatim, across a whole stack. `/api/v1/recipes/` is in the
         # prefix belt below and refuses this today, but a prefix is the
@@ -793,6 +795,11 @@ class AuthService:
         # Set by ``Server``; left None for a Vault built without one (tests, the
         # CLI tools), where minting is not exercised.
         self.library_uuid_provider = None
+        # Called with no arguments once a full restore's drain has closed every
+        # socket, with the gate still closed. ``Server`` rolls the updates
+        # epoch here, so only a socket opened after the restore carries the
+        # new one. Left None without a server.
+        self.on_restore_drained = None
         # The *active library's* database, as distinct from ``self._db``, which
         # is the hub. This service is not purely identity: guest sessions are
         # per-library state and stay in the vault (plan §9), so the guest-session
@@ -1292,6 +1299,8 @@ class AuthService:
                         "restore; authentication remains disabled."
                     )
                 self._restore_admission_condition.wait(timeout=remaining)
+        if self.on_restore_drained is not None:
+            self.on_restore_drained()
 
     def reopen_auth_after_restore(self) -> None:
         """Re-enable authentication after a fully successful restore."""

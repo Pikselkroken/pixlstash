@@ -366,7 +366,7 @@
         + {{ hiddenSingles }} more on one picture
       </button>
       <p v-if="tagDataCapped" class="rail-tags__note">
-        Tags of the first {{ MAX_TAG_FETCH }}.
+        Counts cover all {{ n.toLocaleString() }} selected.
       </p>
     </div>
 
@@ -430,6 +430,9 @@
           class="rail-tags__note rail-tags__note--error"
         >
           Some pictures' rejected tags couldn't be read.
+        </p>
+        <p v-if="tagDataCapped" class="rail-tags__note">
+          Rejected tags of the first {{ MAX_TAG_FETCH }}.
         </p>
         <div v-if="shownRejected.length" class="rail-tags__chips">
           <span
@@ -643,6 +646,7 @@ import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
 import { confirmRetag } from "../../composables/confirmRetag";
+import { confirmTagRemoval } from "../../composables/confirmTagRemoval";
 import {
   MAX_TAG_FETCH,
   useSelectionTags,
@@ -744,7 +748,6 @@ const {
   addTagToRemaining,
   addTagsToAll,
   confirmPredictionOnAll,
-  rejectTagOnAll,
 } = useSelectionTags(() => props.ids, {
   onApplied: (payload) => emit("tags-applied", payload),
 });
@@ -942,26 +945,38 @@ const isDragSource = (from, name) =>
   drag.value?.from === from && drag.value.names.includes(name);
 
 /**
- * ×: the tag goes and the tagger is told it was wrong, one gesture, so one
- * undo step. Several tags (a selection) are one gesture too.
+ * ×: the tag goes from every selected picture and the tagger is told it was
+ * wrong (the server records that with the removal), one gesture, so one undo
+ * step. Several tags (a selection) are one gesture too, and a large one asks
+ * once first, not once per tag.
  */
 async function removeAndReject(...tags) {
+  // A tag the summary missed is counted only from the pictures read one by
+  // one, but the removal reaches the whole selection: ask about all of it.
+  const asked = tags.map((t) =>
+    t.fromRows && tagDataCapped.value
+      ? { ...t, count: totalWithTagData.value }
+      : t,
+  );
+  if (!(await confirmTagRemoval(asked))) return;
   const batchId = newOperationBatchId();
-  for (const t of tags) {
-    await removeTagFromAll(t, { batchId });
-    await rejectTagOnAll(t, { batchId });
-  }
+  for (const t of tags) await removeTagFromAll(t, { batchId });
 }
 
-/** A part-tinted chip's click adds it to the rest of the selection. */
-const addsToRest = (t) => !readOnly.value && t.count < totalWithTagData.value;
+/**
+ * A part-tinted chip's click adds it to the rest of the selection. Not past
+ * the read cap: there "the rest" is every picture not read one by one, a
+ * request each, so the click selects instead (#3323).
+ */
+const addsToRest = (t) =>
+  !readOnly.value && !tagDataCapped.value && t.count < totalWithTagData.value;
 
 function chipTip(t) {
   if (many.value) {
     const total = totalWithTagData.value;
     if (t.count === total) return `On all ${total}`;
     const rest = total - t.count;
-    return readOnly.value
+    return !addsToRest(t)
       ? `On ${t.count} of ${total}`
       : `On ${t.count} of ${total} · click to add it to the other ${rest}`;
   }
@@ -1698,6 +1713,8 @@ defineExpose({
   /** The caret is in the tag field: a host defers re-renders that would blur it. */
   editing: focused,
   pasteClipboard,
+  /** The pictures' tags are still being read. */
+  loading: tagDataLoading,
 });
 </script>
 
@@ -1868,7 +1885,7 @@ defineExpose({
   background: rgba(var(--ink), var(--a));
   /* A colour-named chip sets --chip-ink (tagColour.js); the rest stay on-surface. */
   color: rgb(var(--chip-ink, var(--v-theme-on-surface)));
-  font-size: var(--tag-chip-font, var(--text-xs));
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 

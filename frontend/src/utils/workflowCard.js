@@ -28,7 +28,13 @@
 //                                       // name row and the type chip both
 //                                       // read it, so one fact has one voice
 //     models: [{ name, title, icon, base_model, base_model_folded, kind,
-//               quant, slot_label }],   // the workflow's BASE card's
+//               quant, slot_label, base_model_canonical }],
+//                                       // the workflow's BASE card's
+//                                       // `base_model_canonical` is the
+//                                       // known base model the file was
+//                                       // identified as (`Qwen-Image`),
+//                                       // filename guesses included, or null:
+//                                       // what `baseModelOf` groups by
 //                                       // EVERY key is always present: these
 //                                       // are Pydantic defaults, so an
 //                                       // absent value arrives as null and
@@ -437,6 +443,17 @@ export function baseModels(card) {
  */
 export function modelDisplayName(model) {
   return model?.title || model?.name || null;
+}
+
+/**
+ * The base model a model slot is a file OF, for the Workflows sidebar's Base
+ * model list: the known base model it was identified as, else the shelf's own
+ * free-text base model, else the file itself (`name`), so a fine-tune nothing
+ * names a base for is still listed rather than dropped. A fine-tune, a quant
+ * and a variant of one base model share it.
+ */
+export function baseModelOf(model) {
+  return model?.base_model_canonical || model?.base_model || model?.name || null;
 }
 
 /**

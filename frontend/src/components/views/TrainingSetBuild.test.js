@@ -81,6 +81,23 @@ vi.mock("../../api/workflows", () => ({
   sheetCopyWorkflow: gen.sheetCopyWorkflow,
 }));
 
+// The Character sheet menu as the owner ticked it on its page: every workflow
+// the test lists, the most recently used first.
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: async () => {
+    const latest = await gen.listWorkflowCards.mock.results.at(-1)?.value;
+    const listed = [...(latest?.cards || [])]
+      .sort((a, b) => String(b.last_used || "").localeCompare(String(a.last_used || "")))
+      .map((card) => card.id);
+    return {
+      operations: { character_sheet: { listed, off: [], default_id: null } },
+    };
+  },
+  setOperationChoice: async (operation, choice) => ({
+    operations: { [operation]: choice },
+  }),
+}));
+
 import TrainingSetBuild from "./TrainingSetBuild.vue";
 import CharacterSheetStep from "../io/CharacterSheetStep.vue";
 import PicturePicker from "../widgets/PicturePicker.vue";

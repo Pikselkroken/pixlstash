@@ -319,7 +319,7 @@
 
             <div class="tbm-section">
               <span class="tbm-label">Overlays</span>
-              <div class="tbm-grid-3">
+              <div class="tbm-grid-2">
                 <button
                   v-for="ovl in gbOverlayOptions"
                   :key="ovl.key"
@@ -857,6 +857,13 @@ const gbShowProblemIconModel = computed({
   },
 });
 
+const gbShowSetTabsModel = computed({
+  get: () => gridStore.showSetTabs,
+  set: (v) => {
+    gridStore.showSetTabs = Boolean(v);
+  },
+});
+
 const gbOverlayOptions = computed(() => [
   {
     key: "faces",
@@ -897,6 +904,19 @@ const gbOverlayOptions = computed(() => [
       },
     },
   },
+  {
+    key: "sets",
+    label: "Sets",
+    icon: "mdi-bookmark-outline",
+    model: {
+      get value() {
+        return gbShowSetTabsModel.value;
+      },
+      set value(v) {
+        gbShowSetTabsModel.value = v;
+      },
+    },
+  },
 ]);
 
 const gbExpandAllStacksDisabled = computed(() => {
@@ -923,9 +943,9 @@ const gbCollapseAllStacksDisabled = computed(
   background: rgba(var(--v-theme-toolbar), 0.95);
   padding: 0 var(--space-3);
   margin: 0;
-  height: 36px;
-  /* 1px divider along the bottom. box-sizing:border-box keeps the bar at 36px
-     (the border sits inside), so this doesn't grow the toolbar.
+  height: var(--toolbar-height);
+  /* 1px divider along the bottom. box-sizing:border-box keeps the bar at
+     --toolbar-height (the border sits inside), so this doesn't grow the toolbar.
      POINT OF TRUTH for the shell band's box recipe: `.dq-toolbar`
      (DuplicateQueue.vue) copies `height`/`box-sizing`/zero vertical padding
      from here so the two bars never step (guardrail in Toolbar.test.js).

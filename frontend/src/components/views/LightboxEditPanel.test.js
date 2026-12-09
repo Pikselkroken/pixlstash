@@ -14,6 +14,21 @@ vi.mock("../../api/workflows", () => ({
   preflightWorkflowRun: (...a) => preflightWorkflowRun(...a),
   runWorkflowCard: (...a) => runWorkflowCard(...a),
 }));
+// The Inpaint and Outpaint menus as the owner ticked them on their pages:
+// every inpaint and outpaint workflow these tests use, unless a test says.
+const TICKED = ["i2", "fill", "fill2", "out", "out2"];
+const listOperationChoices = vi.fn();
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: (...a) => listOperationChoices(...a),
+}));
+function tick(inpaint, outpaint = inpaint) {
+  listOperationChoices.mockResolvedValue({
+    operations: {
+      inpaint: { listed: inpaint, off: [], default_id: null },
+      outpaint: { listed: outpaint, off: [], default_id: null },
+    },
+  });
+}
 vi.mock("../../api/pictures", () => ({
   getPictureMetadata: vi.fn(async () => ({ stack_id: null })),
   pictureThumbnailUrl: (id) => `/thumb/${id}`,
@@ -42,6 +57,14 @@ const CARDS = [
   { id: "out", name: "Widen", type: "outpaint", type_label: "Outpaint" },
   { id: "i2i", name: "Relight", type: "img2img", type_label: "Image to Image" },
 ];
+
+// Enough edit cards that the picker offers its find field.
+const MANY = Array.from({ length: 12 }, (_, i) => ({
+  id: `e${i}`,
+  name: i === 7 ? "Stormy sky" : `Edit ${i}`,
+  type: "img2img",
+  type_label: "Image to Image",
+}));
 
 const checkedRow = (wrapper) =>
   wrapper.find("[role=menuitemradio][aria-checked=true]").text();
@@ -90,6 +113,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   push.mockReset();
   listWorkflowCards.mockReset().mockResolvedValue({ cards: CARDS });
+  tick(TICKED);
   preflightWorkflowRun.mockReset().mockResolvedValue({ ok: true, groups: [] });
   runWorkflowCard
     .mockReset()
@@ -239,13 +263,7 @@ describe("the Edit tab", () => {
   it("offers a find field only once the list is long enough to scroll", async () => {
     expect((await mountPanel()).find("input[aria-label='Find a workflow']").exists())
       .toBe(false);
-    const many = Array.from({ length: 12 }, (_, i) => ({
-      id: `e${i}`,
-      name: i === 7 ? "Stormy sky" : `Edit ${i}`,
-      type: "img2img",
-      type_label: "Image to Image",
-    }));
-    listWorkflowCards.mockResolvedValue({ cards: many });
+    listWorkflowCards.mockResolvedValue({ cards: MANY });
     const wrapper = await mountPanel();
     const find = wrapper.find("input[aria-label='Find a workflow']");
     // Enter with nothing typed keeps the card in use, not the first row.
@@ -255,13 +273,6 @@ describe("the Edit tab", () => {
     await find.setValue("STORMY");
     const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(rows).toEqual(["Stormy sky, Image to Image"]);
-    // The Enter that commits a composition is the input method's.
-    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
-      await find.trigger("keydown", { key: "Enter", ...init });
-    }
-    expect(
-      wrapper.find("[role=menuitemradio][aria-checked=true]").exists(),
-    ).toBe(false);
     // Enter takes the one it found.
     await find.trigger("keydown", { key: "Enter" });
     expect(checkedRow(wrapper)).toBe("Stormy sky, Image to Image");
@@ -269,6 +280,28 @@ describe("the Edit tab", () => {
     expect(wrapper.findAll("[role=menuitemradio]")).toHaveLength(0);
     expect(wrapper.find("[role=menu]").text()).not.toContain("No workflow matches.");
     expect(wrapper.find("[role=status]").text()).toBe("No workflow matches.");
+  });
+
+  it("leaves the keys of a composition to the input method", async () => {
+    listWorkflowCards.mockResolvedValue({ cards: MANY });
+    const wrapper = await mountPanel();
+    const find = wrapper.find("input[aria-label='Find a workflow']");
+    await find.setValue("STORMY");
+    // The Enter that commits a composition is the input method's.
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "Enter", ...init });
+    }
+    expect(
+      wrapper.find("[role=menuitemradio][aria-checked=true]").exists(),
+    ).toBe(false);
+    // So is the arrow that moves through its candidates.
+    const focus = vi.spyOn(wrapper.find(".ctx-item").element, "focus");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "ArrowDown", ...init });
+    }
+    expect(focus).not.toHaveBeenCalled();
+    await find.trigger("keydown", { key: "ArrowDown" });
+    expect(focus).toHaveBeenCalledOnce();
   });
 
   it("says why when there is nothing to run the picture through", async () => {
@@ -851,6 +884,22 @@ function fakePaint(steps = []) {
 const RECT = { tool: "rect", mode: "new", box: [0, 0, 0.5, 1] };
 const INPAINT = { id: "fill", name: "Fill", type: "inpaint", type_label: "Inpaint" };
 
+describe("the Edit tab's Inpaint and Outpaint workflows", () => {
+  it("lists only the ticked ones, and ends with a row that opens their page", async () => {
+    const other = { id: "fill2", name: "Patch", type: "inpaint", type_label: "Inpaint" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT, other] });
+    tick(["fill2"], []);
+    const wrapper = await mountPanel();
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Relight, Image to Image", "Patch, Inpaint"]);
+    await wrapper.find(".edit-choose").trigger("click");
+    expect(push).toHaveBeenCalledWith({
+      name: "workflows",
+      query: { operation: "inpaint" },
+    });
+  });
+});
+
 describe("the Edit tab with the Paint tools", () => {
   it("wears Esc on Clear only while no tool is in hand", async () => {
     listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT] });
@@ -896,13 +945,15 @@ describe("the Edit tab with the Paint tools", () => {
     const rows = () => wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
-    expect(wrapper.text()).toContain("What should change?");
+    // One label, "Prompt", in every mode; the placeholder and the tips say what to write.
+    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
+    expect(wrapper.find("textarea").attributes("placeholder")).toBe("Make the sky stormy");
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
     expect(rows()).toEqual(["Fill, Inpaint"]);
     // The prompt box asks for what goes in the selection, and says how.
-    expect(wrapper.text()).toContain("What goes there?");
+    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toContain("scarf");
     paint.hasSelection.value = false;
     await flush();
@@ -1152,7 +1203,6 @@ describe("the Edit tab with Extend", () => {
     expect(checkedRow(wrapper)).toBe("Widen, Outpaint");
     expect(rows(wrapper)).toEqual(["Widen, Outpaint"]);
     // The prompt asks for the new area, and says how for an edit model.
-    expect(wrapper.text()).toContain("What goes in the new area?");
     expect(wrapper.find("textarea").attributes("placeholder")).toBe(
       "The rest of the room, same light",
     );

@@ -1,0 +1,10 @@
+canonical_face_model.obj is MediaPipe's canonical face model, from
+https://github.com/google-ai-edge/mediapipe (mediapipe/modules/face_geometry/data/),
+Copyright The MediaPipe Authors, licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+anchors.json holds where InsightFace's 68 and 106-point landmarks sit on that canonical
+face, solved by PixlStash's own research from its demo pictures.
+
+freckle_program.json holds the numbers of the freckle generator (skin_detail/build.py), set by PixlStash's
+own research.

@@ -151,23 +151,3 @@ describe("paste", () => {
     expect(lastNotice()).toBe("Couldn't paste the tags.");
   });
 });
-
-describe("chip size", () => {
-  it("is hydrated, saved and written to the root variable", async () => {
-    const store = useTagClipboardStore();
-    store.hydrate({ tag_chip_size: "compact" });
-    expect(store.chipSize).toBe("compact");
-    await store.setChipSize("large");
-    expect(patchUserConfig).toHaveBeenCalledWith({ tag_chip_size: "large" });
-    await Promise.resolve();
-    expect(
-      document.documentElement.style.getPropertyValue("--tag-chip-font"),
-    ).toBe("var(--text-sm)");
-  });
-
-  it("falls back to comfortable on an unknown value", () => {
-    const store = useTagClipboardStore();
-    store.hydrate({ tag_chip_size: "huge" });
-    expect(store.chipSize).toBe("comfortable");
-  });
-});

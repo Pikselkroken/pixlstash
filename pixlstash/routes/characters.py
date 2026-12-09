@@ -47,6 +47,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.picture_set_tree import lift_children
+from pixlstash.services.skin_detail_service import remove_character_maps
 from pixlstash.services.project_membership_service import (
     character_project_ids,
     reconcile_entity_projects_change,
@@ -1294,6 +1295,8 @@ def create_router(server) -> APIRouter:
             finally:
                 for resource_type, ids in deleted.items():
                     server.vault.revoke_share_links(resource_type, ids)
+            # The person's skin-detail rows went with the cascade; their map files go with the folder.
+            remove_character_maps(server.vault.image_root, id)
             server.vault.notify(
                 EventType.CHANGED_CHARACTERS,
                 {"origin_client_id": origin_client_id},

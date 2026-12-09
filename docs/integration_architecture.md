@@ -9,7 +9,7 @@
 ## Table of Contents
 
 1. [Single-Origin Model](#1-single-origin-model)
-2. [API Surface & URL Prefix](#2-api-surface--url-prefix)
+2. [API Surface & URL Prefix](#2-api-surface--url-prefix) — incl. [2.13 The skin-detail contract](#213-the-skin-detail-contract)
 3. [API Client (`apiClient.js`)](#3-api-client-apiclientjs)
 4. [Authentication & Session](#4-authentication--session)
 5. [Share Tokens (Public Read-Only Access)](#5-share-tokens-public-read-only-access)
@@ -60,6 +60,8 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 ---
 
 **Colour filter and colour summary (#2151).** `colour=<swatch>:<min_percent>` (repeatable, ANDed) on `GET /pictures`, `/pictures/count`, `/pictures/search`, `/pictures/stats` and `/pictures/likeness-groups`: swatches are `red, orange, yellow, green, teal, blue, purple, pink, brown, white, grey, black`, percent 0-100. An unknown swatch or malformed entry is HTTP 422. `GET /pictures/{id}/metadata` returns `colour_shares`: a list of 12 numbers in that swatch order, summing to 100, or null when not computed or unreadable.
+
+**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected and removes through `bulk_remove` at any size.
 
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
 
@@ -420,6 +422,11 @@ number as its stack badge.
   `GET /pictures/{id}/metadata` does not carry it at all, so the per-card
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.
+- **`set_ids` rides the same `fields=grid` projection (#3320)** and is also
+  listing-only. The SPA keeps it current from its own membership calls
+  (`onSetMembershipChange`), not from the per-card metadata refresh. A
+  resource-scoped token reads it as `null`. An undo of a membership change does
+  not update it until the next fetch.
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved
@@ -729,7 +736,7 @@ and a `409` means the set changed and nothing was forgotten.
 
 | Route | Purpose | Response |
 |---|---|---|
-| `GET /api/v1/workflows?include_hidden=&include_one_offs=` | The Workflows grid: one entry per WORKFLOW, in cover-rank order (#1623) | `{cards: [WorkflowCard], one_offs, hidden}`. An entry is `{id, name, type, type_label, reference_inputs, sheet_layout, imported, manual, from_name, origin_category, built_in, versions, version, version_at, hidden, models, loras, picture_count, rating, rating_counts, covers, saved_recipe_count, defaults, base_topology, topologies, specials, variant_count, last_used, created_at, changed_at, rank, ghosts, model_ghosts, recipe_values, default_recipe}`. `id` is the workflow id, opaque to the client: `auto:<64 hex>` (a digest of its core and its base-model families) for an automatic workflow, or `manual:<uuid hex>` for a **manual** one - a stored document of its own (imported, a built-in, a duplicate, fixed copy, clone, LoRA edit or extracted recipe), never grouped with another. `type` is `txt2img`, `img2img`, `inpaint`, `outpaint`, `upscale`, `video` (a graph that saves a video or animation, whatever its latent; tested first) or null, and `type_label` is it in words (`Video`). `reference_inputs` is how many pictures a **manual** workflow's graph reads as a reference while every sampler starts from an empty latent (so a run can draw at a size of its own from them: what a character sheet drawn from a reference needs, #2679); 0 for an automatic workflow, whose edges are not stored. `sheet_layout` is whether a **manual** workflow's graph encodes its prompt with ComfyUI-PixlStash's Layout Text Encode, so it draws a character sheet's layout prompt as regions on any model (what `sheet-copy` makes of a text-to-image workflow); false for an automatic one. `manual: bool` says which (the card's "Manual" badge), and `from_name: string | null` names the workflow or recipe a manual one was made from, as it was called then ("from <name>"; null for an import). `built_in: bool` says the workflow is one PixlStash ships, stored from its built-in file (a `builtin` origin row); the outfit, location and prop sheet steps list those first. `origin_category` is the Workflows view's origin filter: `comfyui` for a manual workflow an earlier build pulled from ComfyUI's saved workflows (`origin` `pull`; nothing is pulled since #1854, so no new workflow gets it, and it is how the ones left behind are listed together to select and delete), `pictures` for an automatic one, `own` for every other manual one (import, inbox, built-in, duplicate, fixed copy, clone, chain edit, extract). `versions` is how many versions of a manual workflow's document are kept (a graph saved over a workflow is a new version of it, never a new workflow; version 1 and the newest 49 are kept), `version` the current one's number (numbers are never reused, so past 50 it is more than `versions`) and `version_at` when it was stored; `1`, `1` and null for an automatic workflow. A manual workflow has `topologies: []`, `base_topology: null` and `variant_count: 0`; its `models` and `loras` are read off its document (a slot carries no `slot_label` there), and its counts, rating, covers and `recipe_values` are the pictures its own runs made (`picture.run_workflow_id`), which no automatic workflow counts while it lives. Its default recipe is its document's own values, addressed by its own slot labels (never `core:`). **Every figure is the whole workflow's**: counts, rating, covers, `ghosts` and `model_ghosts` over every variant of every topology in it; `models` and `loras` are its **base card's** slots (the base topology - one this library has kept pictures of, then most stages, then LoRA loaders, then kept pictures, so per library - and its busiest card), and a LoRA slot carries no `name`, because which LoRA fills it is the recipe's business. Where those slots hold no base-model slot at all (the slot list is cached per topology off one variant, and a blank or pre-#1416 shelf loader leaves none), the base model named by most of the workflow's variants (a shelf id the shelf no longer holds names none) is added with no `slot_label`; a base-model slot whose name is null (forgotten) is left as it is. `recipe_values: {checkpoints: [{name, pictures}], loras: [{name, pictures}]}` is what the workflow's kept pictures used, most used first, each `name` spelled as the picture listing's `comfyui_model` / `comfyui_lora` filters take it, so `GET /pictures?workflow=<id>&comfyui_model=<name>` lists exactly the pictures counted. `topologies` (sorted) is every graph shape the workflow holds. `default_recipe` and `defaults` are **null and empty on this route** (the recipe samples stored runs per workflow) and filled on the detail route and every write's answer. **Gone since #1623**: `key`, `member_keys`, `members`, `stack_id`, `stack_size`, `differs_by`, `differs_by_detail`, `topology_hash`, `recipe_loras` and each slot's `mark`. An automatic workflow with no picture and no saved recipe whose every file data step 7 made a live manual workflow is that manual workflow's twin and is **never listed or counted** (#1720); it still opens on the detail route. The two flags widen what is LISTED, never what is counted: `one_offs` and `hidden` (decided per workflow, `hidden` from `workflow_group_attr`) are taken over the same sets whatever the flags say. `hidden` on an entry is true on this route only for one `include_hidden` let in, and **on the detail route it is always the workflow's own state**. **`name` is never null**: the owner's name, else the workflow FILE of its base card (else of any of its cards) without its extension, else `"<model>: <Type> + <post-processing>"` built from the base card's base models as the model shelf names them (every named slot of its first base kind, joined ` + ` and each name once, so a Wan 2.2 pair reads `Wan 2.2 High + Wan 2.2 Low: Video`; which loader holds which file is never claimed), else `"<Type> + <post-processing>"`, else `"Workflow"`; generated names that collide first gain the core traits not every one of them shares (` + Two-Pass`, ` + Refine`, ` + Model per Pass`, ` + Likeness Gate`, ` + 2 References`; #1722), and whatever still collides is numbered `(2)`, `(3)`, the workflows the grid draws by default first and then in id order, so the one on screen is never "(2)" of a hidden sibling or a one-off. **Two names that differ only by their stages collide** (`Text to Image` and `Text to Image + Upscale`): a stage is on or off per run, so the trait is what tells them apart. A name that does not collide never carries a trait, and a typed negative prompt is never one (core rule v5 groups it with a zeroed one). `specials` is the base topology's, from `upscale`, `face_detailer`, `seed_variance` and `intermediate_save` (the last two are never printed in a generated name): null is "not read yet", `[]` is "read, has none". Every slot carries `title`, the shelf's name for the file, which a client shows in preference to `name`. Every slot also carries `filename`, the value its recipe recorded (null on a recipe's LoRA slot and where nothing was recorded, but kept on a shelf loader whose id the shelf no longer holds, whose `name` is null), spelled as `default_recipe.models[].filename` spells it, so a client matches a recipe model to its slot by that value rather than by a derived name. A shelf loader's slot (`checkpoint_id`) is named by the shelf file its id names, never by the id, and its `name` is null (forgotten) once the shelf does not hold it. `covers` are `{url, picture_id, thumbnail_width, thumbnail_height, square_crop_x, square_crop_y, square_crop_side, superseded}`, `url` API-relative, the crop fields independently nullable |
+| `GET /api/v1/workflows?include_hidden=&include_one_offs=` | The Workflows grid: one entry per WORKFLOW, in cover-rank order (#1623) | `{cards: [WorkflowCard], one_offs, hidden}`. An entry is `{id, name, type, type_label, reference_inputs, sheet_layout, imported, manual, from_name, origin_category, built_in, versions, version, version_at, hidden, models, loras, picture_count, rating, rating_counts, covers, saved_recipe_count, defaults, base_topology, topologies, specials, variant_count, last_used, created_at, changed_at, rank, ghosts, model_ghosts, recipe_values, default_recipe}`. `id` is the workflow id, opaque to the client: `auto:<64 hex>` (a digest of its core and its base-model families) for an automatic workflow, or `manual:<uuid hex>` for a **manual** one - a stored document of its own (imported, a built-in, a duplicate, fixed copy, clone, LoRA edit or extracted recipe), never grouped with another. `type` is `txt2img`, `img2img`, `inpaint`, `outpaint`, `upscale`, `video` (a graph that saves a video or animation, whatever its latent; tested first), `detailer` (a manual workflow whose file declares it, `"pixlstash_workflow_type": "detailer"`: the face detailers Detail face lists, which their nodes alone read as `inpaint`) or null, and `type_label` is it in words (`Video`). `reference_inputs` is how many pictures a **manual** workflow's graph reads as a reference while every sampler starts from an empty latent (so a run can draw at a size of its own from them: what a character sheet drawn from a reference needs, #2679); 0 for an automatic workflow, whose edges are not stored. `sheet_layout` is whether a **manual** workflow's graph encodes its prompt with ComfyUI-PixlStash's Layout Text Encode, so it draws a character sheet's layout prompt as regions on any model (what `sheet-copy` makes of a text-to-image workflow); false for an automatic one. `manual: bool` says which (the card's "Manual" badge), and `from_name: string | null` names the workflow or recipe a manual one was made from, as it was called then ("from <name>"; null for an import). `built_in: bool` says the workflow is one PixlStash ships, stored from its built-in file (a `builtin` origin row); the outfit, location and prop sheet steps list those first. `origin_category` is the Workflows view's origin filter: `comfyui` for a manual workflow an earlier build pulled from ComfyUI's saved workflows (`origin` `pull`; nothing is pulled since #1854, so no new workflow gets it, and it is how the ones left behind are listed together to select and delete), `pictures` for an automatic one, `own` for every other manual one (import, inbox, built-in, duplicate, fixed copy, clone, chain edit, extract). `versions` is how many versions of a manual workflow's document are kept (a graph saved over a workflow is a new version of it, never a new workflow; version 1 and the newest 49 are kept), `version` the current one's number (numbers are never reused, so past 50 it is more than `versions`) and `version_at` when it was stored; `1`, `1` and null for an automatic workflow. A manual workflow has `topologies: []`, `base_topology: null` and `variant_count: 0`; its `models` and `loras` are read off its document (a slot carries no `slot_label` there), and its counts, rating, covers and `recipe_values` are the pictures its own runs made (`picture.run_workflow_id`), which no automatic workflow counts while it lives. Its default recipe is its document's own values, addressed by its own slot labels (never `core:`). **Every figure is the whole workflow's**: counts, rating, covers, `ghosts` and `model_ghosts` over every variant of every topology in it; `models` and `loras` are its **base card's** slots (the base topology - one this library has kept pictures of, then most stages, then LoRA loaders, then kept pictures, so per library - and its busiest card), and a LoRA slot carries no `name`, because which LoRA fills it is the recipe's business. Where those slots hold no base-model slot at all (the slot list is cached per topology off one variant, and a blank or pre-#1416 shelf loader leaves none), the base model named by most of the workflow's variants (a shelf id the shelf no longer holds names none) is added with no `slot_label`; a base-model slot whose name is null (forgotten) is left as it is. `recipe_values: {checkpoints: [{name, pictures}], loras: [{name, pictures}]}` is what the workflow's kept pictures used, most used first, each `name` spelled as the picture listing's `comfyui_model` / `comfyui_lora` filters take it, so `GET /pictures?workflow=<id>&comfyui_model=<name>` lists exactly the pictures counted. `topologies` (sorted) is every graph shape the workflow holds. `default_recipe` and `defaults` are **null and empty on this route** (the recipe samples stored runs per workflow) and filled on the detail route and every write's answer. **Gone since #1623**: `key`, `member_keys`, `members`, `stack_id`, `stack_size`, `differs_by`, `differs_by_detail`, `topology_hash`, `recipe_loras` and each slot's `mark`. An automatic workflow with no picture and no saved recipe whose every file data step 7 made a live manual workflow is that manual workflow's twin and is **never listed or counted** (#1720); it still opens on the detail route. The two flags widen what is LISTED, never what is counted: `one_offs` and `hidden` (decided per workflow, `hidden` from `workflow_group_attr`) are taken over the same sets whatever the flags say. `hidden` on an entry is true on this route only for one `include_hidden` let in, and **on the detail route it is always the workflow's own state**. **`name` is never null**: the owner's name, else the workflow FILE of its base card (else of any of its cards) without its extension, else `"<model>: <Type> + <post-processing>"` built from the base card's base models as the model shelf names them (every named slot of its first base kind, joined ` + ` and each name once, so a Wan 2.2 pair reads `Wan 2.2 High + Wan 2.2 Low: Video`; which loader holds which file is never claimed), else `"<Type> + <post-processing>"`, else `"Workflow"`; generated names that collide first gain the core traits not every one of them shares (` + Two-Pass`, ` + Refine`, ` + Model per Pass`, ` + Likeness Gate`, ` + 2 References`; #1722), and whatever still collides is numbered `(2)`, `(3)`, the workflows the grid draws by default first and then in id order, so the one on screen is never "(2)" of a hidden sibling or a one-off. **Two names that differ only by their stages collide** (`Text to Image` and `Text to Image + Upscale`): a stage is on or off per run, so the trait is what tells them apart. A name that does not collide never carries a trait, and a typed negative prompt is never one (core rule v5 groups it with a zeroed one). `specials` is the base topology's, from `upscale`, `face_detailer`, `seed_variance` and `intermediate_save` (the last two are never printed in a generated name): null is "not read yet", `[]` is "read, has none". Every slot carries `title`, the shelf's name for the file, which a client shows in preference to `name`. Every slot also carries `filename`, the value its recipe recorded (null on a recipe's LoRA slot and where nothing was recorded, but kept on a shelf loader whose id the shelf no longer holds, whose `name` is null), spelled as `default_recipe.models[].filename` spells it, so a client matches a recipe model to its slot by that value rather than by a derived name. A shelf loader's slot (`checkpoint_id`) is named by the shelf file its id names, never by the id, and its `name` is null (forgotten) once the shelf does not hold it. `covers` are `{url, picture_id, thumbnail_width, thumbnail_height, square_crop_x, square_crop_y, square_crop_side, superseded}`, `url` API-relative, the crop fields independently nullable |
 | `GET /api/v1/workflows/{workflow_id}` | One workflow opened | `{card, notes, hidden, variants: [WorkflowVariant], pins, graph_base_models, model_fixes, kind_offers}`. `card` carries `default_recipe: {sampled, models: [{address, kind, filename, provenance, shelf_filename}], loras: [{asset, filename, sha256, strength, provenance}], values: [WorkflowDefault], stages: {stage: bool}}` and `defaults` = its `values`. An address is `<slot_label>/<input_name>`, the slot label a `core:<label>` every topology of the workflow shares or a base-topology label for a stage node; `provenance` is `best`, `all` or `edited`; on a shelf loader (`checkpoint_id`) `filename` is the shelf row id a run writes back and `shelf_filename` the file it names, `(model no longer on the shelf)` when the shelf has no such row, or null when the row has no file to name (and on every other loader); `stages` names each optional stage the base graph has and whether the recipe runs it, and `stage_details: {stage: text}` says which kind a stage is where it can be several (`upscale`: "Upscale model (4x-ultrasharp)", "Ultimate SD Upscale (…)", "Latent upscale and second pass", "Resize"); the Workflow tab shows it as a tooltip on the stage's name and the Run popup beside its checkbox. `variants` is every variant of every topology; a variant's `assets: [{widget, name, shelf_filename}]` keep the recorded value as `name`, and on a shelf loader `shelf_filename` names the file the id names, as on the default recipe. `pins` (`workflow_group_pins`) is `null` when nobody has pinned and `[]` when everything is unpinned. `graph_base_models` is filled only when `models` name no base model, read off the base card's runnable graph; a shelf loader's id there is served as the file it names; for a row the shelf no longer holds or holds without a file, the file the same node names in the source picture's editor `workflow` graph; else the same `(model no longer on the shelf)` / `(unnamed shelf model)` words. `model_fixes` are the base topology's. `kind_offers: [{address, model_id, file_kind, suggested_kind, suggested_by, suggested_fields}]` (#1962) are the default-recipe loaders whose shelf model the shelf files as a checkpoint or Unclassified while every workflow loads it as the kind that loader takes, until a person decides its kind. A malformed id is a 422 (a card key included), an unknown one a 404 |
 | `GET /api/v1/workflows/{workflow_id}/pictures?limit=` | Ids for one workflow's pictures, newest first | `[int]` |
 
@@ -1356,7 +1363,7 @@ the two sides have agreed:
    backend serves that document** with no mapping layer. Since #1623 it is one
    entry per workflow keyed `id`, and the fields are the ones in the `GET
    /workflows` row above; each slot is `{name, title, icon, base_model,
-   base_model_folded, sha256, base_model_family, mark, mark_tab, mark_colors,
+   base_model_folded, sha256, base_model_family, base_model_canonical, mark, mark_tab, mark_colors,
    mark_icon, mark_letters, mark_band, kind, quant, slot_label}` (the `mark*` fields are #1951's named
    tile, not the pre-#1623 card mark), and the stack
    fields are gone. The historical notes below that speak of a card, a stack
@@ -1708,6 +1715,28 @@ and Settings' radio both send.
 or re-address a linked current connection, since its key would be left
 without a connection or bound to the old address; switching to another listed
 address passes.
+
+### 2.3c Each operation's workflow menu
+
+Character sheet, Object sheet, Inpaint and Outpaint each list workflows in a
+menu. The owner chooses what each lists on the operation's page in the
+Workflows screen.
+
+- `GET /workflow-operations` answers `{operations: {<id>: {listed, off,
+  default_id}}}` for the four ids: `character_sheet`, `object_sheet`,
+  `inpaint`, `outpaint`. An operation never chosen for has empty lists.
+- `PUT /workflow-operations/{operation}` replaces one operation's choice and
+  answers every operation's. Ids are kept in order, with repeats dropped. An
+  id that names no workflow today is kept, as a favourite's key is. An
+  unknown operation, an empty id or more than 500 ids is a 422.
+- `listed` is the owner's own workflows, in menu order. `off` is PixlStash's
+  own workflows they switched off: those are listed unless switched off.
+  `default_id` is the one the menu starts on.
+- **Which workflows fit is the client's rule** (`utils/workflowOperations.js`),
+  the one the dialogs apply. The server stores the choice and checks nothing.
+  The menu is PixlStash's own that fit (by name, less `off`), then `listed`
+  that still fit, with the default moved to the front.
+- Both routes are `owner_only`, per hub (workflow ids are per hub).
 
 ### 2.4 The `/libraries` contract
 
@@ -2272,6 +2301,66 @@ over `audio duration / video duration` of the lane, clamped to 1. Backend:
 ---
 
 
+### 2.13 The skin-detail contract
+
+A person's skin detail is saved as **layers** (what is drawn) and **sets** (a
+name, a colour and an ordered list of layers, each with a strength). A layer
+can be in several sets; a layer in none is "Not in a set". Drawing is order-free,
+so a set's order is display order only. The storage and the drawing are in
+backend §8.3.
+
+**Objects**
+
+```
+Layer = { id, character_id, name, kind: "moles"|"freckles"|"blemishes",
+          set_ids: [set id...],                 // [] = Not in a set
+          amount, nose,                         // freckles only
+          moles: [{id, u, v, d_mm, part}],      // moles only
+          blemishes: [{id, kind, u, v, d_mm, seed, part}], seed,   // blemishes only
+          created_at, updated_at }
+Set   = { id, character_id, name, colour: int,  // index into the set palette
+          layers: [{layer_id, strength}],       // display order
+          created_at, updated_at }
+Limits = { strength: {freckles: [min,max,default], moles: [...], blemishes: [...]},
+           freckles: {amount: [...], nose: [...]},
+           moles_d_mm: [min, max, default], max_moles, max_blemishes,
+           blemish_count: [min, max, default] }
+```
+
+`part` is a plain name for where a mark sits. Strength and dial ranges are the
+core's (`STRENGTH_LIMITS`, `FRECKLE_LIMITS`), and they are returned, not
+repeated by the client. A mole's `d_mm` is a diameter in mm of skin.
+
+**Routes** (all under `/api/v1`; reads are character-scoped, writes owner only,
+the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
+
+| Method | Path | Answer |
+|---|---|---|
+| GET | `/characters/{character_id}/skin-detail` | `{limits, layers, sets}` |
+| POST | `/characters/{character_id}/skin-detail/sets` | 201 Set. Body `{name, colour?, copy_of?: set id}` |
+| PATCH | `/characters/{character_id}/skin-detail/sets/{set_id}` | Set. Body `{name?, colour?, layers?: [{layer_id, strength}]}`; `layers` replaces the list |
+| DELETE | `/characters/{character_id}/skin-detail/sets/{set_id}?delete_layers=true\|false` | `{deleted_set, deleted_layers: [ids]}`; `true` also deletes layers used by no other set |
+| POST | `/characters/{character_id}/skin-detail/layers` | 201 Layer. Freckles and blemishes take an optional `seed`; a freckle map is made on the server from stored numbers in about a second, with no picture. Optional `set_id` adds the layer to that set at the kind's default strength |
+| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, moles?, count?, reshuffle?}` |
+| POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
+| DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
+| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?}}}`. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?}` (freckles), `{moles: [{u, v, d_mm}]}` or `{count}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| POST | `/pictures/{picture_id}/skin-detail/face-map` | `{face_id, bbox, to_picture: [{x, y, d_px}], to_map: [{u, v, d_mm, part}]}`. Body `{character_id, face_id?, to_picture?: [{u, v, d_mm}], to_map?: [{x, y, d_px}]}` (picture pixels) |
+
+A layer or set id is always looked up under the person in the path. Another
+person's layer or set is a 404 in a path and a 422 in a body.
+
+**Mutations** of any of these broadcast `characters_changed`, so other tabs
+re-read the person's skin detail.
+
+**Errors** are `{detail: "a plain sentence"}`.
+
+**The preview's people map** uses the same keys as the plugin's `people`
+parameter, so a preview and a saved "Apply" draw the same pixels. A person with
+no face on the picture is ignored.
+
+---
+
 ## 3. API Client ([apiClient.js](../frontend/src/utils/apiClient.js))
 
 Single shared **axios** instance with:
@@ -2374,7 +2463,7 @@ Two endpoints, both under the API prefix:
 ### Lifecycle (`/ws/updates`)
 
 1. Frontend opens the socket after auth succeeds.
-2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
+2. The server's first frame is `{"type": "connected", "epoch": "<16 hex>"}`. The epoch is new at each server start, library switch and full restore, so a tab whose reconnected socket brings a different epoch has missed one of them and reloads. A full restore replaces it once its drain has closed every socket, not when it starts, so a tab that reconnects in between reloads once, when the drain closes it. With the same epoch it re-reads what the stream feeds, since the events sent while it was down are not replayed.
 3. On `open`, the SPA sends a `set_filters` message with the current view filters (selected character, set(s), search query). The backend stores them with the connection but does not use them to choose what to push (see **Backend filtering** below).
 4. The server pushes JSON events as state changes occur.
 5. On `close`, the SPA auto-reconnects after 2 s (`updatesReconnectTimer`).

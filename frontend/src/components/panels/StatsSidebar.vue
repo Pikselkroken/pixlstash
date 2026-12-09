@@ -104,6 +104,12 @@ const props = defineProps({
    * show, so the rail's copies go rather than sit live (and focusable) under it.
    */
   covered: { type: Boolean, default: false },
+  /**
+   * The picture the detached Lightbox shows on display 2 (#3331), or null.
+   * Its details are there, so with it the one selected the rail describes the
+   * library instead, with a line saying where that picture is.
+   */
+  detachedPictureId: { type: [String, Number], default: null },
 });
 
 // What the rail does to a picture goes through the grid's own paths (App.vue
@@ -113,7 +119,6 @@ const emit = defineEmits([
   "toggle-favourite",
   "update-description",
   "lightbox-change",
-  "tags-applied",
 ]);
 
 // ─── The selection (#2161) ────────────────────────────────────────────────────
@@ -125,9 +130,21 @@ watch(selectedIds, () => {
   // it must not take the caret when some later selection mounts one.
   sidebarStore.tagFieldPending = false;
 });
+const onDisplay2 = computed(
+  () =>
+    props.detachedPictureId != null &&
+    selectedIds.value.length === 1 &&
+    String(selectedIds.value[0]) === String(props.detachedPictureId),
+);
+const display2Name = computed(() => {
+  const card = props.pictures.find(
+    (item) => String(item.id) === String(props.detachedPictureId),
+  );
+  return card?.original_file_name || "The selected picture";
+});
 const railMode = computed(() => {
   const n = selectedIds.value.length;
-  if (n === 0) return "none";
+  if (n === 0 || onDisplay2.value) return "none";
   return n === 1 ? "one" : "many";
 });
 const oneId = computed(() =>
@@ -1410,6 +1427,9 @@ function handleResolutionBarClick(label) {
       </div>
     </template>
 
+    <p v-if="onDisplay2" class="rail-display2-note">
+      <strong>{{ display2Name }}</strong> is in the Lightbox on display 2
+    </p>
     <!-- `v-if` beside the Info `v-show`, as in the lightbox: Recipe is
          read-only and costs nothing to rebuild, while Info holds the tag
          field and an edit in progress. -->
@@ -1445,14 +1465,12 @@ function handleResolutionBarClick(label) {
       @toggle-favourite="emit('toggle-favourite', [oneId])"
       @update-description="(id, text) => emit('update-description', id, text)"
       @lightbox-change="emit('lightbox-change', $event)"
-      @tags-applied="emit('tags-applied', $event)"
       @refresh="refreshOne"
     />
     <RailPictures
       v-else-if="railMode === 'many' && !covered"
       :ids="selectedIds"
       :cards="pictures"
-      @tags-applied="emit('tags-applied', $event)"
     />
     <template v-else-if="railMode === 'none'">
     <div v-if="loading && !stats" class="stats-loading">
@@ -2088,6 +2106,15 @@ function handleResolutionBarClick(label) {
   align-items: center;
   justify-content: center;
   padding: var(--space-6) 0;
+}
+
+/* The picture selected here is in the detached Lightbox (#3331). */
+.rail-display2-note {
+  margin: 0;
+  padding: var(--space-3) 0;
+  font-size: var(--text-sm);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+  overflow-wrap: anywhere;
 }
 
 .stats-error {

@@ -5,7 +5,7 @@
     aria-label="Moves made outside PixlStash"
     data-testid="moves-review"
   >
-    <!-- The shell's top band, the same 36px recipe as Insights/Duplicates/the
+    <!-- The shell's top band, the same --toolbar-height recipe as Insights/Duplicates/the
          model shelf. -->
     <div class="mv-toolbar">
       <h2 class="mv-title">Moves made outside PixlStash</h2>
@@ -440,7 +440,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  height: 36px;
+  height: var(--toolbar-height);
   box-sizing: border-box;
   padding: 0 var(--space-3) 0 var(--space-5);
   background: rgb(var(--v-theme-toolbar));

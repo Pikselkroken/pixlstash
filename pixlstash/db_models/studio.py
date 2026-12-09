@@ -42,8 +42,6 @@ OUTFIT = "outfit"
 LOCATION = "location"
 PROP = "prop"
 ITEM_KINDS = (OUTFIT, LOCATION, PROP)
-# A project's Workbench (the W key): a set like the items, kept off their lists.
-WORKBENCH_KIND = "workbench"
 FAVOURITE_KINDS = (SCENE, CAST, OUTFIT, LOCATION, PROP)
 TAKE_KINDS = ("still", "clip")
 
@@ -111,7 +109,7 @@ class SceneTake(LibraryScoped, table=True):
 
 
 class StudioItem(LibraryScoped, table=True):
-    """A picture set the Studio uses as an outfit, a location, a prop or a Workbench."""
+    """A picture set the Studio uses as an outfit, a location or a prop."""
 
     __tablename__ = "studio_item"
 

@@ -66,6 +66,12 @@
   box-shadow: var(--focus-ring-inset);
 }
 
+/* Set and Project are toolbar commands like their neighbours, so they take the
+   bar button's label size, not the stand-alone trigger's smaller one. */
+.lightbox-topbar :deep(.ate-btn) {
+  font-size: var(--text-base);
+}
+
 .lightbox-topbar-spacer {
   flex: 1;
 }
@@ -789,6 +795,79 @@
   z-index: var(--z-raised) !important;
 }
 
+/* ── Detail face's pick mode ─────────────────────────────────────────────────
+   Every face is a button over the picture. A photo can be any colour, so each
+   ring pairs a light line with a dark halo; the picked face takes the olive
+   selected ring and its wash, as the word boxes' selected mark does. A face
+   that cannot be detailed stays clickable (its label says why) but dashed. */
+.face-pick-box {
+  box-sizing: border-box;
+  position: absolute;
+  z-index: var(--z-raised);
+  padding: 0;
+  background: transparent;
+  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.8);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px rgb(var(--v-theme-dark-surface));
+  cursor: pointer;
+}
+
+.face-pick-box--blocked {
+  border-style: dashed;
+}
+
+.face-pick-box--picked {
+  border: 2px solid rgb(var(--v-theme-dark-surface-primary));
+  background: rgba(var(--v-theme-dark-surface-primary), 0.28);
+  box-shadow: 0 0 0 2px rgb(var(--v-theme-dark-surface));
+}
+
+.face-pick-box:focus-visible {
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: 2px;
+}
+
+.face-pick-label {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  margin-bottom: var(--space-2);
+  padding: 1px var(--space-2);
+  background: rgba(var(--v-theme-scrim), 0.6);
+  color: rgb(var(--v-theme-on-dark-surface));
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+}
+
+/* The finishing bar, where the paint options float: the pill Crop's
+   options take, holding the mode's one amber action. */
+.face-pick-bar {
+  position: absolute;
+  top: var(--space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-floating);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-9));
+  padding: var(--space-2);
+  background: rgb(var(--v-theme-dark-surface));
+  color: rgb(var(--v-theme-on-dark-surface));
+  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--elevation-4);
+  white-space: nowrap;
+}
+
+.face-pick-bar-text {
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ── Word boxes (Text tab, #1197) ──────────────────────────────────────────
    A photo can be any colour, so every mark pairs a line with a contrasting
    halo underneath: a dark halo under the olive selected ring, a light halo
@@ -1100,17 +1179,8 @@
   background-image: var(--hover-shade);
 }
 
-/* Narrow: no rail (the rating comes back to the toolbar as a menu), and the
-   toolbar sheds its words. */
+/* Narrow: the toolbar sheds its words. */
 @media (max-width: 900px) {
-  .lightbox-sidebar {
-    display: none !important;
-  }
-
-  .lightbox-topbar-sidebar-toggle {
-    display: none !important;
-  }
-
   .bar-btn-kbd {
     display: none;
   }
@@ -1126,8 +1196,19 @@
   }
 }
 
+/* Narrower than the desktop app's smallest window (800 px): no rail (the
+   rating comes back to the toolbar as a menu). RAIL_BREAKPOINT in Lightbox.vue
+   is the same width. */
 @media (max-width: 720px) {
   .lightbox-nav {
     display: none;
+  }
+
+  .lightbox-sidebar {
+    display: none !important;
+  }
+
+  .lightbox-topbar-sidebar-toggle {
+    display: none !important;
   }
 }

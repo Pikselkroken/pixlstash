@@ -718,6 +718,9 @@ def register_routes(router, server):
                 {},
             )
         info = VideoUtils.describe(source) or {}
+        if info.get("frame_pixels", 0) > VideoUtils.frame_pixel_limit():
+            detail = "This video's frames are larger than PixlStash reads, so no copy can be made."
+            return _copy_answer("unavailable", detail=detail), None, {}
         pixel_frames = info.get("pixel_frames")
         estimate = pixel_frames / copy_rate(vault) if pixel_frames else None
         return _copy_answer("none", info, estimate), source, info

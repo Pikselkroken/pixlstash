@@ -37,10 +37,12 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
+from pixlstash.tasks import MissingOrientationFinder, OrientationTask
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_colour_shares_finder import MissingColourSharesFinder
 from pixlstash.tasks.missing_comfyui_extraction_finder import (
@@ -50,9 +52,11 @@ from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_image_embedding_finder import MissingImageEmbeddingFinder
+from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
 from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.ocr_task import OcrTask
 from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
@@ -447,15 +451,27 @@ def test_a_picture_on_an_unmounted_drive_is_held_by_each_stage_that_reads_it(
 
 
 class _NoCaptionWorkflow:
-    """Returns no caption, as Florence does for a file it cannot open."""
+    """Returns no caption, in either shape a workflow answers with.
+
+    Florence answers ``None`` for each file it cannot open. An empty answer
+    takes the task's batch-wide branch instead.
+    """
+
+    def __init__(self, per_picture: bool):
+        self._per_picture = per_picture
 
     def generate_batch(self, pictures, engine_override=None, stop_event=None):
-        return {}
+        return {pic.id: None for pic in pictures} if self._per_picture else {}
 
 
 @pytest.mark.parametrize(
     "make_task, stored",
     [
+        pytest.param(
+            lambda db, pic: OrientationTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).orientation,
+            id="orientation",
+        ),
         pytest.param(
             lambda db, pic: QualityTask(db, [pic]),
             lambda session, pid: session.exec(
@@ -469,9 +485,18 @@ class _NoCaptionWorkflow:
             id="text-score",
         ),
         pytest.param(
-            lambda db, pic: DescriptionTask(db, _NoCaptionWorkflow(), [pic]),
+            lambda db, pic: DescriptionTask(
+                db, _NoCaptionWorkflow(per_picture=False), [pic]
+            ),
             lambda session, pid: session.get(Picture, pid).description,
             id="description",
+        ),
+        pytest.param(
+            lambda db, pic: DescriptionTask(
+                db, _NoCaptionWorkflow(per_picture=True), [pic]
+            ),
+            lambda session, pid: session.get(Picture, pid).description,
+            id="description-per-picture",
         ),
         pytest.param(
             lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
@@ -502,13 +527,50 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     assert vault.db.run_task(lambda session: stored(session, pic_id)) is None
 
 
+@pytest.mark.parametrize(
+    "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
+)
+def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
+    unmounted_vault, held_by_another_stage, request
+):
+    """The finder looks only for a picture with no Face row, so a "no face" row
+    written while the drive was out would stay after it is back."""
+    vault, drive = unmounted_vault
+    path = str(drive / f"faces-{request.node.callspec.id}.jpg")
+    pic_id = _seed_picture(vault, path)
+    if held_by_another_stage:
+        assert vault.db.unprocessable_images.mark_unreachable(pic_id, path)
+    task = FaceExtractionTask(
+        vault.db,
+        SimpleNamespace(keep_models_in_memory=True),
+        [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+    )
+    # No model is loaded: a file that is not there never reaches detection.
+    task._init_insightface_app = lambda: None
+
+    task._run_task()
+    for write in task.pending_writes:
+        write.result()
+
+    assert vault.db.unprocessable_images.is_suppressed(pic_id)
+    assert (
+        vault.db.run_task(
+            lambda session: session.exec(
+                select(Face.id).where(Face.picture_id == pic_id)
+            ).first()
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize("size_recorded", [True, False], ids=["size", "no-size"])
 def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
     tmp_path, size_recorded
 ):
     """Only an unplugged drive holds a picture back. A file that is there but
-    will not decode gets -1.0 from both passes, though a stage marked it first:
-    the quality pass's size backfill, or another stage that read it."""
+    will not decode gets -1.0 from both score passes and an empty caption,
+    though a stage marked it first: the quality pass's size backfill, or
+    another stage that read it."""
     path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
@@ -521,6 +583,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
 
         QualityTask(vault.db, [pic])._run_task()
         TextScoreTask(vault.db, [pic])._run_task()
+        DescriptionTask(
+            vault.db, _NoCaptionWorkflow(per_picture=True), [pic]
+        )._run_task()
 
         assert vault.db.run_task(
             lambda session: (
@@ -528,8 +593,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
                     select(Quality.sharpness).where(Quality.picture_id == pic_id)
                 ).first(),
                 session.get(Picture, pic_id).text_score,
+                session.get(Picture, pic_id).description,
             )
-        ) == (-1.0, -1.0)
+        ) == (-1.0, -1.0, "")
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
@@ -651,6 +717,10 @@ def _await_tagging(session, picture_id):
     session.add(Tag(tag=TAG_PENDING_SENTINEL, picture_id=picture_id))
 
 
+def _give_a_text_score(session, picture_id):
+    session.get(Picture, picture_id).text_score = 0.5
+
+
 # Each query that leaves out the held set, with what a picture needs to be its
 # work. A finder's query returns the pictures it picks, a counter's a number.
 _HELD_SET_QUERIES = [
@@ -694,10 +764,27 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
+        lambda vault, session, _: vault._count_missing_feature_extractions(session),
+        id="face-extraction-count",
+    ),
+    pytest.param(
+        None,
         lambda vault, session, held: MissingFaceExtractionFinder.fetch_missing_features(
             session, 10, held
         ),
         id="face-extraction",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: MissingOrientationFinder(vault.db)._fetch_candidates(
+            session, 10
+        ),
+        id="orientation",
+    ),
+    pytest.param(
+        None,
+        lambda vault, session, _: vault._count_missing_orientations(session),
+        id="orientation-count",
     ),
     pytest.param(
         _await_tagging,
@@ -773,6 +860,18 @@ _HELD_SET_QUERIES = [
         lambda vault, session, _: vault._count_missing_comfyui_extraction(session),
         id="comfyui-count",
     ),
+    pytest.param(
+        _give_a_text_score,
+        lambda vault, session, _: MissingOcrFinder(
+            vault.db, engine_getter=object
+        )._fetch_candidates(session, 10),
+        id="ocr",
+    ),
+    pytest.param(
+        _give_a_text_score,
+        lambda vault, session, _: vault._count_ocr_progress(session)[1],
+        id="ocr-count",
+    ),
 ]
 
 
@@ -820,3 +919,41 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
             event.remove(vault.db._engine, "connect", _lower_limit)
 
         assert found == (1 if isinstance(found, int) else {free})
+
+
+class _ReadsOnlyFilesThatAreThere:
+    """Leaves out a file it cannot open, as Florence does."""
+
+    def read_text(self, paths):
+        return {path: [] for path in paths if os.path.isfile(path)}
+
+
+@pytest.mark.parametrize(
+    "held_by_another_stage", [False, True], ids=["first-to-fail", "already-held"]
+)
+def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
+    unmounted_vault, tmp_path, held_by_another_stage, request
+):
+    """Read text is stored once: the finder looks only for an unread picture.
+    A batch the reader returns nothing for stores nothing, so the held picture
+    shares its batch with one that can be read."""
+    vault, drive = unmounted_vault
+    held_path = str(drive / f"ocr-{request.node.callspec.id}.jpg")
+    readable_path = str(tmp_path / "readable.jpg")
+    with open(readable_path, "wb") as handle:
+        handle.write(b"a picture")
+    held = _seed_picture(vault, held_path)
+    readable = _seed_picture(vault, readable_path)
+    if held_by_another_stage:
+        assert vault.db.unprocessable_images.mark_unreachable(held, held_path)
+    pictures = [
+        SimpleNamespace(id=held, file_path=held_path),
+        SimpleNamespace(id=readable, file_path=readable_path),
+    ]
+
+    OcrTask(vault.db, _ReadsOnlyFilesThatAreThere(), pictures)._run_task()
+
+    assert vault.db.unprocessable_images.is_suppressed(held)
+    assert (
+        vault.db.run_task(lambda session: session.get(Picture, held).ocr_text) is None
+    )

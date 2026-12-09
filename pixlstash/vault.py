@@ -2801,7 +2801,7 @@ class Vault:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
                 total, missing = self.db.run_immediate_read_task(
-                    OcrTask.count_progress
+                    self._count_ocr_progress
                 ) or (0, 0)
                 label = "text_read"
             elif worker_type == TaskType.DETECTION:
@@ -2957,16 +2957,20 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_orientations(session: Session) -> int:
-        """Mirrors ``OrientationTask.find_pictures_missing_orientation``."""
-        result = session.exec(
+    def _count_missing_orientations(self, session: Session) -> int:
+        """Mirrors ``OrientationTask.find_pictures_missing_orientation``, so the
+        row can reach 0."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.orientation.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-        ).one()
+        )
+        suppressed = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed:
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
@@ -3097,11 +3101,14 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_feature_extractions(session: Session) -> int:
-        result = session.exec(
-            select(func.count()).select_from(Picture).where(~Picture.faces.any())
-        ).one()
+    def _count_missing_feature_extractions(self, session: Session) -> int:
+        """Mirrors ``MissingFaceExtractionFinder.fetch_missing_features``, so the
+        row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(~Picture.faces.any())
+        suppressed = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed:
+            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
@@ -3170,6 +3177,12 @@ class Vault:
         from pixlstash.tasks.text_score_task import TextScoreTask
 
         return TextScoreTask.count_missing_text_score(
+            session, self.db.unprocessable_images.active_suppressed_ids()
+        )
+
+    def _count_ocr_progress(self, session: Session) -> tuple[int, int]:
+        """Mirrors ``MissingOcrFinder._fetch_candidates``, so the row can reach 0."""
+        return OcrTask.count_progress(
             session, self.db.unprocessable_images.active_suppressed_ids()
         )
 

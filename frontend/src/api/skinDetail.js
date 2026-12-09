@@ -1,0 +1,173 @@
+// Skin detail resource - /characters/{id}/skin-detail and the picture preview.
+//
+// Layers are what is drawn; sets point at layers with a strength each. The
+// backend contract is docs/backend_architecture.md §8.3 (the drawing core) and
+// the routes listed on each function below. Every request goes through the
+// apiClient, so the API base and the session token are added for us; the one
+// binary read (the preview) returns a Blob, and no `<img src>` is built here.
+
+import { apiClient } from "../utils/apiClient";
+import { unwrap } from "../utils/unwrap";
+
+function skinUrl(characterId, path = "") {
+  return `/characters/${encodeURIComponent(characterId)}/skin-detail${path}`;
+}
+
+/**
+ * Read a person's layers, sets and the strength limits (route 1).
+ * @param {number|string} characterId
+ * @returns {Promise<{limits: Object, layers: Array<Object>, sets: Array<Object>}>}
+ */
+export async function getSkinDetail(characterId) {
+  return unwrap(apiClient.get(skinUrl(characterId)));
+}
+
+/**
+ * Create a set, empty or as a copy of another (route 2).
+ * @param {number|string} characterId
+ * @param {{name: string, colour?: number, copy_of?: number}} body
+ * @returns {Promise<Object>} the new set.
+ */
+export async function createSkinSet(characterId, body) {
+  return unwrap(apiClient.post(skinUrl(characterId, "/sets"), body));
+}
+
+/**
+ * Patch a set (route 3). `layers`, when given, replaces the whole membership.
+ * @param {number|string} characterId
+ * @param {number|string} setId
+ * @param {{name?: string, colour?: number, layers?: Array<{layer_id: number, strength: number}>}} body
+ * @returns {Promise<Object>} the updated set.
+ */
+export async function patchSkinSet(characterId, setId, body) {
+  return unwrap(
+    apiClient.patch(skinUrl(characterId, `/sets/${encodeURIComponent(setId)}`), body),
+  );
+}
+
+/**
+ * Delete a set (route 4). `deleteLayers` also deletes the layers only this set
+ * used; by default they are kept under "Not in a set".
+ * @param {number|string} characterId
+ * @param {number|string} setId
+ * @param {{deleteLayers?: boolean}} [options]
+ * @returns {Promise<{deleted_set: number, deleted_layers: Array<number>}>}
+ */
+export async function deleteSkinSet(characterId, setId, { deleteLayers = false } = {}) {
+  return unwrap(
+    apiClient.delete(
+      skinUrl(characterId, `/sets/${encodeURIComponent(setId)}`),
+      { params: { delete_layers: deleteLayers ? "true" : "false" } },
+    ),
+  );
+}
+
+/**
+ * Create a layer (route 5). A freckle layer's map is made on the server from
+ * stored numbers, so it needs no picture.
+ * @param {number|string} characterId
+ * @param {Object} body - `kind` plus the kind's fields, optional `set_id`/`name`.
+ * @returns {Promise<Object>} the new Layer (201).
+ */
+export async function createSkinLayer(characterId, body) {
+  return unwrap(apiClient.post(skinUrl(characterId, "/layers"), body));
+}
+
+/**
+ * Patch a layer (route 7): name, freckle amount/nose, mole list, or blemish
+ * count / reshuffle.
+ * @param {number|string} characterId
+ * @param {number|string} layerId
+ * @param {Object} body
+ * @returns {Promise<Object>} the updated Layer.
+ */
+export async function patchSkinLayer(characterId, layerId, body) {
+  return unwrap(
+    apiClient.patch(skinUrl(characterId, `/layers/${encodeURIComponent(layerId)}`), body),
+  );
+}
+
+/**
+ * Copy a layer (route 8). With `replaceInSet`, that set's reference moves to
+ * the copy at the same strength.
+ * @param {number|string} characterId
+ * @param {number|string} layerId
+ * @param {{name?: string, replaceInSet?: number}} [options]
+ * @returns {Promise<Object>} the new Layer (201).
+ */
+export async function copySkinLayer(characterId, layerId, { name, replaceInSet } = {}) {
+  const body = {};
+  if (name != null) body.name = name;
+  if (replaceInSet != null) body.replace_in_set = replaceInSet;
+  return unwrap(
+    apiClient.post(skinUrl(characterId, `/layers/${encodeURIComponent(layerId)}/copy`), body),
+  );
+}
+
+/**
+ * Delete a layer (route 9). It leaves every set and its map file goes.
+ * @param {number|string} characterId
+ * @param {number|string} layerId
+ * @returns {Promise<void>}
+ */
+export async function deleteSkinLayer(characterId, layerId) {
+  return unwrap(
+    apiClient.delete(skinUrl(characterId, `/layers/${encodeURIComponent(layerId)}`)),
+  );
+}
+
+/**
+ * Draw the people's sets on a picture without saving (route 10). The answer is
+ * a JPEG Blob at picture resolution, plus the counts the server reports in its
+ * headers.
+ * @param {number|string} pictureId
+ * @param {Object<string, {set_id: number, strengths?: Object<string, number>, layers?: Object<string, Object>}>} people
+ *   `layers` holds one layer's unsaved settings, drawn as if saved: `{amount, nose}`, `{moles}` or `{count}`.
+ * @param {{signal?: AbortSignal}} [options]
+ * @returns {Promise<{blob: Blob, drawn: number, skipped: number}>}
+ */
+export async function previewSkinDetail(pictureId, people, { signal } = {}) {
+  let res;
+  try {
+    res = await apiClient.post(
+      `/pictures/${encodeURIComponent(pictureId)}/skin-detail/preview`,
+      { people },
+      { responseType: "blob", ...(signal ? { signal } : {}) },
+    );
+  } catch (e) {
+    // A refusal arrives as a Blob too: read its JSON so the caller can show the server's sentence.
+    const data = e?.response?.data;
+    if (typeof Blob !== "undefined" && data instanceof Blob) {
+      try {
+        e.response.data = JSON.parse(await data.text());
+      } catch (parseError) {
+        console.warn("The preview's error answer was not JSON", parseError);
+      }
+    }
+    throw e;
+  }
+  const headers = res.headers ?? {};
+  return {
+    blob: res.data,
+    drawn: Number(headers["x-skin-detail-drawn"] ?? 0),
+    skipped: Number(headers["x-skin-detail-skipped"] ?? 0),
+  };
+}
+
+/**
+ * Map a face on a picture to and from picture pixels (route 11). Used to place
+ * the rings of a mole layer on the open picture and to name a new ring.
+ * @param {number|string} pictureId
+ * @param {Object} body - `character_id` plus `to_picture` or `to_map`.
+ * @param {{signal?: AbortSignal}} [options]
+ * @returns {Promise<Object>}
+ */
+export async function faceMapForPicture(pictureId, body, { signal } = {}) {
+  return unwrap(
+    apiClient.post(
+      `/pictures/${encodeURIComponent(pictureId)}/skin-detail/face-map`,
+      body,
+      signal ? { signal } : undefined,
+    ),
+  );
+}

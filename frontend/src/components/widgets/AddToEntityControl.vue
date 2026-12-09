@@ -46,7 +46,7 @@
       <div
         ref="menuRef"
         class="ate-menu ctx-menu"
-        :style="menuStyle"
+        :style="[menuStyle, { maxWidth: flyoutMaxWidth }]"
         :class="{
           open: menuOpen,
           flyout,
@@ -161,7 +161,9 @@
                 <v-icon class="ate-item-check ctx-icon">
                   {{ getItemGlyph(item) }}
                 </v-icon>
-                <span class="ate-item-name ctx-label-text">{{ item.name }}</span>
+                <span class="ate-item-name ctx-label-text" :title="item.name">{{
+                  item.name
+                }}</span>
                 <!-- Partial membership is carried as text folded into the
                      accessible name ("Vacation 2024, partially applied"), which
                      is announced far more reliably than aria-checked="mixed" on
@@ -292,6 +294,7 @@ import { errorDetail } from "../../utils/apiError";
 import { API_BASE_URL } from "../../utils/apiClient";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
+import { entityMenuWidth } from "../../utils/dom.js";
 const props = defineProps({
   // 'set' | 'project' | 'character' | 'face'.
   //
@@ -522,6 +525,8 @@ const lastUsedItem = ref(null); // { id, name }
 const picturesWithFaces = ref(new Set());
 
 const flyoutFlipped = ref(false);
+// The flyout's width cap when neither side has room for all of it, else null.
+const flyoutMaxWidth = ref(null);
 const flyoutClickedOpen = ref(false);
 
 /**
@@ -594,7 +599,7 @@ function sizeMenu() {
     // scrolling ancestor is not the window.
     const anchor = rootRef.value?.getBoundingClientRect();
     if (!anchor) return;
-    const width = el.getBoundingClientRect().width || 220;
+    const width = el.getBoundingClientRect().width || entityMenuWidth();
     const left = Math.max(
       MENU_MARGIN_PX,
       Math.min(anchor.left, window.innerWidth - width - MENU_MARGIN_PX),
@@ -904,10 +909,15 @@ function toggleMenu() {
 }
 
 /**
- * Which side a flyout opens on, measured off the trigger.
+ * Which side a flyout opens on, and how wide it may be there, measured off the
+ * trigger.
  *
- * 185px is the flyout's fixed width (`.ate--flyout .ate-menu`), and 8px is the
- * same keep-off distance `sizeMenu` uses. It used to live in
+ * It opens to the right when the full `--filter-menu-w` fits there, and
+ * otherwise on whichever side has more room. When even that side is too narrow
+ * (a narrow window with the menu near the middle) the width is capped to the
+ * room on that side, so the menu never hangs off the edge. The width is the
+ * token's, not `offsetWidth`, which would read back the cap set last time.
+ * 8px is the same keep-off distance `sizeMenu` uses. It used to live in
  * `onFlyoutMouseenter` alone, so a flyout opened from the KEYBOARD near the
  * right edge kept the last measurement - `false` on the first open - and
  * painted off-screen with nothing to clamp it.
@@ -922,7 +932,12 @@ function measureFlyoutSide() {
   if (props.placement !== "right") return;
   const rect = rootRef.value?.getBoundingClientRect();
   if (!rect) return;
-  flyoutFlipped.value = rect.right + 185 > window.innerWidth - 8;
+  const width = entityMenuWidth();
+  const right = window.innerWidth - MENU_MARGIN_PX - rect.right;
+  const left = rect.left - MENU_MARGIN_PX;
+  flyoutFlipped.value = width > right && left > right;
+  const room = Math.floor(flyoutFlipped.value ? left : right);
+  flyoutMaxWidth.value = width > room ? `${Math.max(0, room)}px` : null;
 }
 
 function openMenu() {
@@ -1606,7 +1621,14 @@ defineExpose({
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
-  min-width: 220px;
+  /* The checklist width the filter menus give their long rows (#3342): at the
+     old 220px (185px as a flyout) a set name was cut at about 20 characters,
+     too short to tell which set you were adding to. The max keeps it on a
+     narrow window. A floating menu's position is clamped by sizeMenu(); a
+     flyout only picks a side (measureFlyoutSide), and its hosts flip their
+     own sub-menus on the same 320px so both open on one side. */
+  width: var(--filter-menu-w);
+  max-width: calc(100vw - 2 * var(--space-3));
   /* Flex column so the search box and status stay pinned while only the item list
      scrolls. The CSS cap is a fallback; sizeMenu() sets an exact viewport-aware
      max-height inline. overflow:hidden keeps the scroll area within the rounded card. */
@@ -1810,7 +1832,7 @@ defineExpose({
   object-fit: cover;
 }
 
-/* The flyout is a fixed 185px, so a second line carries the small print and
+/* The flyout has a fixed width, so a second line carries the small print and
    the name keeps the width. */
 .ate-pin-text {
   display: flex;
@@ -1892,8 +1914,6 @@ defineExpose({
   position: absolute;
   left: 100%;
   top: 0;
-  min-width: 185px;
-  max-width: 185px;
   transform: translateX(-4px);
   /* The submenu rung `styles/context-menu.css` gives a menu's own submenus.
      The flyout is never teleported: it lives inside the host menu's stacking

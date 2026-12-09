@@ -8,6 +8,7 @@
 
 import { API_BASE_URL, apiClient, appendShareToken } from "../utils/apiClient";
 import { unwrap } from "../utils/unwrap";
+import { notifySetMembershipChange } from "../utils/setDrag.js";
 
 /**
  * Build a picture-sets route, optionally under an explicit backend base.
@@ -124,9 +125,11 @@ export async function getPictureSetMembership(
  * @returns {Promise<Object>} the response body.
  */
 export async function bulkAddPicturesToSet(setId, pictureIds) {
-  return unwrap(
+  const result = await unwrap(
     apiClient.post(setsUrl(`/${setId}/members`), { picture_ids: pictureIds }),
   );
+  if (result?.added > 0) notifySetMembershipChange(setId, pictureIds, true);
+  return result;
 }
 
 /**
@@ -136,7 +139,11 @@ export async function bulkAddPicturesToSet(setId, pictureIds) {
  * @returns {Promise<Object>} the response body.
  */
 export async function removePictureFromSet(setId, pictureId) {
-  return unwrap(apiClient.delete(setsUrl(`/${setId}/members/${pictureId}`)));
+  const result = await unwrap(
+    apiClient.delete(setsUrl(`/${setId}/members/${pictureId}`)),
+  );
+  notifySetMembershipChange(setId, [pictureId], false);
+  return result;
 }
 
 /**

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from pixlstash.inference.vram_budget import (
@@ -49,13 +51,17 @@ def _build_workflow_for_budget_tests(
     use_wd14: bool = True,
     use_pixlstash_tagger: bool = False,
     device: str = "cuda",
+    tagger_settings: dict | None = None,
 ):
     vram_budget = VramBudget.__new__(VramBudget)
     vram_budget._device = device
     vram_budget._max_vram_usage_mb = budget_mb
     engine = _FakeEngine(vram_budget, _FakeWD14Service(onnx_capacity), device=device)
     return TaggingWorkflow(
-        engine=engine, use_wd14=use_wd14, use_pixlstash_tagger=use_pixlstash_tagger
+        engine=engine,
+        use_wd14=use_wd14,
+        use_pixlstash_tagger=use_pixlstash_tagger,
+        tagger_settings=tagger_settings,
     )
 
 
@@ -124,6 +130,52 @@ def test_incremental_vram_estimate_is_below_full_estimate():
 
     assert incremental_estimate < full_estimate
     assert incremental_estimate >= 256
+
+
+class _StubTagPlugin:
+    """A third-party tag plugin that declares *mb_per_image* per picture."""
+
+    name = "stub_tagger"
+
+    def __init__(self, mb_per_image: int):
+        self._mb_per_image = mb_per_image
+
+    def default_params(self):
+        return {}
+
+    def effective_batch_size(self, params):
+        return 4
+
+    def estimated_vram_mb(self, image_count, params):
+        return self._mb_per_image * image_count
+
+
+def _workflow_running(monkeypatch, plugin):
+    monkeypatch.setattr(
+        "pixlstash.tagger_plugins.registry.get_tagger_plugin_manager",
+        lambda: SimpleNamespace(
+            get_plugin=lambda n: plugin if n == plugin.name else None
+        ),
+    )
+    return _build_workflow_for_budget_tests(
+        use_wd14=False, tagger_settings={"active_tag_plugin": plugin.name}
+    )
+
+
+def test_the_active_tag_plugin_is_charged_its_own_estimate(monkeypatch):
+    """Capped at the plugin's batch of 4: only one batch is resident at once."""
+    workflow = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=1000))
+
+    assert workflow.estimated_incremental_vram_mb(image_count=64) == 4000
+    assert workflow.estimated_vram_mb(image_count=64) == 4000
+
+
+def test_a_tag_plugin_that_declares_nothing_keeps_the_default_charge(monkeypatch):
+    """The base class's 0 is no answer: the figures before plugins were asked."""
+    workflow = _workflow_running(monkeypatch, _StubTagPlugin(mb_per_image=0))
+
+    assert workflow.estimated_incremental_vram_mb(image_count=64) == 256
+    assert workflow.estimated_vram_mb(image_count=64) == 1200
 
 
 def test_missing_tags_finder_uses_suggested_task_size():

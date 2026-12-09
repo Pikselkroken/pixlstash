@@ -62,7 +62,10 @@ def _remove_within(file_path: str, folder: str) -> None:
     if os.name == "nt":
         _remove_by_handle(file_path, folder)
         return
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # O_PATH needs only search permission, so a folder on the way that can be
+    # passed through but not listed (another user's 0711 home) does not stop
+    # the walk.
+    flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
     inside = Path(os.path.relpath(os.path.dirname(file_path), folder)).parts
     fd = os.open("/", flags)
     try:
@@ -159,6 +162,11 @@ class WatchFolderImportTask(BaseTask):
 
     def on_cancel(self) -> None:
         self._stop_event.set()
+
+    @property
+    def candidate_paths(self) -> list[str]:
+        """The paths this task was handed to import."""
+        return [candidate["file_path"] for candidate in self._candidate_files]
 
     @staticmethod
     def _input_outside_folder(file_path: str, folder: str) -> Optional[str]:

@@ -10,7 +10,7 @@
 // region and draws min/maximize/close on non-mac platforms (macOS keeps its
 // native traffic lights). All desktop calls go through
 // `window.pixlstashDesktop?.…`, so they no-op in a browser.
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { useVersionCheck } from "../composables/useVersionCheck";
 import {
@@ -24,6 +24,7 @@ import { useProjectStore } from "../stores/useProjectStore";
 import { NOT_IN_PROJECT_QUERY } from "../stores/useViewStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
 import TitleBarLibraryPicker from "./TitleBarLibraryPicker.vue";
 import TitleBarTasks from "./TitleBarTasks.vue";
@@ -38,9 +39,17 @@ const props = defineProps({
   // Empty for a share/read-only session, which gets neither the name nor the
   // picker: the registry is owner-only.
   activeLibraryName: { type: String, default: "" },
+  // A Lightbox is open in this window: Detach Lightbox is offered (#3331).
+  lightboxOpen: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["open-settings"]);
+const emit = defineEmits(["open-settings", "detach-lightbox", "attach-lightbox"]);
+
+// The detached Lightbox window (#3331) has the slim bar: logo, "Lightbox ·
+// library", Attach, the window controls. Workspaces, Tasks, the Guide and
+// Settings belong to the main window. Fixed for the window's life.
+const lightboxWindow = useLightboxWindowStore();
+const slim = lightboxWindow.isLightboxWindow;
 
 const desktop = typeof window !== "undefined" ? window.pixlstashDesktop : null;
 const isMac = /mac/i.test(
@@ -48,6 +57,22 @@ const isMac = /mac/i.test(
     (navigator.platform || navigator.userAgent)) ||
     "",
 );
+
+// A narrow window: Tasks, the Guide and the Lightbox's buttons fold to their
+// glyphs, so the window controls stay on screen. Measured on the e2e fixture,
+// the labelled end group with a Lightbox open is 526px and folded 346px, the
+// switch 398px, and the start column needs ~200px without the wordmark. At
+// Electron's minimum width (MAIN_WINDOW_MIN in electron/src/main.ts, 1024) the
+// start column gets 280px; change the two together. The wordmark yields at NARROW_WORDMARK_PX.
+const NARROW_QUERY = "(max-width: 1280px)";
+const narrowMql =
+  typeof window !== "undefined" ? (window.matchMedia?.(NARROW_QUERY) ?? null) : null;
+const narrow = ref(Boolean(narrowMql?.matches));
+function onNarrowChange(event) {
+  narrow.value = event.matches;
+}
+narrowMql?.addEventListener?.("change", onNarrowChange);
+onBeforeUnmount(() => narrowMql?.removeEventListener?.("change", onNarrowChange));
 
 const route = useRoute();
 const modelShelfStore = useModelShelfStore();
@@ -263,7 +288,7 @@ const close = () => desktop?.windowClose?.();
       </a>
       <WordmarkLogo class="titlebar-name" />
       <button
-        v-if="userPrefsStore.telemetryActive"
+        v-if="userPrefsStore.telemetryActive && !slim"
         type="button"
         class="titlebar-telemetry-dot"
         :aria-label="`${telemetryIndicatorTitle}. Open privacy settings.`"
@@ -275,7 +300,13 @@ const close = () => desktop?.windowClose?.();
           :describe="false"
         />
       </button>
-      <template v-if="activeLibraryName">
+      <template v-if="slim">
+        <span class="titlebar-divider" aria-hidden="true"></span>
+        <span class="titlebar-window-title">{{
+          activeLibraryName ? `Lightbox · ${activeLibraryName}` : "Lightbox"
+        }}</span>
+      </template>
+      <template v-else-if="activeLibraryName">
         <span class="titlebar-divider" aria-hidden="true"></span>
         <TitleBarLibraryPicker
           :active-library-name="activeLibraryName"
@@ -284,7 +315,8 @@ const close = () => desktop?.windowClose?.();
       </template>
     </div>
 
-    <nav class="titlebar-workspaces" aria-label="Workspace">
+    <span v-if="slim" aria-hidden="true"></span>
+    <nav v-else class="titlebar-workspaces" aria-label="Workspace">
       <template v-for="workspace in workspaces" :key="workspace.id">
         <!-- Locked: a button, so `aria-disabled` reaches the accessibility
              tree as a disabled state and the segment stays tabbable for its
@@ -328,7 +360,58 @@ const close = () => desktop?.windowClose?.();
 
     <div class="titlebar-end">
       <div class="titlebar-drag" @dblclick="toggleMaximize"></div>
-      <div v-if="updateAvailable && !updateDismissed" class="titlebar-update">
+      <!-- Detach and Attach (#3331): the first item of this group, in both
+           windows. Detach only while a Lightbox is open here; while it is
+           out, the pill says where it is and offers Attach beside it. -->
+      <AppBarButton
+        v-if="slim"
+        icon="dock-window"
+        tooltip="Put the Lightbox back in the main window"
+        data-testid="titlebar-attach"
+        @click="emit('attach-lightbox')"
+        >Attach to main window</AppBarButton
+      >
+      <div
+        v-else-if="lightboxWindow.detached"
+        class="bar-split-button bar-split-button--open"
+        data-testid="titlebar-detached"
+      >
+        <AppBarButton
+          class="bar-split-toggle"
+          icon="monitor-multiple"
+          :icon-size="18"
+          :tooltip="
+            lightboxWindow.live
+              ? 'Bring the Lightbox window to the front'
+              : 'The next picture you open shows there'
+          "
+          :disabled="!lightboxWindow.live"
+          @click="lightboxWindow.focus()"
+          ><template v-if="!narrow" #default
+            >Lightbox on display 2</template
+          ></AppBarButton
+        >
+        <AppBarButton
+          class="bar-split-menu"
+          tooltip="Put the Lightbox back in this window"
+          data-testid="titlebar-attach"
+          @click="emit('attach-lightbox')"
+          >Attach</AppBarButton
+        >
+      </div>
+      <AppBarButton
+        v-else-if="lightboxOpen"
+        icon="open-in-new"
+        :icon-size="18"
+        tooltip="Move the Lightbox to a window of its own, for a second display"
+        data-testid="titlebar-detach"
+        @click="emit('detach-lightbox')"
+        ><template v-if="!narrow" #default>Detach Lightbox</template></AppBarButton
+      >
+      <div
+        v-if="updateAvailable && !updateDismissed && !slim"
+        class="titlebar-update"
+      >
         <a
           :href="latestVersionUrl"
           target="_blank"
@@ -348,6 +431,7 @@ const close = () => desktop?.windowClose?.();
         >
         <AppBarButton
           icon="close"
+          :icon-size="18"
           aria-label="Dismiss update alert"
           :tooltip="`Dismiss v${latestVersion} update alert`"
           @click.prevent="dismissUpdateAlert"
@@ -357,28 +441,37 @@ const close = () => desktop?.windowClose?.();
            beside the tasks pill, not over the grid. Outside the read-only
            gate, since a share session sorts too. -->
       <ProgressOverlay
+        v-if="!slim"
         :visible="tasksStore.transientProgress.visible"
         :status="tasksStore.transientProgress.status"
         :message="tasksStore.transientProgress.message"
         :percent="tasksStore.transientProgress.percent"
         anchor="inline"
       />
-      <TitleBarTasks v-if="!isReadOnly" />
+      <TitleBarTasks v-if="!isReadOnly && !slim" :compact="narrow" />
       <!-- The Guide (#2825): what PixlStash can do, and where to click. -->
-      <RouterLink v-if="!isReadOnly" v-slot="{ navigate }" to="/guide" custom>
+      <RouterLink
+        v-if="!isReadOnly && !slim"
+        v-slot="{ navigate }"
+        to="/guide"
+        custom
+      >
         <AppBarButton
           icon="book-open-variant"
+          :icon-size="18"
           tooltip="What PixlStash can do (F1)"
           :active="currentWorkspace === 'guide'"
           :aria-current="currentWorkspace === 'guide' ? 'page' : undefined"
           data-testid="titlebar-guide"
           @click="navigate"
-          >Guide</AppBarButton
+          ><template v-if="!narrow" #default>Guide</template></AppBarButton
         >
       </RouterLink>
       <AppBarButton
+        v-if="!slim"
         class="titlebar-settings"
         icon="cog-outline"
+        :icon-size="18"
         tooltip="Settings"
         @click="emit('open-settings')"
       />
@@ -446,6 +539,14 @@ const close = () => desktop?.windowClose?.();
      change those.
      The switch's track is --control-h-bar, with --space-2 above and below. */
   height: 40px;
+  /* The strip's height is fixed by the window controls, so the Font size
+     setting cannot grow it. Its controls keep their Medium sizes here (only
+     their text follows the setting), or at Large the 40px track would not fit
+     the 40px strip. */
+  --control-h: 28px;
+  --control-h-bar: 32px;
+  --control-h-sm: 24px;
+  --space-2: 4px;
   flex-shrink: 0;
   box-sizing: border-box;
   /* Positioned + the `--z-titlebar` rung so the title bar (and its drag region
@@ -495,6 +596,10 @@ const close = () => desktop?.windowClose?.();
   gap: var(--space-3);
   min-width: 0;
   padding: 0 var(--space-4);
+  /* The library picker keeps a minimum width, so in a window too narrow for
+     it the column cuts it off rather than painting it over the switch. Only
+     across: a focus ring above or below still shows. */
+  overflow-x: clip;
 }
 
 /* Leave room for the native traffic lights on macOS. */
@@ -561,6 +666,16 @@ const close = () => desktop?.windowClose?.();
   flex-shrink: 0;
 }
 
+/* The detached Lightbox window's name, where the library picker sits. */
+.titlebar-window-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
+}
+
 .titlebar-divider {
   width: 1px;
   height: 20px;
@@ -599,7 +714,9 @@ const close = () => desktop?.windowClose?.();
   background: transparent;
   color: rgba(var(--v-theme-on-background), var(--opacity-text-secondary));
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  /* The app's top-level navigation, so it is never smaller than the bar
+     buttons beside it: the control tier (visual-language.md §3). */
+  font-size: var(--text-base);
   font-weight: var(--weight-regular);
   text-decoration: none;
   white-space: nowrap;
@@ -718,8 +835,10 @@ const close = () => desktop?.windowClose?.();
 }
 
 /* A narrow window: the wordmark and the update line yield before the switch
-   is pushed off centre or the library name is squeezed to a sliver. */
-@media (max-width: 1000px) {
+   is pushed off centre or the library name is squeezed to a sliver. 1100px
+   (NARROW_WORDMARK_PX): below it the folded end group leaves the start column
+   too little for the wordmark as well as the picker. */
+@media (max-width: 1100px) {
   .titlebar-name {
     display: none;
   }

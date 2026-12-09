@@ -48,6 +48,9 @@ export const useRunDialogStore = defineStore("runDialog", () => {
    *   selection     - the Edit tab's Paint selection on its one picture
    *                   (`{version, steps, refine}`), sent as the run's
    *                   `selection`: where on the picture the edit goes.
+   *   faceDetail    - `{name, pictureUrl}`: opened by Detail face, on the
+   *                   face of that person (the selection is the face's box,
+   *                   drawn over `pictureUrl`, the whole picture).
    */
   const source = ref(null);
   /**
@@ -114,6 +117,12 @@ export const useRunDialogStore = defineStore("runDialog", () => {
    * follows a run from here.
    */
   const startedRun = ref(null);
+
+  /**
+   * Bumped by the Detail face popup's *Pick another face*: the lightbox goes back
+   * to picking a face on the picture.
+   */
+  const facePickAgain = ref(0);
 
   /** Bumped per `openRun`: App.vue keys the popup on it, so each opens fresh. */
   const runOpened = ref(0);
@@ -264,6 +273,7 @@ export const useRunDialogStore = defineStore("runDialog", () => {
     dismissFailure,
     sessionEpoch,
     startedRun,
+    facePickAgain,
     openRun,
     openMakeMore,
     close,

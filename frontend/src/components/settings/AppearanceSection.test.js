@@ -1,5 +1,5 @@
-// The Tag chip size control (#2139): three steps, bound to the tag shortcuts
-// store, which saves the choice with the user's settings.
+// The Font size control: three steps, bound to the user prefs store, which
+// saves the choice with the user's settings.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
@@ -23,10 +23,10 @@ vi.mock("../../api/config", () => ({
 }));
 
 import { patchUserConfig } from "../../api/config";
-import { useTagClipboardStore } from "../../stores/useTagClipboardStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import AppearanceSection from "./AppearanceSection.vue";
 
-describe("AppearanceSection: Tag chip size", () => {
+describe("AppearanceSection: Font size", () => {
   let pinia;
 
   beforeEach(() => {
@@ -49,30 +49,28 @@ describe("AppearanceSection: Tag chip size", () => {
     });
   }
 
-  it("offers Compact, Comfortable and Large, with the current size on", async () => {
+  it("offers Small, Medium and Large, with the current size on", async () => {
     const wrapper = mountSection();
-    const chip = wrapper.find('[aria-label="Chip size"]');
-    expect(chip.findAll("button").map((b) => b.text())).toEqual([
-      "Compact",
-      "Comfortable",
+    const font = wrapper.find('[aria-label="Font size"]');
+    expect(font.findAll("button").map((b) => b.text())).toEqual([
+      "Small",
+      "Medium",
       "Large",
     ]);
-    expect(
-      chip.find(".seg__opt--on").text(),
-    ).toBe("Comfortable");
+    expect(font.find(".seg__opt--on").text()).toBe("Medium");
   });
 
   it("picking a size sets it on the store and saves it", async () => {
     const wrapper = mountSection();
-    const store = useTagClipboardStore();
+    const store = useUserPrefsStore();
     const large = wrapper
-      .find('[aria-label="Chip size"]')
+      .find('[aria-label="Font size"]')
       .findAll("button")
       .find((b) => b.text() === "Large");
     await large.trigger("click");
     await flushPromises();
 
-    expect(store.chipSize).toBe("large");
-    expect(patchUserConfig).toHaveBeenCalledWith({ tag_chip_size: "large" });
+    expect(store.fontSize).toBe("large");
+    expect(patchUserConfig).toHaveBeenCalledWith({ font_size: "large" });
   });
 });

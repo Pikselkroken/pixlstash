@@ -696,6 +696,8 @@ export function useGridScoring({
     }
   }
 
+  // Resolves false when the score was not stored, so a caller holding its own
+  // copy (the lightbox) can put it back, as setFavourite does.
   async function applyScore(img, newScore) {
     const imageId = img?.id;
     if (!imageId) {
@@ -705,7 +707,7 @@ export function useGridScoring({
           key: "score-missing-id",
         },
       );
-      return;
+      return false;
     }
     try {
       // Suppress the WS-driven gridVersion reload that the score apply triggers;
@@ -728,27 +730,32 @@ export function useGridScoring({
       if (isCharacterLikenessSortActive()) {
         if (lightboxOpen.value) {
           pendingLightboxGridRefresh.value = true;
-          return;
+          return true;
         }
         preserveScrollOnNextFetch.value = true;
         debouncedFetchAllGridImages();
-        return;
+        return true;
       }
       if (isSmartScoreSortActive()) {
         if (lightboxOpen.value) {
           pendingLightboxGridRefresh.value = true;
-          return;
+          return true;
         }
         preserveScrollOnNextFetch.value = true;
         debouncedFetchAllGridImages();
-        return;
+        return true;
       }
     } catch (e) {
       console.error("Failed to set score", e);
+      // Nothing was stored, so no WS echo comes to consume the skip, and it
+      // would eat the next real refresh (as in setFavourite).
+      skipNextWsRefresh.value = false;
       noticeStore.error(`Couldn't set that score. ${errorDetail(e)}`, {
         key: "score-set",
       });
+      return false;
     }
+    return true;
   }
 
   async function applyScoresForSelection(imageIds, targetScore) {

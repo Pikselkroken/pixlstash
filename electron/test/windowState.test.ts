@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { restoredWindowSize } from '../src/windowState';
+import { lightboxWindowBounds, restoredWindowSize } from '../src/windowState';
 
 const SCREEN = { width: 1920, height: 1080 };
 const MIN = { width: 800, height: 600 };
@@ -38,5 +38,21 @@ describe('main window size restore', () => {
       height: 700,
       maximized: false,
     });
+  });
+});
+
+describe('detached Lightbox placement', () => {
+  const primary = { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
+  const second = { id: 2, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
+  const MAIN = { x: 100, y: 80, width: 1280, height: 860 };
+
+  it('opens on the display the main window is not on', () => {
+    assert.deepEqual(lightboxWindowBounds([primary, second], 1, MAIN), second.workArea);
+    assert.deepEqual(lightboxWindowBounds([primary, second], 2, MAIN), primary.workArea);
+  });
+
+  it('opens at the main window\'s size and place when there is only one display', () => {
+    // Left to the OS it opened at 800x600; the whole screen was too large.
+    assert.deepEqual(lightboxWindowBounds([primary], 1, MAIN), MAIN);
   });
 });

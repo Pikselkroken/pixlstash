@@ -628,6 +628,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # scoped to. The owner's own view of their shelf and workflows: that tier.
     ("GET", "/api/v1/favourites"): RoutePolicy(_OWNER),
     ("PUT", "/api/v1/favourites"): RoutePolicy(_OWNER),
+    # Which workflows each operation's menu lists: hub rows keyed by workflow
+    # ids, which no share token is ever scoped to. The favourites' tier.
+    ("GET", "/api/v1/workflow-operations"): RoutePolicy(_OWNER),
+    ("PUT", "/api/v1/workflow-operations/{operation}"): RoutePolicy(_OWNER),
     # The owner's verdicts on a set and on its members (workflow-set-verdicts
     # spec). Hub rows keyed by a combination of `model.id`s, which no share
     # token is ever scoped to, and the owner's own judgement about the
@@ -1005,6 +1009,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ),
     ("GET", "/api/v1/pictures/{id}/detections"): RoutePolicy(_PIC, id_param="id"),
     ("GET", "/api/v1/pictures/{id}/faces"): RoutePolicy(_PIC, id_param="id"),
+    ("POST", "/api/v1/pictures/{id}/faces/detail-boxes"): RoutePolicy(
+        _PIC, id_param="id"
+    ),
     ("GET", "/api/v1/pictures/{id}/{field}"): RoutePolicy(_PIC, id_param="id"),
     ("GET", "/api/v1/pictures/{id}/anomaly_region"): RoutePolicy(_PIC, id_param="id"),
     ("GET", "/api/v1/pictures/{id}/text"): RoutePolicy(_PIC, id_param="id"),
@@ -1055,6 +1062,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     (
         "POST",
         "/api/v1/pictures/tags/bulk_fetch",
+    ): _LIST_AWARE,  # READ_SAFE; scope-filters ids
+    (
+        "POST",
+        "/api/v1/pictures/tags/summary",
     ): _LIST_AWARE,  # READ_SAFE; scope-filters ids
     (
         "POST",
@@ -1254,6 +1265,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
     ("DELETE", "/api/v1/pictures/{id}/tags/{tag_id}"): RoutePolicy(_PIC, id_param="id"),
     ("POST", "/api/v1/pictures/{id}/tags/remove_all"): RoutePolicy(_PIC, id_param="id"),
+    ("POST", "/api/v1/pictures/tags/bulk_remove"): RoutePolicy(
+        _PIC, body_ids="picture_ids"
+    ),
     ("DELETE", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
     # ── tag_predictions.py: #504 mutators (enforce_picture_scope) ────────────
     ("GET", "/api/v1/pictures/{id}/tag_predictions"): RoutePolicy(_PIC, id_param="id"),
@@ -1642,18 +1656,6 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("PUT", "/api/v1/studio/favourites"): RoutePolicy(
         _OWNER,
         justification="Star a Studio item; PUT blocked for READ tokens; owner only",
-    ),
-    ("GET", "/api/v1/studio/workbench"): RoutePolicy(
-        _OWNER,
-        justification="A project's Workbench set and its pictures; owner only. Under READ_BLOCKED_GET_PATHS too",
-    ),
-    ("POST", "/api/v1/studio/workbench"): RoutePolicy(
-        _OWNER,
-        justification="Put pictures on a Workbench; POST blocked for READ tokens; owner only",
-    ),
-    ("POST", "/api/v1/studio/workbench/remove"): RoutePolicy(
-        _OWNER,
-        justification="Take pictures off a Workbench; POST blocked for READ tokens; owner only",
     ),
     # ── picture_sets.py ─────────────────────────────────────────────────────
     ("GET", "/api/v1/picture_sets"): _LIST_AWARE,
@@ -2570,7 +2572,63 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOOPBACK,
         justification="§16.3 RED LINE (#2295): stores the Python that is argv[0] of every later trainer process and the checkout it runs in, both checked on this host; loopback-only, allow_remote_host_ops can NOT loosen it",
     ),
+    # ── routes/skin_detail.py (skin detail: a person's layers and sets) ─────
+    ("GET", "/api/v1/characters/{character_id}/skin-detail"): RoutePolicy(
+        _CHAR, id_param="character_id"
+    ),
+    ("POST", "/api/v1/characters/{character_id}/skin-detail/sets"): RoutePolicy(
+        _OWNER,
+        justification="Make a skin-detail set; POST blocked for READ tokens; owner only",
+    ),
+    (
+        "PATCH",
+        "/api/v1/characters/{character_id}/skin-detail/sets/{set_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Change a skin-detail set; PATCH blocked for READ tokens; owner only",
+    ),
+    (
+        "DELETE",
+        "/api/v1/characters/{character_id}/skin-detail/sets/{set_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Delete a skin-detail set and, optionally, its layers; DELETE blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/characters/{character_id}/skin-detail/layers"): RoutePolicy(
+        _OWNER,
+        justification="Make a skin-detail layer; POST blocked for READ tokens; owner only",
+    ),
+    (
+        "PATCH",
+        "/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Change a skin-detail layer; PATCH blocked for READ tokens; owner only",
+    ),
+    (
+        "POST",
+        "/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}/copy",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Copy a skin-detail layer, with its map file; POST blocked for READ tokens; owner only",
+    ),
+    (
+        "DELETE",
+        "/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Delete a skin-detail layer and its map file; DELETE blocked for READ tokens; owner only",
+    ),
+    ("POST", "/api/v1/pictures/{picture_id}/skin-detail/preview"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
+    ("POST", "/api/v1/pictures/{picture_id}/skin-detail/face-map"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
 }
+
 
 # Routes that exist only when a server-config flag is set. They are declared in
 # ROUTE_POLICIES above so the gate admits them WHEN mounted (an undeclared route

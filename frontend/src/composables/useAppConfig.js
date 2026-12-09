@@ -6,7 +6,6 @@ import {
   nearestSizeLevelForColumns,
 } from "../utils/thumbnailSizes";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
-import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { useGuideStore } from "../stores/useGuideStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSortStore } from "../stores/useSortStore";
@@ -74,7 +73,6 @@ export function useAppConfig({
   onTelemetryConsentRequired,
 } = {}) {
   const userPrefsStore = useUserPrefsStore();
-  const tagClipboardStore = useTagClipboardStore();
   const guideStore = useGuideStore();
   const gridStore = useGridStore();
   const sortStore = useSortStore();
@@ -92,6 +90,7 @@ export function useAppConfig({
     show_stars: true,
     show_face_bboxes: false,
     show_problem_icon: true,
+    show_set_tabs: true,
     expand_all_stacks: true,
     date_format: "locale",
     theme_mode: "dark",
@@ -131,6 +130,9 @@ export function useAppConfig({
       }
       if (typeof cfg.show_problem_icon === "boolean") {
         gridStore.showProblemIcon = cfg.show_problem_icon;
+      }
+      if (typeof cfg.show_set_tabs === "boolean") {
+        gridStore.showSetTabs = cfg.show_set_tabs;
       }
       if (typeof cfg.expand_all_stacks === "boolean") {
         gridStore.showStacks = cfg.expand_all_stacks;
@@ -195,6 +197,10 @@ export function useAppConfig({
         typeof cfg.show_problem_icon === "boolean"
           ? cfg.show_problem_icon
           : gridStore.showProblemIcon;
+      config.show_set_tabs =
+        typeof cfg.show_set_tabs === "boolean"
+          ? cfg.show_set_tabs
+          : gridStore.showSetTabs;
       config.expand_all_stacks =
         typeof cfg.expand_all_stacks === "boolean"
           ? cfg.expand_all_stacks
@@ -233,7 +239,7 @@ export function useAppConfig({
         userPrefsStore.hiddenTags = newHiddenTags;
       }
       userPrefsStore.applyTagFilter = Boolean(cfg.apply_tag_filter);
-      tagClipboardStore.hydrate(cfg);
+      userPrefsStore.hydrateFontSize(cfg);
       guideStore.hydrate(cfg);
       const rawPt = cfg.smart_score_penalised_tags;
       if (rawPt && typeof rawPt === "object" && !Array.isArray(rawPt)) {
@@ -271,6 +277,7 @@ export function useAppConfig({
         viewer_wheel_action: userPrefsStore.viewerWheelAction,
         show_face_bboxes: gridStore.showFaceBboxes,
         show_problem_icon: gridStore.showProblemIcon,
+        show_set_tabs: gridStore.showSetTabs,
         expand_all_stacks: gridStore.showStacks,
         compact_mode: gridStore.compactMode,
         sidebar_docked: sidebarStore.sidebarDocked,
@@ -346,6 +353,9 @@ export function useAppConfig({
     }
     if (typeof gridStore.showProblemIcon === "boolean") {
       patch.show_problem_icon = gridStore.showProblemIcon;
+    }
+    if (typeof gridStore.showSetTabs === "boolean") {
+      patch.show_set_tabs = gridStore.showSetTabs;
     }
     if (typeof gridStore.showStacks === "boolean") {
       patch.expand_all_stacks = gridStore.showStacks;
@@ -435,6 +445,7 @@ export function useAppConfig({
     [
       () => gridStore.showFaceBboxes,
       () => gridStore.showProblemIcon,
+      () => gridStore.showSetTabs,
       () => gridStore.showStacks,
       () => gridStore.compactMode,
     ],

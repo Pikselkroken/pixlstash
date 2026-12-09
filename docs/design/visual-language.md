@@ -121,6 +121,23 @@ warm near-black). 700 is reserved. **Hierarchy comes from weight, color, and spa
 much as size** — a 14px 600-weight label in full-strength text over a 13px 400-weight
 secondary in 60% text separates cleanly without changing point size.
 
+### The hierarchy in the chrome
+The title bar, sidebar, toolbars and inspector use five steps of the ramp, and
+each step has one job. Peers share a size. A thing never sits smaller than
+something it ranks above, so the workspace switch is not smaller than the
+title bar's other buttons.
+
+| Step | Token | Used for |
+|---|---|---|
+| Heading | `--text-md` 500 | the picture's title in the inspector, the one content heading in the chrome |
+| Control | `--text-base` | everything you click to go somewhere or do something: the workspace switch (navigation, though it is drawn as a segmented track), the title bar's bar buttons, toolbar buttons (the lightbox's Set and Project included), sidebar rows, the scope slot, the selection pill. The library name takes 600 |
+| Field and reading | `--text-sm` | text fields, the sidebar's Library / Folders switch, the description, a property's value |
+| Metadata | `--text-xs` | counts, the position and zoom readouts, tag chips, a property's name, captions, the grid's breadcrumb and date range |
+| Label | `--text-2xs` | uppercase section labels and inspector tabs, keycaps, a chip's confidence, the title bar's update notice |
+
+The sidebar's category heads (Review, People, Sets) are labels, so they sit
+below the rows they name. That is on purpose.
+
 ### The section label
 The recurring uppercase label is already a global class. Use it; do not re-roll it.
 It is the app's one voice for "here is a group": inspector sections, the lightbox
@@ -517,7 +534,17 @@ Everything sits on a **4px grid**. Padding, margin, and gap come from `--space-*
 The dominant values in the codebase (4, 8) are already on-grid; the drift is the tail
 of 5, 7, 10, 11, 14, 18, 26, 30, 36, 78px. Snap those to the nearest token.
 
-| Token | px | Typical use |
+**Spacing follows the Font size setting.** The steps are in rem, like the type ramp,
+so Small (82.5%) and Large (125%) scale the room around text along with the text. The
+control heights (`--control-h*`) and the bands that hold controls (`--bar-height`,
+`--sidebar-band-h`) scale the same way. Each scaled size is snapped back onto the grid
+with `round(…, 4px)` (2px for `--space-1`, the keycap side and `--tag-h-xs`), so no size
+lands between pixels. `--toolbar-height` is the bar button plus 2px above and below, so
+the two cannot round apart. The px below are the sizes at Medium. A raw px padding or a px band height does not scale, so it is drift here too.
+The title bar is the one exception: the window controls fix its 40px, so it keeps its
+controls at their Medium sizes.
+
+| Token | px at Medium | Typical use |
 |---|---|---|
 | `--space-1` | 2 | hairline inset, optical nudge only |
 | `--space-2` | 4 | icon-to-label, chip padding |
@@ -642,7 +669,7 @@ Keep the slot reserved so the caption does not shift when the first child
 arrives, and **keep the group's own add action at full strength and operable**,
 because it is the only way out of the empty state.
 
-**Child rows (#2124).** The sidebar's child sets are the one tree whose levels differ in size, so three values carry "belongs to" together, each too weak alone in a column of faces: the indent (a child's caret slot and then its mark hang just past the centre of its parent's mark, so a child's caret sits where its parent's line meets it: under the parent's name, as the general rule above has it, cost a whole parent mark per level and was ruled too deep here), the smaller mark (0.6 of the parent's), and a guide line (`--tree-guide`, on-surface at 30%) that drops from the parent's mark, ticks into each child and ends in an elbow (`--radius-sm`) at the last. An open parent and its children sit on one group (`--group-surface`, on-surface at 4.5%, with a `--group-border` of 10% and `--radius-md`), with no rule between the parent and its children: one crossed the parent's line where it leaves the mark. Closed rows get no separators: the open group's box is the grouping. Rows inside a group take its inset off through `--row-pad`, never a per-type `padding-left`, so every column outside it continues through it. The guide is decorative, not a meaningful graphical object: the indent and the size still say it with the line gone, so it need not reach 3:1. Every size follows the thumbnail-size setting in one proportion; nothing in the tree has a fixed pixel size of its own.
+**Child rows (#2124).** The sidebar's child sets are the one tree whose levels differ in size, so three values carry "belongs to" together, each too weak alone in a column of faces: the indent (a child's mark hangs three quarters of (half its parent's mark, `--space-1` and a `--gutter-glyph` caret slot) past its parent's mark, snapped to the 4px grid: at a 40px thumbnail, 28px for a set under a person or top-level set and 24px for each deeper level. Under the parent's name, as the general rule above has it, cost a whole parent mark per level and was ruled too deep here, and so was the full unscaled step. At three quarters a child's caret sits on its parent's line: that child draws no tick, and the line stops behind the caret's box and resumes below it), the smaller mark (0.6 of the parent's), and a guide line (`--tree-guide`, on-surface at 30%) that drops from the parent's mark, ticks into each child and ends in an elbow (`--radius-sm`) at the last. An open parent and its children sit on one group (`--group-surface`, on-surface at 4.5%, with a `--group-border` of 10% and `--radius-md`), with no rule between the parent and its children: one crossed the parent's line where it leaves the mark. Closed rows get no separators: the open group's box is the grouping. Rows inside a group take its inset off through `--row-pad`, never a per-type `padding-left`, so every column outside it continues through it. The guide is decorative, not a meaningful graphical object: the indent and the size still say it with the line gone, so it need not reach 3:1. Every size follows the thumbnail-size setting in one proportion; nothing in the tree has a fixed pixel size of its own.
 
 **Sidebar sections: a strict tree (design "Strict tree").** Review, People and Sets
 each fold under a head, through `useSectionCollapse` (scope `sidebar`). The head's
@@ -666,7 +693,7 @@ values carry it, all in the sidebar only:
   conditional": a row that can never fold has nothing to reserve the gutter for.
 
 Measured inside the rail: section caret 8, section label 32 (also the places' labels),
-Review's icons 32 and labels 56, a person's caret 32 and mark 56, an open tag review's
+Review's icons 32 and labels 56, a person's caret 20 and mark 44 (People and Sets rows sit one and a half section steps in, not two, which read as too deep), an open tag review's
 icon 56 and label 80. A folded head says what it hides (Review: the Inbox count and the
 Duplicates dot; People and Sets: their totals), and while the open view or selection
 is inside it the head keeps the olive rail at full ink, so the user can still see where

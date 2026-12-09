@@ -1,10 +1,11 @@
 import { spawn, ChildProcess, execFile, IOType } from 'node:child_process';
 import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
-import { createWriteStream, WriteStream } from 'node:fs';
+import { createWriteStream, renameSync, statSync, WriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, dirname, delimiter } from 'node:path';
+import { Writable } from 'node:stream';
 import { existsSync } from 'node:fs';
 import { bundledFfmpeg, bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
 import {
@@ -223,6 +224,81 @@ class OutputTail {
   }
 }
 
+/** Size at which the server log is rolled over to `<log>.1`. */
+const SERVER_LOG_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * An append-only log file that keeps one older file beside it: once it holds
+ * `maxBytes`, the next write renames it to `<path>.1` (replacing the previous
+ * one) and starts a new file, so the two take at most about twice `maxBytes`.
+ * The size it opens with counts, so a file left large by earlier launches is
+ * rolled over too.
+ *
+ * Once the file cannot be written (a full disk, a log that cannot be opened)
+ * it drops the output and never emits 'error'. The backend's output is piped
+ * here, and an unhandled 'error' would throw in the main process.
+ */
+export class RotatingLogFile extends Writable {
+  private file: WriteStream;
+  private size: number;
+  private failed = false;
+
+  constructor(
+    private readonly path: string,
+    private readonly maxBytes = SERVER_LOG_MAX_BYTES,
+  ) {
+    super();
+    this.size = statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+    this.file = this.open();
+  }
+
+  _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
+    // ponytail: dropped until the next backend start opens the log again; reopen here if a freed disk should resume it.
+    if (this.failed) return done();
+    if (this.size >= this.maxBytes) this.rollOver();
+    this.size += chunk.length;
+    this.file.write(chunk, () => done()); // a failed write is reported by open()'s listener
+  }
+
+  _final(done: (error?: Error | null) => void): void {
+    if (this.failed) return done();
+    this.file.end(() => done());
+  }
+
+  private open(): WriteStream {
+    const file = createWriteStream(this.path, { flags: 'a' });
+    file.on('error', (e) => {
+      if (this.failed) return;
+      if (file !== this.file) {
+        // The rolled-over file lost its last writes; the current one still works.
+        console.warn(`[backend] server log ${this.path}.1 lost its last output: ${e.message}`);
+        return;
+      }
+      this.failed = true;
+      console.error(`[backend] cannot write the server log, dropping its output: ${e.message}`);
+    });
+    return file;
+  }
+
+  private rollOver(): void {
+    try {
+      // Renaming the open file works on Windows too: Node opens files there with
+      // FILE_SHARE_DELETE. Another program holding it open can still refuse it.
+      renameSync(this.path, `${this.path}.1`);
+    } catch (e) {
+      // Into the log itself, the file someone reads when it keeps growing.
+      this.file.write(
+        `\n=== could not roll over this log, still appending to it: ${(e as Error).message} ===\n`,
+      );
+      this.size = 0; // try again after another maxBytes, not on every write
+      return;
+    }
+    this.file.end();
+    this.file = this.open();
+    this.size = 0;
+  }
+}
+
 /** Human-readable reason a backend process died before it became healthy. */
 function startupFailureMessage(
   code: number | null,
@@ -325,7 +401,7 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
  */
 export class ServerProcess {
   private child: ChildProcess | null = null;
-  private logStream: WriteStream | null = null;
+  private logStream: RotatingLogFile | null = null;
   private running: RunningServer | null = null;
   private exited = false;
   /** Set by stop() so the exit handler treats the death as intentional (e.g. a
@@ -363,7 +439,7 @@ export class ServerProcess {
     const url = `http://127.0.0.1:${port}`;
 
     await mkdir(dirname(serverLogPath()), { recursive: true });
-    this.logStream = createWriteStream(serverLogPath(), { flags: 'a' });
+    this.logStream = new RotatingLogFile(serverLogPath());
     this.logStream.write(`\n=== ${new Date().toISOString()} starting ${python}${overlayDir ? ` (overlay ${overlayDir})` : ''} ===\n`);
 
     const pythonPath = isDevBackend()
@@ -514,6 +590,10 @@ export class ServerProcess {
         );
       }
     } finally {
+      // Output still in the pipes after the exit would be a write after end,
+      // an unhandled 'error' in the main process. It is dropped instead.
+      child?.stdout?.unpipe();
+      child?.stderr?.unpipe();
       stream?.end();
     }
   }

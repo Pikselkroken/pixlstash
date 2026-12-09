@@ -239,7 +239,8 @@ def _windows_volume_label(mount_point: str) -> Optional[str]:
         ok = ctypes.windll.kernel32.GetVolumeInformationW(
             ctypes.c_wchar_p(root),
             buffer,
-            ctypes.sizeof(buffer),
+            # In characters, not bytes: Windows writes up to this many.
+            len(buffer),
             None,
             None,
             None,

@@ -553,6 +553,7 @@ import { COMPARE_NOTES } from "../../utils/compare";
 import { SEED_NOTES } from "../../utils/seedCluster";
 import { ROTATE_CCW, ROTATE_CW, rotateMenuLabel } from "../../utils/rotate";
 import { vSubmenuFit } from "../../utils/submenuFit";
+import { entityMenuWidth } from "../../utils/dom.js";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import EditStackMenu from "../widgets/EditStackMenu.vue";
 import Tooltip from "../widgets/Tooltip.vue";
@@ -834,7 +835,9 @@ watch(
     await nextTick();
     if (!selectionMenuPanelRef.value) return;
     const rect = selectionMenuPanelRef.value.getBoundingClientRect();
-    selectionPanelFlipped.value = rect.right + 185 > window.innerWidth - 8;
+    // Room for the widest sub-menu, the entity flyouts at --filter-menu-w.
+    selectionPanelFlipped.value =
+      rect.right + entityMenuWidth() > window.innerWidth - 8;
   },
 );
 

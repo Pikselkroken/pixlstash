@@ -131,6 +131,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "inference/anime_face_detector.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
+        "utils/insightface_landmarks.py",
     }, sorted(by_file)
 
     def classify(window: str) -> str:
@@ -155,6 +156,7 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     assert kinds["tagger_plugins/wd14.py"] == ["ladder"], kinds
     assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
+    assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source
@@ -964,8 +966,8 @@ def test_a_whole_batch_transient_failure_deletes_nothing(tmp_path):
     """The trigger that makes retiring an unresolved picture unsafe.
 
     `wd14.tag_images` returns ``{}`` for the WHOLE batch when its DataLoader
-    fails, and `_run_batch` swallows any ONNX exception - an arena OOM
-    included - and returns ``None``. Every picture in the batch is then
+    fails, and `_run_batch` swallows any ONNX exception other than running
+    out of GPU memory and returns ``None``. Every picture in the batch is then
     unresolved through no fault of its own. Retiring them would delete their
     pending sentinels permanently, because only import and an explicit retag
     ever write one; the batch must simply be retried instead.

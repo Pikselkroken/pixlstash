@@ -53,10 +53,11 @@ REFRESH_WINDOW_S = 2.0
 # smart set whose rule names another smart set sees that set's new members.
 MAX_PASSES = 3
 
-# The rule the listing last refused, by set id, logged once: a stored rule
-# holding a value the listing has since refused fails every refresh the same
-# way. A refresh that succeeds forgets it.
-_refused: dict[int, str] = {}
+# The rule the listing last refused, by library and set id, logged once: a
+# stored rule holding a value the listing has since refused fails every refresh
+# the same way. Set ids start again in each library. A refresh that succeeds
+# forgets it.
+_refused: dict[tuple[str | None, int], str] = {}
 
 
 def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]:
@@ -121,6 +122,7 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
         )
         changed_this_pass: list[int] = []
         for set_id, query, project_ids in rows:
+            refusal_key = (vault.library_uuid, set_id)
             try:
                 ids = rule_picture_ids(server, query, project_ids)
                 changed_this_pass += vault.db.run_task(
@@ -130,10 +132,10 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
                     project_ids,
                     priority=DBPriority.IMMEDIATE,
                 )
-                _refused.pop(set_id, None)
+                _refused.pop(refusal_key, None)
             except HTTPException as exc:
-                if _refused.get(set_id) != query:
-                    _refused[set_id] = query
+                if _refused.get(refusal_key) != query:
+                    _refused[refusal_key] = query
                     logger.warning(
                         "Smart set %s is not refreshed: the listing refuses its "
                         "filter %r: %s",

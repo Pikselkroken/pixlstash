@@ -110,6 +110,7 @@ from pixlstash.routes.character_sheets import (
 )
 from pixlstash.routes.characters import create_router as create_characters_router
 from pixlstash.routes.studio import create_router as create_studio_router
+from pixlstash.routes.skin_detail import create_router as create_skin_detail_router
 from pixlstash.routes.characters_faces import (
     create_router as create_characters_faces_router,
 )
@@ -172,6 +173,9 @@ from pixlstash.routes.model_moves import create_router as create_model_moves_rou
 from pixlstash.routes.model_shelf import create_router as create_model_shelf_router
 from pixlstash.routes.model_icons import create_router as create_model_icons_router
 from pixlstash.routes.favourites import create_router as create_favourites_router
+from pixlstash.routes.workflow_operations import (
+    create_router as create_workflow_operations_router,
+)
 from pixlstash.routes.model_stacks import create_router as create_model_stacks_router
 from pixlstash.routes.guest_scores import create_router as create_guest_scores_router
 from pixlstash.routes.share import create_router as create_share_router
@@ -883,6 +887,7 @@ class Server(
         # service needs a handle on it as well as on the hub. Re-pointed when
         # the active library changes.
         self.auth.vault_db = self.vault.db
+        self.auth.on_restore_drained = self._roll_updates_epoch
 
         # A full restore swaps the database file underneath the running server,
         # which invalidates the token cache and every in-memory session. Give
@@ -939,6 +944,8 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
+            # The skin-detail preview's counts, which the lightbox reads off the response.
+            expose_headers=["X-Skin-Detail-Drawn", "X-Skin-Detail-Skipped"],
         )
         # Captures the originating tab's ``X-Client-Id`` header into
         # ``request.state.origin_client_id`` / ``origin_client_id_var`` so
@@ -2063,6 +2070,14 @@ class Server(
             include_in_schema=False,
             dependencies=gate,
         )
+        # Before the characters router: its GET /characters/{id}/{field} would otherwise take
+        # /characters/{id}/skin-detail as a field named skin-detail.
+        self.api.include_router(
+            create_skin_detail_router(self),
+            prefix=API_V1_PREFIX,
+            tags=["characters"],
+            dependencies=gate,
+        )
         self.api.include_router(
             create_characters_router(self),
             prefix=API_V1_PREFIX,
@@ -2262,6 +2277,11 @@ class Server(
         )
         self.api.include_router(
             create_favourites_router(self),
+            prefix=API_V1_PREFIX,
+            dependencies=gate,
+        )
+        self.api.include_router(
+            create_workflow_operations_router(self),
             prefix=API_V1_PREFIX,
             dependencies=gate,
         )
