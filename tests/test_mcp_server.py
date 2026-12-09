@@ -19,6 +19,7 @@ import socket
 import ssl
 import tempfile
 import threading
+import urllib.error
 import urllib.parse
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -1123,20 +1124,22 @@ def test_a_wait_that_is_not_a_time_is_refused_before_anything_runs(wait):
 
 
 @pytest.mark.parametrize(
-    "wait, delays, statuses",
+    "wait, delays, statuses, cut",
     [
         # PixlStash does not answer at all: the read is cut when the wait is up.
-        (10, [None], ["queued", "queued"]),
+        (10, [None], ["queued", "queued"], "read"),
+        # The same, cut while connecting: urllib wraps that timeout in URLError.
+        (10, [None], ["queued", "queued"], "connect"),
         # No wait is still one look at each run, held to the first look.
-        (0, [None], ["queued", "queued"]),
+        (0, [None], ["queued", "queued"], "read"),
         # An answer that uses up the wait: the next run is not asked about.
-        (10, [10], ["running", "queued"]),
+        (10, [10], ["running", "queued"], "read"),
         # Only the first look outlasts a short wait; later reads end with it.
-        (3, [0.25, 0.25, None], ["running", "running"]),
+        (3, [0.25, 0.25, None], ["running", "running"], "read"),
     ],
 )
 def test_a_slow_pixlstash_does_not_hold_the_answer_past_the_wait(
-    monkeypatch, wait, delays, statuses
+    monkeypatch, wait, delays, statuses, cut
 ):
     """Each status read is given what is left of wait_seconds, not a full
     timeout per run, and a run not heard from keeps what it last showed."""
@@ -1164,6 +1167,8 @@ def test_a_slow_pixlstash_does_not_hold_the_answer_past_the_wait(
         delay = delays.pop(0) if len(delays) > 1 else delays[0]
         if delay is None or delay > timeout:
             clock.now += timeout
+            if cut == "connect":
+                raise urllib.error.URLError(TimeoutError("timed out"))
             raise TimeoutError("timed out")
         clock.now += delay
         return _Response(json.dumps(RUNNING).encode())
@@ -1178,6 +1183,36 @@ def test_a_slow_pixlstash_does_not_hold_the_answer_past_the_wait(
     assert result["isError"] is False, result
     prompts = json.loads(result["content"][0]["text"])["prompts"]
     assert [prompt["status"] for prompt in prompts] == statuses
+
+
+@pytest.mark.parametrize(
+    "wait, reason, kind, said",
+    [
+        # The wait set the timeout that ended the connect: the wait is over.
+        (5, TimeoutError("timed out"), mcp_server.WaitOver, "The wait was over"),
+        # The full timeout ended it: PixlStash did not answer.
+        (None, TimeoutError("timed out"), mcp_server.ToolError, "Could not reach"),
+        # Refused within the wait: an answer, not the wait running out.
+        (5, ConnectionRefusedError(), mcp_server.ToolError, "Nothing is listening"),
+    ],
+)
+def test_a_connect_ends_with_the_wait_only_when_the_wait_cut_it(
+    monkeypatch, wait, reason, kind, said
+):
+    monkeypatch.setattr(mcp_server, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+
+    def open_(request, timeout):
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr(
+        mcp_server, "_build_opener", lambda context=None: SimpleNamespace(open=open_)
+    )
+    fetch = mcp_server.http_fetch("http://127.0.0.1:9537", "example-token")
+    deadline = None if wait is None else 1000.0 + wait
+    with pytest.raises(mcp_server.ToolError) as caught:
+        fetch("/workflows/runs/p1", {}, deadline=deadline)
+    assert type(caught.value) is kind
+    assert said in str(caught.value)
 
 
 def test_import_posts_json_through_http_fetch(monkeypatch):

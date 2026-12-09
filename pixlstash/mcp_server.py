@@ -717,6 +717,13 @@ def http_fetch(
             logger.warning("[mcp] %s answered %s", path, exc.code)
             return exc.code, exc.headers.get("Content-Type", ""), exc.read()
         except urllib.error.URLError as exc:
+            # A connect the timeout ends arrives wrapped, its reason the
+            # TimeoutError: when the wait set that timeout, the wait is over.
+            if cut_by_wait and isinstance(exc.reason, TimeoutError):
+                logger.info("[mcp] The wait was over while connecting for %s", path)
+                raise WaitOver(
+                    f"The wait was over before PixlStash answered {path}."
+                ) from exc
             logger.warning("[mcp] Could not reach %s%s: %s", base, path, exc)
             raise ToolError(unreachable_message(base, exc.reason)) from exc
         except http.client.RemoteDisconnected as exc:
