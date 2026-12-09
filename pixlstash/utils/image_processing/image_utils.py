@@ -10,6 +10,7 @@ import re
 import tempfile
 import uuid
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 from fractions import Fraction
 import json
@@ -373,7 +374,10 @@ class ImageUtils:
 
     @staticmethod
     def carry_thumbnail(
-        image_root: Optional[str], old_stored: str, new_stored: str
+        image_root: Optional[str],
+        old_stored: str,
+        new_stored: str,
+        is_picture: Optional[Callable[[str], bool]] = None,
     ) -> bool:
         """Move a moved picture's thumbnail and derived files to its new name.
 
@@ -383,9 +387,15 @@ class ImageUtils:
         reference-folder picture by its absolute one, and handing over the
         other form looks for a name nobody wrote and strands the bitmap at the
         old name, where nothing ever collects it. ``find_thumbnail`` also
-        brings a pre-#1164 sibling bitmap home before the rename. The renders
-        the picture route cached beside the old path stay there: a file at one
-        of those names may be a picture, the moved one included.
+        brings a pre-#1164 sibling bitmap home before the rename.
+
+        The renders the picture route cached beside the old path are deleted
+        when the caller passes *is_picture*, so a different file given the old
+        name later is never served one. A file at a render's name may itself be
+        a picture, the moved one or another moved there, so *is_picture* must
+        answer ``True`` for every stored path a picture holds once the move is
+        made, *new_stored* included. Without it the renders stay: a caller
+        whose old path can have none passes nothing.
 
         Returns:
             ``True`` when the new path now has the thumbnail, so the caller can
@@ -393,6 +403,8 @@ class ImageUtils:
             carry or the rename failed, and the thumbnail is regenerated.
         """
         ImageUtils.carry_derived_media(image_root, old_stored, new_stored)
+        if is_picture is not None:
+            ImageUtils.remove_renders(image_root, old_stored, keep=is_picture)
         old_thumb = ImageUtils.find_thumbnail(image_root, old_stored)
         new_thumb = ImageUtils.get_thumbnail_path(image_root, new_stored)
         if not old_thumb or not new_thumb:
@@ -562,15 +574,23 @@ class ImageUtils:
         return removed + ImageUtils.remove_renders(image_root, file_path)
 
     @staticmethod
-    def remove_renders(image_root: Optional[str], file_path: Optional[str]) -> int:
+    def remove_renders(
+        image_root: Optional[str],
+        file_path: Optional[str],
+        keep: Optional[Callable[[str], bool]] = None,
+    ) -> int:
         """Delete the renders the picture route cached for *file_path*; count removed.
 
+        A render whose stored path *keep* answers ``True`` for is left alone.
         Failures are logged, not raised, as :meth:`remove_thumbnail` does.
         """
         removed = 0
         for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
             path = ImageUtils.render_cache_path(image_root, file_path, suffix)
             if not path or not os.path.isfile(path):
+                continue
+            stem, ext = os.path.splitext(file_path)
+            if keep is not None and keep(f"{stem}{suffix}{ext}"):
                 continue
             try:
                 os.remove(path)

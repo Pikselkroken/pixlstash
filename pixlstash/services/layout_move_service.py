@@ -29,11 +29,12 @@ something we cannot see.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -687,6 +688,9 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
     returned, so only sidecars that genuinely arrived are written into the row.
     """
     moved: list = []
+    # A render name beside an old path may be where another picture of this
+    # batch lands, before its row is written; the rest are in the table.
+    destinations = {move.stored_path.casefold() for move, _ in landed}
     for move, carried in landed:
         picture = session.get(Picture, move.picture_id)
         if picture is None:
@@ -703,6 +707,9 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
             image_root,
             move.old_stored_path or move.source_path,
             move.stored_path,
+            lambda stored: (
+                stored.casefold() in destinations or _holds_picture(session, stored)
+            ),
         ):
             # Nothing to carry, or it could not be carried. Point
             # MissingThumbnailFinder at the picture instead of leaving the
@@ -810,14 +817,26 @@ def _restore_file(current: str, original: str) -> None:
 
 
 def _carry_thumbnail(
-    image_root: Optional[str], old_stored: str, new_stored: str
+    image_root: Optional[str],
+    old_stored: str,
+    new_stored: str,
+    is_picture: Optional[Callable[[str], bool]] = None,
 ) -> bool:
     """Move a moved picture's thumbnail (and derived files) to its new name.
 
     **Both arguments are the STORED form of the path**; see
-    ``ImageUtils.carry_thumbnail``, which does the work.
+    ``ImageUtils.carry_thumbnail``, which does the work and, given
+    *is_picture*, drops the renders cached beside the old path.
     """
-    return ImageUtils.carry_thumbnail(image_root, old_stored, new_stored)
+    return ImageUtils.carry_thumbnail(image_root, old_stored, new_stored, is_picture)
+
+
+def _holds_picture(session: Session, stored: str) -> bool:
+    """Whether a picture row names *stored*, ASCII letters compared caselessly."""
+    match = select(Picture.id).where(
+        func.lower(Picture.file_path) == func.lower(stored)
+    )
+    return session.exec(match.limit(1)).first() is not None
 
 
 def describe_drift(
@@ -1736,7 +1755,13 @@ def restore_location(
         applied.append(move)
     picture.file_path = move.stored_path
     if not _carry_thumbnail(
-        image_root, move.old_stored_path or source, move.stored_path
+        image_root,
+        move.old_stored_path or source,
+        move.stored_path,
+        lambda stored: (
+            stored.casefold() == move.stored_path.casefold()
+            or _holds_picture(session, stored)
+        ),
     ):
         picture.thumbnail_width = None
         picture.thumbnail_height = None

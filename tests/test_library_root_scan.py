@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select
 
@@ -36,6 +37,7 @@ from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
     RENDER_CACHE_SUFFIXES,
+    WATERMARK_CACHE_SUFFIX,
     ImageUtils,
 )
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
@@ -195,6 +197,78 @@ def test_a_move_keeps_the_pictures_at_its_old_render_names(server):
     }
     missing = [p for p in after.values() if not os.path.isfile(os.path.join(root, p))]
     assert missing == []
+
+
+def test_a_moved_pictures_renders_are_not_served_for_the_next_file_there(server):
+    """A cached render is used while it is not older than the picture, so one
+    left at a moved picture's old name is served for an older file put there."""
+    root = server.vault.image_root
+    old = _make_image(os.path.join(root, "rehome", "a.png"), (160, 1, 1))
+    _run_root_scan(server)
+    (moved,) = _managed(server, "rehome/")
+    renders = []
+    for shade, suffix in enumerate((ORIENTED_CACHE_SUFFIX, WATERMARK_CACHE_SUFFIX)):
+        render = ImageUtils.render_cache_path(root, moved.file_path, suffix)
+        _make_image(render, (160, 9, shade))
+        recent = time.time() - 120  # settled, and newer than the file below
+        os.utime(render, (recent, recent))
+        renders.append(render)
+    with open(renders[0], "rb") as fh:
+        stale = fh.read()
+
+    os.rename(old, os.path.join(root, "rehome", "b.png"))
+    _run_root_scan(server)
+    left_behind = [r for r in renders if os.path.exists(r)]
+    _make_image(old, (160, 5, 5))
+    _run_root_scan(server)
+    (newcomer,) = [p for p in _managed(server, "rehome/") if p.id != moved.id]
+    assert newcomer.file_path == "rehome/a.png"
+
+    def _turn(session: Session):
+        pic = session.get(Picture, newcomer.id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    client = TestClient(server.api)
+    try:
+        login = client.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        served = client.get(f"/pictures/{newcomer.id}.png")
+    finally:
+        client.close()
+        # The route caches a render as it serves: a young file, and while one
+        # settles the root scan keeps every vanished row, in later tests too.
+        if os.path.exists(renders[0]):
+            settled = time.time() - 600
+            os.utime(renders[0], (settled, settled))
+
+    assert served.status_code == 200, served.text
+    assert served.content != stale
+    assert left_behind == []
+
+
+def test_a_move_keeps_files_that_only_look_like_its_renders(server):
+    """Only the names the picture route caches this picture's renders under
+    go; an owner's file with a retired or another picture's render name stays."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "lookalike")
+    old = _make_image(os.path.join(folder, "a.png"), (170, 1, 1))
+    names = ("a_oriented.png", "a_watermarked.png", f"a{ORIENTED_CACHE_SUFFIX}.jpg")
+    owners = [
+        _make_image(os.path.join(folder, name), (170, 2, shade))
+        for shade, name in enumerate(names)
+    ]
+    _run_root_scan(server)
+
+    os.rename(old, os.path.join(folder, "b.png"))
+    _run_root_scan(server)
+
+    assert "lookalike/b.png" in [p.file_path for p in _managed(server, "lookalike/")]
+    assert [p for p in owners if not os.path.isfile(p)] == []
 
 
 def test_a_file_deleted_from_the_root_drops_its_row(server):

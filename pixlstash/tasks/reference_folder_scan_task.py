@@ -5,6 +5,7 @@ import io
 import json
 import os
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from PIL import Image
@@ -650,8 +651,18 @@ class ReferenceFolderScanTask(BaseTask):
             # file_path, so an orphan there is permanent), and the row never
             # becomes NULL-width, which is what an in-flight
             # ThumbnailGenerationTask would otherwise be free to overwrite.
+            # The renders cached beside each old path go, except a file there
+            # that is a picture: one indexed here, or one this pass moves there.
+            pictures = {
+                self._stored(path).casefold()
+                for path in (*existing_by_path, *moved_paths.values())
+            }
             carried_thumbnails = {
-                old: self._carry_thumbnail(self._stored(old), self._stored(new))
+                old: self._carry_thumbnail(
+                    self._stored(old),
+                    self._stored(new),
+                    lambda stored: stored.casefold() in pictures,
+                )
                 for old, new in moved_paths.items()
             }
 
@@ -1174,7 +1185,12 @@ class ReferenceFolderScanTask(BaseTask):
                 update[path_key] = target
                 update[mtime_key] = new_mtime
 
-    def _carry_thumbnail(self, old_path: str, new_path: str) -> bool:
+    def _carry_thumbnail(
+        self,
+        old_path: str,
+        new_path: str,
+        is_picture: Callable[[str], bool] | None = None,
+    ) -> bool:
         """Move a followed picture's thumbnail bitmap to its new path-derived name.
 
         Thumbnails live at ``sha256(file_path)`` under
@@ -1191,7 +1207,9 @@ class ReferenceFolderScanTask(BaseTask):
             the rename failed, in which case the caller blanks the dimensions and
             ``MissingThumbnailFinder`` renders a fresh one.
         """
-        return ImageUtils.carry_thumbnail(self._db.image_root, old_path, new_path)
+        return ImageUtils.carry_thumbnail(
+            self._db.image_root, old_path, new_path, is_picture
+        )
 
     def _match_moved_paths(
         self,
