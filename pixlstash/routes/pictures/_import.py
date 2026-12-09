@@ -1,5 +1,6 @@
 import asyncio
 import os
+import posixpath
 import shutil
 import threading
 import time
@@ -78,6 +79,10 @@ _STAGING_MAX_FILES = 50_000
 _STAGING_MAX_FILE_BYTES = 20 * 1024**3  # 20 GB per streamed file / zip
 _STAGING_MAX_ZIP_ENTRIES = 50_000  # max files inside a single zip
 _STAGING_MAX_ZIP_DECOMPRESSED_BYTES = 50 * 1024**3  # 50 GB total decompressed
+
+# A ``relpath`` form field longer than this is refused. It only names the
+# folder a dropped file sat in, and a browser path is far shorter.
+_RELPATH_MAX_LEN = 4096
 
 # Why the one-shot import left a file out, chosen by what the file raised: the
 # reader raises ``ValueError`` for content it cannot decode as a picture or a
@@ -196,6 +201,50 @@ def _file_failure_reason(exc: OSError | ValueError) -> str:
     if isinstance(exc, ValueError):
         return FILE_UNREADABLE_REASON
     return FILE_NOT_WRITTEN_REASON
+
+
+def _relpath_folder(raw: str) -> str:
+    """The folder a dropped file sat in, read from its ``relpath`` form field.
+
+    ``relpath`` is the dropped entry's path as the browser reports it
+    (``/holiday/beach/x.png``). The caller controls it, so it is only ever a
+    label that groups a caption with the media beside it: it is never joined
+    to a filesystem path, opened or stored. A value that climbs (a ``..``
+    segment), carries a NUL or is overlong is refused rather than tidied,
+    because a browser never sends one. A backslash is not a separator, so
+    ``a\\b\\x.png`` is a file name at the top of the drop.
+
+    Returns:
+        The folder as a ``/``-joined label with no leading ``/``, or ``""``
+        for a file at the top of the drop or one sent without a path.
+
+    Raises:
+        HTTPException: 400 ``invalid_relpath`` for a refused value.
+    """
+    if "\x00" in raw or len(raw) > _RELPATH_MAX_LEN or ".." in raw.split("/"):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "invalid_relpath",
+                "message": (
+                    "Each relpath must be a path inside the drop of at most "
+                    f"{_RELPATH_MAX_LEN} characters, with no '..' segment or "
+                    "NUL character."
+                ),
+            },
+        )
+    return posixpath.dirname(posixpath.normpath(raw.lstrip("/") or "."))
+
+
+def _zip_member_folder(upload_folder: str, member_name: str) -> str:
+    """The folder label of a zip member: the zip's own folder in the drop,
+    then the member's folder inside the archive.
+
+    Like ``_relpath_folder`` this only groups captions with media and is
+    never used as a path, so an odd member name is not refused here.
+    """
+    inner = posixpath.dirname(posixpath.normpath(member_name.lstrip("/") or "."))
+    return posixpath.join(upload_folder, inner) if inner else upload_folder
 
 
 class StagingOpenRequest(BaseModel):
@@ -447,8 +496,11 @@ def register_routes(router, server):
         logger.debug("Importing pictures to folder: " + str(dest_folder))
         os.makedirs(dest_folder, exist_ok=True)
         uploaded_files = []
-        uploaded_file_stems: list[str] = []
-        sidecar_text_by_stem: dict[str, str] = {}
+        # Captions and media are paired by ``(folder, stem)``: a caption only
+        # tags media with its stem in the same folder. A plain upload has no
+        # folder; a zip member's folder is its directory inside the archive.
+        uploaded_file_keys: list[tuple[str, str]] = []
+        sidecar_text_by_key: dict[tuple[str, str], str] = {}
         allowed_caption_exts = {".txt"}
         if file is not None:
             for upload in file:
@@ -507,15 +559,18 @@ def register_routes(router, server):
                                 if not data:
                                     continue
                                 base_name = os.path.basename(info.filename)
-                                stem = _normalise_sidecar_stem(base_name)
+                                sidecar_key = (
+                                    _zip_member_folder("", info.filename),
+                                    _normalise_sidecar_stem(base_name),
+                                )
                                 if inner_ext in allowed_caption_exts:
-                                    sidecar_text_by_stem.setdefault(
-                                        stem,
+                                    sidecar_text_by_key.setdefault(
+                                        sidecar_key,
                                         data.decode("utf-8", errors="ignore"),
                                     )
                                     continue
                                 uploaded_files.append((data, inner_ext, base_name))
-                                uploaded_file_stems.append(stem)
+                                uploaded_file_keys.append(sidecar_key)
                                 added += 1
                             if added == 0:
                                 logger.warning(
@@ -542,9 +597,8 @@ def register_routes(router, server):
                             ),
                         )
                     if ext in allowed_caption_exts:
-                        stem = _normalise_sidecar_stem(upload.filename)
-                        sidecar_text_by_stem.setdefault(
-                            stem,
+                        sidecar_text_by_key.setdefault(
+                            ("", _normalise_sidecar_stem(upload.filename)),
                             contents.decode("utf-8", errors="ignore"),
                         )
                         continue
@@ -555,7 +609,9 @@ def register_routes(router, server):
                         )
                         continue
                     uploaded_files.append((contents, ext, upload.filename))
-                    uploaded_file_stems.append(_normalise_sidecar_stem(upload.filename))
+                    uploaded_file_keys.append(
+                        ("", _normalise_sidecar_stem(upload.filename))
+                    )
         else:
             logger.error("No files provided for import")
             raise HTTPException(status_code=400, detail="No image provided")
@@ -571,21 +627,22 @@ def register_routes(router, server):
         logger.info(
             "Import request received: files=%d, sidecar_txt=%d, project_id=%s, total_bytes=%d",
             len(uploaded_files),
-            len(sidecar_text_by_stem),
+            len(sidecar_text_by_key),
             project_id,
             total_import_bytes_log,
         )
 
-        sidecar_tags_by_stem: dict[str, list[str]] = {}
-        if sidecar_text_by_stem:
-            media_stem_set = set(uploaded_file_stems)
-            for stem, raw_text in sidecar_text_by_stem.items():
-                # Only consume caption sidecars that have a corresponding media file.
-                if stem not in media_stem_set:
+        sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
+        if sidecar_text_by_key:
+            media_key_set = set(uploaded_file_keys)
+            for sidecar_key, raw_text in sidecar_text_by_key.items():
+                # Only consume caption sidecars that have a media file with the
+                # same stem in the same folder.
+                if sidecar_key not in media_key_set:
                     continue
                 parsed_tags = _parse_sidecar_tags(raw_text)
                 if parsed_tags:
-                    sidecar_tags_by_stem[stem] = parsed_tags
+                    sidecar_tags_by_key[sidecar_key] = parsed_tags
 
         total_import_bytes = sum(len(data) for data, *_ in uploaded_files)
         free_bytes = shutil.disk_usage(dest_folder).free
@@ -778,8 +835,8 @@ def register_routes(router, server):
                 seen_scrapheaped_ids: set[int] = set()
                 seen_new_fingerprints = set()
                 index = -1
-                for stem, _, fingerprint in zip(
-                    uploaded_file_stems, uploaded_files, fingerprints
+                for sidecar_key, _, fingerprint in zip(
+                    uploaded_file_keys, uploaded_files, fingerprints
                 ):
                     index += 1
                     # Four disjoint outcomes per uploaded file. `existing_map`
@@ -851,14 +908,13 @@ def register_routes(router, server):
 
                     if (
                         pic.id is not None
-                        and stem in sidecar_tags_by_stem
-                        and sidecar_tags_by_stem[stem]
+                        and sidecar_tags_by_key.get(sidecar_key)
                         # A restored match comes back as it was: its tags are
                         # not replaced (it may sit in a locked set).
                         and fingerprint not in scrapheaped_map
                     ):
                         picture_id_sidecar_tags[pic.id].update(
-                            sidecar_tags_by_stem[stem]
+                            sidecar_tags_by_key[sidecar_key]
                         )
 
                 if duplicate_count:
@@ -1355,8 +1411,10 @@ def register_routes(router, server):
             "character_id": payload.character_id,
             "declared_total": declared_total,
             "staged_files": [],
-            # stem -> raw sidecar text, from .txt uploads and zip .txt entries.
-            "sidecar_text_by_stem": {},
+            # (folder, stem) -> raw sidecar text, from .txt uploads and zip
+            # .txt entries. The folder is a label from the upload's relpath
+            # and the zip member's directory, never a filesystem path.
+            "sidecar_text_by_key": {},
             "task": None,
             "task_id": None,
             "origin_client_id": origin_client_id,
@@ -1383,7 +1441,14 @@ def register_routes(router, server):
         description=(
             "Streams one batch of media files into an open staging session. "
             "May be called repeatedly during the unsafe (tab-open) window. "
-            "Unsupported or empty files are skipped and reported."
+            "Unsupported or empty files are skipped and reported.\n\n"
+            "Folders: send one optional `relpath` field per `file`, in the "
+            "same order, with the path the file had in the drop "
+            "(`/holiday/x.png`). It only pairs a `.txt` caption with the media "
+            "of the same name in the same folder; the staged file is still "
+            "named by the server. Without it every file counts as the top of "
+            "the drop. A relpath with a `..` segment, a NUL or over 4096 "
+            "characters gets 400 `invalid_relpath` and stages nothing."
         ),
         response_model=StagingFilesResponse,
     )
@@ -1392,6 +1457,7 @@ def register_routes(router, server):
         staging_id: str,
         file: list[UploadFile] = File(None),
         key: list[str] = Form(None),
+        relpath: list[str] = Form(None),
     ):
         session = _get_session_or_404(request, staging_id)
         if session["stage"] != "staging":
@@ -1407,7 +1473,7 @@ def register_routes(router, server):
 
         staging_dir = session["staging_dir"]
         staged_files: list[dict] = session["staged_files"]
-        sidecar_text_by_stem: dict[str, str] = session["sidecar_text_by_stem"]
+        sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
         received: list[str] = []
         skipped: list[str] = []
         # The client's own handle for each file, sent as one ``key`` field per
@@ -1416,6 +1482,12 @@ def register_routes(router, server):
         # a caller that sends none gets ``None`` keys.
         keys: list[str] = list(key or [])
         current_key: Optional[str] = None
+        # The folder each file sat in, from one ``relpath`` field per ``file``
+        # in the same order; a file without one is at the top of the drop.
+        # Every value is checked before anything is written.
+        folders = [_relpath_folder(value) for value in relpath or []]
+        folders += [""] * (len(file) - len(folders))
+        current_folder = ""
 
         def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
             """Write already-read media bytes into the staging dir (zip entries)."""
@@ -1446,6 +1518,7 @@ def register_routes(router, server):
                     "file_path": dest_path,
                     "original_file_name": os.path.basename(original_name),
                     "client_key": current_key,
+                    "sidecar_folder": _zip_member_folder(current_folder, original_name),
                 }
             )
             return True
@@ -1519,15 +1592,18 @@ def register_routes(router, server):
                     if inner_ext in STAGING_ALLOWED_CAPTION_EXTS:
                         data = budget.read_member(zip_file, info)
                         if data:
-                            sidecar_text_by_stem.setdefault(
-                                _normalise_sidecar_stem(base_name),
+                            sidecar_text_by_key.setdefault(
+                                (
+                                    _zip_member_folder(current_folder, info.filename),
+                                    _normalise_sidecar_stem(base_name),
+                                ),
                                 data.decode("utf-8", errors="ignore"),
                             )
                         continue
                     if inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
                         continue
                     data = budget.read_member(zip_file, info)
-                    if _stage_media_bytes(data, inner_ext, base_name):
+                    if _stage_media_bytes(data, inner_ext, info.filename):
                         added += 1
             if not added:
                 logger.warning(
@@ -1548,18 +1624,20 @@ def register_routes(router, server):
                 )
                 break
             current_key = keys[upload_index] if upload_index < len(keys) else None
+            current_folder = folders[upload_index]
             if not upload.filename:
                 continue
             ext = os.path.splitext(upload.filename)[1].lower()
 
-            # --- Caption sidecar (.txt): stored by stem, matched to an image at
-            # commit; mirrors the one-shot import's sidecar_text_by_stem. ---
+            # --- Caption sidecar (.txt): stored by folder and stem, matched to
+            # an image at commit; mirrors the one-shot import's
+            # sidecar_text_by_key. ---
             if ext in STAGING_ALLOWED_CAPTION_EXTS:
                 try:
                     await upload.seek(0)
                     raw = await upload.read()
-                    sidecar_text_by_stem.setdefault(
-                        _normalise_sidecar_stem(upload.filename),
+                    sidecar_text_by_key.setdefault(
+                        (current_folder, _normalise_sidecar_stem(upload.filename)),
                         raw.decode("utf-8", errors="ignore"),
                     )
                     received.append(upload.filename)
@@ -1701,6 +1779,7 @@ def register_routes(router, server):
                     "file_path": dest_path,
                     "original_file_name": os.path.basename(upload.filename),
                     "client_key": current_key,
+                    "sidecar_folder": current_folder,
                 }
             )
             received.append(upload.filename)
@@ -1712,14 +1791,14 @@ def register_routes(router, server):
             len(received),
             len(skipped),
             len(staged_files),
-            len(sidecar_text_by_stem),
+            len(sidecar_text_by_key),
         )
         return {
             "staging_id": staging_id,
             "staged": len(staged_files),
             "received": received,
             "skipped": skipped,
-            "sidecars": len(sidecar_text_by_stem),
+            "sidecars": len(sidecar_text_by_key),
         }
 
     @router.post(
@@ -1759,28 +1838,34 @@ def register_routes(router, server):
             session["set_id"], session["character_id"], session["project_id"]
         )
 
-        # Resolve caption sidecars to their images by basename stem, parsing each
-        # via the one-shot import's tag rule (comma-separated tag lists). Orphan
-        # sidecars (no matching staged image) are logged and skipped, not applied.
-        sidecar_text_by_stem: dict[str, str] = session["sidecar_text_by_stem"]
-        sidecar_tags_by_stem: dict[str, list[str]] = {}
-        if sidecar_text_by_stem:
-            media_stems = {
-                _normalise_sidecar_stem(entry.get("original_file_name") or "")
+        # Resolve caption sidecars to their images by folder and basename stem,
+        # parsing each via the one-shot import's tag rule (comma-separated tag
+        # lists). A caption only matches an image in its own folder; one at the
+        # top of the drop only matches an image there. Orphan sidecars (no
+        # matching staged image) are logged and skipped, not applied.
+        sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
+        sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
+        if sidecar_text_by_key:
+            media_keys = {
+                (
+                    entry["sidecar_folder"],
+                    _normalise_sidecar_stem(entry.get("original_file_name") or ""),
+                )
                 for entry in staged_files
             }
-            for stem, raw_text in sidecar_text_by_stem.items():
-                if stem not in media_stems:
+            for sidecar_key, raw_text in sidecar_text_by_key.items():
+                if sidecar_key not in media_keys:
                     logger.info(
-                        "Staging %s: caption sidecar '%s' has no matching image; "
-                        "skipping",
+                        "Staging %s: caption sidecar %r in folder %r has no "
+                        "matching image; skipping",
                         staging_id,
-                        stem,
+                        sidecar_key[1],
+                        sidecar_key[0],
                     )
                     continue
                 parsed = _parse_sidecar_tags(raw_text)
                 if parsed:
-                    sidecar_tags_by_stem[stem] = parsed
+                    sidecar_tags_by_key[sidecar_key] = parsed
 
         # Guard against committing more than the vault can hold: the background
         # import copies each staged file into the canonical vault location before
@@ -1816,7 +1901,7 @@ def register_routes(router, server):
             project_id=session["project_id"],
             set_id=session["set_id"],
             character_id=session["character_id"],
-            sidecar_tags_by_stem=sidecar_tags_by_stem,
+            sidecar_tags_by_key=sidecar_tags_by_key,
             staging_id=staging_id,
             staging_dir=session["staging_dir"],
             origin_client_id=session["origin_client_id"],
