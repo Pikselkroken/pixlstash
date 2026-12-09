@@ -12,8 +12,9 @@ import { gbTenths } from "../utils/trainingPlan";
 import { useNoticeStore } from "./useNoticeStore";
 import { useSidebarStore } from "./useSidebarStore";
 
-// Adaptive poll cadence (ms). Fast while the Tasks tab is open or something is
-// actively running; slow when the app is merely idle-watching for new work.
+// Adaptive poll cadence (ms). Fast while the Tasks tab is open or a run,
+// download or training is in flight; slow otherwise, since each poll runs
+// library-wide counts on the server.
 const POLL_INTERVAL_ACTIVE_MS = 2000;
 const POLL_INTERVAL_IDLE_MS = 5000;
 
@@ -814,10 +815,16 @@ export const useTasksStore = defineStore("tasks", () => {
   // session that sent it, so its answer is dropped.
   let generation = 0;
 
+  // A run, download or training shows its progress outside the list too. The
+  // background workers show only in the list and the title bar's count, and an
+  // import follows its own status poll.
   function desiredInterval() {
-    return tasksTabOpen.value || hasActiveTasks.value
-      ? POLL_INTERVAL_ACTIVE_MS
-      : POLL_INTERVAL_IDLE_MS;
+    const watched =
+      tasksTabOpen.value ||
+      activeEntries.value.some(
+        (entry) => entry.kind !== "pixlstash" && entry.kind !== "import",
+      );
+    return watched ? POLL_INTERVAL_ACTIVE_MS : POLL_INTERVAL_IDLE_MS;
   }
 
   async function fetchProgress() {
@@ -916,12 +923,12 @@ export const useTasksStore = defineStore("tasks", () => {
     tick();
   }
 
-  // Kick an immediate progress fetch and switch to the fast cadence right away,
-  // instead of waiting out the current (possibly 5 s idle) interval. Used when
-  // the user explicitly starts background work (e.g. Segment) so the activity
-  // light / Tasks-tab pulse appear within one poll RTT rather than up to 5 s
-  // later. No-op-safe: fetchProgress() guards against concurrent fetches via
-  // fetchInFlight, and reschedule(true) fires tick() immediately.
+  // Kick an immediate progress fetch instead of waiting out the current
+  // (possibly 5 s idle) interval. Used when the user explicitly starts
+  // background work (e.g. Segment) so the activity light / Tasks-tab pulse
+  // appear within one poll RTT rather than up to 5 s later. No-op-safe:
+  // fetchProgress() guards against concurrent fetches via fetchInFlight, and
+  // reschedule(true) fires tick() immediately.
   function nudge() {
     if (!polling) return;
     if (typeof document !== "undefined" && document.hidden) return;
