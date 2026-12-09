@@ -210,7 +210,7 @@ const SHORT = {
  * @param {{groups?: Array<Object>}} answer
  * @param {{pictureInput?: boolean}} [options]
  * @returns {{fits: boolean, checked: boolean, text: string, tip: string,
- *   download?: string[]}}
+ *   missing?: boolean, download?: string[]}}
  */
 export function fitFromPreflight(answer, { pictureInput = true } = {}) {
   const reasons = (answer?.groups || [])
@@ -233,6 +233,8 @@ export function fitFromPreflight(answer, { pictureInput = true } = {}) {
     checked: true,
     text: SHORT[reasons[0].code] || "Will not run",
     tip: readReason(reasons[0]).text,
+    // Only something this machine lacks: a model, a node, a pack update.
+    missing: reasons.every((reason) => reason.code in SHORT),
   };
   // Only models stand in its way: `download` lists the missing files
   // PixlStash knows where to get (maybe none), so the row can offer them and

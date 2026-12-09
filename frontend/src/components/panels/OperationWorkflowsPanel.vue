@@ -135,11 +135,12 @@
             density="compact"
             color="primary"
             :model-value="false"
-            :disabled="!!fitOf(card).static"
+            :disabled="!!fitOf(card).static || card.built_in"
             :aria-label="`List ${card.name} in the menu`"
             @update:model-value="() => setListed(card.id, true)"
           />
           <span class="owp-name">{{ card.name }}</span>
+          <span v-if="card.built_in" class="owp-badge">Built-in</span>
           <OperationFitStatus :fit="fitOf(card)" />
           <span class="owp-act">
             <AppButton
@@ -222,7 +223,8 @@ const shipped = computed(() =>
 );
 
 /** PixlStash's own on the page, ticked unless switched off: all but those a
- * check found do not fit, which the dialog would not offer either. */
+ * check found cannot do the job, which go to the list below. One that only
+ * lacks a model or node stays, to be fixed here. */
 const builtIns = computed(() =>
   shipped.value.filter((card) => !unfit.value.has(card.id)),
 );
@@ -236,15 +238,16 @@ const listed = computed(() => {
     .filter((card) => card && !card.built_in);
 });
 
-/** The rest of the owner's workflows: the ones that may fit first. Only the
- * wrong kind of workflow cannot be ticked: a missing model or node is the
- * owner's to fix, and the dialog checks again before it runs. */
+/** The rest of the owner's workflows, and PixlStash's own that do not fit:
+ * the ones that may fit first. Only the wrong kind of workflow cannot be
+ * ticked: a missing model or node is the owner's to fix, and the dialog
+ * checks again before it runs. A built-in is switched on and off above. */
 const others = computed(() => {
   const shown = new Set(listed.value.map((card) => card.id));
   const query = (store.filters.name || "").trim().toLowerCase();
   const rest = store.cards.filter(
     (card) =>
-      !card.built_in &&
+      (!card.built_in || op.value.whyNot(card) || unfit.value.has(card.id)) &&
       !shown.has(card.id) &&
       (!query || (card.name || "").toLowerCase().includes(query)),
   );
@@ -259,12 +262,17 @@ const others = computed(() => {
 // the workflow changes: a new version or a change is a new key.
 
 const fits = ref({});
-/** Ids of PixlStash's own a check found do not fit. Kept through Check
- * again, so a row does not come back while it is asked again. */
+/** Ids of PixlStash's own a check found cannot do the job. Kept through
+ * Check again, so a row does not come back while it is asked again. */
 const unfit = ref(new Set());
 const checkingId = ref(null);
 const checking = ref(false);
 let run = 0;
+/** Ids to ask afresh once, past what is remembered: rows that lacked models
+ * when a download landed. */
+const fresh = new Set();
+/** Whether the running check is a Check again, which asks every row afresh. */
+let askingAfresh = false;
 
 function cacheKey(card) {
   return `${props.operation}|${card.id}|${card.version ?? 1}|${card.changed_at ?? ""}`;
@@ -307,6 +315,12 @@ function isUnfit(fit) {
   return fit.checked && !fit.fits;
 }
 
+/** Whether a check answered that it cannot do the job, not only lacks a
+ * model or node. */
+function cannotDo(fit) {
+  return isUnfit(fit) && !fit.missing;
+}
+
 /** Whether a row gets Clone & edit: it was found not to fit. */
 function unsupported(card) {
   return isUnfit(fitOf(card));
@@ -331,22 +345,22 @@ async function checkOne(card, cached) {
   return sheetFit(full, answer, reference) || fit;
 }
 
-/** Check every workflow that may fit, the menu's first, one at a time.
- * The ids in *redo* are asked afresh, whatever is remembered. */
-async function checkAll({ cached = true, redo = new Set() } = {}) {
+/** Check every workflow that may fit, the menu's first, one at a time. */
+async function checkAll({ cached = true } = {}) {
   const mine = ++run;
+  askingAfresh = !cached;
   const order = [...shipped.value, ...listed.value, ...candidates.value];
   const queue = [...new Map(order.map((card) => [card.id, card])).values()];
   const remembered = cached ? readCache() : {};
   const known = {};
   for (const card of queue) {
-    const hit = !redo.has(card.id) && remembered[cacheKey(card)];
+    const hit = !fresh.has(card.id) && remembered[cacheKey(card)];
     if (hit) known[card.id] = hit;
   }
   fits.value = known;
   if (cached) {
     unfit.value = new Set(
-      Object.keys(known).filter((id) => isUnfit(known[id])),
+      Object.keys(known).filter((id) => cannotDo(known[id])),
     );
   }
   checking.value = true;
@@ -357,7 +371,7 @@ async function checkAll({ cached = true, redo = new Set() } = {}) {
       checkingId.value = card.id;
       let fit;
       try {
-        fit = await checkOne(card, cached && !redo.has(card.id));
+        fit = await checkOne(card, cached && !fresh.has(card.id));
       } catch (err) {
         console.warn(`[workflows] could not check ${card.id} for ${props.operation}`, err);
         fit = {
@@ -368,10 +382,11 @@ async function checkAll({ cached = true, redo = new Set() } = {}) {
         };
       }
       if (mine !== run) return;
+      fresh.delete(card.id);
       fits.value = { ...fits.value, [card.id]: fit };
       // An outage brings the row back, so its "Not checked" is seen.
       const next = new Set(unfit.value);
-      if (isUnfit(fit)) next.add(card.id);
+      if (cannotDo(fit)) next.add(card.id);
       else next.delete(card.id);
       unfit.value = next;
       // Only a definite answer is remembered: an outage is asked again.
@@ -416,16 +431,16 @@ onBeforeUnmount(() => {
 });
 
 // A landed download checks the rows that lacked models again, afresh: the
-// cached check may not see the new file yet.
+// cached check may not see the new file yet. So is the row being checked,
+// whose answer may predate it, and a Check again under way stays one.
 watch(
   () => tasksStore.downloadsLanded,
   () => {
-    const redo = new Set(
-      Object.entries(fits.value)
-        .filter(([, fit]) => fit.download)
-        .map(([id]) => id),
-    );
-    if (redo.size) void checkAll({ redo });
+    for (const [id, fit] of Object.entries(fits.value)) {
+      if (fit.download) fresh.add(id);
+    }
+    if (checkingId.value) fresh.add(checkingId.value);
+    if (fresh.size) void checkAll({ cached: !(checking.value && askingAfresh) });
   },
 );
 
