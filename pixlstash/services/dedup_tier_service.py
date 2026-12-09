@@ -90,7 +90,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, NamedTuple, Optional
 
 import numpy as np
-from sqlalchemy import case, func, true
+from sqlalchemy import case, func, true, update
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack
@@ -1952,33 +1952,43 @@ def persist_groups_in_session(
     files produce the same signature, so the row is refreshed in place and the
     queue does not grow duplicates of its own. A group whose signature already
     carries a live verdict is stored ``resolved=True`` and never re-asked.
+
+    The writes are set-based: one lookup per chunk of signatures, one insert for
+    the new groups, one update for the stored ones, and one delete and one
+    insert for their members. A signature given twice is one row, refreshed by
+    the later occurrence as a stored row would be, with that occurrence's
+    members.
     """
     if not groups:
         return 0
     resolved_signatures = verdict_signatures_in_session(
         session, (group.signature for group in groups)
     )
+    signatures = sorted({group.signature for group in groups})
+    rows: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(signatures), ID_CHUNK):
+        for group_id, signature, tier in session.exec(
+            select(DedupGroup.id, DedupGroup.signature, DedupGroup.tier).where(
+                DedupGroup.signature.in_(signatures[start : start + ID_CHUNK])
+            )
+        ).all():
+            rows[str(signature)] = {"id": int(group_id), "tier": str(tier)}
+    stored_rows = list(rows.values())
+
+    members: dict[str, list[int]] = {}
     unresolved = 0
     for group in groups:
-        existing = session.exec(
-            select(DedupGroup).where(DedupGroup.signature == group.signature)
-        ).first()
         resolved = group.signature in resolved_signatures
-        if existing is None:
-            row = DedupGroup(
-                signature=group.signature,
-                tier=group.tier.value,
-                confidence=group.confidence,
-                member_count=len(group.members),
-                cover_picture_id=group.cover_picture_id,
-                evidence=json.dumps(group.evidence),
-                resolved=resolved,
-                scan_id=scan_id,
-            )
-            session.add(row)
-            session.flush()
-        else:
-            row = existing
+        row = rows.get(group.signature)
+        if row is None:
+            row = rows[group.signature] = {
+                "signature": group.signature,
+                "tier": group.tier.value,
+                "confidence": group.confidence,
+                "cover_picture_id": group.cover_picture_id,
+                "evidence": json.dumps(group.evidence),
+            }
+        elif tier_strength(group.tier.value) >= tier_strength(row["tier"]):
             # Tier precedence: a stronger tier is never downgraded by a weaker
             # one rediscovering the same signature. Exact pairs are perceptually
             # identical too, so a near-enabled rescan finds every one of them
@@ -1987,39 +1997,61 @@ def persist_groups_in_session(
             # Tier, confidence and evidence describe the *same* finding, so they
             # move together - mixing a stored exact tier with a near
             # confidence would misreport both.
-            if tier_strength(group.tier.value) >= tier_strength(row.tier):
-                row.tier = group.tier.value
-                row.confidence = group.confidence
-                row.evidence = json.dumps(group.evidence)
-                row.cover_picture_id = group.cover_picture_id
-            else:
-                logger.debug(
-                    "[dedup] keeping tier %s for signature %s; %s rediscovered "
-                    "the same group with weaker evidence",
-                    row.tier,
-                    group.signature,
-                    group.tier.value,
-                )
-            # Membership is pinned by the signature (it hashes the sorted member
-            # content keys), so it is refreshed either way: a re-import can give
-            # the same content new picture ids.
-            row.member_count = len(group.members)
-            row.resolved = resolved
-            row.scan_id = scan_id
-            session.add(row)
-            session.exec(
-                DedupGroupMember.__table__.delete().where(
-                    DedupGroupMember.__table__.c.group_id == row.id
-                )
+            row.update(
+                tier=group.tier.value,
+                confidence=group.confidence,
+                evidence=json.dumps(group.evidence),
+                cover_picture_id=group.cover_picture_id,
             )
-        for position, member in enumerate(group.members):
-            session.add(
-                DedupGroupMember(
-                    group_id=int(row.id), picture_id=member.id, position=position
-                )
+        else:
+            logger.debug(
+                "[dedup] keeping tier %s for signature %s; %s rediscovered "
+                "the same group with weaker evidence",
+                row["tier"],
+                group.signature,
+                group.tier.value,
             )
+        # Membership is pinned by the signature (it hashes the sorted member
+        # content keys), so it is refreshed either way: a re-import can give
+        # the same content new picture ids.
+        row.update(member_count=len(group.members), resolved=resolved, scan_id=scan_id)
+        members[group.signature] = [member.id for member in group.members]
         if not resolved:
             unresolved += 1
+
+    new_rows = [row for row in rows.values() if "id" not in row]
+    if new_rows:
+        created_at = datetime.now(timezone.utc)
+        for group_id, signature in session.execute(
+            DedupGroup.__table__.insert().returning(
+                DedupGroup.__table__.c.id, DedupGroup.__table__.c.signature
+            ),
+            [{**row, "created_at": created_at} for row in new_rows],
+        ).all():
+            rows[str(signature)]["id"] = int(group_id)
+    if stored_rows:
+        session.execute(update(DedupGroup), stored_rows)
+        stored_ids = sorted(row["id"] for row in stored_rows)
+        for start in range(0, len(stored_ids), ID_CHUNK):
+            session.execute(
+                DedupGroupMember.__table__.delete().where(
+                    DedupGroupMember.__table__.c.group_id.in_(
+                        stored_ids[start : start + ID_CHUNK]
+                    )
+                )
+            )
+    session.execute(
+        DedupGroupMember.__table__.insert(),
+        [
+            {
+                "group_id": rows[signature]["id"],
+                "picture_id": picture_id,
+                "position": position,
+            }
+            for signature, picture_ids in members.items()
+            for position, picture_id in enumerate(picture_ids)
+        ],
+    )
     session.commit()
     return unresolved
 

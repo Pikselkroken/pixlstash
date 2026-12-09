@@ -1882,6 +1882,109 @@ def test_the_upsert_takes_the_stronger_tier_in_either_arrival_order(server):
     assert rows[0].confidence == 1.0
 
 
+def test_one_upsert_call_keeps_every_per_group_rule(server):
+    """Each group in one call is inserted or refreshed by the per-group rules.
+
+    A stored signature keeps its row and takes today's members, a decided one is
+    stored resolved, a weaker tier never replaces a stronger one, and a signature
+    given twice is one row holding the later occurrence's members.
+    """
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": sha, "size_bytes": 100}
+            for sha, count in (
+                ("new", 2),
+                ("moved", 3),
+                ("decided", 2),
+                ("strong", 2),
+                ("twice", 3),
+            )
+            for _ in range(count)
+        ],
+    )
+    exact, near = (DedupTier.EXACT, 1.0), (DedupTier.NEAR, 0.93)
+
+    def build(session, specs):
+        groups = []
+        for (tier, confidence), picture_ids in specs:
+            members = tiers.load_candidates(session, picture_ids)
+            groups.append(
+                tiers.assemble_group(
+                    tier, confidence, [members[pid] for pid in picture_ids]
+                )
+            )
+        return groups
+
+    def upsert(session, specs, scan_id=None):
+        groups = build(session, specs)
+        unresolved = tiers.persist_groups_in_session(session, groups, scan_id)
+        return unresolved, [group.signature for group in groups]
+
+    def stored(session):
+        return {
+            row.signature: (
+                row.id,
+                row.tier,
+                row.confidence,
+                row.member_count,
+                row.resolved,
+                row.scan_id,
+                sorted(
+                    session.exec(
+                        select(tiers.DedupGroupMember.picture_id).where(
+                            tiers.DedupGroupMember.group_id == row.id
+                        )
+                    ).all()
+                ),
+            )
+            for row in session.exec(select(DedupGroup)).all()
+        }
+
+    def decide(session):
+        signature = build(session, [(exact, ids[5:7])])[0].signature
+        session.add(
+            DedupVerdict(
+                signature=signature,
+                verdict=VERDICT_KEEP_SEPARATE,
+                picture_ids="[]",
+                excluded_picture_ids="[]",
+            )
+        )
+        session.commit()
+        return signature
+
+    decided = _run(server, decide)
+    _run(server, upsert, [(exact, ids[2:4]), (exact, ids[7:9])])
+    prior = {signature: row[0] for signature, row in _run(server, stored).items()}
+
+    unresolved, signatures = _run(
+        server,
+        upsert,
+        [
+            (exact, ids[0:2]),
+            # The same content keys as the stored group, so the same signature.
+            (exact, [ids[2], ids[4]]),
+            (exact, ids[5:7]),
+            (near, ids[7:9]),
+            (exact, ids[9:11]),
+            (near, [ids[9], ids[11]]),
+        ],
+        42,
+    )
+    new, moved, also_decided, strong, twice, twice_again = signatures
+    assert (also_decided, twice_again) == (decided, twice)
+    assert unresolved == 5
+    rows = _run(server, stored)
+    assert rows == {
+        new: (rows[new][0], "exact", 1.0, 2, False, 42, ids[0:2]),
+        moved: (prior[moved], "exact", 1.0, 2, False, 42, [ids[2], ids[4]]),
+        decided: (rows[decided][0], "exact", 1.0, 2, True, 42, ids[5:7]),
+        strong: (prior[strong], "exact", 1.0, 2, False, 42, ids[7:9]),
+        twice: (rows[twice][0], "exact", 1.0, 2, False, 42, [ids[9], ids[11]]),
+    }
+
+
 # ── keyset cursor ────────────────────────────────────────────────────────────
 
 
