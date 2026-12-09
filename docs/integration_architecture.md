@@ -467,6 +467,17 @@ preview, the run and the ghosting. Five points where the wiring is load-bearing:
   optimistic local copy of a count only the server can compute, and an undo has
   no local grid op at all.
 
+**Which member is the cover (#3318).** Keep cover only keeps whatever leads,
+and three contracts decide that. `PATCH /users/me/config` takes and
+`GET` returns `stack_cover_order`: favourite, stars, smart_score, resolution
+and `newest` or `oldest`, once each, or `null` for the default. `POST /stacks`
+sorts a new or merged stack in the caller's order, once. `POST
+/pictures/favourite` with `favourite: true` returns `covers_changed`, one
+`{stack_id, picture_id, previous_cover_id}` per stack whose cover moved,
+and its `CHANGED_PICTURES` event names the previous covers as well as the
+hearted pictures. The grid refetches in place on a non-empty list rather
+than patching cards: the leader it shows has changed.
+
 ### 2.2b One recipe read, and one graph read (#1313)
 
 Two routes, and the split is by **question**, not by caller:

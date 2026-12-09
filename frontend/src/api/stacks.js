@@ -80,6 +80,19 @@ export async function setStackOrder(id, pictureIds) {
 }
 
 /**
+ * Move one stack member to a 0-based position; 0 makes it the cover.
+ * @param {number|string} id - the stack.
+ * @param {number|string} pictureId
+ * @param {number} position
+ * @returns {Promise<Object>} `{stack_id, picture_ids}` in the new order.
+ */
+export async function setStackMemberPosition(id, pictureId, position) {
+  return unwrap(apiClient.patch(stacksUrl(`/${id}/members/${pictureId}`), {
+    position,
+  }));
+}
+
+/**
  * Remove pictures from a stack; removing all of them dissolves it.
  *
  * The ids travel in a request BODY on a DELETE, which Axios only sends when it

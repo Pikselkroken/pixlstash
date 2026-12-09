@@ -807,7 +807,7 @@ class TestOutputProcessing:
         )
         monkeypatch.setattr(
             comfyui_service,
-            "_assign_outputs_to_stack_top",
+            "_assign_outputs_to_stack_end",
             lambda srv, stack_id, ids: calls.__setitem__("stacked", (stack_id, ids)),
         )
         monkeypatch.setattr(
