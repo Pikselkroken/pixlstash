@@ -57,13 +57,7 @@ def _watch_folder_unreadable(resolved: str) -> bool:
 
     The folder is opened for listing rather than asked about with
     ``os.access``: on Windows that reads only the read-only flag, not the
-    folder's access list, and on macOS it does not see a privacy (TCC) denial,
-    so both call such a folder readable. Any error refuses the folder, as an
-    ``os.access`` that failed did. Whether the folder is there at all is
-    :func:`watch_folder_missing`'s answer, which both callers ask first; one
-    removed in between reads as unreadable until the next pass finds it
-    missing.
-
+    folder's access list, and on macOS it does not see a privacy (TCC) denial.
     ``os.X_OK`` still applies: a folder the server may list but not enter
     (POSIX ``r`` without ``x``) lists its names, but none of its files can be
     opened.
