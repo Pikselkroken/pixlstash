@@ -11,7 +11,6 @@ import paths write, so a backfilled row and a freshly imported row of the same
 file agree.
 """
 
-import errno
 import time
 
 from sqlmodel import Session, select
@@ -22,24 +21,9 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
-
-# Read failures that can clear without the file changing, so the picture is
-# retried rather than held. Windows refuses a file another program has open
-# with EACCES, and tells it apart only by winerror 32 (a sharing violation).
-_TRANSIENT_READ_ERRNOS = frozenset(
-    {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN, errno.EINTR}
-)
-_ERROR_SHARING_VIOLATION = 32
-
-
-def read_error_is_transient(exc: BaseException) -> bool:
-    """True when *exc* is one of the read failures above."""
-    return (
-        getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
-        or getattr(exc, "winerror", None) == _ERROR_SHARING_VIOLATION
-    )
 
 
 class PixelShaTask(BaseTask):

@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -681,6 +682,82 @@ def test_a_hash_read_refused_for_permission_holds_the_picture(tmp_path, monkeypa
         MissingPixelShaFinder(vault.db).find_task().run()
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+@pytest.mark.parametrize(
+    ("failure", "held"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), False),
+        (PermissionError(errno.EACCES, "Permission denied"), True),
+    ],
+    ids=["out-of-file-handles", "permission-denied"],
+)
+def test_an_embedding_read_is_retried_only_when_the_machine_failed(
+    tmp_path, monkeypatch, failure, held
+):
+    """A read that fails for want of file handles says nothing about the file.
+    The picture is not held, so it stays similarity work and is read again. A
+    file the server may not read is held, as the hash stage holds it."""
+    path = tmp_path / "a.png"
+    path.write_bytes(b"a")
+    real_open = Image.open
+
+    def _open(fp, *args, **kwargs):
+        if str(fp) == str(path):
+            raise failure
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", _open)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(path))
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, str(path))]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        registry = vault.db.unprocessable_images
+        assert registry.is_suppressed(pic_id) is held
+        work = _fetch_work_ids(vault, registry.active_suppressed_ids())
+        assert (pic_id in work) is not held
+
+
+@pytest.mark.parametrize(
+    ("failure", "held"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), False),
+        (PermissionError(errno.EACCES, "Permission denied"), True),
+    ],
+    ids=["out-of-file-handles", "permission-denied"],
+)
+def test_a_failed_load_holds_the_picture_only_when_the_file_can_be_read(
+    tmp_path, monkeypatch, failure, held
+):
+    """The thumbnail, quality, drawn-face and colour stages get only a None back
+    from their loader, so they cannot tell why it failed. The registry reads the
+    file before it holds the picture, and a file the machine cannot open just
+    now is tried again instead of being held for the session."""
+    corrupt_path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise failure
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, corrupt_path)
+        finder = MissingThumbnailFinder(vault.db, vault.library_picture_path)
+        task = finder.find_task()
+
+        assert task._run_task() == {"changed_count": 0}
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id) is held
+        finder.on_task_complete(task, None)
+        assert (finder.find_task() is None) is held
 
 
 def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
