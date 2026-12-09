@@ -490,7 +490,10 @@ def test_the_colour_swatches_warm_with_the_dial_and_follow_the_stored_rule():
     rule = default_rule("freckles")
     swatches = L.freckle_swatches(rule)
     assert len(swatches) == 101
-    assert all(len(s) == 7 and s[0] == "#" and int(s[1:], 16) >= 0 for s in swatches)
+    hexdigits = set("0123456789abcdef")
+    assert all(
+        len(s) == 7 and s[0] == "#" and set(s[1:]) <= hexdigits for s in swatches
+    )
 
     def lab(hex_):
         rgb = [int(hex_[i : i + 2], 16) for i in (1, 3, 5)]
