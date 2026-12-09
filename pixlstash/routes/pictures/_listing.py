@@ -1224,6 +1224,17 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail="reference_character_id is required for CHARACTER_LIKENESS sort",
             )
+        if reference_character_id:
+            reference_character_id = numeric_id(reference_character_id)
+            if reference_character_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id must be a person's id",
+                )
+        # A person id that names no one ("nobody", "³") matches no face, as in
+        # the listing without this sort.
+        if isinstance(character_id, str) and character_id not in ("", "UNASSIGNED"):
+            return _empty_result()
         candidate_ids = server.vault.db.run_immediate_read_task(
             fetch_smart_score_candidate_ids,
             character_id,

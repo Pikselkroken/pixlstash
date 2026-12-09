@@ -524,6 +524,27 @@ def test_a_character_ids_value_that_is_no_person_id_is_ignored(
         assert answers[0] == answers[1], path
 
 
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
+    """A person matches no face, as without the sort; a reference must name
+    someone."""
+    _, client = env
+    likeness = {"sort": "CHARACTER_LIKENESS"}
+    r = client.get("/pictures/count", params={**likeness, "character_id": person})
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 0
+    r = client.get(
+        "/pictures",
+        params={**likeness, "character_id": person, "reference_character_id": "1"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == []
+    r = client.get("/pictures", params={**likeness, "reference_character_id": person})
+    assert r.status_code == 400, r.text
+
+
 def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
     server, client = env
     _pictures(server, "smart-no-person", [5])
