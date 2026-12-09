@@ -1226,7 +1226,8 @@ def select_pictures_for_listing(
             )
         if reference_character_id:
             reference_character_id = numeric_id(reference_character_id)
-            if reference_character_id is None:
+            # No person has id 0, and 0 would read as no reference below.
+            if not reference_character_id:
                 raise HTTPException(
                     status_code=400,
                     detail="reference_character_id must be a person's id",
