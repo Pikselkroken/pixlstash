@@ -21613,6 +21613,13 @@ def test_a_checkpoint_in_neither_place_is_offered_its_family_by_name(cloneable):
         ).json()
         assert body["replacing_base_model"] is None
         assert body["replacements_narrowed"] is False
+        # Grouped too: every verdict is None, and None is no narrowing.
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": fuzzy, "slot_kind": "checkpoint", "grouped": "true"},
+        ).json()
+        assert {c["verdict"] for c in body["replacements"]} == {None}
+        assert body["replacements_narrowed"] is False
     finally:
         with hub.transaction() as conn:
             _unshelve(conn, ["a" * 64])
