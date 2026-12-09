@@ -4250,7 +4250,7 @@ boundable to a single resource-scoped grant.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | `GET` | `/api/v1/moves/pending` | — | `{unambiguous, ambiguous, off_layout}` |
-| `POST` | `/api/v1/moves/apply` | `{"review_ids": [int, ...]}` | `{applied_picture_ids, skipped_review_ids}` |
+| `POST` | `/api/v1/moves/apply` | `{"review_ids": [int, ...]}` | `{applied_picture_ids, skipped_review_ids, skipped_moves}` |
 | `POST` | `/api/v1/moves/dismiss` | `{"review_ids": [int, ...]}` | `{dismissed_review_ids}` |
 
 Each item in a bucket:
@@ -4295,15 +4295,22 @@ unreconciled; `docs/backend_architecture.md` §24.5).
    and `removals`, not sent by the server — see
    `docs/frontend_architecture.md` §13.5 for why it must name the destination
    rather than a generic verb.
-4. **`applied_picture_ids` and `skipped_review_ids` are disjoint, and neither
-   implies the row is still in the queue.** Every `review_id` the caller sent
-   is cleared once acted on, whether or not anything changed. A `review_id`
-   lands in `skipped_review_ids` when it had a genuine removal or addition to
-   make but the entity name it needed could not be resolved uniquely, the
-   set it changes is locked (backend §24.5), or the picture has no face left
-   for the person it adds —
-   the client must not read an empty `applied_picture_ids` as "nothing was
-   asked for" without also checking whether anything was skipped.
+4. **Every row sent is cleared, and the response says what it could not
+   do.** Every `review_id` the caller sent is cleared once acted on, whether
+   or not anything changed. `skipped_moves` holds one
+   `{"review_id": int, "reasons": [str, ...]}` entry per row with a change
+   that could not be made. Each reason is one sentence meant for the owner,
+   such as `Person "Mira" was not added: no face was found in the picture.`
+   A change is refused when the name it needs matches no entity or more than
+   one, the picture has no face left for the person it adds or is already
+   waiting for another person, the folder names a tag, or the picture is in
+   the Scrapheap. A row that changes a locked set (backend §24.5) changes
+   nothing at all and says so. `skipped_review_ids` lists the same ids, for
+   clients that read only the ids. **The two lists can overlap:** a row whose
+   other changes were made also has its picture in `applied_picture_ids`. The
+   client must not read an empty `applied_picture_ids` as "nothing was asked
+   for", nor a non-empty one as "everything worked", without also reading
+   `skipped_moves`.
 
 **`off_layout` carries no decision.** Every item in it already has its path
 followed (the scan already updated `Picture.file_path`); the bucket exists so

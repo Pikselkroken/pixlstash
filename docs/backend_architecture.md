@@ -9804,7 +9804,8 @@ chose.
 - **Tag is not reconciled.** The default layout never places by tag and Phase
   4c (custom layouts) has not shipped, so a tag-typed layout segment is
   unreachable through the product today; `reconcile_move` still classifies a
-  hypothetical one correctly, the applier just skips and logs it.
+  hypothetical one correctly, the applier skips it, logs it and reports it
+  as the move's reason in `skipped_moves`.
   `ponytail:` marked in the service module for when 4c ships a layout builder
   that can select `Facet.TAG`.
 
@@ -9828,10 +9829,17 @@ A review that changes a locked set is skipped whole (`_apply_one`, logged): a
 locked set's membership cannot change, and applying only the other half of a
 move from one set's folder to another's would leave the picture in both sets
 or in neither.
-**A review none of whose changes applied is still cleared from the queue**
-(it was explicitly acted on by id) but is reported back as
-`skipped_review_ids`, distinct from `applied_picture_ids`, so an apply that
-silently changed nothing does not read the same as one that worked.
+**Every review sent is cleared from the queue** (it was explicitly acted on
+by id), and each change it could not make is reported back with a reason.
+`_apply_one` returns whether the picture changed and one sentence per refused
+change: a name that matches no entity or more than one, a locked set, a person
+with no face left or a picture already waiting for another person
+(`_add_person`), or a tag segment. `_apply_or_dismiss` gives a picture in the
+Scrapheap a reason of its own. A review with any reason is listed in
+`skipped_moves` as `{review_id, reasons}`, and its id in `skipped_review_ids`.
+Its picture is also in `applied_picture_ids` when its other changes were made,
+so a move applied in part does not read as a full success. A picture already
+waiting for the same person counts as done, not as a refusal.
 
 **Reconciliation is recomputed fresh inside the mutation's own DB-queue slot,
 never trusted from an earlier GET.** `apply_reviews` wraps its mutation in
