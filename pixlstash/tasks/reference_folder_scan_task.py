@@ -5,6 +5,7 @@ import io
 import json
 import os
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from PIL import Image
@@ -57,6 +58,7 @@ from pixlstash.utils.media_files import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
     claim_own_moves,
+    pictures_at_renders,
     prune_move_journal,
 )
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
@@ -650,8 +652,32 @@ class ReferenceFolderScanTask(BaseTask):
             # file_path, so an orphan there is permanent), and the row never
             # becomes NULL-width, which is what an in-flight
             # ThumbnailGenerationTask would otherwise be free to overwrite.
+            # The renders cached beside each old path go, except a file there
+            # that is a picture: one this pass moves there or imports, one a
+            # row names, or one holding an indexed picture's bytes. That last is
+            # an owner's rename this pass could not follow, whose row the
+            # removal below deletes and whose file is never imported. Read off
+            # the writer, since it hashes what sits at those names.
+            landing = (
+                *moved_paths.values(),
+                *(path for path in new_paths if not is_cached_render(path)),
+            )
+            pictures = (
+                self._db.run_immediate_read_task(
+                    pictures_at_renders,
+                    self._db.image_root,
+                    [self._stored(path) for path in moved_paths],
+                    [self._stored(path) for path in landing],
+                )
+                if self._is_root
+                else set()
+            )
             carried_thumbnails = {
-                old: self._carry_thumbnail(self._stored(old), self._stored(new))
+                old: self._carry_thumbnail(
+                    self._stored(old),
+                    self._stored(new),
+                    lambda stored: stored.casefold() in pictures,
+                )
                 for old, new in moved_paths.items()
             }
 
@@ -1174,7 +1200,12 @@ class ReferenceFolderScanTask(BaseTask):
                 update[path_key] = target
                 update[mtime_key] = new_mtime
 
-    def _carry_thumbnail(self, old_path: str, new_path: str) -> bool:
+    def _carry_thumbnail(
+        self,
+        old_path: str,
+        new_path: str,
+        is_picture: Callable[[str], bool] | None = None,
+    ) -> bool:
         """Move a followed picture's thumbnail bitmap to its new path-derived name.
 
         Thumbnails live at ``sha256(file_path)`` under
@@ -1191,7 +1222,9 @@ class ReferenceFolderScanTask(BaseTask):
             the rename failed, in which case the caller blanks the dimensions and
             ``MissingThumbnailFinder`` renders a fresh one.
         """
-        return ImageUtils.carry_thumbnail(self._db.image_root, old_path, new_path)
+        return ImageUtils.carry_thumbnail(
+            self._db.image_root, old_path, new_path, is_picture
+        )
 
     def _match_moved_paths(
         self,

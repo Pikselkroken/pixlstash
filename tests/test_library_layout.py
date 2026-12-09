@@ -39,6 +39,11 @@ from pixlstash.services.operation_log_service import (
     record_operation_in_session,
     undo_in_session,
 )
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
     Facet,
@@ -898,6 +903,74 @@ def test_undo_puts_the_file_back(library):
     )
     picture = session.get(Picture, library["picture_id"])
     assert picture.file_path == "2024 Shoots/Mira/2026-08/0412.png"
+
+
+def test_a_move_and_its_undo_drop_the_renders_at_the_path_they_leave(library):
+    """A file at one of the picture's render names may be a picture renamed
+    there instead, and that one stays."""
+    session, root = library["session"], library["root"]
+    old = "2024 Shoots/Mira/2026-08/0412.png"
+    stale = ImageUtils.render_cache_path(root, old, WATERMARK_CACHE_SUFFIX)
+    with open(stale, "wb") as fh:
+        fh.write(b"a render")
+    renamed = f"2024 Shoots/Mira/2026-08/0412{ORIENTED_CACHE_SUFFIX}.png"
+    with open(os.path.join(root, renamed), "wb") as fh:
+        fh.write(b"a picture")
+    session.add(Picture(file_path=renamed, original_file_name="0412.png"))
+    session.commit()
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+
+    before = capture_state_in_session(session, [library["picture_id"]])
+    engine.apply_moves(session, plan, image_root=root)
+    after = capture_state_in_session(session, [library["picture_id"]])
+    operation = record_operation_in_session(
+        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
+    )
+    session.commit()
+
+    assert not os.path.exists(stale)
+    assert os.path.isfile(os.path.join(root, renamed))
+
+    moved = session.get(Picture, library["picture_id"]).file_path
+    cached = ImageUtils.render_cache_path(root, moved, ORIENTED_CACHE_SUFFIX)
+    with open(cached, "wb") as fh:
+        fh.write(b"a render")
+    undo_in_session(session, operation.id, image_root=root)
+    session.commit()
+
+    assert session.get(Picture, library["picture_id"]).file_path == old
+    assert not os.path.exists(cached)
+    assert os.path.isfile(os.path.join(root, renamed))
+
+
+def test_a_move_keeps_a_picture_renamed_to_its_render_name_before_a_scan(library):
+    """No row names a file the owner renamed since the last scan, but it holds
+    the picture's bytes, so it is not taken for a render."""
+    session, root = library["session"], library["root"]
+    renamed = os.path.join(
+        root, f"2024 Shoots/Mira/2026-08/0412{WATERMARK_CACHE_SUFFIX}.png"
+    )
+    with open(renamed, "wb") as fh:
+        fh.write(b"another picture")
+    session.add(
+        Picture(
+            file_path="2024 Shoots/Mira/2026-08/0413.png",
+            original_file_name="0413.png",
+            pixel_sha=ImageUtils.calculate_hash_from_file_path(renamed),
+            size_bytes=os.path.getsize(renamed),
+        )
+    )
+    session.commit()
+    _swap_project(library)
+    plan, _ = engine.plan_moves(session, [library["picture_id"]], root)
+
+    engine.apply_moves(session, plan, image_root=root)
+    session.commit()
+
+    moved = session.get(Picture, library["picture_id"]).file_path
+    assert moved != "2024 Shoots/Mira/2026-08/0412.png"
+    assert os.path.isfile(renamed)
 
 
 def test_renaming_a_project_renames_the_folder_and_moves_no_files(library):
