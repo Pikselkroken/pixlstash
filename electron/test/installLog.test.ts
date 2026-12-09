@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs
 import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, describe, it, mock } from 'node:test';
+import { after, describe, it, mock } from 'node:test';
 
 /**
  * Under plain node `require('electron')` is the path of the Electron binary, so
@@ -19,18 +19,17 @@ require.cache[electronId] = stub;
 Object.defineProperty(process, 'resourcesPath', { value: dir, configurable: true });
 
 describe('the install log', () => {
-  before(() => {
-    mkdirSync(logsDir);
-    mkdirSync(join(dir, 'python', 'bin'), { recursive: true });
-    symlinkSync(process.execPath, join(dir, 'python', 'bin', 'python3'));
-  });
-
   after(() => rmSync(dir, { recursive: true, force: true }));
 
   it(
     'reports a full disk once, rather than throwing, and the install goes on',
     { skip: process.platform === 'win32' || !existsSync('/dev/full') },
     async () => {
+      // Set up here, not in a before hook: skipping a test does not skip its
+      // suite's hooks, and Windows refuses a symlink without a privilege.
+      mkdirSync(logsDir);
+      mkdirSync(join(dir, 'python', 'bin'), { recursive: true });
+      symlinkSync(process.execPath, join(dir, 'python', 'bin', 'python3'));
       // Linux's /dev/full fails every write with ENOSPC, as a full disk does.
       const path = join(logsDir, 'pixlstash-install.log');
       symlinkSync('/dev/full', path);
