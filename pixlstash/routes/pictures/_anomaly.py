@@ -25,6 +25,7 @@ from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
     AnomalyRegionTask,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.service.caption_utils import sanitise_tag
 
 from PIL import Image, UnidentifiedImageError
@@ -172,7 +173,8 @@ def register_routes(router, server):
 
         try:
             with Image.open(file_path) as pil_img:
-                rgb_image = pil_img.convert("RGB")
+                # The review card lays the region over the picture as shown.
+                rgb_image = exif_transposed(pil_img).convert("RGB")
         except UnidentifiedImageError as exc:
             # The picture is not a still image PIL can decode (e.g. a video that
             # still carries anomaly tags). There is nothing to localise, so the
