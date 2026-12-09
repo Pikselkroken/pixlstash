@@ -139,6 +139,7 @@ from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
+    invalidate_on_anomaly_change,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -412,10 +413,14 @@ def apply_metadata_union_in_session(
         tags_by_picture.setdefault(int(picture_id), set()).add(str(tag))
         union.add(str(tag))
     tags_added = 0
-    for picture_id in picture_ids:
-        for tag in sorted(union - tags_by_picture.get(picture_id, set())):
-            session.add(Tag(picture_id=picture_id, tag=tag))
-            tags_added += 1
+    # A copied flaw tag lets the scorer charge that member's prediction for it.
+    with invalidate_on_anomaly_change(
+        session, picture_ids, context="union duplicate tags"
+    ):
+        for picture_id in picture_ids:
+            for tag in sorted(union - tags_by_picture.get(picture_id, set())):
+                session.add(Tag(picture_id=picture_id, tag=tag))
+                tags_added += 1
 
     # --- Score: lift every member to the highest rating in the group ---
     pictures = session.exec(select(Picture).where(Picture.id.in_(picture_ids))).all()
