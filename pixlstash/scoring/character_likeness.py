@@ -133,12 +133,15 @@ def select_reference_faces_for_character(
         penalised_tag_set = {
             str(tag).strip().lower() for tag in penalised_tags.keys() if tag
         }
-        remaining_picture_ids = [picture.id for _, picture in remaining_rows]
         tag_weights = defaultdict(float)
-        if penalised_tag_set and remaining_picture_ids:
+        if penalised_tag_set:
             tag_rows = session.exec(
                 select(Tag.picture_id, Tag.tag)
-                .where(Tag.picture_id.in_(remaining_picture_ids))
+                .where(
+                    Tag.picture_id.in_(
+                        select(Face.picture_id).where(Face.character_id == character_id)
+                    )
+                )
                 .where(Tag.tag.is_not(None))
                 .where(func.lower(Tag.tag).in_(penalised_tag_set))
             ).all()

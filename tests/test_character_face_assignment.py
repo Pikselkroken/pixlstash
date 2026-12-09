@@ -12,18 +12,22 @@ face model.
 """
 
 import os
+import sqlite3
 import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from pixlstash.db_models import Character, Picture
+from pixlstash.db_models import Character, Picture, Tag
 from pixlstash.db_models.face import Face
 from pixlstash.scoring import (
     compute_character_likeness_for_faces,
     match_faces_to_characters,
+    select_reference_faces_for_character,
 )
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service
@@ -687,3 +691,50 @@ def test_people_with_no_references_take_the_largest_faces_in_turn(library):
     assert match_faces_to_characters(
         library, [small, large], [first, second, third]
     ) == {large.id: first, small.id: second}
+
+
+# --- reference faces for a person with no reference cluster ----------------
+
+
+@contextmanager
+def _variable_limit(session, limit):
+    """Lower how many parameters SQLite binds per statement, then restore it."""
+    dbapi = session.connection().connection.dbapi_connection
+    previous = dbapi.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+    dbapi.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+    try:
+        yield
+    finally:
+        dbapi.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+
+
+def test_references_for_a_person_on_more_pictures_than_sqlite_binds(library):
+    """Lowered here to 20 parameters a statement; a desktop SQLite stops at
+    32766. The oldest picture carries a penalised tag, so it goes last."""
+    person = _person(library, "a")
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    pictures = []
+    for day in range(40):
+        picture = Picture(file_path="ref.png", created_at=start + timedelta(days=day))
+        library.add(picture)
+        pictures.append(picture)
+    library.commit()
+    faces = []
+    for picture in pictures:
+        face = Face(
+            picture_id=picture.id,
+            face_index=0,
+            character_id=person,
+            bbox=SMALL_BBOX,
+            features=ALONG_X,
+        )
+        library.add(face)
+        faces.append(face)
+    library.add(Tag(picture_id=pictures[0].id, tag="noise"))
+    library.commit()
+    face_ids = [face.id for face in faces]
+
+    with _variable_limit(library, 20):
+        references = select_reference_faces_for_character(library, person)
+
+    assert [face.id for face in references] == face_ids[1:6]

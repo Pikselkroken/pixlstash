@@ -1,3 +1,5 @@
 - Fixed: a very large picture set or person now opens without an error.
 - Fixed: a text search inside a very large set or person now answers without an
   error.
+- Fixed: sorting by likeness, face search and character sheets now work for a
+  person in a very large number of pictures.
