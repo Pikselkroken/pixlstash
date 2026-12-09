@@ -7,6 +7,7 @@ import {
   setPicturesFavourite,
   submitGuestScores,
 } from "../api/pictures";
+import { setStackMemberPosition } from "../api/stacks";
 import { getPictureId } from "../utils/media.js";
 import { toggleScore } from "../utils/utils.js";
 import { useSortStore } from "../stores/useSortStore";
@@ -821,6 +822,7 @@ export function useGridScoring({
       // Nothing changed (already so, or in the Scrapheap): no WS echo comes
       // back to consume the skip, and it would eat the next real refresh.
       if (!body?.updated_ids?.length) skipNextWsRefresh.value = false;
+      reportCoverChanges(body?.covers_changed);
     } catch (e) {
       console.error("Failed to set favourite", [...keys], on, e);
       skipNextWsRefresh.value = false;
@@ -838,6 +840,50 @@ export function useGridScoring({
     // The sidebar's Favourites row carries a count, as a score's rows do.
     emit("refresh-sidebar");
     return true;
+  }
+
+  // Hearting a stacked picture makes it the cover (#3318). The cards in the
+  // grid are the old leaders, so it refetches in place, and the receipt says
+  // so with a way back. The WS echo is still skipped: this is the refresh.
+  function refreshCovers() {
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages({ force: true });
+  }
+
+  function reportCoverChanges(changes) {
+    if (!Array.isArray(changes) || !changes.length) return;
+    refreshCovers();
+    const many = changes.length > 1;
+    noticeStore.push({
+      level: "success",
+      text: many
+        ? `Favourited. It is now the cover of ${changes.length} stacks.`
+        : "Favourited. It is now the cover of this stack.",
+      key: "favourite-cover",
+      action: {
+        label: many ? "Keep the old covers" : "Keep the old cover",
+        handler: () => restoreCovers(changes),
+      },
+    });
+  }
+
+  async function restoreCovers(changes) {
+    const results = await Promise.allSettled(
+      changes.map((c) =>
+        setStackMemberPosition(c.stack_id, c.previous_cover_id, 0),
+      ),
+    );
+    const failed = results.filter((r) => r.status === "rejected");
+    if (failed.length) {
+      console.error("Failed to restore stack covers", changes, failed);
+      noticeStore.error(
+        `Couldn't put back ${failed.length} of ${changes.length} old cover${
+          changes.length > 1 ? "s" : ""
+        }. ${errorDetail(failed[0].reason)}`,
+        { key: "favourite-cover-restore" },
+      );
+    }
+    refreshCovers();
   }
 
   /** Favourite a mixed selection, unfavourite one that is all favourites. */

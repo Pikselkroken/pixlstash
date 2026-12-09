@@ -75,6 +75,14 @@ def test_place_blemishes_gives_count_records_with_unique_ids():
         recs = B.place_blemishes(3, n, [])
         assert len(recs) == n
         assert len({r["id"] for r in recs}) == n
+    # The full count still finds room with the most moles a person can have, one on each cheek and the chin.
+    moles = [
+        dict(u=300.0, v=600.0, d_mm=8.0),
+        dict(u=700.0, v=600.0, d_mm=8.0),
+        dict(u=500.0, v=880.0, d_mm=8.0),
+    ]
+    for seed in range(20):
+        assert len(B.place_blemishes(seed, MAX_BLEMISHES, moles)) == MAX_BLEMISHES
 
 
 def test_place_blemishes_refuses_a_count_outside_the_range():
@@ -153,6 +161,8 @@ def test_freckle_maps_shapes_and_fields(scene):
     )
     f = scene["fields"]
     assert f["amount"] == 0.24 and f["nose"] == 0.3
+    # A new layer starts with the freckles' newer look: bigger, uneven and browner than a layer saved before.
+    assert (f["size"], f["uneven"], f["colour"]) == (0.5, 0.5, 0.6)
     assert set(f["seeds"]) == {"nose", "face", "face_thin", "map_thin"}
     assert all(isinstance(v, int) and v >= 0 for v in f["seeds"].values())
     assert f["map"] == {"master_blur_map_px": 1.422}

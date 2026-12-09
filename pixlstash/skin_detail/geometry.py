@@ -14,8 +14,11 @@ the chin.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
+import threading
+from collections import OrderedDict
 
 import cv2
 import numpy as np
@@ -228,6 +231,52 @@ def wrap(tex, face, shape, tex_mask=None):
     return out, landed
 
 
+# wrap_fixed's results: the same fixed map wrapped onto the same face is reused, not warped again. Bounded by
+# the bytes of the arrays held; the least recently used go first.
+FIXED_WRAP_BYTES = 96 << 20
+_fixed_wraps = OrderedDict()
+_fixed_bytes = 0
+_fixed_lock = threading.Lock()
+
+
+def wrap_fixed(name, tex, face, shape):
+    """wrap() of a map that never changes (named by ``name``), remembered per face and picture size. The arrays
+    returned are read-only, as they are shared."""
+    global _fixed_bytes
+    h = hashlib.blake2b(digest_size=16)
+    for a in (face.pts, face.z):
+        h.update(np.ascontiguousarray(a, np.float64).data)
+    key = (name, tuple(shape[:2]), h.hexdigest())
+    with _fixed_lock:
+        hit = _fixed_wraps.get(key)
+        if hit is not None:
+            _fixed_wraps.move_to_end(key)
+            return hit
+    out, landed = wrap(tex, face, shape)
+    out.setflags(write=False)
+    landed.setflags(write=False)
+    size = out.nbytes + landed.nbytes
+    with _fixed_lock:
+        if key not in _fixed_wraps and size <= FIXED_WRAP_BYTES:
+            _fixed_wraps[key] = (out, landed)
+            _fixed_bytes += size
+            while _fixed_bytes > FIXED_WRAP_BYTES:
+                _, (o, la) = _fixed_wraps.popitem(last=False)
+                _fixed_bytes -= o.nbytes + la.nbytes
+    return out, landed
+
+
+@functools.cache
+def _uv_grid():
+    """Every map px's own (u, v), the map project() wraps to see which spot lands where."""
+    uu, vv = np.meshgrid(
+        np.arange(MAP, dtype=np.float32), np.arange(MAP, dtype=np.float32)
+    )
+    grid = np.dstack([uu, vv])
+    grid.setflags(write=False)
+    return grid
+
+
 def map_point(face, xy):
     """Picture px -> standard-map px, through the nearest front-facing triangle that contains it."""
     p = np.asarray(xy, np.float64)
@@ -269,10 +318,7 @@ def project(uvs, face, shape):
     """Per face-map point (u, v): picture centre (x, y), 2x2 local Jacobian (picture px per map px) and
     whether it is seen (front-facing, inside the picture and not hidden behind another part of the face)."""
     ok = front_facing(face)
-    uu, vv = np.meshgrid(
-        np.arange(MAP, dtype=np.float32), np.arange(MAP, dtype=np.float32)
-    )
-    uvw, landed = wrap(np.dstack([uu, vv]), face, shape)
+    uvw, landed = wrap_fixed("uv", _uv_grid(), face, shape)
     scale = np.linalg.norm(UV_PX[234] - UV_PX[454]) / max(
         face.width, 1.0
     )  # map px per picture px

@@ -79,10 +79,44 @@ describe("MovesReview - unambiguous", () => {
     expect(applyMoves).toHaveBeenCalledWith([1, 2]);
   });
 
-  it("names a locked set and a missing face among the reasons a move was skipped", async () => {
+  it("quotes the server's reason for each move it could not apply in full", async () => {
+    const noFace =
+      'Person "Mira" was not added: no face was found in the picture.';
+    applyMoves.mockResolvedValue({
+      applied_picture_ids: [11],
+      skipped_review_ids: [1, 2],
+      skipped_moves: [
+        { review_id: 1, reasons: [noFace] },
+        {
+          review_id: 2,
+          reasons: [noFace, 'Nothing was changed: set "Picks" is locked.'],
+        },
+      ],
+    });
+    const wrapper = await mountScreen(
+      summary({
+        unambiguous: [
+          { review_id: 1, picture_id: 11, removals: [], additions: [] },
+          { review_id: 2, picture_id: 12, removals: [], additions: [] },
+        ],
+      }),
+    );
+
+    await wrapper.find(".mv-card--clear button").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[role="alert"]').text()).toBe(
+      `2 moves were not applied in full. ${noFace} Nothing was changed: set "Picks" is locked.`,
+    );
+  });
+
+  it("counts the reasons past the first three instead of quoting them", async () => {
     applyMoves.mockResolvedValue({
       applied_picture_ids: [],
       skipped_review_ids: [1],
+      skipped_moves: [
+        { review_id: 1, reasons: ["One.", "Two.", "Three.", "Four.", "Five."] },
+      ],
     });
     const wrapper = await mountScreen(
       summary({
@@ -95,12 +129,29 @@ describe("MovesReview - unambiguous", () => {
     await wrapper.find(".mv-card--clear button").trigger("click");
     await flushPromises();
 
-    expect(wrapper.find('[role="alert"]').text()).toContain(
-      "a set it changes is locked",
+    expect(wrapper.find('[role="alert"]').text()).toBe(
+      "1 move was not applied in full. One. Two. Three. 2 more reasons are not shown.",
     );
-    expect(wrapper.find('[role="alert"]').text()).toContain(
-      "no face left for the person it adds",
+  });
+
+  it("shows no notice when every move was applied", async () => {
+    applyMoves.mockResolvedValue({
+      applied_picture_ids: [11],
+      skipped_review_ids: [],
+      skipped_moves: [],
+    });
+    const wrapper = await mountScreen(
+      summary({
+        unambiguous: [
+          { review_id: 1, picture_id: 11, removals: [], additions: [] },
+        ],
+      }),
     );
+
+    await wrapper.find(".mv-card--clear button").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
   });
 });
 

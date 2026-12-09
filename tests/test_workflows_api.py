@@ -1729,6 +1729,13 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
             "G" * 100,
             None,
         ),
+        # ComfyUI's answer is not ours: a line break inside the name is read
+        # as a space, not a reason to answer 500.
+        (
+            {"name": "cuda:0 NVIDIA\nRTX 4090 : cudaMallocAsync", "type": "cuda"},
+            "NVIDIA RTX 4090",
+            None,
+        ),
     ],
 )
 def test_the_probe_names_the_card_comfyui_runs_on(
@@ -16301,7 +16308,10 @@ def test_a_lora_not_on_this_comfyui_is_a_reason_not_a_hard_error(runnable):
         if reason["code"] == "missing_models"
         for model in reason["models"]
     ]
-    assert models == [{"file": RUN_ADAPTER_FILENAME, "folder": "loras"}], payload
+    # On the shelf, but not in this ComfyUI.
+    assert models == [
+        {"file": RUN_ADAPTER_FILENAME, "folder": "loras", "on_shelf": True}
+    ], payload
 
 
 def _without_lora(names=()):
@@ -21515,6 +21525,113 @@ def test_a_grouped_offer_files_every_checkpoint_under_a_verdict(cloneable):
     finally:
         set_base(_SHELF_FILENAME, None)
         set_base(CLONE_CHECKPOINT, krea_base)
+        with hub.transaction() as conn:
+            conn.execute("DELETE FROM model WHERE id = ?", (sdxl_id,))
+
+
+def test_a_checkpoint_in_neither_place_is_offered_its_family_by_name(cloneable):
+    """A missing file the shelf never held, beside no LoRA that says: its own
+    name says which base model it was, and the offer is held to that family.
+
+    Wrong if every checkpoint is offered (the SDXL one too), or the pre-flight
+    does not say the shelf lacks the file as well as ComfyUI.
+    """
+    gone = "test-krea2_turbo_int8_convrot.safetensors"
+    hub = cloneable.server.hub
+    with hub.transaction() as conn:
+        sdxl_id = conn.execute(
+            "INSERT INTO model (file_kind, filename, provenance, base_model) "
+            "VALUES ('checkpoint', ?, 'scanned', 'SDXL 1.0')",
+            (_REPLACEMENT_FILENAME,),
+        ).lastrowid
+    info = json.loads(json.dumps(RUN_OBJECT_INFO))
+    info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0] += [
+        CLONE_CHECKPOINT,
+        _REPLACEMENT_FILENAME,
+    ]
+    cloneable.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    graph_file = cloneable.graph["1"]["inputs"]["ckpt_name"]
+    cloneable.graph["1"]["inputs"]["ckpt_name"] = gone
+    (krea_base,) = hub.fetchone(
+        "SELECT base_model FROM model WHERE filename = ?", (CLONE_CHECKPOINT,)
+    )
+
+    def set_krea_base(value):
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET base_model = ? WHERE filename = ?",
+                (value, CLONE_CHECKPOINT),
+            )
+
+    try:
+        # The shelf's Krea is Krea 2, the missing one reads as Krea 2 Turbo:
+        # the same family, so it is offered, and the SDXL one is not.
+        set_krea_base("Krea 2")
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": gone, "slot_kind": "checkpoint"},
+        ).json()
+        assert body["replacing_base_model"] == "Krea 2 Turbo"
+        assert [(c["filename"], c["verdict"]) for c in body["replacements"]] == [
+            (CLONE_CHECKPOINT, "maybe")
+        ]
+        assert body["replacements_narrowed"] is True
+        # Grouped, the others are still listed, each under its verdict.
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": gone, "slot_kind": "checkpoint", "grouped": "true"},
+        ).json()
+        assert {c["filename"]: c["verdict"] for c in body["replacements"]} == {
+            CLONE_CHECKPOINT: "maybe",
+            _REPLACEMENT_FILENAME: "unlikely",
+            _SHELF_FILENAME: "unknown",
+        }
+        assert body["replacements_narrowed"] is True
+
+        payload = _preflight(cloneable.owner, workflow_id=RUN_WF)
+        missing = [
+            model
+            for group in payload["groups"]
+            for reason in group["reasons"]
+            if reason["code"] == "missing_models"
+            for model in reason["models"]
+        ]
+        assert missing == [{"file": gone, "folder": "checkpoints"}]
+        # A VAE of the same name on the shelf is no copy of the checkpoint.
+        with hub.transaction() as conn:
+            _shelve_with_copy(conn, "vae", gone, "a" * 64)
+        payload = _preflight(cloneable.owner, workflow_id=RUN_WF)
+        assert [
+            model
+            for group in payload["groups"]
+            for reason in group["reasons"]
+            if reason["code"] == "missing_models"
+            for model in reason["models"]
+        ] == [{"file": gone, "folder": "checkpoints"}]
+
+        # A name a base model is only a substring of says nothing.
+        fuzzy = "test-hunyuanfan.safetensors"
+        cloneable.graph["1"]["inputs"]["ckpt_name"] = fuzzy
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": fuzzy, "slot_kind": "checkpoint"},
+        ).json()
+        assert body["replacing_base_model"] is None
+        assert body["replacements_narrowed"] is False
+        # Grouped too: every verdict is None, and None is no narrowing.
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": fuzzy, "slot_kind": "checkpoint", "grouped": "true"},
+        ).json()
+        assert {c["verdict"] for c in body["replacements"]} == {None}
+        assert body["replacements_narrowed"] is False
+    finally:
+        with hub.transaction() as conn:
+            _unshelve(conn, ["a" * 64])
+        cloneable.graph["1"]["inputs"]["ckpt_name"] = graph_file
+        set_krea_base(krea_base)
         with hub.transaction() as conn:
             conn.execute("DELETE FROM model WHERE id = ?", (sdxl_id,))
 
@@ -27090,11 +27207,14 @@ def test_a_run_loads_a_checkpoint_comfyui_lacks_off_the_shelf(id_loaders):
     # row id saved into a version would name this hub's shelf for good.
     assert _opened(env, workflow)["workflow"]["1"] == CHAIN_DOCUMENT["1"]
 
-    # The loader cannot fetch the file: away from this computer it is missing.
+    # The loader cannot fetch the file: away from this computer it is missing,
+    # though the shelf has it.
     env.monkeypatch.setattr(
         workflows_routes, "locate", lambda url: ("local_network", url)
     )
-    assert missing() == [{"file": _SHELF_FILENAME, "folder": "checkpoints"}]
+    assert missing() == [
+        {"file": _SHELF_FILENAME, "folder": "checkpoints", "on_shelf": True}
+    ]
 
     # A ComfyUI that has the file loads it with its own loader.
     env.monkeypatch.setattr(
@@ -27421,7 +27541,8 @@ def test_a_run_loads_a_shelf_model_comfyui_lacks_off_the_shelf(shelf_loaders):
 
     # A ComfyUI without the pack's loader has nothing to load it with.
     pack_loader = env.info.pop(kind.pack)
-    expected = {"file": kind.filename, "folder": kind.folder}
+    # The shelf has it: missing only because this ComfyUI cannot load it.
+    expected = {"file": kind.filename, "folder": kind.folder, "on_shelf": True}
     if kind.downloadable:
         expected["downloadable"] = True
     assert missing() == [expected]
@@ -27514,7 +27635,7 @@ def test_a_run_loads_a_vae_comfyui_lacks_off_the_shelf(with_pack):
 
         # A ComfyUI without the pack's loader has nothing to load it with.
         pack_loader = info.pop("PixlStashVAELoader")
-        assert missing() == [{"file": filename, "folder": "vae"}]
+        assert missing() == [{"file": filename, "folder": "vae", "on_shelf": True}]
         info["PixlStashVAELoader"] = pack_loader
 
         # Its copy gone, the shelf has nothing for the pack's loader to fetch.
@@ -27583,11 +27704,11 @@ def test_a_pack_from_before_the_shelf_widget_says_restart_comfyui(id_loaders):
     r = env.owner.post(f"{API}/workflows/run", json={"workflow_id": workflow})
     assert not env.submitted, r.text
 
-    # A ComfyUI elsewhere could not load it with any pack.
+    # A ComfyUI elsewhere could not load it with any pack, shelf or not.
     env.monkeypatch.setattr(
         workflows_routes, "locate", lambda url: ("local_network", url)
     )
-    assert reasons() == {"missing_models": [model]}
+    assert reasons() == {"missing_models": [{**model, "on_shelf": True}]}
     env.monkeypatch.setattr(
         workflows_routes, "locate", lambda url: ("this_computer", url)
     )
@@ -27649,7 +27770,7 @@ def test_a_pack_from_before_the_shelf_widget_says_restart_comfyui(id_loaders):
 
     # A pack with no loader at all keeps today's wording.
     del info["PixlStashCheckpointLoader"]
-    assert reasons() == {"missing_models": [model]}
+    assert reasons() == {"missing_models": [{**model, "on_shelf": True}]}
 
     # Only a checkpoint moves: a VAE of the same name is still missing.
     vae = {"file": _SHELF_FILENAME, "folder": "vae"}

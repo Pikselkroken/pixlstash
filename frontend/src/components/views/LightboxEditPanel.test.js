@@ -17,13 +17,16 @@ vi.mock("../../api/workflows", () => ({
 // The Inpaint and Outpaint menus as the owner ticked them on their pages:
 // every inpaint and outpaint workflow these tests use, unless a test says.
 const TICKED = ["i2", "fill", "fill2", "out", "out2"];
+// The Image to Image menu likewise: every img2img workflow these tests use.
+const TICKED_I2I = ["i2i", "p", ...Array.from({ length: 12 }, (_, i) => `e${i}`)];
 const listOperationChoices = vi.fn();
 vi.mock("../../api/workflowOperations", () => ({
   listOperationChoices: (...a) => listOperationChoices(...a),
 }));
-function tick(inpaint, outpaint = inpaint) {
+function tick(inpaint, outpaint = inpaint, img2img = TICKED_I2I) {
   listOperationChoices.mockResolvedValue({
     operations: {
+      img2img: { listed: img2img, off: [], default_id: null },
       inpaint: { listed: inpaint, off: [], default_id: null },
       outpaint: { listed: outpaint, off: [], default_id: null },
     },
@@ -33,7 +36,10 @@ vi.mock("../../api/pictures", () => ({
   getPictureMetadata: vi.fn(async () => ({ stack_id: null })),
   pictureThumbnailUrl: (id) => `/thumb/${id}`,
 }));
-vi.mock("../../api/stacks", () => ({ listStackPictures: vi.fn(async () => []) }));
+vi.mock("../../api/stacks", () => ({
+  listStackPictures: vi.fn(async () => []),
+  setStackMemberPosition: vi.fn(async () => ({})),
+}));
 vi.mock("../../api/comfyui", () => ({
   getNodePack: vi.fn(),
   installNodePack: vi.fn(),
@@ -709,6 +715,41 @@ describe("the Edit tab", () => {
     }
   });
 
+  // The result joins the end of the stack (#3318); Make cover leads with it.
+  it("makes the result the cover of its stack on Make cover", async () => {
+    const pictures = await import("../../api/pictures");
+    const stacks = await import("../../api/stacks");
+    pictures.getPictureMetadata.mockResolvedValue({ stack_id: 3 });
+    stacks.listStackPictures.mockResolvedValue([{ id: 7, stack_id: 3 }]);
+    stacks.setStackMemberPosition.mockClear();
+    const wrapper = await mountPanel();
+    const makeCover = () =>
+      wrapper.findAll("button").find((b) => b.text() === "Make cover");
+    vi.useFakeTimers();
+    try {
+      await wrapper.find("button.run").trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      await wrapper.setProps({ comfyuiProgress: { status: "completed" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makeCover()).toBeUndefined();
+      stacks.listStackPictures.mockResolvedValue([
+        { id: 7, stack_id: 3 },
+        { id: 99, stack_id: 3, created_at: "2026-01-01T00:00:00Z" },
+      ]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(wrapper.text()).toContain("added to the end of the stack");
+      expect(wrapper.text()).not.toContain("Adding it to the stack");
+      await makeCover().trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stacks.setStackMemberPosition).toHaveBeenCalledWith(3, 99, 0);
+      expect(wrapper.emitted("stack-changed")).toEqual([[99, 3]]);
+      expect(makeCover()).toBeUndefined();
+      expect(wrapper.text()).toContain("It is the cover now.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tells the popup's result by the stack the popup read before queuing", async () => {
     const stacks = await import("../../api/stacks");
     const pictures = await import("../../api/pictures");
@@ -892,11 +933,28 @@ describe("the Edit tab's Inpaint and Outpaint workflows", () => {
     const wrapper = await mountPanel();
     const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(rows).toEqual(["Relight, Image to Image", "Patch, Inpaint"]);
+    // With no selection the row is about the Image to Image menu.
+    expect(wrapper.find(".edit-choose").text()).toContain(
+      "Choose Image to Image workflows",
+    );
     await wrapper.find(".edit-choose").trigger("click");
     expect(push).toHaveBeenCalledWith({
       name: "workflows",
-      query: { operation: "inpaint" },
+      query: { operation: "img2img" },
     });
+  });
+
+  it("neither lists nor pre-flights an Image to Image workflow left unticked", async () => {
+    // Pre-flighting every img2img workflow in the library is what made the
+    // tab take many seconds to appear.
+    const spare = { id: "spare", name: "Experiment", type: "img2img", type_label: "Image to Image" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, spare] });
+    tick([], [], ["i2i"]);
+    const wrapper = await mountPanel();
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Relight, Image to Image"]);
+    const targets = preflightWorkflowRun.mock.calls.map(([body]) => body.target);
+    expect(targets).toEqual(["i2i"]);
   });
 });
 

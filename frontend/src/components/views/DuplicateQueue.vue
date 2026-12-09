@@ -1102,6 +1102,12 @@ const autoStackOpen = ref(false);
 const autoStackLoading = ref(false);
 const autoStackPreview = ref(null);
 const autoStackPreviewFailed = ref(false);
+/**
+ * Bumped per opening of the Auto-stack dialog, so a dry run asked for by an
+ * earlier opening never fills the one on screen: Stack runs over the scope the
+ * queue shows now, which the earlier dry run may not have described.
+ */
+let autoStackPreviewSeq = 0;
 const announcement = ref("");
 
 // Which thumbnails are currently flashing their lock chip, and on which row.
@@ -2590,10 +2596,15 @@ async function onKeepMixed(stack) {
 
 /** Open the bulk dialog on its dry run, so the preview is never stale. */
 async function openAutoStack() {
+  autoStackPreviewSeq += 1;
+  const seq = autoStackPreviewSeq;
   autoStackOpen.value = true;
   autoStackLoading.value = true;
   autoStackPreviewFailed.value = false;
   const preview = await store.previewAutoStack();
+  // The dialog was closed and opened again while this dry run was out, so
+  // the newer opening's own dry run owns the figures.
+  if (seq !== autoStackPreviewSeq) return;
   autoStackPreview.value = preview;
   // A failed dry run must not render as a confident row of zeroes: that reads
   // as "there is nothing to stack" when the truth is "nobody asked".

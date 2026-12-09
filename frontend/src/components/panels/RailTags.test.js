@@ -219,6 +219,32 @@ describe("several pictures' tags", () => {
     }
   });
 
+  it("leave the arrows of an input method's composition to it", async () => {
+    const wrapper = await mountTags([1, 2, 3]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    await input.setValue("fil");
+    await flush();
+    // The Tab keycap marks the completion the arrows are on.
+    const tabbed = () =>
+      wrapper.findAll('[role="option"]').map((o) => o.find("kbd").exists());
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await input.trigger("keydown", { key: "ArrowDown", ...init });
+      await input.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(tabbed()).toEqual([true, false]);
+    }
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "ArrowDown" });
+    expect(tabbed()).toEqual([false, true]);
+
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await input.trigger("keydown", { key: "ArrowUp", ...init });
+      expect(tabbed()).toEqual([false, true]);
+    }
+    await input.trigger("keydown", { key: "ArrowUp" });
+    expect(tabbed()).toEqual([true, false]);
+  });
+
   it("take Esc a layer at a time: the completions, then the field", async () => {
     const wrapper = await mountTags([1, 2, 3]);
     const input = wrapper.find(".rail-tags__input");

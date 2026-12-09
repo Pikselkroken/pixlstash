@@ -5,6 +5,7 @@ import io
 import json
 import os
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from PIL import Image
@@ -57,6 +58,7 @@ from pixlstash.utils.media_files import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
     claim_own_moves,
+    pictures_at_renders,
     prune_move_journal,
 )
 from pixlstash.services.move_reconciliation_service import record_pending_reviews
@@ -650,8 +652,32 @@ class ReferenceFolderScanTask(BaseTask):
             # file_path, so an orphan there is permanent), and the row never
             # becomes NULL-width, which is what an in-flight
             # ThumbnailGenerationTask would otherwise be free to overwrite.
+            # The renders cached beside each old path go, except a file there
+            # that is a picture: one this pass moves there or imports, one a
+            # row names, or one holding an indexed picture's bytes. That last is
+            # an owner's rename this pass could not follow, whose row the
+            # removal below deletes and whose file is never imported. Read off
+            # the writer, since it hashes what sits at those names.
+            landing = (
+                *moved_paths.values(),
+                *(path for path in new_paths if not is_cached_render(path)),
+            )
+            pictures = (
+                self._db.run_immediate_read_task(
+                    pictures_at_renders,
+                    self._db.image_root,
+                    [self._stored(path) for path in moved_paths],
+                    [self._stored(path) for path in landing],
+                )
+                if self._is_root
+                else set()
+            )
             carried_thumbnails = {
-                old: self._carry_thumbnail(self._stored(old), self._stored(new))
+                old: self._carry_thumbnail(
+                    self._stored(old),
+                    self._stored(new),
+                    lambda stored: stored.casefold() in pictures,
+                )
                 for old, new in moved_paths.items()
             }
 
@@ -816,9 +842,21 @@ class ReferenceFolderScanTask(BaseTask):
                     len(settling),
                 )
                 still_missing = []
-            removed_ids = [pic.id for pic in still_missing]
+            # Each id carries the stored path the removal was decided on.
+            removals = [(pic.id, pic.file_path) for pic in still_missing]
 
-            def delete_removed(session: Session, ids: list[int]) -> list[int]:
+            def delete_removed(
+                session: Session, decisions: list[tuple[int, str]]
+            ) -> list[int]:
+                # Decided from rows read before this write was queued. A row
+                # another writer has since repointed, such as the move-pictures
+                # route, may now name a live file, and deleting it by id would
+                # take its tags, score and sets with it. Only a row still at the
+                # path the scan read is deleted. The decision also rested on the
+                # file being absent, and a file put back at the same path leaves
+                # the row unchanged, so the path is looked at again. The next
+                # scan judges what is kept.
+                ids = [pic_id for pic_id, _ in decisions]
                 locked = locked_picture_ids(session, ids)
                 if locked:
                     logger.info(
@@ -829,19 +867,41 @@ class ReferenceFolderScanTask(BaseTask):
                         sorted(locked),
                     )
                 deleted: list[int] = []
-                for pic_id in ids:
+                for pic_id, seen_path in decisions:
                     if pic_id in locked:
                         continue
                     pic = session.get(Picture, pic_id)
-                    if pic is not None:
-                        session.delete(pic)
-                        deleted.append(pic_id)
+                    if pic is None:
+                        continue
+                    if pic.file_path != seen_path:
+                        logger.info(
+                            "Reference folder %s: not deleting picture %d - it "
+                            "moved from %s to %s after this scan read it.",
+                            self._folder_path,
+                            pic_id,
+                            seen_path,
+                            pic.file_path,
+                        )
+                        continue
+                    # lexists, because the walk lists symlinked files, dangling
+                    # ones included.
+                    if os.path.lexists(self._on_disk(seen_path)):
+                        logger.info(
+                            "Reference folder %s: not deleting picture %d - its "
+                            "file is back at %s.",
+                            self._folder_path,
+                            pic_id,
+                            seen_path,
+                        )
+                        continue
+                    session.delete(pic)
+                    deleted.append(pic_id)
                 session.commit()
                 return deleted
 
-            if removed_ids:
+            if removals:
                 removed_ids = self._db.run_task(
-                    delete_removed, removed_ids, priority=DBPriority.LOW
+                    delete_removed, removals, priority=DBPriority.LOW
                 )
                 if self._revoke_removed is not None:
                     self._revoke_removed("picture", removed_ids)
@@ -1174,7 +1234,12 @@ class ReferenceFolderScanTask(BaseTask):
                 update[path_key] = target
                 update[mtime_key] = new_mtime
 
-    def _carry_thumbnail(self, old_path: str, new_path: str) -> bool:
+    def _carry_thumbnail(
+        self,
+        old_path: str,
+        new_path: str,
+        is_picture: Callable[[str], bool] | None = None,
+    ) -> bool:
         """Move a followed picture's thumbnail bitmap to its new path-derived name.
 
         Thumbnails live at ``sha256(file_path)`` under
@@ -1191,7 +1256,9 @@ class ReferenceFolderScanTask(BaseTask):
             the rename failed, in which case the caller blanks the dimensions and
             ``MissingThumbnailFinder`` renders a fresh one.
         """
-        return ImageUtils.carry_thumbnail(self._db.image_root, old_path, new_path)
+        return ImageUtils.carry_thumbnail(
+            self._db.image_root, old_path, new_path, is_picture
+        )
 
     def _match_moved_paths(
         self,

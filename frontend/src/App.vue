@@ -799,7 +799,8 @@ const buildingSet = computed(() =>
 );
 
 function onTrainingSetFinished(set) {
-  entityLists.invalidate(["sets"]);
+  // The refresh rereads the sets list: invalidating it here as well would read
+  // it twice.
   refreshSidebar();
   noticeStore.push({
     level: "success",

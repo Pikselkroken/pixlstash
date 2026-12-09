@@ -285,7 +285,7 @@ export async function runWorkflowCard(body) {
 
 /**
  * Upscale pictures (#1868): each one is upscaled in ComfyUI and the result
- * stacked on top of it. One run per picture, followed as `runWorkflowCard`'s
+ * added to the end of its stack. One run per picture, followed as `runWorkflowCard`'s
  * are.
  *
  * @param {number[]} pictureIds

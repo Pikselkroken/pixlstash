@@ -709,6 +709,14 @@ export class BackendManager {
     return new Promise((resolve, reject) => {
       mkdirSync(dirname(installLogPath()), { recursive: true });
       const log = createWriteStream(installLogPath(), { flags: 'a' });
+      // A full disk is likely during a multi-GB install, and an 'error' with no
+      // listener throws in the main process. The stream destroys itself on its
+      // first error, so this fires once and later writes are dropped.
+      log.on('error', (e) =>
+        console.error(
+          `[overlay] cannot write the install log ${installLogPath()}, dropping its output: ${e.message}`,
+        ),
+      );
       log.write(`\n=== ${new Date().toISOString()} pip ${args.join(' ')} ===\n`);
       // Keep the tail of pip's own output so a failure reports the real cause
       // (e.g. an unresolvable version) instead of a bare exit code.

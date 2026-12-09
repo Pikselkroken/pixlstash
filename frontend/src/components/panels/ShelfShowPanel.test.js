@@ -277,6 +277,18 @@ describe("ShelfShowPanel", () => {
     expect(reached).toEqual(["Escape"]);
   });
 
+  it("leaves an input method's ↓ in the name field to it", async () => {
+    const { wrapper } = await mountPanel([adapter({ id: 1 })]);
+    const field = wrapper.find('input[aria-label="Filter models by name"]');
+    field.element.focus();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(document.activeElement).toBe(field.element);
+    }
+    await field.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rootRow(wrapper, "type").element);
+  });
+
   it("wires Only duplicates to the filter the store actually reads", async () => {
     const { wrapper, store } = await mountPanel([adapter()]);
     const sub = await openSub(wrapper, "copies");

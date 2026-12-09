@@ -333,7 +333,7 @@
               </div>
               <div class="ctx-sep" role="separator"></div>
               <!-- Opens the operation's page in Workflows, where the owner
-                   chooses which Inpaint or Outpaint workflows are listed. -->
+                   chooses which workflows of the mode's type are listed. -->
               <button
                 class="ctx-item edit-choose"
                 type="button"
@@ -342,7 +342,7 @@
               >
                 <v-icon size="16" aria-hidden="true">mdi-playlist-edit</v-icon>
                 <span class="ctx-label-text"
-                  >Choose {{ chooseOperation === "outpaint" ? "Outpaint" : "Inpaint" }}
+                  >Choose {{ operationById(chooseOperation).label }}
                   workflows…</span
                 >
               </button>
@@ -443,16 +443,33 @@
               </div>
               <div class="edit-note">
                 {{ run.workflowName }}
-                <template v-if="run.stack">· added to the original's stack</template>
+                <template v-if="run.stack">· added to the end of the stack</template>
               </div>
-              <button
-                v-if="run.stack && run.resultId"
-                type="button"
-                class="edit-link"
-                @click="showResult"
-              >
-                Show it
-              </button>
+              <template v-if="run.stack && run.resultId">
+                <div class="edit-last-actions">
+                  <button type="button" class="edit-link" @click="showResult">
+                    Show it
+                  </button>
+                  <span v-if="run.isCover" class="edit-note"
+                    >It is the cover now.</span
+                  >
+                  <button
+                    v-else-if="run.resultStackId"
+                    type="button"
+                    class="edit-link"
+                    :disabled="run.makingCover"
+                    @click="makeResultCover"
+                  >
+                    Make cover
+                  </button>
+                </div>
+                <p v-if="run.coverError" class="edit-note" role="alert">
+                  {{ run.coverError }}
+                </p>
+                <p v-else-if="!run.isCover" class="edit-note">
+                  Or heart it. Hearting a picture makes it the cover.
+                </p>
+              </template>
               <p v-else-if="run.stack && run.lookedInVain" class="edit-note">
                 It has not reached the stack yet. It will be there once it is
                 imported.
@@ -590,6 +607,7 @@ import {
   runWorkflowCard,
 } from "../../api/workflows";
 import { pictureThumbnailUrl } from "../../api/pictures";
+import { setStackMemberPosition } from "../../api/stacks";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -607,6 +625,7 @@ import { isImeKey } from "../../utils/keyboard";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import { runTaskLabel } from "../../utils/runTaskLabel";
 import { withRef } from "../../utils/withRef";
+import { operationById } from "../../utils/workflowOperations";
 import { selectNewestStackMember } from "../../utils/stack";
 import { stackMemberIds } from "../../utils/stackMembers";
 import {
@@ -635,13 +654,22 @@ const props = defineProps({
   comfyuiConfigured: { type: Boolean, default: true },
 });
 
-const emit = defineEmits(["show-picture", "more-options", "running"]);
+const emit = defineEmits([
+  "show-picture",
+  "more-options",
+  "running",
+  "stack-changed",
+]);
 const router = useRouter();
 const operations = useWorkflowOperationsStore();
-/** The operation the menu's last row opens: Outpaint while extending. */
-const chooseOperation = computed(() =>
-  extending.value ? "outpaint" : "inpaint",
-);
+/**
+ * The operation the menu's last row opens: Outpaint while extending, Inpaint
+ * with a selection, else Image to Image.
+ */
+const chooseOperation = computed(() => {
+  if (extending.value) return "outpaint";
+  return hasSelection.value ? "inpaint" : "img2img";
+});
 
 /**
  * The edit card types whose graph reads a mask (`workflow_type` says so by its nodes).
@@ -1084,18 +1112,23 @@ async function loadCards({ cached = true } = {}) {
       listWorkflowCards(),
       operations.load(),
     ]);
-    // Image to Image as before. Inpaint and Outpaint only what their
-    // operations' menus list (their pages in Workflows): each type keeps the
-    // places it has in the grid's order, filled in its menu's order.
+    // Only what each type's operation menu lists (its page in Workflows):
+    // each card is pre-flighted below, and pre-flighting every Image to Image
+    // workflow in a large library took the tab many seconds to appear. Each
+    // type keeps the places it has in the grid's order, filled in its menu's
+    // order.
     const menus = {
+      img2img: operations.menu("img2img", all),
       inpaint: operations.menu("inpaint", all),
       outpaint: operations.menu("outpaint", all),
     };
     const ticked = new Set(
-      [...menus.inpaint, ...menus.outpaint].map((card) => card.id),
+      Object.values(menus)
+        .flat()
+        .map((card) => card.id),
     );
     const edits = all
-      .filter((card) => card.type === "img2img" || ticked.has(card.id))
+      .filter((card) => ticked.has(card.id))
       .map((card) => menus[card.type]?.shift() || card);
     const landed = tasksStore.downloadsLanded;
     const runs = await Promise.all(
@@ -1319,7 +1352,7 @@ async function recheckMissing() {
 async function findResult(current) {
   const { members } = await stackMemberIds(current.sourceId);
   const fresh = members.filter((row) => !current.beforeIds.has(String(row.id)));
-  return selectNewestStackMember(fresh)?.id ?? null;
+  return selectNewestStackMember(fresh) ?? null;
 }
 
 let resolveTimer = null;
@@ -1338,7 +1371,9 @@ async function resolveResult(current, attempt = 1) {
     return;
   }
   try {
-    current.resultId = await findResult(current);
+    const result = await findResult(current);
+    current.resultId = result?.id ?? null;
+    current.resultStackId = result?.stack_id ?? null;
   } catch (err) {
     console.warn(
       `Could not look up the result of the edit on picture ${current.sourceId}:`,
@@ -1404,6 +1439,33 @@ function showResult() {
   const current = run.value;
   if (current?.resultId) {
     emit("show-picture", current.resultId, current.sourceId);
+  }
+}
+
+/**
+ * The result card's *Make cover*: the run's output joins at the end of the
+ * stack (#3318), and this is the one-click way to lead with it instead.
+ */
+async function makeResultCover() {
+  const current = run.value;
+  if (!current?.resultId || !current.resultStackId || current.makingCover) return;
+  run.value = { ...current, makingCover: true, coverError: "" };
+  try {
+    await setStackMemberPosition(current.resultStackId, current.resultId, 0);
+    if (run.value?.resultId !== current.resultId) return;
+    run.value = { ...run.value, makingCover: false, isCover: true };
+    emit("stack-changed", current.resultId, current.resultStackId);
+  } catch (err) {
+    console.error(
+      `Could not make picture ${current.resultId} the cover of stack ${current.resultStackId}:`,
+      err,
+    );
+    if (run.value?.resultId !== current.resultId) return;
+    run.value = {
+      ...run.value,
+      makingCover: false,
+      coverError: `Couldn't make it the cover. ${errorMessage(err, "Please try again.")}`,
+    };
   }
 }
 
@@ -2021,6 +2083,13 @@ defineExpose({
 
 .edit-link:hover {
   color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.edit-last-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
 }
 
 .edit-foot {

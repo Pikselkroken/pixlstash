@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { nextTick } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -468,6 +469,24 @@ describe("Which GPU PixlStash uses", () => {
     sw.vm.$emit("update:modelValue", false);
     await flushPromises();
     expect(compute.patchUserConfig).toHaveBeenCalledWith({ auto_exclusive_after_oom: false });
+  });
+
+  // Closing Settings unmounts the pane, so a limit moved just before the
+  // close is still inside the save's debounce.
+  it("saves a VRAM limit still waiting to save when Settings closes", async () => {
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await nextTick();
+      expect(compute.patchUserConfig).not.toHaveBeenCalled();
+
+      wrapper.unmount();
+      expect(compute.patchUserConfig.mock.calls).toEqual([[{ max_vram_gb: 6 }]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

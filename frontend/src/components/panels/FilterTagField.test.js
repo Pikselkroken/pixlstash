@@ -220,4 +220,45 @@ describe("FilterTagField: BY GROUP", () => {
     // Nor do they reach the menu, which closes on a Tab from its last control.
     expect(reached).toEqual([]);
   });
+
+  // The field reads empty during a first composition (`v-model` waits for it
+  // to end), so it looks like browsing BY GROUP: the arrows, → and Backspace
+  // would move, open and remove there.
+  it("leaves the arrows and → of a composition to the input method", async () => {
+    filedGroups();
+    const wrapper = mountField();
+    const field = wrapper.find("input");
+    const highlighted = () => labelOf(wrapper.find(".fm-check--kbd"));
+    await field.trigger("keydown", { key: "ArrowDown" });
+    expect(highlighted()).toBe("Copyright");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(highlighted()).toBe("Copyright");
+      await field.trigger("keydown", { key: "ArrowUp", ...init });
+      expect(highlighted()).toBe("Copyright");
+      await field.trigger("keydown", { key: "ArrowRight", ...init });
+      expect(options(wrapper).map(labelOf)).not.toContain("outdoors");
+    }
+
+    await field.trigger("keydown", { key: "ArrowUp" });
+    expect(highlighted()).toBe("Character");
+    await field.trigger("keydown", { key: "ArrowRight" });
+    expect(options(wrapper).map(labelOf)).toContain("hat");
+  });
+
+  it("never removes a chip on a composition's Backspace, though the field reads empty", async () => {
+    const chip = { tag: "hat", label: "hat" };
+    const wrapper = mountField({
+      rows: [{ ...ROWS[0], chips: [chip] }, ROWS[1]],
+    });
+    const field = wrapper.find("input");
+    expect(field.element.value).toBe("");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "Backspace", ...init });
+    }
+    expect(wrapper.emitted("remove")).toBeUndefined();
+
+    await field.trigger("keydown", { key: "Backspace" });
+    expect(wrapper.emitted("remove")).toEqual([[chip, "has"]]);
+  });
 });

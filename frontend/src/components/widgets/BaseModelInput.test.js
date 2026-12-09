@@ -233,6 +233,59 @@ describe("the base-model completion list", () => {
     }
   });
 
+  it("leaves an input method's arrows to it, still kept from the dialog", async () => {
+    const wrapper = make({
+      props: { modelValue: "", "onUpdate:modelValue": () => {} },
+      attachTo: document.body,
+    });
+    const input = wrapper.find("input");
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    const highlight = () =>
+      document.getElementById(input.attributes("aria-activedescendant"))
+        ?.textContent;
+    const composing = [{ isComposing: true }, { keyCode: 229 }];
+    try {
+      // Shut: a composition's ArrowDown does not ask for the menu.
+      for (const init of composing) {
+        await input.trigger("keydown", { key: "ArrowDown", ...init });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await wrapper.vm.$nextTick();
+      expect(input.attributes("aria-expanded")).toBe("false");
+
+      await input.trigger("keydown", { key: "ArrowDown" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await wrapper.vm.$nextTick();
+      expect(input.attributes("aria-expanded")).toBe("true");
+
+      // Open: nor does it, or its ArrowUp, move the highlight.
+      await input.trigger("keydown", { key: "ArrowDown" });
+      await input.trigger("keydown", { key: "ArrowDown" });
+      expect(highlight()).toContain("SDXL 1.0");
+      for (const init of composing) {
+        const down = new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        input.element.dispatchEvent(down);
+        await wrapper.vm.$nextTick();
+        expect(highlight()).toContain("SDXL 1.0");
+        expect(down.defaultPrevented).toBe(false);
+        await input.trigger("keydown", { key: "ArrowUp", ...init });
+        expect(highlight()).toContain("SDXL 1.0");
+      }
+      expect(reached).not.toHaveBeenCalled();
+
+      await input.trigger("keydown", { key: "ArrowUp" });
+      expect(highlight()).toContain("FLUX.2");
+    } finally {
+      window.removeEventListener("keydown", reached);
+    }
+  });
+
   it("leaves an input method's Enter and Escape to it, still kept from the dialog", async () => {
     // The stop stays: the dialog under the menu closes on a window Escape.
     const wrapper = await field();

@@ -2032,12 +2032,13 @@ const packUpdate = usePixlstashPackUpdate(() => {
     void checkInstalled(selectedKey.value, { quiet: true, fresh: true });
 });
 /**
- * What follows a missing file's name, once ComfyUI has answered. A missing
- * checkpoint is said to be off the shelf too, because a current
- * ComfyUI-PixlStash would load a shelf one. Other kinds are not loaded off
- * the shelf.
- * ponytail: wrong where ComfyUI-PixlStash is not installed; the pre-flight
- * would have to say whether the shelf holds the file to tell that apart.
+ * The missing files PixlStash's shelf has a copy of that this run could not
+ * load (the pre-flight's `on_shelf`).
+ */
+const shelfCopies = ref(new Set());
+/**
+ * What follows a missing file's name, once ComfyUI has answered: whether the
+ * shelf has it too, as the pre-flight says.
  */
 function missingNote(file, kind) {
   if (!preflightAnswered.value) return "";
@@ -2045,9 +2046,9 @@ function missingNote(file, kind) {
     return " is still downloading. It runs once it has finished.";
   if (staleFiles.value.has(file))
     return " is on your shelf, but ComfyUI's PixlStash nodes are too old to load it.";
-  return kind === "checkpoint"
-    ? " is not in ComfyUI or PixlStash."
-    : " is not in ComfyUI.";
+  return shelfCopies.value.has(file)
+    ? " is on your shelf, but this ComfyUI cannot load it from there."
+    : " is not in ComfyUI or PixlStash.";
 }
 const missingBaseFiles = computed(() => missingByKind.value.checkpoint ?? []);
 const preflightAnswered = ref(false);
@@ -5007,6 +5008,7 @@ async function checkInstalled(key, { quiet = false, fresh = false } = {}) {
     staleFiles.value = new Set();
     packUpdatable.value = false;
     downloadableFiles.value = new Set();
+    shelfCopies.value = new Set();
     leftOutLoras.value = new Map();
     preflightAnswered.value = false;
     replacementsByFile.value = {};
@@ -5042,6 +5044,11 @@ async function checkInstalled(key, { quiet = false, fresh = false } = {}) {
     downloadableFiles.value = new Set(
       modelsOf("missing_models")
         .filter((model) => model.downloadable)
+        .map((model) => String(model.file)),
+    );
+    shelfCopies.value = new Set(
+      modelsOf("missing_models")
+        .filter((model) => model.on_shelf)
         .map((model) => String(model.file)),
     );
     // Not the owner's skips, nor a loader the default recipe leaves out: only

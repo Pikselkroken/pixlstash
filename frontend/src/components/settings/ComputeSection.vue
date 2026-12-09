@@ -595,7 +595,13 @@ onMounted(() => {
 onUnmounted(() => {
   if (stopProgress) stopProgress();
   if (portCheckTimer) clearTimeout(portCheckTimer);
-  if (maxVramGbSaveTimer) clearTimeout(maxVramGbSaveTimer);
+  // Closing Settings unmounts the pane: a VRAM limit still inside its
+  // debounce is saved now rather than dropped.
+  if (maxVramGbSaveTimer) {
+    clearTimeout(maxVramGbSaveTimer);
+    maxVramGbSaveTimer = null;
+    saveMaxVramGb();
+  }
   if (maxVramGbSavedTimer) clearTimeout(maxVramGbSavedTimer);
 });
 

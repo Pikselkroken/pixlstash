@@ -160,7 +160,7 @@ class MissingFilePurgeTask(BaseTask):
             len(self._pictures),
         )
 
-        purged_ids = self._db.run_task(self._purge_pictures, missing)
+        purged_ids = self._db.run_task(self._purge_pictures, missing, image_root)
         if self._revoke_removed is not None:
             self._revoke_removed("picture", purged_ids)
         purged = len(purged_ids)
@@ -352,8 +352,19 @@ class MissingFilePurgeTask(BaseTask):
         return repaired
 
     @staticmethod
-    def _purge_pictures(session: Session, pictures: list) -> list[int]:
+    def _purge_pictures(
+        session: Session, pictures: list, image_root: str | None
+    ) -> list[int]:
         """Delete picture rows and log them to deleted_file_log.
+
+        *pictures* are the rows as the batch read them, before this write was
+        queued. A row another writer has since repointed, such as the
+        move-pictures route, may name a live file now, so it is neither deleted
+        nor logged: the ledger entry would bar its old path from being imported
+        again. A row whose file is back at its path, resolved against
+        *image_root* as :meth:`_run_task` resolved it, is kept too, because the
+        purge rested on that file being absent. The next pass judges both as
+        they are.
 
         Returns:
             The ids of the rows deleted.
@@ -371,6 +382,26 @@ class MissingFilePurgeTask(BaseTask):
 
         for pic in pictures:
             if pic.id in locked:
+                continue
+            db_pic = session.get(Picture, pic.id)
+            if db_pic is not None and db_pic.file_path != pic.file_path:
+                logger.info(
+                    "MissingFilePurgeTask: not purging picture %s - it moved "
+                    "from %s to %s after this pass read it.",
+                    pic.id,
+                    pic.file_path,
+                    db_pic.file_path,
+                )
+                continue
+            if os.path.isfile(
+                ImageUtils.resolve_picture_path(image_root, pic.file_path)
+            ):
+                logger.info(
+                    "MissingFilePurgeTask: not purging picture %s - its file is "
+                    "back at %s.",
+                    pic.id,
+                    pic.file_path,
+                )
                 continue
             # Log the deletion only if not already recorded. The path is stored
             # as an opaque hash (path_sha), never in cleartext.
@@ -401,7 +432,6 @@ class MissingFilePurgeTask(BaseTask):
                     already_logged.file_removed = True
                     session.add(already_logged)
 
-            db_pic = session.get(Picture, pic.id)
             if db_pic is not None:
                 session.delete(db_pic)
                 purged.append(int(pic.id))

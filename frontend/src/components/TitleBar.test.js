@@ -84,6 +84,7 @@ import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useFolderMappingStore } from "../stores/useFolderMappingStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { useProjectStore } from "../stores/useProjectStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
 import TitleBar from "./TitleBar.vue";
 import Tooltip from "./widgets/Tooltip.vue";
@@ -563,7 +564,9 @@ describe("the tasks pill", () => {
     const wrapper = await mountBar("/");
     const pill = wrapper.find('[data-testid="titlebar-tasks"]');
     expect(pill.text()).toContain("Tasks");
-    expect(pill.text()).toContain("mdi-format-list-checks");
+    expect(pill.find('[data-testid="titlebar-tasks-graph"]').exists()).toBe(
+      true,
+    );
     expect(pill.classes()).not.toContain("ttp-pill--busy");
     const pulsing = () =>
       pill.classes().filter((c) => c.startsWith("ttp-pill--pulse"));
@@ -598,6 +601,45 @@ describe("the tasks pill", () => {
     );
   });
 
+  it("draws the task load of the last minute as its glyph", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const wrapper = await mountBar("/");
+      const line = () =>
+        wrapper
+          .find('[data-testid="titlebar-tasks-graph"] .ttp-graph-line')
+          .attributes("d");
+      const heights = () =>
+        line()
+          .split(" L")
+          .map((point) => Number(point.split(" ")[1]));
+      // Idle: a flat line along the bottom.
+      expect(new Set(heights())).toEqual(new Set([15]));
+
+      // The newest point is the live count, at once; four tasks reach the top
+      // of the scale, which never drops below four.
+      tasks.activeCount = 4;
+      await flushPromises();
+      expect(heights().at(-1)).toBe(1);
+      expect(heights().at(-2)).toBe(15);
+
+      // Each sample moves the history one step left.
+      vi.advanceTimersByTime(2000);
+      tasks.activeCount = 2;
+      await flushPromises();
+      expect(heights().slice(-3)).toEqual([15, 1, 8]);
+
+      // A peak above four rescales the graph to it.
+      vi.advanceTimersByTime(2000);
+      tasks.activeCount = 8;
+      await flushPromises();
+      expect(heights().slice(-4)).toEqual([15, 8, 11.5, 1]);
+    } finally {
+      tasks.activeCount = 0;
+      vi.useRealTimers();
+    }
+  });
+
   it("holds today's task list", async () => {
     const wrapper = await mountBar("/");
     const panel = wrapper.find('[data-testid="titlebar-tasks-panel"]');
@@ -614,6 +656,40 @@ describe("the tasks pill", () => {
     useSidebarStore().tasksPillRequest += 1;
     await flushPromises();
     expect(pill().classes()).toContain("bar-btn--open");
+  });
+});
+
+describe("the Lightbox on display 2", () => {
+  it("flashes its glyph each time this window changes what display 2 shows", async () => {
+    const lightboxWindow = useLightboxWindowStore();
+    lightboxWindow.detached = true;
+    lightboxWindow.live = true;
+    const wrapper = await mountBar("/");
+    const pill = wrapper.find('[data-testid="titlebar-display2"]');
+    const pulsing = () =>
+      pill.classes().filter((c) => c.startsWith("titlebar-display2--pulse"));
+    expect(pulsing()).toEqual([]);
+
+    lightboxWindow.showCount += 1;
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-a"]);
+    // A change mid-pulse swaps the keyframes, which restarts it.
+    lightboxWindow.showCount += 1;
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-b"]);
+    // Another animation inside the button does not end the pulse.
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), { animationName: "fade" }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-b"]);
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), {
+        animationName: "titlebar-display2-land-b-1a2b3c",
+      }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual([]);
   });
 });
 

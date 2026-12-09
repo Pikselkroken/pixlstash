@@ -1530,7 +1530,7 @@ function onKey(event) {
   if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     void commit();
-  } else if (event.key === "ArrowDown") {
+  } else if (event.key === "ArrowDown" && !isImeKey(event)) {
     if (!list.length) return;
     event.preventDefault();
     if (!suggestionsOpen.value) {
@@ -1539,7 +1539,7 @@ function onKey(event) {
       return;
     }
     suggestionIndex.value = Math.min(suggestionIndex.value + 1, list.length - 1);
-  } else if (event.key === "ArrowUp") {
+  } else if (event.key === "ArrowUp" && !isImeKey(event)) {
     if (!suggestionsOpen.value) return;
     event.preventDefault();
     suggestionIndex.value = Math.max(suggestionIndex.value - 1, -1);

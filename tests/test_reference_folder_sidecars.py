@@ -1215,6 +1215,108 @@ def test_metadata_export_refuses_a_host_path_scope_outside_a_mapped_folder(
         assert resp.status_code == 400, (scope, resp.text)
 
 
+def test_move_reference_picture_moves_a_picture_of_a_mapped_folder(
+    server, tmp_path, monkeypatch
+):
+    """Under a path map both folders are saved by their host paths and the
+    picture and its sidecar are at container paths. The move takes them."""
+    client = _login_client(server)
+    host_root = str(tmp_path / "host")
+    container_root = str(tmp_path / "container")
+    monkeypatch.setattr(server, "path_mapper", PathMapper({host_root: container_root}))
+    source_dir = os.path.join(container_root, "source")
+    dest_dir = os.path.join(container_root, "dest")
+    os.makedirs(source_dir)
+    os.makedirs(dest_dir)
+    source_folder_id = _make_folder(server, os.path.join(host_root, "source"))
+    dest_folder_id = _make_folder(server, os.path.join(host_root, "dest"))
+    img = _make_image(source_dir, "cat.png")
+    tags_path = os.path.join(source_dir, "cat_tags.txt")
+    _write(tags_path, "cat")
+    pic_id = _index_picture(server, source_folder_id, img, tags=["cat"])
+    _set_picture_sidecars(server, pic_id, tags_file=tags_path)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    pic = _picture(server, pic_id)
+    assert pic.reference_folder_id == dest_folder_id
+    assert pic.file_path == os.path.join(dest_dir, "cat.png")
+    assert pic.tags_file == os.path.join(dest_dir, "cat_tags.txt")
+    assert os.path.isfile(pic.file_path)
+    assert _read(pic.tags_file) == "cat"
+    assert not os.path.exists(img)
+    assert not os.path.exists(tags_path)
+
+
+def test_move_reference_picture_refuses_a_picture_outside_its_mapped_folder(
+    server, tmp_path, monkeypatch
+):
+    """The source check still holds under a map: a picture of a mapped folder
+    that sits outside the folder's container path is not moved."""
+    client = _login_client(server)
+    host_root = str(tmp_path / "host")
+    container_root = str(tmp_path / "container")
+    monkeypatch.setattr(server, "path_mapper", PathMapper({host_root: container_root}))
+    other_dir = os.path.join(container_root, "other")
+    dest_dir = os.path.join(container_root, "dest")
+    os.makedirs(os.path.join(container_root, "source"))
+    os.makedirs(other_dir)
+    os.makedirs(dest_dir)
+    source_folder_id = _make_folder(server, os.path.join(host_root, "source"))
+    dest_folder_id = _make_folder(server, os.path.join(host_root, "dest"))
+    img = _make_image(other_dir, "cat.png")
+    pic_id = _index_picture(server, source_folder_id, img)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["failures"] == [
+        {"picture_id": pic_id, "reason": "source_path_outside_root"}
+    ]
+    assert os.path.isfile(img)
+    assert os.listdir(dest_dir) == []
+    assert _picture(server, pic_id).file_path == img
+
+
+def test_repointing_a_mapped_folder_rewrites_its_picture_paths(
+    server, tmp_path, monkeypatch
+):
+    """Repointing a folder saved by its host path rewrites its pictures, which
+    are stored by their container paths, to the new container path."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: True)
+    client = _login_client(server)
+    host_root = str(tmp_path / "host")
+    container_root = str(tmp_path / "container")
+    monkeypatch.setattr(server, "path_mapper", PathMapper({host_root: container_root}))
+    old_dir = os.path.join(container_root, "old")
+    new_dir = os.path.join(container_root, "new")
+    os.makedirs(old_dir)
+    folder_id = _make_folder(server, os.path.join(host_root, "old"))
+    img = _make_image(old_dir, "cat.png")
+    tags_path = os.path.join(old_dir, "cat_tags.txt")
+    _write(tags_path, "cat")
+    pic_id = _index_picture(server, folder_id, img, tags=["cat"])
+    _set_picture_sidecars(server, pic_id, tags_file=tags_path)
+    shutil.move(old_dir, new_dir)
+
+    resp = client.patch(
+        f"/reference-folders/{folder_id}",
+        json={"folder": os.path.join(host_root, "new")},
+    )
+
+    assert resp.status_code == 200, resp.text
+    pic = _picture(server, pic_id)
+    assert pic.file_path == os.path.join(new_dir, "cat.png")
+    assert pic.tags_file == os.path.join(new_dir, "cat_tags.txt")
+
+
 def test_a_locked_picture_keeps_its_description_when_its_file_changed_outside(
     server, tmp_path
 ):

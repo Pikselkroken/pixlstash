@@ -148,9 +148,24 @@ export class NoticeHost {
   /**
    * Flip the app theme through the real user preference App.vue watches, so
    * Vuetify swaps `--v-theme-*` exactly as it does for a user.
+   *
+   * The theme is a server-side user preference, so it is saved there first and
+   * awaited. Setting only the store left two holes: the app's own save is
+   * fire-and-forget, so the afterEach reset to light could be lost when the
+   * page closed and the next test opened dark; and the start-up config load
+   * overwrites the store with the server's value when it lands. With the server
+   * already holding `mode`, a late config load agrees with it. (A load the
+   * server answered before this save could still land after it; `grid.goto()`
+   * waits for real thumbnails, well after that small read returns.)
    * @param {'light'|'dark'} mode
    */
   async setTheme(mode) {
+    const res = await this.page.request.patch('/api/v1/users/me/config', {
+      data: { theme_mode: mode },
+    })
+    expect(res.ok(), `saving theme_mode=${mode} failed: ${res.status()}`).toBe(
+      true,
+    )
     await this.page.evaluate((m) => {
       window.__prefs().themeMode = m
     }, mode)

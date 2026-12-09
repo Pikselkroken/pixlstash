@@ -469,8 +469,12 @@ def test_read_again_keeps_the_text_and_queues_an_urgent_read(
     assert client.post(f"/pictures/{pictures['menu']}/text/read").status_code == 404
 
 
-def test_task_stores_text_and_marks_unreadable_pictures_read(server, client, pictures):
+def test_task_stores_text_and_marks_unreadable_pictures_read(
+    server, client, pictures, tmp_path
+):
     lines = _lines("OPEN 8-18")
+    # In a folder that is there: one on an unplugged drive is held.
+    (tmp_path / "shop.png").write_bytes(b"a picture")
 
     class FakeEngine:
         def read_text(self, paths):
@@ -483,10 +487,8 @@ def test_task_stores_text_and_marks_unreadable_pictures_read(server, client, pic
             )
         ).all()
         for pic in pics:
-            pic.file_path = (
-                "/home/me/shop.png"
-                if pic.id == pictures["photo"]
-                else "/home/me/clip.mp4"
+            pic.file_path = str(
+                tmp_path / ("shop.png" if pic.id == pictures["photo"] else "clip.mp4")
             )
             session.add(pic)
         session.commit()
@@ -619,12 +621,17 @@ def test_finder_selects_only_unread_pictures_that_look_like_text(server, picture
     assert {pic.id for pic in found} & set(pictures.values()) == {pictures["unread"]}
 
 
-def test_a_batch_the_reader_returns_nothing_for_stays_unread(server, pictures):
+def test_a_batch_the_reader_returns_nothing_for_stays_unread(
+    server, pictures, tmp_path
+):
     class BrokenEngine:
         def read_text(self, paths):
             return {}
 
-    pics = _set_files(server, {pictures["unread"]: "/home/me/unread.png"})
+    # In a folder that is there: one on an unplugged drive is held, not read.
+    unread = tmp_path / "unread.png"
+    unread.write_bytes(b"a picture")
+    pics = _set_files(server, {pictures["unread"]: str(unread)})
     with pytest.raises(RuntimeError):
         OcrTask(server.vault.db, BrokenEngine(), list(pics))._run_task()
 

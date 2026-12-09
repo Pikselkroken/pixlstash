@@ -7,6 +7,7 @@ import AccountSection from "./AccountSection.vue";
 import LibrariesSection from "./LibrariesSection.vue";
 import ImportFoldersSection from "./ImportFoldersSection.vue";
 import VideoCopiesSection from "./VideoCopiesSection.vue";
+import StacksSection from "./StacksSection.vue";
 import AppearanceSection from "./AppearanceSection.vue";
 import BehaviourSection from "./BehaviourSection.vue";
 import ComfyuiHostSection from "./ComfyuiHostSection.vue";
@@ -113,6 +114,13 @@ const navGroups = computed(() =>
           id: "recovery",
           icon: "delete-clock-outline",
           label: "Recovery",
+          show: !isReadOnly.value,
+        },
+        {
+          // How a new stack picks its cover (#3318).
+          id: "stacks",
+          icon: "layers-outline",
+          label: "Stacks",
           show: !isReadOnly.value,
         },
       ],
@@ -384,13 +392,26 @@ watch(
       </div>
       <div
         v-if="!isReadOnly"
+        v-show="settingsTab === 'stacks'"
+        id="settings-pane-stacks"
+        class="settings-pane"
+        role="region"
+        aria-labelledby="settings-nav-stacks"
+      >
+        <StacksSection :open="dialogOpen && settingsTab === 'stacks'" />
+      </div>
+      <div
+        v-if="!isReadOnly"
         v-show="settingsTab === 'behaviour'"
         id="settings-pane-behaviour"
         class="settings-pane"
         role="region"
         aria-labelledby="settings-nav-behaviour"
       >
-        <BehaviourSection :open="dialogOpen" />
+        <BehaviourSection
+          :open="dialogOpen"
+          :active="dialogOpen && settingsTab === 'behaviour'"
+        />
       </div>
       <div
         v-if="!isReadOnly"
