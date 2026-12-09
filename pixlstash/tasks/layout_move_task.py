@@ -81,7 +81,8 @@ class LayoutMoveTask(BaseTask):
             select(Picture)
             .where(Picture.layout_check_due_at.is_not(None))
             .where(Picture.layout_check_due_at <= now)
-            .where(Picture.deleted.is_(False))
+            # Not ``IS 0``, which would outrank ix_picture_layout_check_due_at.
+            .where(Picture.deleted.is_not(True))
         )
         if suppressed_ids:
             stmt = stmt.where(

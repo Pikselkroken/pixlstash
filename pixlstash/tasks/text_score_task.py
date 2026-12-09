@@ -115,7 +115,8 @@ class TextScoreTask(BaseTask):
         stmt = (
             select(Picture)
             .where(Picture.text_score.is_(None))
-            .where(Picture.deleted.is_(False))
+            # Not ``IS 0``, which would outrank ix_picture_text_score.
+            .where(Picture.deleted.is_not(True))
             .where(Picture.file_path.is_not(None))
         )
         if suppressed_ids:
@@ -134,7 +135,8 @@ class TextScoreTask(BaseTask):
             select(func.count())
             .select_from(Picture)
             .where(Picture.text_score.is_(None))
-            .where(Picture.deleted.is_(False))
+            # Not ``IS 0``, which would outrank ix_picture_text_score.
+            .where(Picture.deleted.is_not(True))
             .where(Picture.file_path.is_not(None))
         )
         if suppressed_ids:

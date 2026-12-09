@@ -1069,7 +1069,9 @@ def live_stack_ids_in_session(session: Session) -> list[int]:
 
     rows = session.exec(
         select(Picture.stack_id)
-        .where(Picture.stack_id.is_not(None), Picture.deleted.is_(False))
+        .where(Picture.stack_id.is_not(None))
+        # Not ``IS 0``, which would outrank ix_picture_stack_id.
+        .where(Picture.deleted.is_not(True))
         .group_by(Picture.stack_id)
         .having(func.count(Picture.id) >= MIN_STACK_MEMBERS)
     ).all()

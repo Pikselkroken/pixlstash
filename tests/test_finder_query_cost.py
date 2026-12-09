@@ -38,6 +38,8 @@ and for all of the vault's own bookkeeping, so a raw total would measure
 something other than the query under test.
 """
 
+import time
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -46,16 +48,22 @@ from sqlalchemy.orm.exc import DetachedInstanceError
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture, PictureStack
+from pixlstash.services.mixed_stack_service import live_stack_ids_in_session
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.layout_move_task import LayoutMoveTask
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
 from pixlstash.tasks.missing_source_face_likeness_finder import (
     MissingSourceFaceLikenessCharacterFinder,
 )
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
+from pixlstash.tasks.ocr_task import OcrTask
+from pixlstash.tasks.pixel_sha_task import PixelShaTask
 from pixlstash.tasks.smart_score_task import SmartScoreTask
+from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.vault import Vault
 
 # Substrings that identify each probe's statement among everything else the
@@ -271,6 +279,65 @@ def test_source_face_probe_is_served_by_the_source_picture_index(tmp_path):
         assert plan[0].startswith(
             "SEARCH picture USING INDEX ix_picture_source_picture_id"
         ), plan
+
+
+# Each per-sweep probe or status count: (needle, call, its column's index).
+_COLUMN_INDEX_PROBES = {
+    "text score fetch": (
+        "picture.text_score is null",
+        lambda session: TextScoreTask.find_pictures_missing_text_score(session, 8),
+        "ix_picture_text_score",
+    ),
+    "text score count": (
+        "picture.text_score is null",
+        TextScoreTask.count_missing_text_score,
+        "ix_picture_text_score",
+    ),
+    "text read count": (
+        "count(picture.ocr_text)",
+        OcrTask.count_progress,
+        "ix_picture_text_score",
+    ),
+    "pixel sha fetch": (
+        "picture.pixel_sha is null",
+        lambda session: PixelShaTask.find_pictures_missing_pixel_sha(session, 8, set()),
+        "ix_picture_pixel_sha",
+    ),
+    "layout move fetch": (
+        "picture.layout_check_due_at is not null",
+        lambda session: LayoutMoveTask.find_due_pictures(session, 8, time.time()),
+        "ix_picture_layout_check_due_at",
+    ),
+    "likeness pending count": (
+        "picture.size_bin_index is null",
+        LikenessParameterUtils.count_pending_parameters,
+        "ix_picture_size_bin_index",
+    ),
+    "live stack ids": (
+        "picture.stack_id is not null",
+        live_stack_ids_in_session,
+        "ix_picture_stack_id",
+    ),
+}
+
+
+@pytest.mark.parametrize("probe", sorted(_COLUMN_INDEX_PROBES))
+def test_idle_probe_is_served_by_its_column_index(tmp_path, probe):
+    """The probe reads the rows its own column picks out, not every live picture.
+
+    ``deleted IS 0`` is an equality term, so with no ``sqlite_stat1`` the
+    planner prefers ``ix_picture_deleted`` to the column's own index.
+    """
+    needle, call, index = _COLUMN_INDEX_PROBES[probe]
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+
+        with _StatementRecorder(vault.db._engine, needle) as rec:
+            vault.db.run_immediate_read_task(call)
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert any(index in line for line in plan), plan
+        assert not any("ix_picture_deleted" in line for line in plan), plan
 
 
 def _seed_unassigned_stacks(vault, stacks: int) -> tuple[int, list[int]]:
