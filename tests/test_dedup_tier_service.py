@@ -2601,12 +2601,13 @@ def test_scan_retirement_covers_all_complete_tiers_but_not_sibling_evidence(serv
     scan_id = _run(server, seed_generations)
 
     def retire_and_commit(session):
-        removed = tiers.retire_obsolete_scan_groups_in_session(
+        obsolete = tiers.obsolete_scan_group_ids_in_session(
             session,
             scan_id,
             {"exact": set(), "near": set(), "embedding": set()},
             {"exact", "near", "embedding"},
         )
+        removed = tiers.delete_scan_groups_in_session(session, scan_id, obsolete)
         session.commit()
         return removed
 
@@ -2638,12 +2639,13 @@ def test_incomplete_tier_is_omitted_from_generation_retirement(server):
     scan_id = _run(server, seed_partial_generation)
 
     def retire_complete_tiers(session):
-        removed = tiers.retire_obsolete_scan_groups_in_session(
+        obsolete = tiers.obsolete_scan_group_ids_in_session(
             session,
             scan_id,
             {"exact": set(), "near": set()},
             {"exact"},
         )
+        removed = tiers.delete_scan_groups_in_session(session, scan_id, obsolete)
         session.commit()
         return removed
 

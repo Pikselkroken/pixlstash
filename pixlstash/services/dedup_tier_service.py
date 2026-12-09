@@ -2174,9 +2174,11 @@ def obsolete_scan_group_ids_in_session(
 
     A group is obsolete when this scan was the last to produce it
     (``DedupGroup.scan_id``), its tier ran to completion, and its signature is
-    not in that tier's set from this run. Only ``(id, tier, signature)`` is
-    read, never the evidence, so the background scan can run this on a
-    concurrent reader and leave the deletion to its final writer slice
+    not in that tier's set from this run. ``DedupScan`` rows are reused, so
+    ``scan_id`` and the run's own signatures mark the generation without a
+    generation column. Only ``(id, tier, signature)`` is read, never the
+    evidence, so the background scan can run this on a concurrent reader and
+    leave the deletion to its final writer slice
     (:func:`delete_scan_groups_in_session`).
     """
     completed = {str(tier) for tier in complete_tiers}
@@ -2230,44 +2232,6 @@ def delete_scan_groups_in_session(
             "or now belong to another scan; left as they are",
             len(wanted) - removed,
             scan_id,
-        )
-    return removed
-
-
-def retire_obsolete_scan_groups_in_session(
-    session: Session,
-    scan_id: int,
-    signatures_by_tier: dict[str, set[str]],
-    complete_tiers: Iterable[str],
-) -> int:
-    """Retire evidence absent from one successfully completed scan generation.
-
-    ``DedupScan`` rows are reused, so a schema generation column would be
-    redundant: the running task carries this generation's final signatures and
-    reconciles only at successful finalisation. ``DedupGroup.scan_id`` limits
-    deletion to evidence last produced by this same scope; a global or sibling
-    scoped scan that subsequently refreshed a row owns it and cannot be deleted
-    here. Failed/cancelled tasks never call this function, and partial tiers are
-    omitted from ``complete_tiers`` so their prior complete evidence survives.
-
-    This is :func:`obsolete_scan_group_ids_in_session` followed by
-    :func:`delete_scan_groups_in_session` in one session; the background scan
-    runs the two halves on a reader and in its final writer slice. Deletions
-    are left uncommitted so the caller can commit them atomically with the
-    terminal scan status.
-    """
-    completed = sorted({str(tier) for tier in complete_tiers})
-    obsolete = obsolete_scan_group_ids_in_session(
-        session, scan_id, signatures_by_tier, completed
-    )
-    removed = delete_scan_groups_in_session(session, scan_id, obsolete)
-    if removed:
-        logger.info(
-            "[dedup-scan] retiring %d obsolete group(s) from scan %s across "
-            "complete tiers %s",
-            removed,
-            scan_id,
-            completed,
         )
     return removed
 
@@ -3458,7 +3422,6 @@ __all__ = [
     "queue_response",
     "request_scan",
     "request_scan_in_session",
-    "retire_obsolete_scan_groups_in_session",
     "run_scan_now_in_session",
     "scan_progress",
     "scan_progress_in_session",
