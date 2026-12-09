@@ -269,6 +269,33 @@ def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
     assert not (root / "bad.mp4").exists()
 
 
+def _write_mkv_without_duration(path) -> str:
+    """A Matroska clip with no Duration element, as a browser's recorder
+    writes one. The Duration (element 0x4489, an 8-byte float) is overwritten
+    with a Void element of the same length, so no other offset moves."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    for i in range(20):
+        writer.write(np.full((48, 64, 3), i * 10, dtype=np.uint8))
+    writer.release()
+    data = bytearray(path.read_bytes())
+    at = data.index(b"\x44\x89\x88")
+    data[at : at + 11] = b"\xec\x89" + bytes(9)
+    path.write_bytes(bytes(data))
+    return str(path)
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_samples_its_first_frame(tmp_path):
+    """OpenCV gives a clip with no duration no frame count, so there is
+    nothing to space the samples over; the first frame stands for the clip."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    frames = VideoUtils.extract_representative_video_frames(path, count=3)
+    assert [frame.size for frame in frames] == [(64, 48)]
+
+
 def test_render_storyboard_lays_equal_tiles_left_to_right(tmp_path):
     frames = VideoUtils.extract_storyboard_frames(
         _write_clip(str(tmp_path / "c.mp4"), 30), STORYBOARD_FRAMES
