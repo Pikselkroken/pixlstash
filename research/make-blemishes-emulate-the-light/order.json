@@ -1,88 +1,79 @@
 {
-  "at": "2026-12-09T06:34:19.214Z",
-  "cause": "after the question was approved",
+  "at": "2026-12-09T06:38:43.790Z",
+  "cause": "the person said blemishes are raised dots that catch light, so wrong shading shows",
   "order": [
     "5-check-whether-the-light-direction-read-f",
-    "6-judge-the-blemishes-and-moles-with-their",
     "8-fit-the-light-with-a-smoother-model-of-l",
-    "7-read-the-light-from-the-skin-around-each",
+    "10-give-raised-blemishes-a-small-shine-wher",
     "9-apply-the-blemish-shading-in-linear-ligh",
-    "10-give-raised-blemishes-a-small-shine-wher"
+    "6-judge-the-blemishes-and-moles-with-their"
   ],
   "notes": {
     "5-check-whether-the-light-direction-read-f": {
       "impact": 3,
       "odds": 2,
       "time": 1,
-      "line": "Cheap check of the one number all shading depends on; it decides whether 7 and 8 fix the fit or the bump.",
+      "line": "Raised dots that catch light make a wrong light direction the most likely fault, and this checks it cheaply.",
       "why": {
-        "impact": "If the fitted direction is wrong, it explains the unnatural shading outright.",
+        "impact": "If the fitted direction is wrong, every red blemish is lit from the wrong side, which is the complaint.",
         "odds": "A single linear fit on an average mesh is easily pulled by skin colour, shadow and shine, but it may also be fine.",
-        "time": "A short script over faces already in the library plus a quick hand marking of the light side.",
-        "path": "Idea 8 is measured on its faces, and 7 and 8 only make sense if the fit is the fault."
-      }
-    },
-    "6-judge-the-blemishes-and-moles-with-their": {
-      "impact": 3,
-      "odds": 2,
-      "time": 2,
-      "line": "Says whether the shading should be fixed at all or simply dropped, which nobody has checked.",
-      "why": {
-        "impact": "A flat win would make the cheapest fix the answer and make most other ideas moot.",
-        "odds": "Idea 104 found the bump barely visible, so flat may well read as natural.",
-        "time": "Two renders per face and one blind judging session by the owner.",
-        "path": "Ideas 7 to 10 all assume shading is worth keeping."
+        "time": "A short script over library faces plus a quick hand marking of the light side.",
+        "path": "Idea 8 waits for it and is measured on its faces."
       }
     },
     "8-fit-the-light-with-a-smoother-model-of-l": {
-      "impact": 2,
+      "impact": 3,
       "odds": 2,
       "time": 2,
-      "line": "The direct fix if idea 5 finds the fit pulled off course by shine or shadow; it waits for 5.",
+      "line": "The direct fix if idea 5 finds the fit pulled off course; it waits for 5.",
       "why": {
-        "impact": "A correct light direction would fix every mark at once.",
+        "impact": "A correct light direction fixes every blemish's highlight and shadow at once.",
         "odds": "Robust spherical-harmonic fits are standard, but the average face mesh still limits them.",
-        "time": "A new fitter plus a re-run of idea 5's check and a blind judging.",
-        "path": "Waits for idea 5, whose faces it is measured on."
+        "time": "A new fitter, a re-run of idea 5's check and a blind judging.",
+        "path": "Waits for idea 5."
       }
     },
-    "7-read-the-light-from-the-skin-around-each": {
+    "10-give-raised-blemishes-a-small-shine-wher": {
       "impact": 2,
       "odds": 2,
       "time": 2,
-      "line": "Helps on unevenly lit faces, where one direction for the whole face is wrong in places.",
+      "line": "Raised dots catching light suggests they need a glint, not only shading; it needs a right direction first.",
       "why": {
-        "impact": "Matters most on side-lit and hard-shadow faces, which are a share of the library, not all of it.",
-        "odds": "Local fits over few points are noisy, so they may wobble more than they help.",
-        "time": "A small change to the fit and a blind judging on strongly lit faces.",
-        "path": "Best judged after 5 and 6 say the fit is at fault and shading is kept."
+        "impact": "Could remove the matte sticker look of red blemishes on shiny skin.",
+        "odds": "The person's description supports it, but idea 4 showed shine matching can backfire and glints are easy to overdo.",
+        "time": "A shine estimate and a blind judging on shiny faces.",
+        "path": "Depends on a correct light direction from 5, 7 or 8."
       }
     },
     "9-apply-the-blemish-shading-in-linear-ligh": {
       "impact": 1,
       "odds": 2,
       "time": 1,
-      "line": "A small, quick correctness change; unlikely to be what the owner is seeing.",
+      "line": "A small, quick correctness change; unlikely to be what makes the shading look wrong.",
       "why": {
-        "impact": "The sRGB grey multiply is a small error compared with lighting from the wrong side.",
-        "odds": "Likely a slight improvement on coloured or strong light only.",
+        "impact": "The sRGB grey multiply is a small error next to light from the wrong side.",
+        "odds": "Likely a slight gain on coloured or strong light only.",
         "time": "A few lines and one side-by-side judging.",
         "path": "Nothing waits on it."
       }
     },
-    "10-give-raised-blemishes-a-small-shine-wher": {
-      "impact": 2,
+    "6-judge-the-blemishes-and-moles-with-their": {
+      "impact": 1,
       "odds": 1,
       "time": 2,
-      "line": "Last: adding glints risks a wet or plastic look, and idea 102 showed shine matching can backfire.",
+      "line": "Moved last: the person says blemishes are raised and should catch light, so dropping the shading is not the answer they want.",
       "why": {
-        "impact": "Could remove the sticker look of red blemishes on shiny skin.",
-        "odds": "Specular glints on tiny marks are easy to overdo, and the direction must already be right.",
-        "time": "Needs a shine estimate and a blind judging on shiny faces.",
-        "path": "Depends on a correct light direction from 5, 7 or 8."
+        "impact": "Mostly a control now, since flat blemishes would contradict how the person sees them.",
+        "odds": "A flat version is unlikely to be what the person prefers.",
+        "time": "Two renders per face and one blind judging.",
+        "path": "Nothing waits on it any longer."
       }
     }
   },
   "pinned": {},
-  "moved": {}
+  "moved": {
+    "8-fit-the-light-with-a-smoother-model-of-l": 1,
+    "10-give-raised-blemishes-a-small-shine-wher": 2,
+    "6-judge-the-blemishes-and-moles-with-their": -3
+  }
 }
