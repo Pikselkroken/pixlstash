@@ -19,8 +19,6 @@
             [`ttp-pill--pulse-${pulse}`]: pulse,
           },
         ]"
-        icon="format-list-checks"
-        :icon-size="18"
         :tooltip="compact ? 'Tasks' : ''"
         chevron
         :open="open"
@@ -29,6 +27,19 @@
         data-testid="titlebar-tasks"
         @animationend="onPulseEnd"
       >
+        <!-- The glyph is a load graph: how many tasks ran over the last
+             minute or so, as a system monitor draws CPU load. -->
+        <svg
+          class="ttp-graph"
+          :viewBox="`0 0 ${GRAPH_W} ${GRAPH_H}`"
+          :width="GRAPH_W"
+          :height="GRAPH_H"
+          aria-hidden="true"
+          data-testid="titlebar-tasks-graph"
+        >
+          <path class="ttp-graph-area" :d="graph.area" />
+          <path class="ttp-graph-line" :d="graph.line" />
+        </svg>
         {{ text }}
       </AppBarButton>
     </template>
@@ -57,7 +68,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { VMenu } from "vuetify/components";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { useTasksStore } from "../stores/useTasksStore";
@@ -95,6 +106,34 @@ function onPulseEnd(event) {
   if (event.animationName?.startsWith("ttp-glyph-land")) pulse.value = "";
 }
 
+// The load graph: one sample per active poll (the store's 2 s cadence), the
+// newest point always the live count so a change shows at once.
+const GRAPH_W = 24;
+const GRAPH_H = 16;
+const SAMPLES = 30;
+const SAMPLE_MS = 2000;
+// One task should not fill the graph: below this the scale stays put.
+const MIN_CEILING = 4;
+const history = ref(Array(SAMPLES - 1).fill(0));
+const sampler = setInterval(() => {
+  history.value = [...history.value.slice(1), tasksStore.activeCount];
+}, SAMPLE_MS);
+onBeforeUnmount(() => clearInterval(sampler));
+
+const graph = computed(() => {
+  const points = [...history.value, tasksStore.activeCount];
+  const ceiling = Math.max(MIN_CEILING, ...points);
+  const step = GRAPH_W / (points.length - 1);
+  // A 1-unit inset keeps the stroke inside the box at both ends of the scale.
+  const line = points
+    .map((n, i) => {
+      const y = GRAPH_H - 1 - (n / ceiling) * (GRAPH_H - 2);
+      return `${i ? "L" : "M"}${+(i * step).toFixed(2)} ${+y.toFixed(2)}`;
+    })
+    .join(" ");
+  return { line, area: `${line} L${GRAPH_W} ${GRAPH_H} L0 ${GRAPH_H} Z` };
+});
+
 const text = computed(() => {
   const n = tasksStore.activeCount;
   if (props.compact) return n ? String(n) : "";
@@ -110,18 +149,36 @@ const label = computed(() => {
 </script>
 
 <style scoped>
+.ttp-graph {
+  display: block;
+  flex: none;
+}
+
+.ttp-graph-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+
+/* The same filled sparkline as the task rows' (TasksPanel). */
+.ttp-graph-area {
+  fill: currentColor;
+  fill-opacity: 0.18;
+}
+
 /* Running work turns the glyph amber, the attention colour (visual-language
    §12). It stays still while tasks run, which can be hours; it pulses once
    when the count changes, the landing pulse (§10, gridNewPulse). */
-.ttp-pill--busy :deep(.v-icon) {
+.ttp-pill--busy .ttp-graph {
   color: rgb(var(--v-theme-accent));
 }
 
-.ttp-pill--pulse-a :deep(.v-icon) {
+.ttp-pill--pulse-a .ttp-graph {
   animation: ttp-glyph-land-a 2.2s ease-out;
 }
 
-.ttp-pill--pulse-b :deep(.v-icon) {
+.ttp-pill--pulse-b .ttp-graph {
   animation: ttp-glyph-land-b 2.2s ease-out;
 }
 
