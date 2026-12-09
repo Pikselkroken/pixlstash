@@ -2620,8 +2620,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * Send one bulk gesture in requests the server accepts, under one batch id.
    *
    * Each request is atomic; the gesture as a whole is not. The shared batch id
-   * keeps it one undo unit unless another write lands between two requests,
-   * in which case undo refuses rather than reversing past it.
+   * keeps it one undo unit: once another write lands between two requests,
+   * the server refuses the later ones (409) and the gesture stops there.
    *
    * @param {Object[]} actions
    * @param {string} batchId

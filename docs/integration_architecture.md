@@ -1872,6 +1872,8 @@ uncertainty and refreshes source grid/sidebar state rather than dropping or
 ghosting unknown IDs as confirmed moves. Undo does not remove destination
 copies. These outcome lists do not overlap. Chunked moves share one
 `X-Operation-Batch-Id` gesture id, so one Undo restores every completed chunk.
+A chunk sent after another change was recorded is refused with **409** before
+it copies anything.
 The client refreshes the grid and
 sidebar after a failed chunk, including when its server outcome is unknown.
 The client drops and counts `moved[]` and nothing else: an
@@ -3500,6 +3502,9 @@ Body: `{ "scope": {…}, "dry_run": true, "batch_id": null, "limit": null, "skip
 and writes nothing. Send `dry_run: false` to apply. The dialog applies in pages of
 `limit` groups under one `cli-` `batch_id` (one undo), passing earlier pages'
 failed signatures in `skip_signatures` so a refused group is not picked again.
+A page sent after another change was recorded is refused with **409** before it
+writes anything, since the batch would no longer be one undo step; the pages
+already applied stay one undo step. A dry run is not refused.
 
 Dry run:
 
