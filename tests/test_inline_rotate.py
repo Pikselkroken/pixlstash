@@ -269,9 +269,11 @@ def _file_bytes(server, picture_id):
         return handle.read()
 
 
-def _seed_face(server, picture_id, bbox):
+def _seed_face(server, picture_id, bbox, detail_bbox=None):
     def _write(session):
-        face = Face(picture_id=picture_id, bbox=bbox, face_index=0)
+        face = Face(
+            picture_id=picture_id, bbox=bbox, detail_bbox=detail_bbox, face_index=0
+        )
         session.add(face)
         session.commit()
         session.refresh(face)
@@ -293,6 +295,10 @@ def _seed_detection(server, picture_id, bbox):
 
 def _face_bbox(server, face_id):
     return server.vault.db.run_task(lambda s: s.get(Face, face_id).bbox)
+
+
+def _face_detail_bbox(server, face_id):
+    return server.vault.db.run_task(lambda s: s.get(Face, face_id).detail_bbox)
 
 
 def _detection_bbox(server, detection_id):
@@ -432,14 +438,20 @@ def test_undo_restores_the_boxes_without_ever_recording_them(client, server):
     """Boxes come back because they are re-derived, not because they were saved."""
     picture_id = _upload(client)
     face_bbox = [10, 5, 20, 15]
+    detail_bbox = [11, 6, 19, 14]
     detection_bbox = [0, 0, 30, 12]
-    face_id = _seed_face(server, picture_id, face_bbox)
+    face_id = _seed_face(server, picture_id, face_bbox, detail_bbox)
     detection_id = _seed_detection(server, picture_id, detection_bbox)
 
     assert _rotate(client, [picture_id], "cw").status_code == 200
     assert _face_bbox(server, face_id) != face_bbox, (
         "face boxes live in EXIF-corrected space, so a rotate must move them"
     )
+    turned = _face_detail_bbox(server, face_id)
+    assert turned != detail_bbox, "the face detailer's box turns with the face"
+    box = _face_bbox(server, face_id)
+    assert box[0] <= turned[0] and box[1] <= turned[1]
+    assert turned[2] <= box[2] and turned[3] <= box[3]
     assert _detection_bbox(server, detection_id) != detection_bbox
 
     before, after = _recorded_state(server)
@@ -452,6 +464,7 @@ def test_undo_restores_the_boxes_without_ever_recording_them(client, server):
     resp = client.post(f"{API}/operations/undo")
     assert resp.status_code == 200, resp.text
     assert _face_bbox(server, face_id) == face_bbox
+    assert _face_detail_bbox(server, face_id) == detail_bbox
     assert _detection_bbox(server, detection_id) == detection_bbox
     assert read_orientation(_file_path(server, picture_id)) == 1
 

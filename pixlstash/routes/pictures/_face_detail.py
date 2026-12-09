@@ -1,11 +1,12 @@
 """The boxes the Detail face tool redraws, one per stored face of a picture.
 
-``POST /pictures/{id}/faces/detail-boxes`` re-runs face detection on the same
-reduced copy the extractor used and answers each stored face's box without the
-64 px round-up (:mod:`pixlstash.services.face_detail_boxes`), with the picture's
-size as shown, so the Edit tab can send a face as a run's ``selection``.
-A POST although it writes nothing: it queues GPU work, and a read-only token
-is held to GETs.
+``POST /pictures/{id}/faces/detail-boxes`` answers each stored face's box
+without the 64 px round-up (:mod:`pixlstash.services.face_detail_boxes`), with
+the picture's size as shown, so the Edit tab can send a face as a run's
+``selection``. Face extraction stores that box, so this reads it. Only a face
+stored before it was kept has none: then it re-runs face detection on the same
+reduced copy the extractor used and keeps the boxes it finds. A POST: it can
+queue GPU work and write, and a read-only token is held to GETs.
 
 ``PICTURE_SCOPED`` (id_param ``id``) in ``pixlstash/authz/registry.py``; the
 authz gate checks scope before the handler runs.
@@ -19,7 +20,12 @@ from pydantic import BaseModel
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import picture_service
 from pixlstash.services.edit_selection import UNREADABLE_PICTURE, upright_size
-from pixlstash.services.face_detail_boxes import detail_boxes, stored_faces
+from pixlstash.services.face_detail_boxes import (
+    detail_boxes,
+    save_detail_boxes,
+    stored_detail_boxes,
+    stored_faces,
+)
 from pixlstash.tasks.face_detection_task import FaceDetectionTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -57,10 +63,11 @@ def register_routes(router, server):
             "For each stored face on the picture's first frame: `face_id`, "
             "`face_index`, `character_id` and the pixel `xyxy` `bbox` a face "
             "detailer redraws - the detector's box widened as stored, without "
-            "the stored box's round-up to 64 px. A face no fresh detection "
-            "matches (drawn by hand) keeps its stored box, `detected: false`. "
-            "`width` and `height` are the picture's size as shown. Runs face "
-            "detection, so it takes a moment; nothing is written."
+            "the stored box's round-up to 64 px. A face drawn by hand keeps "
+            "its own box, `detected: false`. `width` and `height` are the "
+            "picture's size as shown. Face extraction stores these boxes; only "
+            "for a face stored before that does this run face detection, which "
+            "takes a moment, and keep what it finds."
         ),
         response_model=FaceDetailBoxes,
     )
@@ -80,6 +87,10 @@ def register_routes(router, server):
             raise HTTPException(status_code=422, detail="Picture unreadable") from exc
         if not faces:
             return {"width": width, "height": height, "faces": []}
+        boxes = stored_detail_boxes(faces)
+        if boxes is not None:
+            narrow_cross_object_ids(server, request, boxes, FACE_CROSS_OBJECT_FIELDS)
+            return {"width": width, "height": height, "faces": boxes}
 
         img, inv_scale = ImageUtils.load_image_bgr_reduced(
             path, FaceExtractionTask.INFERENCE_MAX_SIDE
@@ -112,5 +123,12 @@ def register_routes(router, server):
             img.shape[0],
             inv_scale,
         )
+        logger.info(
+            "Face detail boxes: picture %s had faces stored without a detail box; "
+            "detected again and keeping %d box(es).",
+            id,
+            len(boxes),
+        )
+        save_detail_boxes(server.vault.db, faces, boxes)
         narrow_cross_object_ids(server, request, boxes, FACE_CROSS_OBJECT_FIELDS)
         return {"width": width, "height": height, "faces": boxes}

@@ -39,6 +39,13 @@ class Face(LibraryScoped, table=True):
         sa_column=Column(Integer, ForeignKey("character.id"), default=None, index=True)
     )
     bbox_: Optional[str] = Field(sa_column=Column("bbox", String, default=None))
+    # The box a face detailer redraws: the detector's box widened like
+    # ``bbox`` but without its 64 px round-up (``widen_face_bbox``); for a box
+    # drawn by hand, the box itself. NULL on rows made before the column, which
+    # the Detail face tool fills by detecting again.
+    detail_bbox_: Optional[str] = Field(
+        sa_column=Column("detail_bbox", String, default=None)
+    )
     features: Optional[bytes] = None
     # Name of the InsightFace model pack that produced this face's embedding
     # (e.g. "buffalo_l" or "auraface"). Nullable for rows created before the
@@ -82,10 +89,12 @@ class Face(LibraryScoped, table=True):
         ),
     )
 
-    def __init__(self, *args, bbox=None, **kwargs):
+    def __init__(self, *args, bbox=None, detail_bbox=None, **kwargs):
         super().__init__(*args, **kwargs)
         if bbox is not None:
             self.bbox = bbox
+        if detail_bbox is not None:
+            self.detail_bbox = detail_bbox
 
     @property
     def bbox(self) -> Optional[List[int]]:
@@ -102,6 +111,17 @@ class Face(LibraryScoped, table=True):
         Set the bounding box from a list of integers.
         """
         self.bbox_ = json.dumps(bbox)
+
+    @property
+    def detail_bbox(self) -> Optional[List[float]]:
+        """The box a face detailer redraws, or None if it was never stored."""
+        if self.detail_bbox_:
+            return json.loads(self.detail_bbox_)
+        return None
+
+    @detail_bbox.setter
+    def detail_bbox(self, bbox: Optional[List[float]]):
+        self.detail_bbox_ = json.dumps(bbox) if bbox is not None else None
 
     @property
     def width(self) -> Optional[float]:
@@ -222,4 +242,29 @@ class Face(LibraryScoped, table=True):
             y_min,
             x_max,
             y_max,
+        ]
+
+    @staticmethod
+    def widen_face_bbox(
+        bbox: List[float],
+        picture_width: int,
+        picture_height: int,
+        expansion_fraction: float,
+    ) -> List[float]:
+        """*bbox* widened about its centre as ``expand_face_bbox`` widens it,
+        without the round-up to 64 px, and clamped to the picture.
+
+        On a small face the round-up makes the stored box several times the
+        area, and a face detailer redrawing it turns the head. This is the box
+        it redraws instead (``detail_bbox``).
+        """
+        x1, y1, x2, y2 = (float(v) for v in bbox)
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        hw = (x2 - x1) * (1.0 + expansion_fraction) / 2
+        hh = (y2 - y1) * (1.0 + expansion_fraction) / 2
+        return [
+            max(0.0, cx - hw),
+            max(0.0, cy - hh),
+            min(float(picture_width), cx + hw),
+            min(float(picture_height), cy + hh),
         ]

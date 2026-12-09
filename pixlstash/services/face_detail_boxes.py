@@ -8,11 +8,14 @@ The same box without the round-up overlaps a hand-placed one at 0.95
 (research ideas 20 and 27), so that is what the Detail face tool sends as its
 mask.
 
-The round-up loses the detector's own size, so it cannot be undone from the
-stored box. :func:`detail_boxes` re-runs the detection the extractor ran on the
-same reduced copy, rounds each detection the stored way to find its stored
-row, and hands that row the unrounded box. ``expand_face_bbox`` itself is left
-alone: thumbnails, likeness and smart score read the stored box.
+Face extraction stores that box beside the rounded one (``Face.detail_bbox``),
+so :func:`stored_detail_boxes` answers from the rows. A row made before the
+column has none, and the round-up cannot be undone from the stored box: for
+those :func:`detail_boxes` re-runs the detection the extractor ran on the same
+reduced copy, rounds each detection the stored way to find its stored row, and
+hands that row the unrounded box, which :func:`save_detail_boxes` keeps.
+``expand_face_bbox`` itself is left alone: thumbnails, likeness and smart score
+read the stored box.
 """
 
 from __future__ import annotations
@@ -20,7 +23,10 @@ from __future__ import annotations
 from sqlmodel import Session, select
 
 from pixlstash.db_models.face import Face
+from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
+
+logger = get_logger(__name__)
 
 # A stored box and the rounding of a fresh detection are the same numbers when
 # nothing changed; below this the stored row is somebody else's face.
@@ -28,7 +34,8 @@ MIN_MATCH_IOU = 0.5
 
 
 def stored_faces(db, picture_id: int) -> list[dict]:
-    """The picture's stored faces on its first frame, as served, with a box."""
+    """The picture's stored faces on its first frame, as served, with a box,
+    each with its stored ``detail_bbox`` (None on a row made before it)."""
 
     def fetch(session: Session):
         rows = session.exec(
@@ -40,7 +47,11 @@ def stored_faces(db, picture_id: int) -> list[dict]:
             )
             .order_by(Face.face_index)
         ).all()
-        return [face.to_public_dict() for face in rows if face.bbox]
+        return [
+            {**face.to_public_dict(), "detail_bbox": face.detail_bbox}
+            for face in rows
+            if face.bbox
+        ]
 
     return db.run_immediate_read_task(fetch)
 
@@ -59,16 +70,69 @@ def unrounded_box(bbox, width: int, height: int, inv_scale: float) -> list[int]:
     The stored box's widening without its 64 px round-up, clamped to the
     reduced copy of *width* x *height* as the stored one is.
     """
-    x1, y1, x2, y2 = (float(v) for v in bbox)
-    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-    hw, hh = (x2 - x1) * CROP_EXPAND_SCALE / 2, (y2 - y1) * CROP_EXPAND_SCALE / 2
-    box = [
-        max(0.0, cx - hw),
-        max(0.0, cy - hh),
-        min(float(width), cx + hw),
-        min(float(height), cy + hh),
-    ]
+    box = Face.widen_face_bbox(bbox, width, height, CROP_EXPAND_SCALE - 1.0)
     return [int(round(v * inv_scale)) for v in box]
+
+
+def _answer(face, bbox, detected: bool) -> dict:
+    return {
+        "face_id": face["id"],
+        "face_index": face["face_index"],
+        "character_id": face["character_id"],
+        "bbox": [int(round(v)) for v in bbox],
+        "detected": detected,
+    }
+
+
+def stored_detail_boxes(faces):
+    """:func:`detail_boxes`'s answer read off the rows, with no detection.
+
+    None when a row has no ``detail_bbox`` (made before it was stored). A row
+    whose detail box is its stored box (drawn by hand) is ``detected: false``.
+    """
+    if any(not face.get("detail_bbox") for face in faces):
+        return None
+    return [
+        _answer(face, face["detail_bbox"], face["detail_bbox"] != face["bbox"])
+        for face in faces
+    ]
+
+
+def save_detail_boxes(db, faces, boxes) -> None:
+    """Keep *boxes* (:func:`detail_boxes`'s answer) on the rows that had none.
+
+    Queued and not waited for: the answer is already made, and a write waits
+    behind background work. A row whose box changed since it was read keeps
+    NULL and is detected again next time.
+    """
+    stored = {face["id"]: face for face in faces if not face.get("detail_bbox")}
+    todo = {
+        box["face_id"]: (stored[box["face_id"]]["bbox"], box["bbox"])
+        for box in boxes
+        if box["face_id"] in stored
+    }
+    if not todo:
+        return
+
+    def write(session: Session):
+        rows = session.exec(select(Face).where(Face.id.in_(list(todo)))).all()
+        for row in rows:
+            read_bbox, detail = todo[row.id]
+            if row.detail_bbox is None and row.bbox == read_bbox:
+                row.detail_bbox = detail
+                session.add(row)
+        session.commit()
+
+    def done(future):
+        if future.exception() is not None:
+            logger.warning(
+                "Face detail boxes: could not keep the boxes of faces %s; they "
+                "are detected again next time: %s",
+                sorted(todo),
+                future.exception(),
+            )
+
+    db.submit_task(write).add_done_callback(done)
 
 
 def detail_boxes(faces, detections, width: int, height: int, inv_scale: float):
@@ -99,16 +163,12 @@ def detail_boxes(faces, detections, width: int, height: int, inv_scale: float):
         if best is not None:
             taken.add(best)
         out.append(
-            {
-                "face_id": face["id"],
-                "face_index": face["face_index"],
-                "character_id": face["character_id"],
-                "bbox": (
-                    unrounded_box(detections[best], width, height, inv_scale)
-                    if best is not None
-                    else [int(round(v)) for v in stored]
-                ),
-                "detected": best is not None,
-            }
+            _answer(
+                face,
+                unrounded_box(detections[best], width, height, inv_scale)
+                if best is not None
+                else stored,
+                best is not None,
+            )
         )
     return out

@@ -1282,6 +1282,9 @@ def _rotate_picture_boxes(
             if not box or len(box) != 4:
                 continue
             row.bbox = transform([int(value) for value in box])
+            # The detailer's box turns with it, so it is not detected again.
+            if model is Face and row.detail_bbox and len(row.detail_bbox) == 4:
+                row.detail_bbox = transform([int(v) for v in row.detail_bbox])
             session.add(row)
 
 
