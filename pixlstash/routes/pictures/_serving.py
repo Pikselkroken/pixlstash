@@ -12,7 +12,6 @@ lives here.
 
 import os
 import re
-from email.utils import formatdate
 from io import BytesIO
 
 from fastapi import HTTPException, Request, Response
@@ -24,6 +23,7 @@ from pixlstash.db_models import Picture
 from pixlstash.db_models.user import User
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
     ORIENTED_CACHE_SUFFIX,
@@ -328,16 +328,13 @@ def register_routes(router, server):
             return response
 
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        response = FileResponse(file_path, media_type=media_type)
+        response = conditional_file_response(
+            request,
+            file_path,
+            media_type=media_type,
+            cache_control="no-cache, must-revalidate",
+        )
         response.headers["X-Content-Type-Options"] = "nosniff"
-        try:
-            stat = os.stat(file_path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
-            response.headers["ETag"] = etag
-            response.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        except OSError:
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
         if pic.original_file_name:
             # Suggest the original filename when using "Save image as" in the browser.
             # Using 'inline' keeps the image rendering in-page while still providing

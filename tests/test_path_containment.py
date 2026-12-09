@@ -926,6 +926,67 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
         assert served.headers["x-content-type-options"] == "nosniff"
 
 
+def test_an_unchanged_original_is_answered_304_for_the_owner_and_a_share_link(
+    server, tmp_path
+):
+    """Both routes ask the browser to revalidate on every open, so a matching
+    If-None-Match gets an empty 304 carrying the validator and policy again;
+    any other validator still gets the file, and a revoked link gets nothing,
+    validator or not."""
+    folder = tmp_path / "refs"
+    picture = folder / "plain.png"
+    _write_png(str(picture))
+    pic_id = _add_picture(
+        server, str(picture), _add_reference_folder(server, str(folder))
+    )
+
+    def _set_format(session):
+        session.get(Picture, pic_id).format = "PNG"
+        session.commit()
+
+    server.vault.db.run_task(_set_format)
+    owner = _log_in(server)
+    anonymous = TestClient(server.api)
+    try:
+        # Unwatermarked, so the link sends the stored file rather than a
+        # re-encoded copy.
+        share = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=False,
+        )
+        # Absolute, so the conftest leaves the path unprefixed.
+        shared = f"http://testserver/share/{share}.png"
+        for client, url in ((owner, f"/pictures/{pic_id}.png"), (anonymous, shared)):
+            first = client.get(url)
+            assert (first.status_code, first.content) == (200, picture.read_bytes())
+            etag, policy = first.headers["etag"], first.headers["cache-control"]
+
+            again = client.get(url, headers={"If-None-Match": etag})
+            assert (again.status_code, again.content) == (304, b""), url
+            assert (again.headers["etag"], again.headers["cache-control"]) == (
+                etag,
+                policy,
+            )
+
+            stale = client.get(url, headers={"If-None-Match": 'W/"0-0"'})
+            assert (stale.status_code, stale.content) == (200, picture.read_bytes())
+
+        revoked = owner.delete(
+            "/users/me/tokens/by-resource",
+            params={"resource_type": "picture", "resource_id": pic_id},
+        )
+        assert revoked.status_code == 200, revoked.text
+        refused = anonymous.get(shared, headers={"If-None-Match": etag})
+    finally:
+        owner.close()
+        anonymous.close()
+
+    assert refused.status_code == 404
+
+
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
     """Header values are Latin-1, so the suggested name is sent percent-encoded
     as ``filename*`` instead of failing the response."""

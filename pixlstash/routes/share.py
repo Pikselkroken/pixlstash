@@ -12,12 +12,13 @@ import logging
 import os
 from io import BytesIO
 
-from fastapi import APIRouter
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, Response
 from PIL import Image
 
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.services import share_service
+from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.watermark import apply_watermark
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ def create_router(server) -> APIRouter:
         include_in_schema=False,
         responses={200: {"content": {"image/*": {}}}},
     )
-    def serve_shared_picture(token_slug: str):
+    def serve_shared_picture(request: Request, token_slug: str):
         # Split off the extension to recover the raw token value.
         name, dot_ext = os.path.splitext(token_slug)
         if not name or not dot_ext:
@@ -136,21 +137,15 @@ def create_router(server) -> APIRouter:
                     content="500 Internal Server Error", status_code=500
                 )
 
-        from email.utils import formatdate
-
         media_type = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
-        response = FileResponse(file_path, media_type=media_type)
-        try:
-            stat = os.stat(file_path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
-            response.headers["ETag"] = etag
-            response.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)
-            # Use no-cache so that token revocation takes effect on the next request.
-            # The ETag/Last-Modified headers still allow conditional GETs (304) so
-            # bandwidth is not wasted for unchanged files.
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        except OSError:
-            response.headers["Cache-Control"] = "no-cache"
-        return response
+        # Use no-cache so that token revocation takes effect on the next request.
+        # The ETag lets that request be a 304 for an unchanged file, so
+        # bandwidth is not wasted.
+        return conditional_file_response(
+            request,
+            file_path,
+            media_type=media_type,
+            cache_control="no-cache, must-revalidate",
+        )
 
     return router
