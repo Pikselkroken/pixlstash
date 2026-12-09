@@ -12,3 +12,5 @@
   the boxes in the wrong place.
 - Fixed: a set's cover showed a photo taken with the camera on its side
   sideways.
+- Fixed: a photo taken with the camera on its side was sometimes tagged, or
+  had its tag scores filled in, from the picture lying on its side.

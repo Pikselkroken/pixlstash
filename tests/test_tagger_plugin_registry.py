@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
@@ -351,3 +352,36 @@ def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
         [(768, 1024)],
         {path: [("page", [0, 0, 1920, 2560], None)]},
     )
+
+
+def test_a_picture_tagged_outside_the_preload_is_turned_upright(tmp_path):
+    """A picture the tag preload did not hold is loaded by the built-in
+    tagger's own fallback or the WD14 dataset; both turn a photo stored on its
+    side upright, as the preload does."""
+    path = str(tmp_path / "sideways.jpg")
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    Image.new("RGB", (40, 20), "black").save(path, quality=90, exif=exif)
+    seen = []
+
+    def tag_items(items, **_kwargs):
+        seen.extend(image.size for _key, image in items)
+        return {}
+
+    workflow = TaggingWorkflow(
+        engine=SimpleNamespace(
+            pixlstash_tagger_service=SimpleNamespace(
+                is_loaded=lambda: True, tag_items=tag_items, _image_size_full=448
+            )
+        ),
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+
+    workflow._tag_images_custom([path])
+    prepped, _path = ImageLoadingDatasetPrepper([path])[0]
+
+    assert seen == [(20, 40)]
+    # A portrait picture is padded to a square at its sides, not above and below.
+    white = prepped == 255
+    assert white.all(axis=(0, 2)).any() and not white.all(axis=(1, 2)).any()

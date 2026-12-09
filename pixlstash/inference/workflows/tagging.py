@@ -29,6 +29,7 @@ from pixlstash.utils.accelerator import (
     normalise_device,
     supports_fp16,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
 
@@ -649,7 +650,7 @@ class TaggingWorkflow:
             try:
                 img = preloaded_map.get(path)
                 if img is None:
-                    img = Image.open(path).convert("RGB")
+                    img = exif_transposed(Image.open(path)).convert("RGB")
             except Exception as exc:
                 logger.error("Could not load image %s: %s", path, exc)
                 continue
