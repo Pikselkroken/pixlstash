@@ -1468,32 +1468,27 @@ def find_exact_keys_in_session(
     ]
 
 
-def page_exact_keys(
-    keys: Iterable[ExactKey],
-    max_keys: Optional[int] = None,
-    max_members: Optional[int] = None,
-) -> list[list[ExactKey]]:
+def page_exact_keys(keys: Iterable[ExactKey]) -> list[list[ExactKey]]:
     """Split *keys* into pages for one writer slice each, keeping their order.
 
-    A page holds at most *max_keys* keys and *max_members* members (defaults
-    :data:`EXACT_PAGE_MAX_KEYS` and :data:`EXACT_PAGE_MAX_MEMBERS`, read at call
-    time). A key is never split: its members are one complete group, and part of
-    a group would be persisted under a different signature. A key with more
-    members than the bound is therefore a page on its own. Paging bounds the
-    keys and the live members of a slice, not the rows its member read
-    returns: that read also returns every scrapheaped copy, and every other
-    file size, of the page's hashes.
+    A page holds at most :data:`EXACT_PAGE_MAX_KEYS` keys and
+    :data:`EXACT_PAGE_MAX_MEMBERS` members, read at call time. A key is never
+    split: its members are one complete group, and part of a group would be
+    persisted under a different signature. A key with more members than the
+    bound is therefore a page on its own. Paging bounds the keys and the live
+    members of a slice, not the rows its member read returns: that read also
+    returns every scrapheaped copy, and every other file size, of the page's
+    hashes.
     """
-    key_limit = max(1, int(EXACT_PAGE_MAX_KEYS if max_keys is None else max_keys))
-    member_limit = max(
-        1, int(EXACT_PAGE_MAX_MEMBERS if max_members is None else max_members)
-    )
     pages: list[list[ExactKey]] = []
     page: list[ExactKey] = []
     page_members = 0
     for key in keys:
         count = max(0, int(key.member_count))
-        if page and (len(page) >= key_limit or page_members + count > member_limit):
+        if page and (
+            len(page) >= EXACT_PAGE_MAX_KEYS
+            or page_members + count > EXACT_PAGE_MAX_MEMBERS
+        ):
             pages.append(page)
             page = []
             page_members = 0
