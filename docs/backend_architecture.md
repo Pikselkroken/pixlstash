@@ -7329,8 +7329,8 @@ It runs in two steps, and only the second is an index lookup:
 - **Members** (`build_exact_groups_for_keys_in_session`) are read per page of
   keys with `pixel_sha IN (...)`, and nothing else is in the `WHERE`. PixlStash
   never runs `ANALYZE`, and without statistics SQLite prefers a `deleted = 0`
-  equality on `ix_picture_deleted` to the `IN` list, which made each page a full
-  read of the live table; from about ten keys a page it also prefers a set,
+  equality on `ix_picture_deleted` to the `IN` list, a full read of the live
+  table per page; from about ten keys a page it also prefers a set,
   project or person scope's `id IN (...)`, a read of every picture in the scope.
   `deleted` and the scope predicate are therefore selected and checked in
   Python. The price is that the read returns every copy of the page's hashes
@@ -7585,13 +7585,11 @@ would make the deck an N+1 on the one query the queue page is measured by
   **The upsert is set-based** (`persist_groups_in_session`): one chunked lookup
   of the stored `(id, signature, tier)` rows, one multi-row insert of the new
   groups, one update by primary key of the refreshed ones, one delete and one
-  insert of their members, one commit. The groups are folded in order first, so
-  the rules are the ones the row-at-a-time version applied: the first occurrence
-  of a new signature creates the row, a later or stored one refreshes it under
-  tier precedence, `member_count`, `resolved` and `scan_id` are always written,
-  and the last occurrence's members are the ones kept. The row-at-a-time version
-  cost about a millisecond of writer time per group. These statements bypass the
-  session's identity map, so a caller must not trust a `DedupGroup` it loaded
+  insert of their members, one commit. The groups are folded in order first:
+  the first occurrence of a new signature creates the row, a later or stored one
+  refreshes it under tier precedence, `member_count`, `resolved` and `scan_id`
+  are always written, and the last occurrence's members are the ones kept. These
+  statements bypass the session's identity map, so a caller must not trust a `DedupGroup` it loaded
   before the call; the commit expires it. Pinned by
   `test_the_set_based_upsert_keeps_every_per_group_rule`.
 - **`dedupverdict`** — verdict memory keyed on the group **signature**: `sha256`
@@ -7616,10 +7614,9 @@ would make the deck an N+1 on the one query the queue page is measured by
 `prune_stale_groups_in_session()` removes groups whose live membership has
 dropped below two, so the sidebar badge cannot be inflated by scrapheaped
 pictures. It is one `DELETE ... WHERE id NOT IN (groups with two or more live
-members)`, with the member rows following through their `ON DELETE CASCADE` key,
-rather than a load of every group (evidence JSON included) tested in Python,
-which the auto-stack loop paid once per batch. Pinned by
-`test_prune_keeps_exactly_the_groups_with_two_live_members`.
+members)`, with the member rows following through their `ON DELETE CASCADE` key;
+it reads no evidence JSON, since the auto-stack loop calls it once per batch.
+Pinned by `test_prune_keeps_exactly_the_groups_with_two_live_members`.
 
 Prune only runs on a verdict or a scan, so the counts and the open
 queue additionally filter on the spot (`_live_groups_filter`): a group counts
@@ -7759,14 +7756,10 @@ counts come back. `page_exact_keys` cuts them into pages of at most
 `EXACT_PAGE_MAX_KEYS` keys and `EXACT_PAGE_MAX_MEMBERS` members without ever
 splitting a key, and each page is one LOW writer slice
 (`_persist_exact_page_slice`) that re-reads that page's members through the
-`pixel_sha` index, persists them and publishes `groups_found`. That read
-returns every `picture` row whose `pixel_sha` is one of the page's hashes: the
-page's live members, every scrapheaped copy of that content, and every copy at
-another file size. The extra rows are dropped in Python. A tier-1 writer slice
-therefore costs O(page), or O(largest group) when one key alone exceeds the
-member bound, unless the Scrapheap holds many copies of content that still has
-two live copies, or one hash appears at many file sizes. No index yet bounds
-the read to the page's live rows. Because each page re-reads its members, a
+`pixel_sha` index, persists them and publishes `groups_found`. A tier-1 writer
+slice therefore costs O(page), or O(largest group) when one key alone exceeds
+the member bound, plus the scrapheaped and other-size copies that read also
+returns (§22.1). Because each page re-reads its members, a
 picture imported, scrapheaped or rehashed after discovery is seen, and a key
 that has lost its second live member produces no group. Cancellation is checked
 before and after the read, as for a writer slice; the read itself cannot be

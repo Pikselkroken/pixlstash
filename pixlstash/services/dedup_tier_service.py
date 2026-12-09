@@ -197,11 +197,9 @@ each page in its own short writer slice so imports and edits interleave with a
 large scan. See :func:`page_exact_keys`."""
 
 EXACT_PAGE_MAX_MEMBERS = 5000
-"""Most member pictures one tier-1 writer slice builds and persists.
+"""Most live member pictures one tier-1 writer slice builds and persists.
 
-A key is never split across pages (one key is one complete group), so a single
-key with more members than this gets a page of its own. This bounds the live
-members a slice builds, not the rows its member read returns: see
+A key is never split, so a larger key is a page of its own; see
 :func:`page_exact_keys`."""
 
 MAX_BUCKET_MEMBERS = 4000
@@ -1475,10 +1473,7 @@ def page_exact_keys(keys: Iterable[ExactKey]) -> list[list[ExactKey]]:
     :data:`EXACT_PAGE_MAX_MEMBERS` members, read at call time. A key is never
     split: its members are one complete group, and part of a group would be
     persisted under a different signature. A key with more members than the
-    bound is therefore a page on its own. Paging bounds the keys and the live
-    members of a slice, not the rows its member read returns: that read also
-    returns every scrapheaped copy, and every other file size, of the page's
-    hashes.
+    bound is therefore a page on its own.
     """
     pages: list[list[ExactKey]] = []
     page: list[ExactKey] = []
@@ -2007,10 +2002,9 @@ def persist_groups_in_session(
 
     The writes are set-based: one lookup per chunk of signatures, one
     multi-row insert for new groups, one update by primary key for refreshed
-    ones, and one delete and one insert for their members. A per-group ORM
-    round trip cost about a millisecond a group, which on a library with a
-    hundred thousand exact groups held the database writer for minutes. These
-    statements bypass the session's identity map, so a caller must not rely on
+    ones, and one delete and one insert for their members, so a library with a
+    hundred thousand exact groups does not hold the database writer for
+    minutes. These statements bypass the session's identity map, so a caller must not rely on
     a ``DedupGroup`` it loaded before the call for a touched row; the commit
     here expires it, and the next attribute access reloads it.
     """
@@ -2033,8 +2027,7 @@ def persist_groups_in_session(
             group_ids[str(signature)] = int(group_id)
             stored_tiers[str(signature)] = str(tier)
 
-    # Fold the groups in order, exactly as the one-at-a-time upsert applied
-    # them: the first occurrence of a new signature creates the row, every later
+    # Fold the groups in order: the first occurrence of a new signature creates the row, every later
     # occurrence (or a stored row) is refreshed under tier precedence, and the
     # last occurrence's members are the ones kept.
     rows: dict[str, dict[str, Any]] = {}
@@ -2137,9 +2130,8 @@ def prune_stale_groups_in_session(session: Session) -> int:
 
     One set-based ``DELETE``: a group survives only if at least two of its
     members are live pictures, so a group with no member rows at all goes too.
-    Member rows follow through their ``ON DELETE CASCADE`` key. Loading every
-    group to test it in Python cost a read of every row's evidence JSON per
-    call, and the auto-stack loop calls this once per batch.
+    Member rows follow through their ``ON DELETE CASCADE`` key. It reads no
+    evidence JSON, since the auto-stack loop calls it once per batch.
     """
     live_groups = (
         select(DedupGroupMember.group_id)
@@ -2148,8 +2140,8 @@ def prune_stale_groups_in_session(session: Session) -> int:
         .group_by(DedupGroupMember.group_id)
         .having(func.count(DedupGroupMember.picture_id) >= 2)
     )
-    # ORM-enabled so pending changes are flushed first, as the row-by-row
-    # version's SELECT did; nothing is synchronised because the rows are gone.
+    # ORM-enabled so pending changes are flushed first; nothing is
+    # synchronised because the rows are gone.
     removed = int(
         session.execute(
             delete(DedupGroup)

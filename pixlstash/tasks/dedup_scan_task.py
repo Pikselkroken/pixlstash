@@ -446,12 +446,7 @@ class DedupScanTask(BaseTask):
         """Build and persist one page of exact groups and publish the count.
 
         The page's members are re-read from the pictures as they are now,
-        through ``ix_picture_pixel_sha``. The read returns every row whose
-        ``pixel_sha`` is one of the page's hashes: the live members, every
-        scrapheaped copy and every copy at another file size. The slice
-        therefore costs O(page), or O(largest group) for an oversized key,
-        unless the Scrapheap holds many copies of content that still has two
-        live copies, or one hash appears at many file sizes.
+        through ``ix_picture_pixel_sha``.
         """
         groups = dedup_tier_service.build_exact_groups_for_keys_in_session(
             session, keys, scope
