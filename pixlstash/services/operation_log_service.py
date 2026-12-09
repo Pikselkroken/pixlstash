@@ -2197,6 +2197,7 @@ def _select_undo_target(session: Session, operation_id: Optional[int]) -> Operat
         .where(Operation.status == STATUS_APPLIED)
         .where(Operation.undoable.is_(True))
         .order_by(Operation.id.desc())
+        .limit(1)
     ).first()
     if operation is None:
         raise OperationLogError("Nothing to undo")
@@ -2216,6 +2217,7 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
         .where(Operation.status == STATUS_APPLIED)
         .where(Operation.undoable.is_(True))
         .order_by(Operation.id.desc())
+        .limit(1)
     ).first()
     if latest is None:
         raise OperationLogError("Nothing to undo")
@@ -2252,6 +2254,7 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
             )
         )
         .order_by(Operation.id.desc())
+        .limit(1)
     ).first()
     if latest.batch_id != operation.batch_id or conflict is not None:
         blocker = conflict or latest
@@ -2432,6 +2435,7 @@ def undo_state_in_session(session: Session) -> dict:
         .where(Operation.status == STATUS_APPLIED)
         .where(Operation.undoable.is_(True))
         .order_by(Operation.id.desc())
+        .limit(1)
     ).first()
     next_redo = _next_redo_in_session(session)
     return {

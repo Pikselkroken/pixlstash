@@ -426,7 +426,7 @@ def picture_skin(img, face, ext_landed, mesh_landed, r):
     picture's own skin colour, connected to the face, feathered so nothing lands on hair or background."""
     p = r["picture_skin"]
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
-    sk, _ = G.wrap(SM.skin_mask(), face, img.shape)
+    sk, _ = G.wrap_fixed("skin", SM.skin_mask(), face, img.shape)
     sample = lab[sk > p["sample_min"]]
     mu = sample.mean(0)
     cov = np.cov(sample.T) + np.eye(3) * p["ridge"]
@@ -471,7 +471,9 @@ def draw_freckles(img, face, layer, maps, strength, s_face):
     s_size = r["wrap_blur"] * kk if kk > 1.0 else 0.0
     tex = cv2.GaussianBlur(e, (0, 0), s_size) if s_size > 0 else e
     d, landed = G.wrap_ext(tex, G.ExtFace(face), img.shape)
-    _, mesh_landed = G.wrap(np.ones((G.MAP, G.MAP), np.float32), face, img.shape)
+    _, mesh_landed = G.wrap_fixed(
+        "ones", np.ones((G.MAP, G.MAP), np.float32), face, img.shape
+    )
     d = d * picture_skin(img, face, landed, mesh_landed, r)[..., None]
     s_layer = float(np.hypot(float(layer["map"]["master_blur_map_px"]), s_size) / kk)
     extra = float(np.sqrt(max(s_face**2 - s_layer**2, 0.0)))
@@ -700,7 +702,7 @@ def target_tint(img, D, gain, red):
     ring = cv2.dilate(near.astype(np.uint8), k, iterations=4).astype(
         bool
     ) & ~cv2.dilate(near.astype(np.uint8), k, iterations=2).astype(bool)
-    skin = bgr_to_lab(img).astype(np.float64)[ring].mean(0)
+    skin = bgr_to_lab(img[ring]).astype(np.float64).mean(0)
     dL = (skin[0] + 16.0) * (
         (1.0 - float(D.max())) ** (2.2 / 3.0) - 1.0
     )  # core darkening, < 0
@@ -723,7 +725,9 @@ def _cover(D, out, img):
 
 def _skin_and_proj(marks, face, shape):
     proj = G.project([(m["u"], m["v"]) for m in marks], face, shape)
-    skin_px, _ = G.wrap(np.ascontiguousarray(SM.mole_skin()), face, shape)
+    skin_px, _ = G.wrap_fixed(
+        "mole_skin", np.ascontiguousarray(SM.mole_skin()), face, shape
+    )
     return proj, skin_px
 
 

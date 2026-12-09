@@ -21,6 +21,7 @@ const card = (id, fields = {}) => ({
 const sheet = operationById("character_sheet");
 const object = operationById("object_sheet");
 const inpaint = operationById("inpaint");
+const detailer = operationById("face_detailer");
 
 describe("which workflows fit an operation", () => {
   it("lets a sheet draw on a known engine, or from a reference with one that keeps the person", () => {
@@ -50,10 +51,31 @@ describe("which workflows fit an operation", () => {
     expect(object.whyNot(card("r", { reference_inputs: 1 }))).toBe("Takes a picture");
   });
 
+  it("lists only Image to Image workflows on the Image to Image menu", () => {
+    const img2img = operationById("img2img");
+    expect(img2img.whyNot(card("e", { type: "img2img" }))).toBe("");
+    expect(img2img.whyNot(card("t"))).toBe("No picture input");
+    expect(img2img.whyNot(card("i", { type: "inpaint" }))).toBe(
+      "Not image to image",
+    );
+  });
+
   it("lets only inpaint workflows inpaint", () => {
     expect(inpaint.whyNot(card("i", { type: "inpaint" }))).toBe("");
     expect(inpaint.whyNot(card("t"))).toBe("No picture input");
     expect(inpaint.whyNot(card("o", { type: "outpaint" }))).toBe("Not inpaint");
+  });
+
+  it("lets only face detailers detail faces", () => {
+    expect(detailer.whyNot(card("d", { type: "detailer" }))).toBe("");
+    expect(detailer.whyNot(card("i", { type: "inpaint" }))).toBe(
+      "Not a face detailer",
+    );
+    expect(detailer.whyNot(card("t"))).toBe("No picture input");
+    // By its type, not its name.
+    expect(
+      detailer.whyNot(card("n", { type: "inpaint", name: "Face Detailer" })),
+    ).toBe("Not a face detailer");
   });
 });
 
@@ -123,6 +145,44 @@ describe("a row's fit, from its check", () => {
     expect(fitFromPreflight(answer("missing_models")).text).toBe("Missing model");
     const down = fitFromPreflight(answer("comfyui_unreachable"));
     expect(down).toMatchObject({ fits: false, checked: false, text: "Not checked" });
+  });
+
+  it("lists the models it can download only when models are all that is wrong", () => {
+    const models = (...list) => ({
+      code: "missing_models",
+      models: list,
+    });
+    const only = fitFromPreflight({
+      groups: [
+        {
+          reasons: [
+            models(
+              { file: "unet/a.safetensors", downloadable: true },
+              { file: "b.safetensors", downloadable: false },
+            ),
+            { code: "models_downloading", models: [{ file: "c.safetensors" }] },
+          ],
+        },
+      ],
+    });
+    expect(only).toMatchObject({ fits: false, text: "Missing model" });
+    expect(only.download).toEqual(["unet/a.safetensors"]);
+    const none = fitFromPreflight({
+      groups: [{ reasons: [models({ file: "b.safetensors" })] }],
+    });
+    expect(none.download).toEqual([]);
+    const nodes = fitFromPreflight({
+      groups: [
+        {
+          reasons: [
+            models({ file: "a.safetensors", downloadable: true }),
+            { code: "missing_nodes" },
+          ],
+        },
+      ],
+    });
+    expect(nodes.download).toBeUndefined();
+    expect(fitFromPreflight(answer()).download).toBeUndefined();
   });
 
   it("asks a sheet for a size and, from a reference, an input and a prompt", () => {

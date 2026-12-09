@@ -516,7 +516,14 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_scored(
     vault, drive = unmounted_vault
     path = str(drive / f"{request.node.callspec.id}.jpg")
     pic_id = _seed_picture(vault, path)
-    pic = SimpleNamespace(id=pic_id, file_path=path, format="jpg", width=64, height=64)
+    pic = SimpleNamespace(
+        id=pic_id,
+        file_path=path,
+        format="jpg",
+        width=64,
+        height=64,
+        description=None,
+    )
     if held_by_another_stage:
         # Every stage that has the picture in a batch fails on it at once.
         assert vault.db.unprocessable_images.mark_unreachable(pic_id, path)
@@ -576,7 +583,12 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         pic_id = _seed_picture(vault, path)
         side = 64 if size_recorded else None
         pic = SimpleNamespace(
-            id=pic_id, file_path=path, format="jpg", width=side, height=side
+            id=pic_id,
+            file_path=path,
+            format="jpg",
+            width=side,
+            height=side,
+            description=None,
         )
         if size_recorded:
             assert vault.db.unprocessable_images.mark_unprocessable(pic_id, path)

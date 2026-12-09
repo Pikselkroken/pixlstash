@@ -29,6 +29,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
+from pixlstash.services.project_membership_service import set_picture_set_projects
 from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
 from pixlstash.utils.service import smart_set_refresher
 from pixlstash.utils.service.filter_helpers import narrow_project_fields
@@ -478,8 +479,16 @@ def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch, 
         found = evaluate(server_, query, project_ids)
         if not moved:
             moved.append(True)
-            r = client.patch(f"/picture_sets/{set_id}", json={"project_ids": [new]})
-            assert r.status_code == 200, r.text
+
+            # The route's own write, not the route: its refresh waits for this
+            # pass, so calling it from inside the pass would never return.
+            def move(session):
+                set_picture_set_projects(
+                    session, session.get(PictureSet, set_id), [new]
+                )
+                session.commit()
+
+            server.vault.db.run_task(move)
         return found
 
     monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_then_move)
@@ -567,6 +576,66 @@ def test_a_library_event_refreshes_smart_sets(env, monkeypatch):
         }
 
     assert server.vault.db.run_task(rule_rows) == {a, b}
+
+
+def test_a_second_refresh_waits_for_the_one_running(env, monkeypatch):
+    """A route refreshes a set right after it saves it. While a background pass
+    runs, that refresh waits for the pass instead of evaluating beside it."""
+    server, client = env
+    _pictures(server, "smart-serialised", [5])
+    set_id = _smart(client, "Serialised", "tag=smart-serialised")
+
+    evaluate = smart_set_refresher.rule_picture_ids
+    inside = threading.Semaphore(0)
+    release = threading.Event()
+    entered = []
+
+    def evaluate_and_hold(server_, query, project_ids):
+        # The module's own refresher may run a pass here too; hold only ours.
+        if threading.current_thread() not in (first, second):
+            return evaluate(server_, query, project_ids)
+        entered.append(threading.current_thread().name)
+        inside.release()
+        assert release.wait(10)
+        return evaluate(server_, query, project_ids)
+
+    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_and_hold)
+    first = threading.Thread(target=refresh_smart_sets, args=(server, [set_id]))
+    second = threading.Thread(target=refresh_smart_sets, args=(server, [set_id]))
+    try:
+        first.start()
+        assert inside.acquire(timeout=10)
+        second.start()
+        # The second caller must not reach the rule while the first holds it.
+        assert not inside.acquire(timeout=0.5)
+        assert entered == [first.name]
+
+        release.set()
+        assert inside.acquire(timeout=10)
+        first.join(10)
+        second.join(10)
+        assert entered == [first.name, second.name]
+    finally:
+        release.set()
+        first.join(10)
+        second.join(10)
+
+
+def test_an_ordinary_set_does_not_wait_for_a_running_refresh(env):
+    """Every set edit refreshes; an ordinary set must not queue behind a pass."""
+    server, client = env
+    r = client.post("/picture_sets", json={"name": "Ordinary, not waiting"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    done = threading.Event()
+
+    def refresh():
+        refresh_smart_sets(server, [set_id])
+        done.set()
+
+    with smart_set_refresher._refresh_lock:
+        threading.Thread(target=refresh, daemon=True).start()
+        assert done.wait(10)
 
 
 def test_events_during_a_refresh_wait_for_it_then_refresh_once(monkeypatch):

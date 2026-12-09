@@ -310,6 +310,8 @@ test.describe('notice surface', () => {
     notices,
     lightbox,
   }) => {
+    // The colours below are the light theme's; a new e2e user starts dark.
+    await notices.setTheme('light')
     await lightbox.openFromGrid()
     await expect(lightbox.root).toBeVisible()
 

@@ -46,7 +46,7 @@ async function builtInRows(cards) {
     global: { stubs: { Tooltip: true, "v-icon": true, "v-checkbox-btn": true } },
   });
   await flushPromises();
-  const box = wrapper.find(".owp-box");
+  const box = wrapper.find(".owp-body > ul.owp-box:nth-child(2)");
   return {
     names: box.exists() ? box.findAll(".owp-name").map((n) => n.text()) : [],
     empty: wrapper.find(".owp-empty").text(),

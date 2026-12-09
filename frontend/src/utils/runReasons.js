@@ -40,6 +40,17 @@ export const PACK_OUTDATED_ACTION =
 /** A model file the graph names that this machine does not have. */
 export const MISSING_MODELS = "missing_models";
 
+/**
+ * Where a missing model is not, from its `on_shelf` (sent only when true):
+ * without it, in neither PixlStash nor ComfyUI; with it, on the shelf, but
+ * this ComfyUI cannot load it from there.
+ */
+export function missingModelWhere(model) {
+  return model?.on_shelf
+    ? "on your model shelf, but this ComfyUI cannot load it from there"
+    : "not in PixlStash or in ComfyUI";
+}
+
 /** Node classes this ComfyUI lacks; `packs` names a pack PixlStash can install. */
 export const MISSING_NODES = "missing_nodes";
 
@@ -316,7 +327,12 @@ export function readReason(reason) {
     case "comfyui_unreachable":
       return read("ComfyUI did not answer, so its graph could not be checked.");
     case MISSING_MODELS: {
-      const files = (reason.models || []).filter(Boolean);
+      // A file in neither place is not one ComfyUI alone is short of.
+      const files = (reason.models || []).filter(Boolean).map((file) =>
+        file.downloading || file.reason
+          ? file
+          : { ...file, reason: missingModelWhere(file) },
+      );
       // A caller may fold the files still downloading in (the Edit tab's one
       // notice per card): they are not missing, and are said apart.
       const count = files.filter((file) => !file.downloading).length;

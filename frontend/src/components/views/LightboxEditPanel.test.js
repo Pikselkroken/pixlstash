@@ -17,13 +17,16 @@ vi.mock("../../api/workflows", () => ({
 // The Inpaint and Outpaint menus as the owner ticked them on their pages:
 // every inpaint and outpaint workflow these tests use, unless a test says.
 const TICKED = ["i2", "fill", "fill2", "out", "out2"];
+// The Image to Image menu likewise: every img2img workflow these tests use.
+const TICKED_I2I = ["i2i", "p", ...Array.from({ length: 12 }, (_, i) => `e${i}`)];
 const listOperationChoices = vi.fn();
 vi.mock("../../api/workflowOperations", () => ({
   listOperationChoices: (...a) => listOperationChoices(...a),
 }));
-function tick(inpaint, outpaint = inpaint) {
+function tick(inpaint, outpaint = inpaint, img2img = TICKED_I2I) {
   listOperationChoices.mockResolvedValue({
     operations: {
+      img2img: { listed: img2img, off: [], default_id: null },
       inpaint: { listed: inpaint, off: [], default_id: null },
       outpaint: { listed: outpaint, off: [], default_id: null },
     },
@@ -930,11 +933,28 @@ describe("the Edit tab's Inpaint and Outpaint workflows", () => {
     const wrapper = await mountPanel();
     const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(rows).toEqual(["Relight, Image to Image", "Patch, Inpaint"]);
+    // With no selection the row is about the Image to Image menu.
+    expect(wrapper.find(".edit-choose").text()).toContain(
+      "Choose Image to Image workflows",
+    );
     await wrapper.find(".edit-choose").trigger("click");
     expect(push).toHaveBeenCalledWith({
       name: "workflows",
-      query: { operation: "inpaint" },
+      query: { operation: "img2img" },
     });
+  });
+
+  it("neither lists nor pre-flights an Image to Image workflow left unticked", async () => {
+    // Pre-flighting every img2img workflow in the library is what made the
+    // tab take many seconds to appear.
+    const spare = { id: "spare", name: "Experiment", type: "img2img", type_label: "Image to Image" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, spare] });
+    tick([], [], ["i2i"]);
+    const wrapper = await mountPanel();
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Relight, Image to Image"]);
+    const targets = preflightWorkflowRun.mock.calls.map(([body]) => body.target);
+    expect(targets).toEqual(["i2i"]);
   });
 });
 

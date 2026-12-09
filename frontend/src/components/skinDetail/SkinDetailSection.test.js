@@ -111,6 +111,26 @@ describe("SkinDetailSection", () => {
     expect(rowNames(wrapper)).toEqual(["Moles · face", "Freckles · light"]);
   });
 
+  // Add layer heads the section, and shows only where a set's layers do.
+  it("Add layer sits in the heading, and only while a set is shown", async () => {
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.find('.skin-detail__title [data-testid="skin-detail-add-layer"]').exists()).toBe(true);
+
+    skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS, sets: [] });
+    const empty = mountSection();
+    await settle();
+    expect(empty.find('[data-testid="skin-detail-new-set"]').exists()).toBe(true);
+    expect(empty.find('[data-testid="skin-detail-add-layer"]').exists()).toBe(false);
+
+    // A failed re-read keeps the old sets but hides the rows, so Add layer goes too.
+    skinApi.getSkinDetail.mockRejectedValue(new Error("offline"));
+    await wrapper.vm.$.setupState.skin.load();
+    await settle();
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="skin-detail-add-layer"]').exists()).toBe(false);
+  });
+
   // A slider takes the kind's range from the server's limits.
   it("a strength slider uses the kind's range from limits", async () => {
     const wrapper = mountSection();
@@ -203,6 +223,70 @@ describe("SkinDetailSection", () => {
     answer({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
     await settle();
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  // The eye switches a layer off for this run: the preview and Apply leave it
+  // out, its slider rests, and its strength is kept for when it comes back.
+  it("the eye leaves a layer out of the preview and Apply, and brings it back", async () => {
+    const wrapper = mountSection();
+    await settle();
+    const eye = wrapper.get('[data-testid="skin-detail-eye-7"]');
+    expect(eye.attributes("aria-pressed")).toBe("false");
+    expect(eye.attributes("aria-label")).toBe("Hide Moles · face");
+    await eye.trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+
+    expect(eye.attributes("aria-pressed")).toBe("true");
+    expect(eye.text()).toBe("mdi-eye-off-outline");
+    expect(wrapper.get('[data-testid="skin-detail-strength-7"]').element.disabled).toBe(true);
+    expect(wrapper.get('[data-testid="skin-detail-strength-8"]').element.disabled).toBe(false);
+    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["7"] },
+    });
+    await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
+    await settle();
+    const [request] = wrapper.emitted("run-plugin").at(-1);
+    expect(JSON.parse(request.parameters.people)).toEqual({
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["7"] },
+    });
+
+    await eye.trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(eye.attributes("aria-pressed")).toBe("false");
+    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } },
+    });
+  });
+
+  // The Lightbox shows "Drawing skin detail" from the moment a change asks for a
+  // preview until that preview lands, and not for an answer nobody wants.
+  it("tells the lightbox while a preview is being drawn", async () => {
+    let answer;
+    skinApi.previewSkinDetail.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.emitted("preview-busy").at(-1)).toEqual([true]);
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(wrapper.get(".skin-detail__rows").attributes("aria-busy")).toBe("true");
+    const first = answer;
+    // A newer change: the first answer lands but is stale, so it stays busy.
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.4";
+    await input.trigger("input");
+    first({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
+    await settle();
+    expect(wrapper.emitted("preview-busy").at(-1)).toEqual([true]);
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    answer({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
+    await settle();
+    expect(wrapper.emitted("preview-busy").at(-1)).toEqual([false]);
+    expect(wrapper.get(".skin-detail__rows").attributes("aria-busy")).toBe("false");
   });
 
   // Apply reads the other people's sets first; when that fails no run starts.

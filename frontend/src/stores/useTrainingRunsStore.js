@@ -239,10 +239,12 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
    * Re-read the runs under the output root.
    *
    * Keeps the reader's place: every still-present card keeps its tick, and the
-   * ticked checkpoints of a single run survive. Cards that have VANISHED drop
-   * out of the selection rather than leaving it pointing at nothing. The folder
-   * id is captured and the request made against THAT, so a read is always
-   * asking about the folder it was started for.
+   * ticked checkpoints of a single run survive (the `single` watcher above
+   * fills them once per run name, so a read leaves them as they are when it
+   * lands, including a tick changed while it was out). Cards that have
+   * VANISHED drop out of the selection rather than leaving it pointing at
+   * nothing. The folder id is captured and the request made against THAT, so
+   * a read is always asking about the folder it was started for.
    */
   let generation = 0;
   async function loadRuns() {
@@ -259,8 +261,6 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
       loading.value = false;
       return;
     }
-    const keepSteps = [...chosenSteps.value];
-    const keptSingle = single.value?.name ?? "";
     loading.value = true;
     error.value = "";
     try {
@@ -268,9 +268,6 @@ export const useTrainingRunsStore = defineStore("trainingRuns", () => {
       if (!current()) return;
       runs.value = found;
       reconcile();
-      if (keptSingle && single.value?.name === keptSingle) {
-        chosenSteps.value = keepSteps;
-      }
     } catch (err) {
       if (!current()) return;
       error.value = errorDetail(err) || "Could not read that folder.";

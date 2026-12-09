@@ -564,7 +564,9 @@ describe("the tasks pill", () => {
     const wrapper = await mountBar("/");
     const pill = wrapper.find('[data-testid="titlebar-tasks"]');
     expect(pill.text()).toContain("Tasks");
-    expect(pill.text()).toContain("mdi-format-list-checks");
+    expect(pill.find('[data-testid="titlebar-tasks-graph"]').exists()).toBe(
+      true,
+    );
     expect(pill.classes()).not.toContain("ttp-pill--busy");
     const pulsing = () =>
       pill.classes().filter((c) => c.startsWith("ttp-pill--pulse"));
@@ -597,6 +599,45 @@ describe("the tasks pill", () => {
     expect(pill.attributes("aria-label")).toBe(
       "4 active tasks. Open the task list",
     );
+  });
+
+  it("draws the task load of the last minute as its glyph", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const wrapper = await mountBar("/");
+      const line = () =>
+        wrapper
+          .find('[data-testid="titlebar-tasks-graph"] .ttp-graph-line')
+          .attributes("d");
+      const heights = () =>
+        line()
+          .split(" L")
+          .map((point) => Number(point.split(" ")[1]));
+      // Idle: a flat line along the bottom.
+      expect(new Set(heights())).toEqual(new Set([15]));
+
+      // The newest point is the live count, at once; four tasks reach the top
+      // of the scale, which never drops below four.
+      tasks.activeCount = 4;
+      await flushPromises();
+      expect(heights().at(-1)).toBe(1);
+      expect(heights().at(-2)).toBe(15);
+
+      // Each sample moves the history one step left.
+      vi.advanceTimersByTime(2000);
+      tasks.activeCount = 2;
+      await flushPromises();
+      expect(heights().slice(-3)).toEqual([15, 1, 8]);
+
+      // A peak above four rescales the graph to it.
+      vi.advanceTimersByTime(2000);
+      tasks.activeCount = 8;
+      await flushPromises();
+      expect(heights().slice(-4)).toEqual([15, 8, 11.5, 1]);
+    } finally {
+      tasks.activeCount = 0;
+      vi.useRealTimers();
+    }
   });
 
   it("holds today's task list", async () => {

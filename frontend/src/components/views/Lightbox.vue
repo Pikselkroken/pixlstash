@@ -654,6 +654,18 @@
             </div>
           </div>
 
+          <!-- A skin detail preview being drawn (Edit tab). Styled with the
+               preview, in SkinDetailSection. -->
+          <div
+            v-if="skinPreviewBusy && sidebarTab === 'edit'"
+            class="skin-detail-busy"
+            aria-hidden="true"
+            data-testid="skin-detail-busy"
+          >
+            <v-icon size="16" class="mdi-spin">mdi-loading</v-icon>
+            Drawing skin detail
+          </div>
+
           <!-- The way out of a comparison, where it cannot be zoomed or
                panned away: the bottom of the screen, glowing its own teal. -->
           <div
@@ -1286,6 +1298,7 @@
               :picture="image"
               @run-plugin="(request) => emit('run-plugin', request)"
               @preview="skinPreview = $event"
+              @preview-busy="skinPreviewBusy = $event"
             />
           </template>
         </LightboxEditPanel>
@@ -3101,17 +3114,41 @@ async function applyAllImagesUpdate() {
   }
 }
 
+async function refreshFromAllImages() {
+  // Don't disturb the DOM while the user is actively typing - the reactive
+  // update to image.value causes a DOM patch that can blur the focused input.
+  // Set a flag so we apply the update as soon as editing finishes.
+  if (isAddingTag.value || isDescriptionEditing.value) {
+    pendingAllImagesUpdate.value = true;
+    return;
+  }
+  await applyAllImagesUpdate();
+}
+
+watch(() => allImages.value, refreshFromAllImages);
+
+// A grid streaming in writes each batch's rows into the array it already
+// handed down, so the row of the picture on screen can land without
+// `allImages` being replaced. Re-read the picture when its row turns up, as
+// the replacement would have; a move to another picture is not an arrival.
+// Opened mid-stream, the snapshot frozen on open holds only the rows loaded
+// by then, so while it lacks the picture the live list is searched too; the
+// re-read then re-freezes the snapshot with the row in it.
 watch(
-  () => allImages.value,
-  async () => {
-    // Don't disturb the DOM while the user is actively typing - the reactive
-    // update to image.value causes a DOM patch that can blur the focused input.
-    // Set a flag so we apply the update as soon as editing finishes.
-    if (isAddingTag.value || isDescriptionEditing.value) {
-      pendingAllImagesUpdate.value = true;
-      return;
-    }
-    await applyAllImagesUpdate();
+  [
+    () => (open.value ? (image.value?.id ?? null) : null),
+    () => {
+      if (!open.value || image.value?.id == null) return false;
+      const key = String(image.value.id);
+      if (allImageById.value.has(key)) return true;
+      return (Array.isArray(allImages.value) ? allImages.value : []).some(
+        (item) => item?.id != null && String(item.id) === key,
+      );
+    },
+  ],
+  ([shownId, hasRow], [shownBefore, hadRow]) => {
+    if (shownId == null || String(shownId) !== String(shownBefore)) return;
+    if (hasRow && !hadRow) void refreshFromAllImages();
   },
 );
 
@@ -5831,11 +5868,13 @@ function onTouchEnd(event) {
 const faceBboxes = ref([]);
 // The Edit tab's skin detail preview ({url, label}), drawn over the picture.
 const skinPreview = ref(null);
+const skinPreviewBusy = ref(false);
 // A preview belongs to the picture it was drawn for; another picture starts without one.
 watch(
   () => image.value?.id,
   () => {
     skinPreview.value = null;
+    skinPreviewBusy.value = false;
   },
 );
 const detectionBboxes = ref([]);

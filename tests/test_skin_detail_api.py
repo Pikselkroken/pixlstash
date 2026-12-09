@@ -527,6 +527,50 @@ def test_a_preview_draws_a_layers_unsaved_settings_and_saves_none(env):
         assert r.status_code == 422, (drafts, r.text)
 
 
+def test_a_hidden_layer_is_left_out_of_the_preview(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Eye")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": layer["id"], "strength": 0.6}]},
+    )
+    lid = str(layer["id"])
+    shown = _preview(env, env.Alder, {"set_id": mine["id"]})
+    hidden = _preview(env, env.Alder, {"set_id": mine["id"], "hidden": [lid]})
+    assert shown.status_code == 200 and hidden.status_code == 200, hidden.text
+    assert shown.headers["x-skin-detail-drawn"] == "1"
+    assert hidden.headers["x-skin-detail-drawn"] == "0"
+    _, bgr = S.picture_bgr(env.server, env.picture)
+    ok, untouched = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    assert ok and hidden.content == untouched.tobytes()
+    assert shown.content != hidden.content
+    r = _preview(env, env.Alder, {"set_id": mine["id"], "hidden": ["999999"]})
+    assert r.status_code == 422, r.text
+
+
+def test_the_picture_is_read_again_when_its_file_changes(env):
+    """The preview keeps the picture it read, until the file's size or time changes."""
+    _, first = S.picture_bgr(env.server, env.picture)
+    _, again = S.picture_bgr(env.server, env.picture)
+    assert again is first
+    path = os.path.join(env.image_root, "skin_test", "picture.png")
+    original = first.copy()
+    changed = original.copy()
+    changed[0, 0] = 255 - changed[0, 0]
+    try:
+        cv2.imwrite(path, changed)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        _, after = S.picture_bgr(env.server, env.picture)
+        assert np.array_equal(after, changed)
+    finally:
+        cv2.imwrite(path, original)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2 * 10**9))
+    _, restored = S.picture_bgr(env.server, env.picture)
+    assert np.array_equal(restored, original)
+
+
 def test_an_empty_mole_layer_is_made_for_its_editor_and_previews(env):
     # Add layer opens a new mole layer's editor at once, so the layer starts with no moles and no picture.
     mine = _make_set(env, env.Alder, "Empty moles")

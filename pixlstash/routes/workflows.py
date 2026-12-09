@@ -400,7 +400,13 @@ from pixlstash.utils.adapter_header import (
     FILE_VAE,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.known_base_models import family_label, family_of, modality_of
+from pixlstash.utils.known_base_models import (
+    SOURCE_FILENAME,
+    family_label,
+    family_of,
+    identify,
+    modality_of,
+)
 from pixlstash.utils.model_utils import quant_from_filename
 from pixlstash.utils.comfyui_utilities import NotAWorkflowError, check_comfy_workflow
 from pixlstash.hub.workflow_origin import FILE_ORIGIN, INBOX_ORIGIN
@@ -2886,6 +2892,58 @@ def _mark_live_downloads(
         name = os.path.basename(str(entry["file"]).replace("\\", "/")).casefold()
         if name in sources:
             entry["downloadable"] = True
+
+
+# ComfyUI's model folder, as `missing_models` names it -> the shelf's kind of
+# file a copy for it is filed as. A file the shelf has not classified yet
+# counts too: it is still on the shelf.
+_SHELF_KIND_OF_FOLDER = {
+    "checkpoints": FILE_CHECKPOINT,
+    "diffusion_models": FILE_CHECKPOINT,
+    "vae": FILE_VAE,
+    "text_encoders": FILE_TEXT_ENCODER,
+    "loras": FILE_ADAPTER,
+    "controlnet": FILE_CONTROLNET,
+    "upscale_models": FILE_UPSCALER,
+}
+
+
+def _mark_shelf_copies(groups: list[RunGroup], hub) -> None:
+    """Mark ``on_shelf`` each missing model PixlStash's shelf has a copy of.
+
+    Present only when true, like ``downloadable``: the shelf has it, but this
+    run cannot load it from there (ComfyUI on another computer, two shelf
+    files of that name). Without it the file is in neither PixlStash nor
+    ComfyUI, and the Run popup says so. A model a loader names by digest is
+    looked up by its digest; any other by name among shelf files of its
+    folder's kind, so a LoRA of the same name is no checkpoint. A folder of
+    no known kind is never marked.
+    """
+    holds_digest = _shelf_holds_digest(hub)
+    for group in groups:
+        for reason in group.reasons:
+            if reason.get("code") != run_service.MISSING_MODELS:
+                continue
+            for model in reason.get("models") or []:
+                if not isinstance(model, dict) or not model.get("file"):
+                    continue
+                digest = model.get("sha256")
+                kind = _SHELF_KIND_OF_FOLDER.get(model.get("folder"))
+                held = (
+                    holds_digest(str(digest).lower())
+                    if digest
+                    else kind is not None
+                    and hub.fetchone(
+                        "SELECT 1 FROM model m JOIN model_file f "
+                        "ON f.model_id = m.id AND f.state = 'present' "
+                        "WHERE lower(m.filename) = ? AND m.file_kind IN (?, ?) "
+                        "LIMIT 1",
+                        (normalized_filename(str(model["file"])), kind, FILE_UNKNOWN),
+                    )
+                    is not None
+                )
+                if held:
+                    model["on_shelf"] = True
 
 
 class RunResult(BaseModel):
@@ -6825,6 +6883,8 @@ def create_router(server) -> APIRouter:
                                     {
                                         "file": (adapter.get("filenames") or [""])[-1],
                                         "folder": "loras",
+                                        # The shelf's own LoRA, by digest.
+                                        "on_shelf": True,
                                     }
                                 ]
                             },
@@ -8872,6 +8932,9 @@ def create_router(server) -> APIRouter:
                 ),
             )
         _mark_live_downloads(planned, comfyui_url, object_info)
+        # Every group, not only a blocked batch: the notice's wording without
+        # the mark is "in neither PixlStash nor ComfyUI".
+        _mark_shelf_copies(planned, _hub())
         return Plan(
             body=body,
             groups=planned,
@@ -12152,6 +12215,9 @@ def create_router(server) -> APIRouter:
           are marked by their ``via``.
         * **It has the missing one's base model** (checkpoints):
           :func:`_replaced_base_model`, so it matches the LoRAs around it.
+          Where that says nothing, the base model the missing file's own name
+          reads as by whole tokens (``identify``'s ``filename`` source, never
+          a fuzzy match), and then any checkpoint of its family.
           When no loadable checkpoint has it, every loadable one is offered
           instead, as when nothing says which it was, and the answer says it
           is not narrowed. A missing checkpoint with nothing to pick is a
@@ -12232,8 +12298,26 @@ def create_router(server) -> APIRouter:
             wanted,
             [m for m in models.values() if m.file_kind == kind and m.id not in hidden],
         )
+        # Whether *base_model* is only what the missing file's name reads as.
+        by_name = False
+
+        def held(verdict: str | None) -> bool:
+            """Whether a checkpoint of *verdict* is offered as a match."""
+            return verdict in (None, "likely") or (by_name and verdict == "maybe")
+
         if kind == FILE_CHECKPOINT:
             base_model = _replaced_base_model(graph, models, index, wanted)
+            if base_model is None:
+                # Neither the shelf nor the graph's LoRAs say: the file's own
+                # name, read as the shelf reads a scanned file's
+                # (`krea2_turbo_int8_convrot` is Krea 2 Turbo). A name says
+                # the family more surely than the release, so the offer is
+                # held to the family: any Krea 2 on the shelf, not only Turbo.
+                # Only a whole-token match: a fuzzy one (`hunyuan` inside a
+                # longer word) is a guess the owner cannot correct here.
+                guess, source = identify([], [replacing])
+                if source == SOURCE_FILENAME:
+                    base_model, by_name = guess, True
             shelf = sorted(
                 (
                     m
@@ -12246,7 +12330,7 @@ def create_router(server) -> APIRouter:
             )
             for m in shelf:
                 verdict = _checkpoint_verdict(m.base_model, base_model)
-                same = grouped or verdict in (None, "likely")
+                same = grouped or held(verdict)
                 (candidates if same else wider).append(
                     ModelFixCandidate(
                         id=m.id,
@@ -12393,7 +12477,7 @@ def create_router(server) -> APIRouter:
             # Nothing was held back, so narrowed says whether it would be.
             # The likely name match is offered ungrouped whatever its base
             # model, so it counts here too.
-            narrowed = any(c.verdict == "likely" or c.likely for c in found)
+            narrowed = any(held(c.verdict) or c.likely for c in found)
         if found:
             return found, None, narrowed, base_model
         if wider:
