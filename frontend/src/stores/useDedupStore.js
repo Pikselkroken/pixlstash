@@ -2703,6 +2703,7 @@ export const useDedupStore = defineStore("dedup", () => {
     let cleared = 0;
     let returned = 0;
     let recorded = false;
+    let failure = null;
     const gestureId = newOperationBatchId();
     for (const signature of signatures) {
       try {
@@ -2711,7 +2712,7 @@ export const useDedupStore = defineStore("dedup", () => {
         if (result?.group_returned_to_queue) returned += 1;
         if (result?.batch_id) recorded = true;
       } catch (err) {
-        error.value = err;
+        failure = err;
         console.warn(`[dedup] failed to reopen group ${signature}`, err);
         break;
       }
@@ -2723,6 +2724,8 @@ export const useDedupStore = defineStore("dedup", () => {
       // One receipt per GESTURE, mirroring stack(): the batch is one undo step.
       if (recorded) narrateVerdictOperation();
     }
+    // Set after the reload, which clears it, so the caller can report why.
+    if (failure) error.value = failure;
     return { cleared, returned };
   }
 
@@ -2992,6 +2995,7 @@ export const useDedupStore = defineStore("dedup", () => {
       failures: [],
     };
     const seen = new Set();
+    let failure = null;
     autoStackProgress.value = { done: 0, total };
     try {
       for (;;) {
@@ -3021,6 +3025,7 @@ export const useDedupStore = defineStore("dedup", () => {
         if (!fresh.length) break;
       }
     } catch (err) {
+      failure = err;
       error.value = err;
       console.warn("[dedup] failed to run the auto-stack", err);
       if (!report.groups) {
@@ -3045,6 +3050,8 @@ export const useDedupStore = defineStore("dedup", () => {
       busy.value = false;
       autoStackProgress.value = null;
     }
+    // Set after the reload, which clears it, so the caller can report why.
+    if (failure) error.value = failure;
     return report;
   }
 
