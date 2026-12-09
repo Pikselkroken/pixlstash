@@ -114,7 +114,7 @@
       </template>
 
       <template v-else-if="selectedSet">
-        <ul class="skin-detail__rows" aria-label="Layers in this set">
+        <ul class="skin-detail__rows" aria-label="Layers in this set" :aria-busy="previewBusy ? 'true' : 'false'">
           <li
             v-for="layer in members"
             :key="layer.id"
@@ -181,23 +181,43 @@
                 </div>
               </v-menu>
             </div>
-            <!-- The whole layer's slider: how much of it shows (for moles, their darkness). -->
-            <label class="skin-detail__strength">
-              <v-icon size="16" class="skin-detail__glyph" aria-hidden="true">mdi-eye-outline</v-icon>
-              <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
-              <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
-              <input
-                type="range"
-                :min="rangeOf(layer.kind).min"
-                :max="rangeOf(layer.kind).max"
-                step="0.01"
-                :value="drafts[layer.id] ?? layer.strength"
-                :aria-valuetext="fmt(drafts[layer.id] ?? layer.strength)"
-                :data-testid="`skin-detail-strength-${layer.id}`"
-                @input="setDraft(layer.id, Number($event.target.value))"
-              />
-              <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
-            </label>
+            <!-- The whole layer's slider: how much of it shows (for moles, their darkness). The eye
+                 switches the layer off for this run's preview and Apply, keeping its strength. -->
+            <div class="skin-detail__strength">
+              <button
+                type="button"
+                class="skin-detail__eye"
+                :aria-pressed="isHidden(layer) ? 'true' : 'false'"
+                :aria-label="`Hide ${layer.name}`"
+                :data-testid="`skin-detail-eye-${layer.id}`"
+                @click="toggleHidden(layer.id)"
+              >
+                <v-icon size="16" aria-hidden="true">{{
+                  isHidden(layer) ? "mdi-eye-off-outline" : "mdi-eye-outline"
+                }}</v-icon>
+                <Tooltip
+                  :text="isHidden(layer) ? 'Show this layer' : 'Hide this layer'"
+                  activator="parent"
+                  :describe="false"
+                />
+              </button>
+              <label class="skin-detail__slider">
+                <Tooltip text="Visibility of the whole layer" activator="parent" :describe="false" />
+                <span class="skin-detail__sr">Visibility of {{ layer.name }}</span>
+                <input
+                  type="range"
+                  :min="rangeOf(layer.kind).min"
+                  :max="rangeOf(layer.kind).max"
+                  step="0.01"
+                  :value="drafts[layer.id] ?? layer.strength"
+                  :aria-valuetext="fmt(drafts[layer.id] ?? layer.strength)"
+                  :disabled="isHidden(layer)"
+                  :data-testid="`skin-detail-strength-${layer.id}`"
+                  @input="setDraft(layer.id, Number($event.target.value))"
+                />
+                <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
+              </label>
+            </div>
             <SkinDetailLayerEditor
               v-if="editor?.layer.id === layer.id"
               :key="editor.key"
@@ -309,11 +329,13 @@ import { useNoticeStore } from "../../stores/useNoticeStore.js";
  * @emits run-plugin - the Lightbox's plugin request (`skin_detail`, compare).
  * @emits preview - `{url, label}` while a set is previewed, or null. The
  *   Lightbox draws it over the picture; the URL is an object URL from the api.
+ * @emits preview-busy - true while a preview is being drawn, false once it
+ *   lands, fails or is no longer wanted. The Lightbox shows it over the picture.
  */
 const props = defineProps({
   picture: { type: Object, default: null },
 });
-const emit = defineEmits(["run-plugin", "preview"]);
+const emit = defineEmits(["run-plugin", "preview", "preview-busy"]);
 
 const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
@@ -355,6 +377,10 @@ const changed = computed(
   () => !!selectedSet.value && changedLayerIds(strengthsOf(selectedSet.value), drafts.value).length > 0,
 );
 const previewing = ref(false);
+/** A preview is asked for and has not landed yet. */
+const previewBusy = ref(false);
+/** Layers switched off for this run with the eye: left out of the preview and Apply, strengths kept. */
+const hidden = ref([]);
 
 function rangeOf(kind) {
   return strengthRange(skin.limits.value, kind) ?? { min: 0, max: 1, default: 1 };
@@ -367,6 +393,14 @@ function otherSetsOf(layer) {
 }
 function setDraft(layerId, value) {
   drafts.value = { ...drafts.value, [layerId]: value };
+}
+function isHidden(layer) {
+  return hidden.value.includes(layer.id);
+}
+function toggleHidden(layerId) {
+  hidden.value = hidden.value.includes(layerId)
+    ? hidden.value.filter((id) => id !== layerId)
+    : [...hidden.value, layerId];
 }
 
 // ---- people on the picture ------------------------------------------------
@@ -428,12 +462,14 @@ watch(
 watch(personId, () => {
   selectedSetId.value = null;
   drafts.value = {};
+  hidden.value = [];
   editor.value = null;
   layerDraft.value = null;
 });
 
 watch(selectedSetId, () => {
   drafts.value = {};
+  hidden.value = [];
   editor.value = null;
   layerDraft.value = null;
 });
@@ -463,7 +499,12 @@ async function buildPeople() {
     const first = data.sets?.[0];
     if (first) picks.push({ characterId: p.id, set: first });
   }
-  return peopleParam(picks);
+  const out = peopleParam(picks);
+  // Only layers still in the set: the server refuses a layer that is not.
+  const off = members.value.filter((l) => isHidden(l)).map((l) => String(l.id));
+  const mine = out[String(person.value?.id)];
+  if (mine && off.length) mine.hidden = off;
+  return out;
 }
 
 function membersWithDrafts() {
@@ -481,6 +522,7 @@ function clearPreview() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   previewing.value = false;
+  previewBusy.value = false;
   emit("preview", null);
 }
 
@@ -512,8 +554,12 @@ async function refreshPreview() {
       key: "skin-detail-preview",
     });
     clearPreview();
+  } finally {
+    if (seq === previewSeq) previewBusy.value = false;
   }
 }
+
+watch(previewBusy, (busy) => emit("preview-busy", busy));
 
 watch(
   () => [
@@ -522,12 +568,14 @@ watch(
     selectedSetId.value,
     JSON.stringify(drafts.value),
     JSON.stringify(layerDraft.value),
+    JSON.stringify(hidden.value),
     skin.layers.value,
   ],
   () => {
     clearTimeout(previewTimer);
     // An answer still out was asked for what is no longer chosen: it must not land.
     previewSeq += 1;
+    previewBusy.value = true;
     previewTimer = setTimeout(refreshPreview, 120);
   },
   { deep: true },
@@ -559,6 +607,7 @@ onUnmounted(() => {
   // A preview still in flight must not land (and leak its object URL) after this.
   previewSeq += 1;
   clearPreview();
+  emit("preview-busy", false);
 });
 
 // ---- strengths -------------------------------------------------------------
@@ -834,6 +883,33 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   pointer-events: none;
   object-fit: contain;
 }
+
+/* Over the picture, not zoomed with it, while a preview is being drawn. */
+.skin-detail-busy {
+  position: absolute;
+  top: var(--space-4);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-floating);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-h);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  background-color: rgb(var(--v-theme-dark-surface));
+  color: rgb(var(--v-theme-on-dark-surface));
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
+/* A status readout keeps spinning when motion is reduced (design manual §11). */
+@media (prefers-reduced-motion: reduce) {
+  .skin-detail-busy .mdi-spin::before {
+    animation-duration: 2s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
 </style>
 
 <style scoped>
@@ -922,8 +998,33 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   font-size: var(--text-xs);
 }
 
+.skin-detail__slider {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
 .skin-detail__strength input {
   flex: 1;
+}
+.skin-detail__eye {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: rgb(var(--v-theme-on-surface));
+  cursor: pointer;
+}
+.skin-detail__eye:hover {
+  background: var(--hover-wash);
+}
+.skin-detail__eye:focus-visible {
+  box-shadow: var(--focus-ring-inset);
+  outline: none;
 }
 
 .skin-detail__strength output {

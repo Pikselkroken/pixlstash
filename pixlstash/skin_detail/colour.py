@@ -70,13 +70,23 @@ def add_lab(img_bgr, d):
 
 def apply_drop(img_bgr, D, tint, exponent=2.2):
     """A picture-sized drop D (0..1) of the sRGB-encoded value as a CIELAB change: encoded x (1 - D) is about
-    Y x (1 - D)^2.2, so L* + 16 scales by (1 - D)^(2.2 / 3); a* and b* move by tint per unit of dL*."""
-    lab = bgr_to_lab(img_bgr).astype(np.float64)
-    dL = (lab[..., 0] + 16.0) * (np.power(1.0 - D, exponent / 3.0) - 1.0)
+    Y x (1 - D)^2.2, so L* + 16 scales by (1 - D)^(2.2 / 3); a* and b* move by tint per unit of dL*.
+
+    Only the box where D is not zero is converted: where D is zero the CIELAB round trip gives back every
+    8-bit colour exactly, so the pixels outside it are copied as they are."""
+    out = np.array(img_bgr, np.uint8, copy=True)
+    ys, xs = np.nonzero(D)
+    if not len(ys):
+        return out
+    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    d = D[box]
+    lab = bgr_to_lab(img_bgr[box]).astype(np.float64)
+    dL = (lab[..., 0] + 16.0) * (np.power(1.0 - d, exponent / 3.0) - 1.0)
     lab[..., 0] += dL
     lab[..., 1] += tint[0] * dL
     lab[..., 2] += tint[1] * dL
-    return np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
+    out[box] = np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
+    return out
 
 
 def luminance(bgr):
