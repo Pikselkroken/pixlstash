@@ -50,7 +50,7 @@ from pixlstash.services import dedup_tier_service as tiers
 from pixlstash.services import dedup_verdict_service as verdicts
 from pixlstash.services import keep_cover_only_service, operation_log_service
 from pixlstash.services import set_lock_service as set_locks
-from pixlstash.services.dedup_tier_service import TierPolicy
+from pixlstash.services.dedup_tier_service import DedupScope, ScopeType, TierPolicy
 from pixlstash.services.dedup_verdict_service import DedupVerdictError
 
 
@@ -3151,6 +3151,83 @@ def test_the_dry_run_measures_a_partly_stacked_group_against_the_kept_leader(
     ]
     assert summary["groups"] == 2
     assert summary["covers_gaining_tags"] == 0
+
+
+def test_the_dry_run_counts_a_cover_gaining_a_tag_once_across_overlapping_groups(
+    server,
+):
+    """An earlier scan grouped {a, b}, and a later one {a, b, c}. The run stacks
+    {a, b} under a, which gains b's tag, then applies {a, b, c} under a, which
+    gains c's tag, so the preview counts one cover gaining tags.
+    """
+    a, b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "smart_score": 4.0},
+            {"pixel_sha": "aaa", "smart_score": 1.0, "tags": ["only on b"]},
+        ],
+    )
+    _scan(server)
+    (c,) = _seed(
+        server, [{"pixel_sha": "aaa", "smart_score": 9.0, "tags": ["only on c"]}]
+    )
+    _scan(server)
+    planned = _planned_signatures(server)
+    assert [_preselected_cover(server, sig) for sig in planned] == [a, c]
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["groups"] == 2
+    assert summary["covers_gaining_tags"] == 1
+
+
+def test_the_dry_run_measures_a_cover_against_what_earlier_unions_gave(server):
+    """Scans of three sets grouped {x, y}, {p, q, r} and {x, y, p, r}. The run
+    stacks the first under x and the second under p, whose union gives p and r
+    the tag q carries, then applies the third under x, which takes that tag from
+    them although q is not in the group. So two covers gain a tag.
+    """
+    x, y, p, q, r = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "smart_score": 9.0},
+            {"pixel_sha": "aaa", "smart_score": 1.0},
+            {"pixel_sha": "aaa", "smart_score": 4.0},
+            {"pixel_sha": "aaa", "smart_score": 1.0, "tags": ["only on q"]},
+            {"pixel_sha": "aaa", "smart_score": 1.0},
+        ],
+    )
+
+    def scan_set(name, members):
+        def add_set(session):
+            picture_set = PictureSet(name=name)
+            session.add(picture_set)
+            session.commit()
+            session.refresh(picture_set)
+            for picture_id in members:
+                session.add(
+                    PictureSetMember(set_id=int(picture_set.id), picture_id=picture_id)
+                )
+            session.commit()
+            return int(picture_set.id)
+
+        scope = DedupScope(
+            scope_type=ScopeType.SET, scope_id=str(_run(server, add_set))
+        )
+        _run(server, tiers.run_scan_now_in_session, TierPolicy(), scope)
+
+    scan_set("first", [x, y])
+    scan_set("second", [p, q, r])
+    scan_set("third", [x, y, p, r])
+    planned = _planned_signatures(server)
+    assert [_preselected_cover(server, sig) for sig in planned] == [x, p, x]
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["groups"] == 3
+    assert summary["covers_gaining_tags"] == 2
 
 
 def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():

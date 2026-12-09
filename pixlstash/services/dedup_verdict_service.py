@@ -612,12 +612,15 @@ def _dry_run_summary_in_session(
     when some other member of its group already carries something the cover does
     not (which is exactly what :func:`apply_metadata_union_in_session` would then
     copy onto it), and a cover from outside the group's members gains nothing.
+    Each applied group's union is replayed as well, so a group sharing members
+    with an earlier one is measured against what they will carry by then.
 
     Returns:
         ``groups_by_tier`` (always keyed by every tier, zero-filled),
         ``pictures``, ``covers_gaining_tags``, ``covers_gaining_score`` and
         ``covers_gaining_metadata`` (the union of the previous two - the row the
-        design's dialog promises).
+        design's dialog promises). The cover figures count distinct covers, since
+        two groups can share one.
 
         ``pictures`` counts the **distinct stack-expanded** set the run would
         move (B4): a group that folds an existing stack in reparents that
@@ -761,6 +764,8 @@ def _dry_run_summary_in_session(
     # picture of the same stack, and both would then fold that whole stack in.
     # Summing would promise its members twice.
     moved: set[int] = set()
+    tag_gainers: set[int] = set()
+    score_gainers: set[int] = set()
     for group in groups:
         member_ids = members_by_group.get(int(group.id), [])
         roots = list(dict.fromkeys(root_unit(pid) for pid in member_ids))
@@ -794,20 +799,27 @@ def _dry_run_summary_in_session(
         for root in roots[1:]:
             parent_unit[root] = roots[0]
         kept_cover[roots[0]] = cover_id
-        if cover_id not in member_ids:
-            # A kept cover from another group: the union runs over this group's
-            # members only, so it gains nothing.
-            continue
-        others = [pid for pid in member_ids if pid != cover_id]
-        gains_tags = any(
-            tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others
-        )
-        gains_score = any(
-            int(scores.get(pid) or 0) > int(scores.get(cover_id) or 0) for pid in others
-        )
-        summary["covers_gaining_tags"] += int(gains_tags)
-        summary["covers_gaining_score"] += int(gains_score)
-        summary["covers_gaining_metadata"] += int(gains_tags or gains_score)
+        # A kept cover from another group is not a member: the union runs over
+        # this group's members only, so it gains nothing.
+        if cover_id in member_ids:
+            others = [pid for pid in member_ids if pid != cover_id]
+            if any(tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others):
+                tag_gainers.add(cover_id)
+            if any(
+                int(scores.get(pid) or 0) > int(scores.get(cover_id) or 0)
+                for pid in others
+            ):
+                score_gainers.add(cover_id)
+        # The union itself: every member takes every member's tags and the best
+        # score, as :func:`apply_metadata_union_in_session` writes them.
+        union_tags = set().union(*(tags_by_picture[pid] for pid in member_ids))
+        best_score = max(int(scores.get(pid) or 0) for pid in member_ids)
+        for pid in member_ids:
+            tags_by_picture[pid] = set(union_tags)
+            scores[pid] = best_score
+    summary["covers_gaining_tags"] = len(tag_gainers)
+    summary["covers_gaining_score"] = len(score_gainers)
+    summary["covers_gaining_metadata"] = len(tag_gainers | score_gainers)
     summary["pictures"] = len(moved)
     return summary
 
