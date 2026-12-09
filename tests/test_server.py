@@ -2994,6 +2994,70 @@ def _sqlite_variables_capped(server):
         engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "variant", ["set", "set-sorted", "person", "people", "hidden-tags"]
+)
+def test_text_search_over_a_scope_beyond_the_sqlite_variable_limit(
+    server, client, monkeypatch, variant
+):
+    """A text search scoped to more pictures than SQLite will bind succeeds.
+
+    Each variant reaches a different read of the whole scope: the set scope
+    inside the search itself, the sorted re-read of the results, a person's
+    pictures, several people's pictures, and the hidden-tags check on the
+    results. The search is run once on the normal connection limit and once
+    with every new connection capped below the scope size; both must answer
+    the same rows, in the same order, with the same scores, and that order
+    must be the one the seeded embeddings define.
+    """
+    vault = server.vault
+    with contextlib.ExitStack() as cleanup:
+        cleanup.enter_context(_background_work_stopped(server))
+        monkeypatch.setattr(
+            vault,
+            "generate_text_embedding",
+            lambda text: np.full(384, 0.5, dtype=np.float32),
+        )
+        monkeypatch.setattr(
+            vault,
+            "generate_clip_text_embedding",
+            lambda text: np.full(512, 0.25, dtype=np.float32),
+        )
+        set_id, character_id, ranked, hidden = _seed_large_scope(
+            server, client, with_hidden_tags=variant == "hidden-tags"
+        )
+        params = {"query": "test query", "threshold": 0.0}
+        expected = ranked
+        if variant == "set":
+            params["set_id"] = set_id
+        elif variant == "set-sorted":
+            # No picture has a size, so the sort falls through to its id
+            # tie-break: ascending ids, unlike the score order.
+            params.update(set_id=set_id, sort="IMAGE_SIZE", descending="false")
+            expected = sorted(ranked)
+        elif variant == "person":
+            params["character_id"] = character_id
+        elif variant == "people":
+            params.update(character_ids=character_id, character_mode="union")
+        else:
+            cleanup.enter_context(_hidden_tags_configured(client))
+            params.update(set_id=set_id, apply_tag_filter="true")
+            expected = [pid for pid in ranked if pid not in hidden]
+            assert hidden and len(expected) > _CAPPED_VARIABLE_LIMIT
+
+        def search():
+            resp = client.get("/pictures/search", params=params)
+            assert resp.status_code == 200, resp.text
+            return [(row["id"], row["likeness_score"]) for row in resp.json()]
+
+        uncapped = search()
+        assert [pid for pid, _ in uncapped] == expected
+
+        with _sqlite_variables_capped(server):
+            capped = search()
+        assert capped == uncapped
+
+
 # Stacks inside the large set: (cover, member) pairs clear of the ids the
 # hidden-tags seed tags, and one stack whose cover is outside the set.
 _PAIR_STACKS = [(cover, cover + 1) for cover in range(3, 1000, 20)]

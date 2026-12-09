@@ -114,9 +114,10 @@ def _fetch_hidden_picture_ids(server, request: Request, picture_ids: list[int]):
     hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
 
     def fetch_hidden(session: Session, ids: list[int], tags: set[str]):
+        id_scope = scope_id_subquery(session, ids, name="_pixlstash_hidden_check_ids")
         rows = session.exec(
             select(Tag.picture_id).where(
-                Tag.picture_id.in_(ids),
+                Tag.picture_id.in_(id_scope),
                 Tag.tag.is_not(None),
                 func.lower(Tag.tag).in_(tags),
             )

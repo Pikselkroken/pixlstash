@@ -916,6 +916,13 @@ class Picture(LibraryScoped, table=True):
         # Imported lazily to avoid a circular import (predicate_filter imports Picture).
         from pixlstash.utils.query.predicate_filter import PredicateFilter
 
+        # The statement tests the candidates twice (tags and pictures).
+        candidate_scope = (
+            _picture_id_filter(session, candidate_ids, repeated=True)
+            if candidate_ids
+            else None
+        )
+
         # 1. SBERT embedding for tag search (Text-to-Text)
         if query_embedding is None:
             logger.warning("Semantic search: Failed to generate SBERT embedding.")
@@ -941,8 +948,8 @@ class Picture(LibraryScoped, table=True):
             ).label("min_tag_dist"),
         ).group_by(Tag.picture_id)
 
-        if candidate_ids:
-            tag_query = tag_query.where(Tag.picture_id.in_(candidate_ids))
+        if candidate_scope is not None:
+            tag_query = tag_query.where(Tag.picture_id.in_(candidate_scope))
 
         tag_subq = tag_query.subquery()
 
@@ -1038,8 +1045,8 @@ class Picture(LibraryScoped, table=True):
             for rel_attr in rel_attrs:
                 stmt = stmt.options(selectinload(rel_attr))
 
-        if candidate_ids:
-            stmt = stmt.where(cls.id.in_(candidate_ids))
+        if candidate_scope is not None:
+            stmt = stmt.where(cls.id.in_(candidate_scope))
 
         # Lifecycle + intrinsic predicates via the shared compiler.  semantic_search
         # carries a subset of the vocabulary (no hidden-tags / confidence / face /
