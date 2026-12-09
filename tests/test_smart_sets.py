@@ -147,6 +147,8 @@ def test_the_rule_keeps_only_what_says_which_pictures():
             "needs one person's character_id",
             id="character_id-5000-digits",
         ),
+        (f"character_ids={2**63}", "Invalid character_ids"),
+        ("character_ids=1_0", "Invalid character_ids"),
     ],
 )
 def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad, refusal):
@@ -489,6 +491,34 @@ def test_a_person_id_that_is_no_number_is_answered_as_any_other(
         answers = []
         for character_id in (person, "nobody"):
             r = client.get(path, params={"character_id": character_id, **extra})
+            assert r.status_code == 200, (path, r.text)
+            answers.append(r.json())
+        assert answers[0] == answers[1], path
+
+
+@pytest.mark.parametrize(
+    "person", [pytest.param(str(2**63), id="past-64-bits"), "٣", " 1", "1_0"]
+)
+def test_a_character_ids_value_that_is_no_person_id_is_ignored(
+    env, monkeypatch, person
+):
+    """``int()`` would read the last three as people 3, 1 and 10, and the
+    first is past what a database id holds."""
+    server, client = env
+    # A tag of its own: the stats keep an answer for a minute per query.
+    tag = f"smart-ignored-{uuid.uuid4().hex}"
+    _pictures(server, tag, [5])
+    # No text encoder, so the search needs no model.
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda _q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda _q: None)
+    for path, extra in (
+        ("/pictures", {"tag": tag, "fields": "id"}),
+        ("/pictures/search", {"query": "picture"}),
+        ("/pictures/stats", {"tag": tag}),
+    ):
+        answers = []
+        for params in ({**extra, "character_ids": person}, extra):
+            r = client.get(path, params=params)
             assert r.status_code == 200, (path, r.text)
             answers.append(r.json())
         assert answers[0] == answers[1], path

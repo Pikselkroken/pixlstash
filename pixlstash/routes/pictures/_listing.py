@@ -814,11 +814,10 @@ def select_pictures_for_listing(
             if isinstance(_character_ids_raw, list)
             else [_character_ids_raw]
         ):
-            try:
-                _cid = int(_v)
-                if _cid > 0:
-                    character_id_list.append(_cid)
-            except (TypeError, ValueError):
+            _cid = numeric_id(_v)
+            if _cid:
+                character_id_list.append(_cid)
+            else:
                 logger.warning(
                     "Ignoring invalid character_ids value %r in /pictures request",
                     _v,

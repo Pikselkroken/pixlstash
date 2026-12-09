@@ -250,11 +250,10 @@ def register_routes(router, server):
             search_character_ids_raw = request.query_params.getlist("character_ids")
             search_character_id_list = []
             for _v in search_character_ids_raw:
-                try:
-                    _cid = int(_v)
-                    if _cid > 0:
-                        search_character_id_list.append(_cid)
-                except (TypeError, ValueError):
+                _cid = numeric_id(_v)
+                if _cid:
+                    search_character_id_list.append(_cid)
+                else:
                     logger.warning(
                         "Ignoring invalid character_ids value %r in /pictures/search request",
                         _v,

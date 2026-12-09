@@ -1253,12 +1253,9 @@ def register_routes(router, server):
         character_ids_raw = request.query_params.getlist("character_ids")
         character_id_list: list[int] = []
         for _v in character_ids_raw:
-            try:
-                _cid = int(_v)
-                if _cid > 0:
-                    character_id_list.append(_cid)
-            except (TypeError, ValueError):
-                continue
+            _cid = numeric_id(_v)
+            if _cid:
+                character_id_list.append(_cid)
         character_id_list = sorted(set(character_id_list))
         character_mode_raw = request.query_params.get("character_mode", "union")
         character_mode = (character_mode_raw or "union").strip().lower()
