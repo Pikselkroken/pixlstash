@@ -364,6 +364,8 @@ class TaskRunner:
         try:
             need_mb = max(0, int(task.estimated_vram_mb()))
         except Exception as exc:
+            # Not SystemExit, which _run turns into a failed task: a plugin
+            # that quits while estimating is the code this task would run next.
             logger.warning(
                 "Task %s (%s) VRAM estimate failed; asking for none: %s",
                 task.id,
