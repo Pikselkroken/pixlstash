@@ -106,9 +106,10 @@ function onPulseEnd(event) {
   if (event.animationName?.startsWith("ttp-glyph-land")) pulse.value = "";
 }
 
-// The load graph: one sample per active poll (the store's 2 s cadence), the
-// newest point always the live count so a change shows at once.
-const GRAPH_W = 24;
+// The load graph: a sample every 2 s (the store's poll while work runs), the
+// newest point always the live count so a change shows at once. 20px wide, so
+// the narrow fold's pill grows by 2px over the 18px glyph it replaced.
+const GRAPH_W = 20;
 const GRAPH_H = 16;
 const SAMPLES = 30;
 const SAMPLE_MS = 2000;
@@ -116,7 +117,10 @@ const SAMPLE_MS = 2000;
 const MIN_CEILING = 4;
 const history = ref(Array(SAMPLES - 1).fill(0));
 const sampler = setInterval(() => {
-  history.value = [...history.value.slice(1), tasksStore.activeCount];
+  const n = tasksStore.activeCount;
+  // Idle with a flat history: nothing would move, so do not re-render.
+  if (!n && history.value.every((v) => !v)) return;
+  history.value = [...history.value.slice(1), n];
 }, SAMPLE_MS);
 onBeforeUnmount(() => clearInterval(sampler));
 
@@ -161,7 +165,8 @@ const label = computed(() => {
   stroke-linejoin: round;
 }
 
-/* The same filled sparkline as the task rows' (TasksPanel). */
+/* A filled sparkline, as the task rows draw theirs (TasksPanel), but in the
+   pill's own colour so it turns amber with it. */
 .ttp-graph-area {
   fill: currentColor;
   fill-opacity: 0.18;
