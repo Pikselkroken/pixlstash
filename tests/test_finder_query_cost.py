@@ -679,6 +679,27 @@ def test_keeping_models_in_memory_survives_the_finder_running_dry(tmp_path):
             FaceExtractionTask.release_detection_models = original
 
 
+def test_face_extraction_probe_reads_picture_rows_only_for_faceless_ids(tmp_path):
+    """The no-face check walks ids through a covering index, so a picture row,
+    embeddings and all, is read only for a picture with no face rows."""
+    from pixlstash.tasks.missing_face_extraction_finder import (
+        MissingFaceExtractionFinder,
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+
+        needle = "not (exists (select 1 from face"
+        with _StatementRecorder(vault.db._engine, needle) as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: MissingFaceExtractionFinder.fetch_missing_features(s, 8)
+            )
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert "SCAN picture" not in plan, plan
+        assert any("picture_1 USING COVERING INDEX" in line for line in plan), plan
+
+
 def test_a_tag_drain_leaves_wd14_to_the_idle_sweep(tmp_path):
     """The drain used to tear the WD14 session down; with per-row dependencies
     a finder drains many times per pass, so the session now outlives the drain

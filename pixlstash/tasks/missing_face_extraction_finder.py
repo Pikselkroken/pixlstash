@@ -2,7 +2,7 @@ import threading
 from typing import Callable
 
 from sqlmodel import Session, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from pixlstash.db_models import Picture
 from pixlstash.utils.service.scope_table import scope_id_subquery
@@ -138,7 +138,12 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
     @staticmethod
     def fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
         """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*."""
-        stmt = select(Picture).where(~Picture.faces.any())
+        # The no-face check runs on an alias walked through a covering index.
+        # Ordered by id, the plain form scans the picture table and reads every
+        # row, embeddings and all, when no picture is left to scan.
+        candidate = aliased(Picture)
+        faceless = select(candidate.id).where(~candidate.faces.any())
+        stmt = select(Picture).where(Picture.id.in_(faceless))
         if suppressed_ids:
             # At the query, not in `_filter_and_claim`: a run of undecodable
             # pictures long enough to fill the window would otherwise hand back
