@@ -20,6 +20,7 @@ from pixlstash.utils.caption_file_utils import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import real_path
+from pixlstash.utils.sql_chunking import chunked
 from pixlstash.stacking import (
     assign_picture_to_stack,
     get_or_create_stack_for_picture,
@@ -202,11 +203,49 @@ class WatchFolderImportTask(BaseTask):
     def _remove_unsaved_copies(self) -> None:
         """Remove the library files and thumbnails of the pictures not saved.
 
-        A file that will not go is logged, so the error that stopped the import
-        is the one raised.
+        A batch slower than the library scan's settle window can have a copy
+        indexed by that scan before the save fails. That copy is the scan's
+        picture now, and the retry finds it by its hash, so it stays. A file
+        that will not go is logged, so the error that stopped the import is
+        the one raised.
         """
-        for pic in self._unsaved:
+        unsaved, self._unsaved = self._unsaved, []
+        if not unsaved:
+            return
+
+        def indexed_paths(session: Session, paths: list[str]) -> set[str]:
+            found: set[str] = set()
+            for chunk in chunked(paths):
+                found.update(
+                    session.exec(
+                        select(Picture.file_path).where(Picture.file_path.in_(chunk))
+                    ).all()
+                )
+            return found
+
+        try:
+            indexed = self._db.run_immediate_read_task(
+                indexed_paths, [pic.file_path for pic in unsaved]
+            )
+        except Exception as exc:
+            logger.error(
+                "Keeping the %d library files written for watched files whose "
+                "pictures were not saved: could not read which of them the "
+                "library scan has indexed, and it will index the others: %s",
+                len(unsaved),
+                exc,
+            )
+            return
+        for pic in unsaved:
             copy = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+            if pic.file_path in indexed:
+                logger.warning(
+                    "Keeping %s, written for watched file %s: the library scan "
+                    "indexed it before the save failed",
+                    copy,
+                    pic.original_file_name,
+                )
+                continue
             logger.warning(
                 "Removing %s, written for watched file %s: its picture was not saved",
                 copy,
@@ -222,7 +261,6 @@ class WatchFolderImportTask(BaseTask):
                     exc,
                 )
             ImageUtils.remove_thumbnail(self._db.image_root, pic.file_path)
-        self._unsaved = []
 
     def _import_candidates(self):
         stack_assignments = []
