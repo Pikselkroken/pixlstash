@@ -90,6 +90,32 @@ export function backendStdio(platform: NodeJS.Platform): { stdio: IOType[]; shel
     : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3' };
 }
 
+/**
+ * Spawn the backend with the shell pipe where {@link backendStdio} puts it, and
+ * tell the backend which descriptor that is.
+ */
+export function spawnBackend(
+  python: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  detached: boolean,
+): ChildProcess {
+  const { stdio, shellFd } = backendStdio(process.platform);
+  const child = spawn(python, args, {
+    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: shellFd },
+    detached,
+    stdio,
+  });
+  // Nothing is sent over the shell pipe, but an 'error' on its socket with no
+  // listener would throw in the main process.
+  if (shellFd) {
+    child.stdio[Number(shellFd)]?.on('error', (e) =>
+      console.warn(`[backend] shell pipe: ${e.message}`),
+    );
+  }
+  return child;
+}
+
 /** True if *port* can be bound on loopback right now. */
 function portIsFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -428,7 +454,6 @@ export class ServerProcess {
     recovery: StartupRecovery = {},
   ): Promise<RunningServer> {
     const python = isDevBackend() ? devInterpreter() : bundledInterpreter();
-    const { stdio, shellFd } = backendStdio(process.platform);
     if (!existsSync(python)) {
       throw new Error(`Backend interpreter not found: ${python}`);
     }
@@ -484,7 +509,6 @@ export class ServerProcess {
       // Force the inference device to match this runtime (the bundled env is
       // CPU-only); overrides default_device in the shared on-disk config.
       ...(device ? { PIXLSTASH_DEFAULT_DEVICE: device } : {}),
-      PIXLSTASH_DESKTOP_SHELL_FD: shellFd,
     };
 
     // The desktop app always runs its OWN config (under the pixlstash-desktop
@@ -503,21 +527,10 @@ export class ServerProcess {
     this.detached =
       process.platform !== 'win32' && process.env.PIXLSTASH_DESKTOP_SUPERVISED !== '1';
 
-    this.child = spawn(python, args, {
-      env,
-      detached: this.detached,
-      stdio,
-    });
+    this.child = spawnBackend(python, args, env, this.detached);
     this.exited = false;
     this.child.stdout?.pipe(this.logStream, { end: false });
     this.child.stderr?.pipe(this.logStream, { end: false });
-    // Nothing is sent over the shell pipe, but an 'error' on its socket with no
-    // listener would throw in the main process.
-    if (shellFd) {
-      this.child.stdio[Number(shellFd)]?.on('error', (e) =>
-        console.warn(`[backend] shell pipe: ${e.message}`),
-      );
-    }
 
     // Keep the tail of the backend's output so a startup crash (e.g. an
     // incompatible server-config.json that fails a startup check) reports its
