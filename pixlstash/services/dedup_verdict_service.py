@@ -1623,7 +1623,7 @@ def _still_poses_a_decision(session: Session, group_id: int) -> bool:
 
 
 def _touched_stack_leader(
-    session: Session, group_id: int, touched_picture_ids: set[int]
+    session: Session, group_id: int, batch_id: str
 ) -> Optional[int]:
     """The cover for a planned group an earlier group in the run partly stacked.
 
@@ -1634,26 +1634,39 @@ def _touched_stack_leader(
     folds in, it is a legal cover. With several touched stacks, the one holding
     the group's first touched member in member order wins.
 
+    The touched stacks are read from the run's stacked verdicts rather than
+    from what this request applied: the dialog pages a long run over several
+    requests under one batch id, and an earlier page's stack is touched too.
+
     Args:
         session: The run's session.
         group_id: The planned group.
-        touched_picture_ids: Every picture an applied group in this run changed.
+        batch_id: The run's batch id.
 
     Returns:
         The leader's picture id, or ``None`` when no live member was touched and
         the group keeps its preselection.
     """
-    if not touched_picture_ids:
-        return None
-    members = session.exec(
-        select(Picture.id, Picture.stack_id)
-        .join(DedupGroupMember, DedupGroupMember.picture_id == Picture.id)
-        .where(DedupGroupMember.group_id == group_id, Picture.deleted.is_(False))
-        .order_by(DedupGroupMember.position)
-    ).all()
-    stack_id = next(
-        (sid for pid, sid in members if int(pid) in touched_picture_ids), None
+    stacked_in_run = (
+        select(DedupVerdict.id)
+        .where(
+            DedupVerdict.stack_id == Picture.stack_id,
+            DedupVerdict.batch_id == batch_id,
+            DedupVerdict.verdict == VERDICT_STACKED,
+        )
+        .exists()
     )
+    stack_id = session.exec(
+        select(Picture.stack_id)
+        .join(DedupGroupMember, DedupGroupMember.picture_id == Picture.id)
+        .where(
+            DedupGroupMember.group_id == group_id,
+            Picture.deleted.is_(False),
+            stacked_in_run,
+        )
+        .order_by(DedupGroupMember.position)
+        .limit(1)
+    ).first()
     if stack_id is None:
         return None
     return session.exec(
@@ -1789,7 +1802,7 @@ def bulk_auto_stack_in_session(
                 session,
                 group.signature,
                 cover_picture_id=_touched_stack_leader(
-                    session, int(group.id), event_picture_ids
+                    session, int(group.id), batch_id
                 ),
                 batch_id=batch_id,
                 actor=actor,

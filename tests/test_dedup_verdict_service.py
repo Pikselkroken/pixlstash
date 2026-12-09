@@ -3079,6 +3079,31 @@ def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_group_touched(server)
     assert leaders == [stacked_a]
 
 
+def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_page_touched(server):
+    """The same shape as above, paged one group per request under one batch id,
+    as the dialog pages a long run: the second page applies the second group
+    under the leader the first page kept.
+    """
+    stacked_a, stacked_b, copy_a, copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+
+    for _page in range(2):
+        _run(server, verdicts.bulk_auto_stack_in_session, None, "paged", False, 1)
+
+    members = (stacked_a, stacked_b, copy_a, copy_b)
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [stacked_a]
+
+
 def test_the_dry_run_leaves_out_a_group_an_earlier_group_will_fold(server):
     """Each group's other member carries a tag its cover lacks, but the run
     applies only the first group, so the preview counts one group and one cover

@@ -3560,10 +3560,10 @@ groups to the user: they are still in the queue awaiting an individual decision.
 A request plans its groups once and applies them in order. When stacking one
 group folds every stack a later group spans into one, the later group has left
 the queue, so the run skips it and reports it in neither `results` nor
-`failures`. When an earlier group in the request stacked only part of a later
-group, so a member is still outside that stack, the later group is applied with
-that stack's current leader as its cover, and the cover the earlier group kept
-stays in front.
+`failures`. When an earlier group under the same `batch_id`, on this page or an
+earlier one, stacked only part of a later group, so a member is still outside
+that stack, the later group is applied with that stack's current leader as its
+cover, and the cover the earlier group kept stays in front.
 
 ### Not in this API
 
