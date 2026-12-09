@@ -137,10 +137,13 @@ class DedupScanTask(BaseTask):
             self._set_task_progress(1, total_phases)
 
             if policy.near_enabled:
-                buckets = self._run_low_slice(
+                buckets = self._db.run_immediate_read_task(
+                    dedup_tier_service.build_near_buckets, scope
+                )
+                self._run_low_slice(
                     DedupScanTask._prepare_near_slice,
                     self._scan_id,
-                    scope,
+                    len(buckets),
                 )
                 # exact tier + near setup + one phase per bucket + optional
                 # embedding + finalisation. With zero buckets this still leaves
@@ -419,19 +422,15 @@ class DedupScanTask(BaseTask):
         }
 
     @staticmethod
-    def _prepare_near_slice(
-        session: Session, scan_id: int, scope: DedupScope
-    ) -> list[dedup_tier_service.NearBucket]:
-        """Build bounded candidate buckets and publish their total."""
-        buckets = dedup_tier_service.build_near_buckets(session, scope)
+    def _prepare_near_slice(session: Session, scan_id: int, total_buckets: int) -> None:
+        """Publish how many candidate buckets the near tier will compare."""
         scan = session.get(DedupScan, scan_id)
         if scan is None:
             raise ValueError(f"DedupScan {scan_id} no longer exists")
-        scan.total_buckets = len(buckets)
+        scan.total_buckets = total_buckets
         scan.updated_at = datetime.now(timezone.utc)
         session.add(scan)
         session.commit()
-        return buckets
 
     @staticmethod
     def _run_near_bucket_slice(

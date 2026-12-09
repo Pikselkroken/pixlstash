@@ -7747,10 +7747,10 @@ one writer thread (§13), so the original task's per-bucket commits still held t
 thread for the entire scan: the callback did not return between buckets. A
 12,098-picture scan held it for 104 seconds, starving grid reads queued behind it.
 `DedupScanTask` now submits bounded work as separate `DBPriority.LOW` callbacks:
-scan setup, one page of tier-1 keys at a time, bucket construction, one capped
-near bucket at a time, keyset-paged embedding edges, bounded embedding-component
-persistence, and final status. The tier-1 key read, and the choice of groups a
-finished scan retires, run on a reader instead.
+scan setup, one page of tier-1 keys at a time, one capped near bucket at a time,
+keyset-paged embedding edges, bounded embedding-component persistence, and final
+status. The tier-1 key read, bucket construction, and the choice of groups a
+finished scan retires run on a reader instead.
 Only plain Python ids, cursors, buckets, pairs and policy values survive between
 callbacks; no ORM row or `Session` crosses the boundary. An interactive
 callback already in the queue therefore runs before the next LOW scan slice.

@@ -1530,6 +1530,45 @@ def test_the_exact_tier_holds_the_writer_one_page_at_a_time(server, monkeypatch)
     assert published == [(3, 0), (6, 0), (7, 14)]
 
 
+def test_which_scan_steps_hold_the_writer(server, monkeypatch):
+    """The key read, bucket construction and the retirement choice run on a reader."""
+    scan_id = _run(
+        server,
+        tiers.request_scan_in_session,
+        TierPolicy(near_enabled=True, embedding_enabled=True),
+        DedupScope(scope_type=ScopeType.SET, scope_id="1"),
+    )["scan_id"]
+    task = DedupScanTask(server.vault.db, scan_id)
+    steps: list[str] = []
+    original_low_slice = task._run_low_slice
+    original_read = server.vault.db.run_immediate_read_task
+
+    def run_low_slice(func, *args):
+        steps.append(f"writer:{func.__name__}")
+        return original_low_slice(func, *args)
+
+    def run_immediate_read_task(func, *args):
+        steps.append(f"reader:{func.__name__}")
+        return original_read(func, *args)
+
+    monkeypatch.setattr(task, "_run_low_slice", run_low_slice)
+    monkeypatch.setattr(
+        server.vault.db, "run_immediate_read_task", run_immediate_read_task
+    )
+
+    assert task._run_task()["status"] == "complete"
+    assert steps == [
+        "writer:_start_scan_slice",
+        "reader:find_exact_keys_in_session",
+        "reader:build_near_buckets",
+        "writer:_prepare_near_slice",
+        "writer:_embedding_scope_slice",
+        "writer:_embedding_edge_page_slice",
+        "reader:_obsolete_groups_read",
+        "writer:_finish_scan_slice",
+    ]
+
+
 def test_sliced_scan_preserves_cross_bucket_chaining_and_restart(server):
     ids = _seed(
         server,
@@ -1711,7 +1750,7 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
                     "total_pictures": 0,
                 }
             if func.__name__ == "_prepare_near_slice":
-                return []
+                return None
             if func.__name__ == "_finish_scan_slice":
                 assert task.task_progress() == (2, 3)
                 return {
@@ -1723,7 +1762,11 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
             raise AssertionError(f"unexpected slice {func.__name__}")
 
         def run_immediate_read_task(self, func, *args):
-            if func.__name__ in ("find_exact_keys_in_session", "_obsolete_groups_read"):
+            if func.__name__ in (
+                "find_exact_keys_in_session",
+                "build_near_buckets",
+                "_obsolete_groups_read",
+            ):
                 return []
             raise AssertionError(f"unexpected read {func.__name__}")
 
