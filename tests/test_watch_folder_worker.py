@@ -1066,16 +1066,19 @@ def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
     tmp_path, monkeypatch
 ):
     """The library lookup confirms a sampled-hash match with the full hash.
-    Wrong if a new file that differs from a picture already in the library only
-    between the sampled chunks is skipped as its copy, or if the kept original
-    is added a second time when the folder is scanned again."""
+    Wrong if a new picture does not store its file's full hash for that
+    confirm, if a new file that differs from a picture already in the library
+    only between the sampled chunks is skipped as its copy, or if the kept
+    original is added a second time when the folder is scanned again."""
     watch = tmp_path / "watch"
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
     padded = bytearray((watch / "first.png").read_bytes())
     padded.extend(bytes(256 * 1024 - len(padded)))
     (watch / "first.png").write_bytes(padded)
-    _import_watch_folder(tmp_path, monkeypatch, watch)
+    (first,) = _import_watch_folder(tmp_path, monkeypatch, watch)
+    assert first.full_sha == ImageUtils.calculate_full_hash_from_bytes(bytes(padded))
+    assert first.full_sha_stat
     # Byte 20000 lies between the first two sampled chunks.
     padded[20000] = 1
     (watch / "second.png").write_bytes(padded)
