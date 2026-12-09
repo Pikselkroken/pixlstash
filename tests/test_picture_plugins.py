@@ -1072,6 +1072,43 @@ class WellFormed(ImagePlugin):
         assert [schema["name"] for schema in manager.list_plugins()] == ["wellformed"]
 
 
+def test_a_user_plugin_calling_sys_exit_is_a_load_error_not_a_server_exit():
+    """A sys.exit() at import or in the schema costs only that one file."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        user_dir = os.path.join(temp_dir, "user")
+        on_import = _write(user_dir, "exits_on_import.py", "import sys\nsys.exit(3)\n")
+        in_schema = _write(
+            user_dir,
+            "exits_in_schema.py",
+            """
+import sys
+
+from pixlstash.image_plugins.base import ImagePlugin
+
+
+class Quitter(ImagePlugin):
+    name = "quitter"
+
+    def parameter_schema(self):
+        sys.exit(3)
+
+    def run(self, images, parameters=None, **kwargs):
+        return images
+""",
+        )
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        errors = sorted(error["file"] for error in manager.list_errors())
+        assert errors == sorted([on_import, in_schema])
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
+
+
 def test_registry_ignores_a_plugin_class_the_file_only_imported():
     """A user file importing another plugin for reference must not ship it."""
     with tempfile.TemporaryDirectory() as temp_dir:

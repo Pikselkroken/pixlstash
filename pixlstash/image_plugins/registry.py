@@ -134,7 +134,10 @@ class ImagePluginManager:
             # probes at load for the same reason (`_register_user_plugin`).
             plugin.plugin_schema()
             return plugin
-        except Exception as exc:
+        # SystemExit as well as Exception, here and in `_load_module`: a
+        # sys.exit() in plugin code would otherwise stop the server.
+        # KeyboardInterrupt is still allowed through.
+        except (Exception, SystemExit) as exc:
             message = f"Failed to initialize plugin: {exc}"
             self._errors.append(PluginLoadError(file=path, message=message))
             logger.warning("%s (%s)", message, path)
@@ -154,7 +157,7 @@ class ImagePluginManager:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             return module
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             message = f"Failed to import plugin module: {exc}"
             self._errors.append(PluginLoadError(file=path, message=message))
             logger.warning("%s (%s)", message, path)
