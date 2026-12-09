@@ -77,6 +77,9 @@ TIMEOUT_SECONDS = 60
 RUN_WAIT_SECONDS = 30
 MAX_RUN_WAIT_SECONDS = 120
 RUN_POLL_SECONDS = 1.0
+# A wait shorter than this, zero included, still reads each run once and gives
+# that first look this long; every later read ends with the wait.
+RUN_FIRST_LOOK_SECONDS = 5.0
 # ponytail: a real graph is 50-500 KB; this only stops a stray path at a huge file.
 MAX_GRAPH_BYTES = 16 * 1024 * 1024
 
@@ -178,7 +181,9 @@ read-only or scoped."""
 
 # (path, params, method="GET", body=None) -> (status, content type, body). The
 # one seam between the protocol and the network, so tests can route requests
-# through a TestClient. A body is sent as JSON.
+# through a TestClient. A body is sent as JSON. Following a run also passes
+# `deadline=` (a time.monotonic() value), past which the request ends in
+# WaitOver.
 Fetch = Callable[..., tuple[int, str, bytes]]
 
 _PICTURE_ID = {"type": "integer", "description": "The picture's id."}
@@ -634,6 +639,10 @@ class NotFoundError(ToolError):
     """PixlStash answered 404: an answer, where any other failure may pass."""
 
 
+class WaitOver(ToolError):
+    """The caller's own deadline, not PixlStash, ended the request."""
+
+
 def unreachable_message(base: str, reason) -> str:
     """Why nothing answered, in terms the owner can act on.
 
@@ -672,7 +681,12 @@ def http_fetch(
     opener = _build_opener(context)
 
     def fetch(
-        path: str, params: dict, method: str = "GET", body: object = None
+        path: str,
+        params: dict,
+        method: str = "GET",
+        body: object = None,
+        *,
+        deadline: float | None = None,
     ) -> tuple[int, str, bytes]:
         query = urllib.parse.urlencode(params, doseq=True)
         url = f"{base}{API_PREFIX}{path}" + (f"?{query}" if query else "")
@@ -682,8 +696,18 @@ def http_fetch(
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        timeout = TIMEOUT_SECONDS
+        # Whether running out of time means the caller's wait is over rather
+        # than that PixlStash is not answering.
+        cut_by_wait = False
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise WaitOver(f"The wait was over before {path} was asked.")
+            cut_by_wait = left < timeout
+            timeout = min(timeout, left)
         try:
-            with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return (
                     response.status,
                     response.headers.get("Content-Type", ""),
@@ -711,6 +735,11 @@ def http_fetch(
             # Only the *send* is wrapped in URLError; a read timeout arrives
             # bare. The first search loads the text encoder, which is the call
             # most likely to sit here.
+            if cut_by_wait:
+                logger.info("[mcp] The wait was over while reading %s", path)
+                raise WaitOver(
+                    f"The wait was over before PixlStash answered {path}."
+                ) from exc
             logger.warning("[mcp] %s timed out after %ss", path, TIMEOUT_SECONDS)
             raise ToolError(
                 f"PixlStash did not answer {path} within {TIMEOUT_SECONDS}s."
@@ -1034,6 +1063,11 @@ def _follow_runs(fetch: Fetch, answer, wait_seconds: float) -> None:
     fails in its first seconds (a model ComfyUI cannot load, a node that
     raises) is answered with its reason rather than with "queued". Raises
     ``ToolError`` with the reasons when every run failed.
+
+    Every read is held to what is left of the wait, so a slow or silent
+    PixlStash cannot keep the answer past it; a run not heard from by then
+    keeps what it last showed. Only the first look at each run is given
+    ``RUN_FIRST_LOOK_SECONDS`` when the wait is shorter.
     """
     prompts = answer.get("prompts") if isinstance(answer, dict) else None
     # A run held for the GPU has no prompt id yet; its run id names it.
@@ -1043,13 +1077,20 @@ def _follow_runs(fetch: Fetch, answer, wait_seconds: float) -> None:
         if isinstance(entry, dict) and (entry.get("prompt_id") or entry.get("run_id"))
     ]
     pending = list(entries)
-    deadline = time.monotonic() + wait_seconds
+    started = time.monotonic()
+    deadline = started + wait_seconds
+    reads_end = max(deadline, started + RUN_FIRST_LOOK_SECONDS)
     while pending:
         for entry in list(pending):
             try:
-                outcome = json.loads(
-                    _get(fetch, _run_path(entry.get("run_id") or entry["prompt_id"]))[1]
-                )
+                path = _run_path(entry.get("run_id") or entry["prompt_id"])
+                outcome = json.loads(_checked(*fetch(path, {}, deadline=reads_end))[1])
+            except WaitOver as exc:
+                # The wait ended this read, not PixlStash: not hearing back in
+                # time says nothing about the runs, so none is marked unknown.
+                logger.info("[mcp] Stopped following %d run(s): %s", len(pending), exc)
+                pending.clear()
+                break
             except ToolError as exc:
                 # The run is queued all the same; only its ending is unread.
                 entry.update(status="unknown", message=str(exc))
@@ -1069,6 +1110,7 @@ def _follow_runs(fetch: Fetch, answer, wait_seconds: float) -> None:
                 pending.remove(entry)
         if not pending or time.monotonic() >= deadline:
             break
+        reads_end = deadline
         # Never past the deadline: the wait asked for is the wait given.
         time.sleep(min(RUN_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
     if entries and all(entry.get("status") == "failed" for entry in entries):
