@@ -3,9 +3,11 @@
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 
@@ -309,3 +311,43 @@ def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     )
     assert workflow.active_model_version() == "v43"
     assert feeds_anomaly_score(workflow.active_model_version())
+
+
+class _WholePictureBoxProcessor:
+    """A Florence-2 processor stand-in: it records the size of each image it
+    is fed, reads no text, and detects one box over the whole picture at the
+    size it is told."""
+
+    tokenizer = SimpleNamespace(pad_token_id=0)
+
+    def __init__(self):
+        self.fed = []
+
+    def __call__(self, text, images, **_kwargs):
+        self.fed.extend(image.size for image in images)
+        return {"input_ids": None, "pixel_values": None}
+
+    def batch_decode(self, generated, **_kwargs):
+        return [""] * len(generated)
+
+    def post_process_generation(self, _text, task, image_size):
+        return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+
+
+def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
+    """Detection reads a photo stored on its side upright, and measures its
+    boxes in the upright picture's pixels, as face boxes are."""
+    path = str(tmp_path / "sideways.jpg")
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    Image.new("RGB", (2560, 1920), "white").save(path, quality=90, exif=exif)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._processor = processor = _WholePictureBoxProcessor()
+    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
+
+    boxes = florence.detect_objects([path])
+
+    assert (processor.fed, boxes) == (
+        [(768, 1024)],
+        {path: [("page", [0, 0, 1920, 2560], None)]},
+    )
