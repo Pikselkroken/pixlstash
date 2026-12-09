@@ -130,6 +130,9 @@ class DescriptionTask(BaseTask):
         if not self._pictures:
             return {"changed_count": 0, "changed": []}
 
+        # The description each picture was handed with, taken before the batch
+        # overwrites ``pic.description`` with what it generated.
+        read = {pic.id: pic.description for pic in self._pictures}
         descriptions_generated = self._generate_descriptions_batch(self._pictures)
         if not descriptions_generated:
             return {"changed_count": 0, "changed": []}
@@ -140,15 +143,30 @@ class DescriptionTask(BaseTask):
             # onto it, even if one was generated for an in-flight task.
             locked = locked_picture_ids(session, [pic.id for pic in pics])
             changed = []
+            kept = []
             for pic in pics:
                 if pic.id in locked:
                     continue
                 db_pic = session.get(Picture, pic.id)
-                if db_pic is not None:
-                    db_pic.description = pic.description
-                    session.add(db_pic)
-                    changed.append((Picture, pic.id, "description", pic.description))
+                if db_pic is None:
+                    continue
+                # Written only over the description the batch read. A batch can
+                # run for minutes, and a caption a person types meanwhile, or a
+                # request for another engine's caption, is a write on this same
+                # writer thread: it is already in the row here, or lands after.
+                if db_pic.description != read[pic.id]:
+                    kept.append(pic.id)
+                    continue
+                db_pic.description = pic.description
+                session.add(db_pic)
+                changed.append((Picture, pic.id, "description", pic.description))
             session.commit()
+            if kept:
+                logger.info(
+                    "DescriptionTask: ids=%s were given a description while the "
+                    "batch ran; theirs is kept",
+                    kept,
+                )
             return changed
 
         changed = self._db.run_task(
