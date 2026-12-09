@@ -897,7 +897,7 @@ def create_router(server) -> APIRouter:
         if sort_mech is None:
             pictures = _ensure_stack_positions(request, stack_id, pictures)
         rows = [
-            {field: safe_model_dict(pic).get(field) for field in select_fields}
+            {field: pic.__dict__.get(field) for field in select_fields}
             for pic in pictures
         ]
         # `fields=grid` never selects `project_id`; anything else goes through

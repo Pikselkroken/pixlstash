@@ -38,7 +38,6 @@ from pixlstash.scoring import (
     count_pictures_by_character_likeness,
     find_pictures_by_character_likeness_sql,
 )
-from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.service.filter_helpers import (
     attach_picture_set_ids,
@@ -699,7 +698,11 @@ def select_pictures_for_listing(
     def serialize_metadata(pictures):
         result = []
         for pic in pictures:
-            pic_d = safe_model_dict(pic)
+            # The loaded values as stored. Of a picture's values safe_model_dict
+            # converts only binary columns and relationships, and GridPicture,
+            # the response model of every route that returns these rows,
+            # declares neither.
+            pic_d = pic.__dict__
             d = {
                 field: pic_d.get(field) for field in metadata_fields if field != "tags"
             }
