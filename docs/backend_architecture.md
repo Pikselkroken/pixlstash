@@ -3399,8 +3399,8 @@ topology (a core hash, a slot mark, a model fix) reaches it from an automatic
 workflow or the other way; `workflow_index` files it as a `Workflow` with no
 topologies, no variants and itself as `base_card`. `find_card` reads its one card's rows,
 and `find_workflow` a manual id's own row or, for an automatic id, the automatic
-cards alone, never every manual document: the Edit tab pre-flights every edit
-card, and each pre-flight read every workflow in the hub twice. Identical copies are
+cards alone, never every manual document: the Edit tab pre-flights each card its
+menus list, and each pre-flight read every workflow in the hub twice. Identical copies are
 allowed and stay apart. It is always `imported`, so no manual workflow
 is ever a one-off: those are workflows known
 from their pictures alone. A model fix is refused on it (409); its graph changes

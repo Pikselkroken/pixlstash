@@ -143,7 +143,7 @@ export const OPERATIONS = [
     id: "img2img",
     label: "Image to Image",
     icon: "mdi-image-edit-outline",
-    where: "The Edit tab, with no selection,",
+    where: "The Edit tab, with no selection and not extending,",
     whyNot: (card) =>
       card?.type === "img2img" ? "" : wrongType(card, "image to image"),
   },
