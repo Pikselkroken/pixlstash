@@ -2802,8 +2802,7 @@ watch(
 
 // Count the pill's pictures as seen so the reload its click asks for does not
 // flash them as new. An id the New pictures pill also holds is a real import
-// (a scan's bare change or a smart-score recompute can put it in both), so it
-// keeps its flash.
+// (one this pill took before that pill did), so it keeps its flash.
 function handleSortChangedPillClick() {
   const imports = new Set(wsStore.pendingExternalImportIds);
   for (const id of wsStore.sortChangedExternalIds) {
