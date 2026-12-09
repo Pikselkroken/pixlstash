@@ -2873,7 +2873,9 @@ def _comfyui_device(devices) -> tuple[str | None, int | None]:
     if first.get("type") in _SHARED_MEMORY_DEVICES:
         return _SHARED_MEMORY_DEVICES[first["type"]], None
     # Capped first: the regex is quadratic on a long run of spaces (CodeQL #137).
-    raw_name = str(first.get("name") or "")[:_DEVICE_NAME_MAX].strip()
+    # Whitespace is then collapsed, because the regex's ``.`` stops at a line
+    # break and a name with one inside it would not match at all.
+    raw_name = " ".join(str(first.get("name") or "")[:_DEVICE_NAME_MAX].split())
     name = _DEVICE_NAME_RE.match(raw_name).group(1)
     total = first.get("vram_total")
     # JSON allows NaN and Infinity, which int() refuses; a size at or below
