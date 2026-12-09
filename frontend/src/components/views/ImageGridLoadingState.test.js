@@ -10,6 +10,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useEntityNamesStore } from "../../stores/useEntityNamesStore.js";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -284,6 +285,34 @@ describe("stack counts while a view streams in", () => {
 
       expect(wrapper.vm.allGridImages[300]?.stack_count).toBe(2);
       expect(lastStackStats(wrapper)).toEqual({ expanded: 0, total: 1 });
+    } finally {
+      wrapper.unmount();
+    }
+  });
+});
+
+describe("a set view's name for its Remove from menus", () => {
+  // The sidebar has already read every set's name; reading the set itself
+  // for it downloads every member's metadata.
+  it("comes from the sidebar's names, also when they arrive after the view", async () => {
+    answer({ count: COUNT_FIVE, stream: never });
+    const wrapper = mountGrid();
+    try {
+      const selectionStore = useSelectionStore();
+      selectionStore.selectedCharacter = null;
+      selectionStore.selectedSet = 7;
+      selectionStore.selectedSetIds = [7];
+      await nextTick();
+      await wait(0);
+
+      expect(
+        apiGet.mock.calls.filter(([u]) => String(u) === "/picture_sets/7"),
+      ).toEqual([]);
+
+      useEntityNamesStore().mergeSetNames([{ id: 7, name: "Beach" }]);
+      await vi.waitFor(() =>
+        expect(wrapper.vm.selectedGroupName).toBe("Beach"),
+      );
     } finally {
       wrapper.unmount();
     }
