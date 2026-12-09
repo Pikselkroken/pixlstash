@@ -26,6 +26,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.services.face_clusters import reference_cluster_faces
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
+from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.filter_helpers import combine_likeness_scores
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.pixl_logging import get_logger
@@ -348,7 +349,9 @@ def find_pictures_by_character_likeness(
         descending: Whether to sort in descending order.
         candidate_ids: Optional list of candidate picture ids to filter by.
     """
-    reference_character_id = int(reference_character_id)
+    reference_character_id = numeric_id(reference_character_id)
+    if reference_character_id is None:
+        return []
 
     timing_start = time.perf_counter()
 
@@ -370,7 +373,10 @@ def find_pictures_by_character_likeness(
         elif character_id == "UNASSIGNED":
             query = query.where(Face.character_id.is_(None))
         else:
-            query = query.where(Face.character_id == int(character_id))
+            person_id = numeric_id(character_id)
+            if person_id is None:
+                return []
+            query = query.where(Face.character_id == person_id)
         if candidate_ids is not None:
             if not candidate_ids:
                 return []

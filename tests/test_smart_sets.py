@@ -577,6 +577,56 @@ def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
     assert r.status_code == 400, r.text
 
 
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
+    """As an unknown id: a person matches no face, and a reference has none
+    to compare with. Each was a 500."""
+    server, client = env
+    alike, other = _pictures(server, "set-likeness", [3, 3])
+    r = client.post("/characters", json={"name": f"Set likeness {uuid.uuid4()}"})
+    assert r.status_code == 200, r.text
+    reference = r.json()["character"]["id"]
+
+    def add_faces(session):
+        for picture_id, character_id in ((alike, reference), (other, None)):
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character_id,
+                    bbox=[0, 0, 10, 10],
+                    features=np.ones(3, dtype=np.float32).tobytes(),
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+    r = client.post("/picture_sets", json={"name": f"Set likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(
+        f"/picture_sets/{set_id}/members", json={"picture_ids": [alike, other]}
+    )
+    assert r.status_code in (200, 201), r.text
+
+    def pictures(**params):
+        r = client.get(
+            f"/picture_sets/{set_id}", params={"sort": "CHARACTER_LIKENESS", **params}
+        )
+        assert r.status_code == 200, (params, r.text)
+        return r.json()["pictures"]
+
+    unknown = "987654321"
+    assert pictures(character_id=person, reference_character_id=reference) == pictures(
+        character_id=unknown, reference_character_id=reference
+    )
+    assert pictures(reference_character_id=person) == pictures(
+        reference_character_id=unknown
+    )
+
+
 def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
     server, client = env
     _pictures(server, "smart-no-person", [5])
