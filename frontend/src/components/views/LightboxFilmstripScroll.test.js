@@ -194,6 +194,24 @@ describe("Lightbox filmstrip scrolls independently", () => {
     await flush();
     expect(reveal).toHaveBeenLastCalledWith(13, { centre: true });
   });
+
+  it("does not walk the grid's list when it closes", async () => {
+    let reads = 0;
+    let counting = false;
+    const gridList = new Proxy(PICTURES.slice(), {
+      get(target, key, receiver) {
+        if (counting && /^\d+$/.test(String(key))) reads += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const wrapper = await openLightboxOn(16, gridList);
+    counting = true;
+    // As ImageGrid's closeLightbox does.
+    await wrapper.setProps({ open: false, initialImageId: null });
+    await flush();
+    await flush();
+    expect(reads).toBe(0);
+  });
 });
 
 describe("Lightbox stack chip", () => {

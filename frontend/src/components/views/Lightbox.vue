@@ -4465,7 +4465,13 @@ function revealInFilmstrip() {
   });
 }
 
-watch(filmstripCurrentIndex, revealInFilmstrip, { immediate: true });
+// Closed, the filmstrip reads the grid's live list, so indexing it then would
+// walk every picture in the grid for a strip nobody sees.
+watch(
+  () => (open.value ? filmstripCurrentIndex.value : undefined),
+  revealInFilmstrip,
+  { immediate: true },
+);
 watch(open, (value) => {
   if (!value) return;
   filmstripPlaced = false;
