@@ -1,7 +1,7 @@
 from typing import Callable
 
 from sqlalchemy import and_
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import aliased, load_only
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -106,20 +106,27 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
         )
-        has_real_tag = Picture.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel))
-        no_prediction = ~Picture.tag_predictions.any()
-        stmt = select(Picture).where(
-            has_real_tag,
-            no_prediction,
-            Picture.deleted.is_(False),
-            Picture.file_path.is_not(None),
+        # The checks run on an alias walked through the covering
+        # ix_picture_deleted, so a picture row, embeddings and all, is read only
+        # for an id with no predictions. SQLite runs the checks in the order
+        # written, so the prediction check, which rejects nearly every id, is first.
+        candidate = aliased(Picture)
+        stmt = (
+            select(Picture)
+            .join(candidate, candidate.id == Picture.id)
+            .where(
+                candidate.deleted.is_(False),
+                ~candidate.tag_predictions.any(),
+                candidate.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel)),
+                Picture.file_path.is_not(None),
+            )
         )
         if suppressed_ids:
             stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+                candidate.id.notin_(scope_id_subquery(session, suppressed_ids))
             )
         return session.exec(
             stmt.options(load_only(Picture.id, Picture.file_path))
-            .order_by(Picture.id)
+            .order_by(candidate.id)
             .limit(limit)
         ).all()

@@ -3104,7 +3104,9 @@ class Vault:
         result = session.exec(
             select(func.count())
             .select_from(Picture)
-            .where(has_real_tag, no_prediction, Picture.deleted.is_(False))
+            # The prediction check rejects nearly every picture, and SQLite runs
+            # the checks in the order written.
+            .where(no_prediction, has_real_tag, Picture.deleted.is_(False))
         ).one()
         if isinstance(result, (tuple, list)):
             return result[0]
