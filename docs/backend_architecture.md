@@ -13826,7 +13826,10 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   rather than with `rmtree`, so a file written into it during the copy keeps
   it, and one written after the comparison stays with its directories; that, and a source that cannot be removed, is reported in the
   item's `detail` and logged: the rows name the new copy, so what is left is a
-  duplicate and never a dangling row. A crash between the publication and the
+  duplicate and never a dangling row. Just before each file and each emptied
+  folder is removed, its folder's path is checked to still resolve where the
+  plan found it, so a folder swapped for a link since, such as one to the copy,
+  stops the removal rather than taking the copy's files. A crash between the publication and the
   repoint commit is the accepted ceiling: rows naming the old place, which the
   next scan of both folders re-links by content.
 - **Samples and other files travel with the tree**, because the whole directory
