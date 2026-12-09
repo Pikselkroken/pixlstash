@@ -59,6 +59,9 @@ MAX_PASSES = 3
 # forgets it.
 _refused: dict[tuple[str | None, int], str] = {}
 
+# Serialises :func:`refresh_smart_sets`.
+_refresh_lock = threading.Lock()
+
 
 def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]:
     """The pictures a rule matches, as the owner's grid would list them.
@@ -107,8 +110,28 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
 
     Every unlocked smart set, or only ``set_ids`` (and then every set, if they
     changed, for the rules that name them). One set's failure is logged and
-    leaves the others to run.
+    leaves the others to run. Waits for a refresh already running.
     """
+    # One refresh at a time, whoever calls it: the background refresher, or a
+    # route right after it creates or edits a set. Two beside each other repeat
+    # the same listing, and the one that read first can write last. Routes are
+    # sync, so a route's refresh waits in its worker thread, not on the event
+    # loop. The vault is read inside, after the wait.
+    if set_ids is not None:
+        set_ids = list(set_ids)
+        # A route refreshes after every set edit; an ordinary or locked set
+        # needs nothing, so it does not wait behind a background pass. A set
+        # is smart from creation or never, so this read cannot go stale.
+        if not server.vault.db.run_immediate_read_task(
+            smart_sets_to_refresh_in_session, set_ids
+        ):
+            return []
+    with _refresh_lock:
+        return _refresh_smart_sets_locked(server, set_ids)
+
+
+def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[int]:
+    """:func:`refresh_smart_sets` itself; the caller holds ``_refresh_lock``."""
     vault = server.vault
     changed: list[int] = []
     # A rule may name another smart set (`set_id`), and the refresher ignores
