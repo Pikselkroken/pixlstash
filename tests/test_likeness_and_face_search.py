@@ -1203,6 +1203,25 @@ def test_character_likeness_answers_a_person_id_that_is_no_number(set_env, perso
         assert r.status_code == 422, (r.request.url, r.text)
 
 
+def test_batch_character_likeness_reads_a_zero_padded_person_id(set_env):
+    """Leading zeros name the same person, however many, even past the 4,300
+    digits int() accepts."""
+    client, _server, ids, _sets = set_env
+    answers = []
+    for character_id in ("1", "0" * 5000 + "1"):
+        r = client.post(
+            f"{API_PREFIX}/pictures/character_likeness/batch",
+            json={
+                "reference_character_id": 1,
+                "picture_ids": [ids["m1"]],
+                "character_id": character_id,
+            },
+        )
+        assert r.status_code == 200, r.text
+        answers.append(r.json())
+    assert answers[0] == answers[1]
+
+
 @pytest.mark.parametrize(
     "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
 )

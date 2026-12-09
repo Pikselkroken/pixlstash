@@ -415,19 +415,19 @@ def register_routes(router, server):
         # `character_id` accepts the keywords ALL/UNASSIGNED (and null) or a
         # numeric character id as a string, matching the single-id endpoint.
         # Reject any other string with a 422 instead of letting it reach a
-        # query.
-        if (
-            character_id is not None
-            and character_id not in ("ALL", "UNASSIGNED", "")
-            and numeric_id(character_id) is None
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "character_id must be 'ALL', 'UNASSIGNED', or a numeric "
-                    "character id"
-                ),
-            )
+        # query. The queries below int() the id, which refuses a run of
+        # leading zeros past 4,300 digits, so they get its plain form.
+        if character_id is not None and character_id not in ("ALL", "UNASSIGNED", ""):
+            person_id = numeric_id(character_id)
+            if person_id is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "character_id must be 'ALL', 'UNASSIGNED', or a numeric "
+                        "character id"
+                    ),
+                )
+            character_id = str(person_id)
 
         requested_ids = list(payload.picture_ids)
         unique_ids = list(dict.fromkeys(requested_ids))
