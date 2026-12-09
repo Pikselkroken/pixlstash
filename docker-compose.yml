@@ -12,6 +12,14 @@ services:
     ports:
       - "9537:9537"
 
+    # Docker's default json-file log never rotates; this keeps at most three
+    # 10 MB files, which `docker logs` still reads.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
     volumes:
       # All persistent data (config, images/database, downloaded AI models) lives
       # under the container user's home directory, mirroring a regular Linux install:
