@@ -1032,6 +1032,28 @@ def test_likeness_parameter_probe_is_served_by_the_size_bin_index(tmp_path):
         assert not any("TEMP B-TREE" in line.upper() for line in plan), plan
 
 
+def test_quality_probe_and_count_read_picture_rows_only_for_unscored_ids(tmp_path):
+    """The score check walks ids through the covering ``ix_picture_deleted``, so
+    a picture row, embeddings and all, is read only for an unscored picture."""
+    from pixlstash.tasks.quality_task import QualityTask
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=False)
+
+        with _StatementRecorder(vault.db._engine, "left outer join quality") as rec:
+            vault.db.run_immediate_read_task(
+                lambda s: QualityTask._find_pictures_missing_quality(s, 8)
+            )
+            vault.db.run_immediate_read_task(QualityTask.count_missing_quality)
+
+        assert len(rec.statements) == 2, rec.statements
+        for statement, parameters in zip(rec.statements, rec.parameters):
+            plan = _explain(vault, statement, parameters)
+            assert any(
+                "USING COVERING INDEX ix_picture_deleted" in line for line in plan
+            ), plan
+
+
 def test_likeness_parameters_wait_per_picture_for_quality(tmp_path):
     """A picture with its quality row is offered while its neighbours -- no
     Quality row, or a row not yet filled in -- are not (no stage-wide gate)."""

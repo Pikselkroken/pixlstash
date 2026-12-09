@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import numpy as np
 from sqlmodel import Session, select
 from sqlalchemy import func
+from sqlalchemy.orm import aliased
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, Quality
@@ -277,16 +278,26 @@ class QualityTask(BaseTask):
         }
 
     @staticmethod
+    def _unscored_ids():
+        """Ids of live pictures without a sharpness score.
+
+        Selected from an alias walked through the covering ``ix_picture_deleted``,
+        so the callers read a picture row, embeddings and all, only for these ids.
+        """
+        candidate = aliased(Picture)
+        return (
+            select(candidate.id)
+            .outerjoin(Quality, Quality.picture_id == candidate.id)
+            .where(candidate.deleted.is_(False), Quality.sharpness.is_(None))
+        )
+
+    @staticmethod
     def _find_pictures_missing_quality(
         session: Session, limit: int, suppressed_ids: set[int] | None = None
     ):
         stmt = (
             select(Picture)
-            .outerjoin(
-                Quality,
-                Quality.picture_id == Picture.id,
-            )
-            .where(Quality.sharpness.is_(None))
+            .where(Picture.id.in_(QualityTask._unscored_ids()))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
@@ -305,11 +316,7 @@ class QualityTask(BaseTask):
         stmt = (
             select(func.count())
             .select_from(Picture)
-            .outerjoin(
-                Quality,
-                Quality.picture_id == Picture.id,
-            )
-            .where(Quality.sharpness.is_(None))
+            .where(Picture.id.in_(QualityTask._unscored_ids()))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
