@@ -7358,6 +7358,18 @@ non-destructive foundation the whole feature is built on.
 Tier 1 is `GROUP BY pixel_sha, size_bytes HAVING count(*) > 1` on the **existing
 indexed `picture.pixel_sha` column**. No new hash column was added.
 
+A scan runs it in two steps. The `GROUP BY` reads every live picture row in the
+scope, so `DedupScanTask` runs `find_exact_keys_in_session` once on a reader
+(`run_immediate_read_task`). `page_exact_keys` splits the duplicated keys into
+pages of at most 100 keys and 1,000 members, never splitting a key, and each page
+is built and persisted in one `LOW` writer slice from the pictures as they are
+then. A page's member read puts only `pixel_sha IN (...)` in its `WHERE`: without
+`ANALYZE` statistics SQLite plans a `deleted` equality or a scope's `id IN` ahead
+of the index, and reads the whole library or scope for every page. The read also
+returns every scrapheaped copy and every other file size of those hashes, which
+are dropped in Python.
+`test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index` pins the plan.
+
 Be honest about what `pixel_sha` is. `ImageUtils._calculate_sha256_digest` hashes
 the whole file only up to 128 KiB; above that it samples 8 chunks of 8 KiB spread
 across the file. So it is a *sampled* content digest, not a full-file SHA-256, and
@@ -7716,12 +7728,13 @@ verdict between two pages.
 ### 22.8 Streaming and the background path
 
 `DedupScanFinder` / `DedupScanTask` (`TaskType.DEDUP_SCAN`) turn a `pending`
-`dedupscan` row into work. Tier 1 runs first and in one shot so the queue is never
-empty; tier 2 then commits **after each bucket**, so a bucket's groups appear in
-the queue the moment that bucket finishes and `scanned_buckets` advances with it;
-tier 3 appends last. Restarting a scan is safe because persistence is an upsert.
-The finder `depends_on` `PIXEL_SHA` and `IMAGE_EMBEDDING` so a scan reports honest
-counts rather than a partially hashed library. A picture whose drive is gone, or
+`dedupscan` row into work. Tier 1 runs first, one page of keys per writer slice
+(§22.1), so the queue fills early; tier 2 then commits **after each bucket**, so
+a bucket's groups appear in the queue the moment that bucket finishes and
+`scanned_buckets` advances with it; tier 3 appends last. Restarting a scan is
+safe because persistence is an upsert. The finder `depends_on` `PIXEL_SHA` and
+`IMAGE_EMBEDDING` so a scan reports honest counts rather than a partially hashed
+library. A picture whose drive is gone, or
 whose file cannot be read, is held out of both by the unprocessable-image
 registry (#585) until its drive comes back, its file changes or the server
 restarts, so a scan runs without it rather than waiting for it. A read that fails
@@ -7734,10 +7747,11 @@ one writer thread (§13), so the original task's per-bucket commits still held t
 thread for the entire scan: the callback did not return between buckets. A
 12,098-picture scan held it for 104 seconds, starving grid reads queued behind it.
 `DedupScanTask` now submits bounded work as separate `DBPriority.LOW` callbacks:
-indexed tier-1 setup, bucket construction, one capped near bucket at a time,
-keyset-paged embedding edges, bounded embedding-component persistence, and final
-status. Only plain Python ids, cursors, buckets, pairs and policy values survive
-between callbacks; no ORM row or `Session` crosses the boundary. An interactive
+scan setup, one page of tier-1 keys at a time, bucket construction, one capped
+near bucket at a time, keyset-paged embedding edges, bounded embedding-component
+persistence, and final status. The tier-1 key read runs on a reader instead.
+Only plain Python ids, cursors, buckets, pairs and policy values survive between
+callbacks; no ORM row or `Session` crosses the boundary. An interactive
 callback already in the queue therefore runs before the next LOW scan slice.
 Shutdown uses the same boundary: `DedupScanTask.on_cancel()` records a stop
 request, lets the callback that currently owns its request-local session return,
@@ -7765,7 +7779,7 @@ delayed every other grid read behind it.
 `tests/test_pictures_stream.py::test_every_grid_listing_branch_answers_while_the_writer_is_held`
 holds the writer and requires each branch's stream and count to answer.
 
-Task Manager progress is phase-based for this task (exact setup, bucket setup,
+Task Manager progress is phase-based for this task (exact tier, bucket setup,
 each near bucket, embedding, finalisation), not `scanned_pictures / total_pictures`.
 Picture enumeration can reach the library total before the bucket and embedding
 work is done. While TaskRunner still owns the task, its snapshot retains at least

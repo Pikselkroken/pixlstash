@@ -486,6 +486,7 @@ def test_exact_tier_narrows_to_a_scope(server):
             {"pixel_sha": "aaa", "size_bytes": 100},
             {"pixel_sha": "ccc", "size_bytes": 100},
             {"pixel_sha": "ccc", "size_bytes": 100},
+            {"pixel_sha": "aaa", "size_bytes": 100},
         ],
     )
 
@@ -507,6 +508,131 @@ def test_exact_tier_narrows_to_a_scope(server):
     assert len(scoped) == 1
     assert sorted(scoped[0].picture_ids) == sorted(ids[:2])
     assert len(_run(server, tiers.find_exact_groups_in_session, None)) == 2
+
+
+def _group_shapes(groups):
+    return sorted(
+        (group.signature, sorted(group.picture_ids), group.cover_picture_id)
+        for group in groups
+    )
+
+
+def test_paged_exact_groups_match_the_unpaged_result(server, monkeypatch):
+    """Paging the keys bounds a writer slice without changing the groups.
+
+    A key is never split across pages, and a hash whose two file sizes land on
+    different pages still gives two groups, each only its own size.
+    """
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "pair", "size_bytes": 100},
+            {"pixel_sha": "pair", "size_bytes": 100},
+            {"pixel_sha": "pair", "size_bytes": 200},
+            {"pixel_sha": "pair", "size_bytes": 200},
+            {"pixel_sha": "nosize", "size_bytes": None},
+            {"pixel_sha": "nosize", "size_bytes": None},
+            *({"pixel_sha": "big", "size_bytes": 100} for _ in range(5)),
+            {"pixel_sha": "big", "size_bytes": 100, "deleted": True},
+            {"pixel_sha": "lone", "size_bytes": 100},
+            {"pixel_sha": "lone", "size_bytes": 100, "deleted": True},
+        ],
+    )
+    found = _run(server, tiers.find_exact_keys_in_session, None)
+    keys = [
+        tiers.ExactKey("pair", 100, 2),
+        tiers.ExactKey("nosize", None, 2),
+        tiers.ExactKey("pair", 200, 2),
+        tiers.ExactKey("big", 100, 5),
+    ]
+    assert sorted(found) == sorted(keys)
+
+    monkeypatch.setattr(tiers, "EXACT_PAGE_MAX_KEYS", 2)
+    monkeypatch.setattr(tiers, "EXACT_PAGE_MAX_MEMBERS", 4)
+    pages = tiers.page_exact_keys(keys)
+    # The five-member key is over the member bound and gets a page to itself.
+    assert pages == [keys[0:2], keys[2:3], keys[3:4]]
+    paged = [
+        group
+        for page in pages
+        for group in _run(
+            server, tiers.build_exact_groups_for_keys_in_session, page, None
+        )
+    ]
+
+    assert _group_shapes(paged) == _group_shapes(
+        _run(server, tiers.find_exact_groups_in_session, None)
+    )
+    assert sorted(sorted(group.picture_ids) for group in paged) == [
+        ids[0:2],
+        ids[2:4],
+        ids[4:6],
+        ids[6:11],
+    ]
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["library", "set"])
+def test_the_exact_member_lookup_is_planned_on_the_pixel_sha_index(server, scoped):
+    """Each page's member read probes ``ix_picture_pixel_sha``.
+
+    Without ``ANALYZE`` statistics SQLite prefers a ``deleted`` equality, or a
+    scope's ``id IN``, to the ``pixel_sha IN`` list, and then reads the whole
+    library or scope for every page.
+    """
+    keys = [tiers.ExactKey(f"key{index}", 100, 2) for index in range(10)]
+    ids = _seed(
+        server,
+        [{"pixel_sha": key.pixel_sha, "size_bytes": 100} for key in keys for _ in "ab"],
+    )
+    scope = None
+    if scoped:
+
+        def add_set(session):
+            picture_set = PictureSet(name="Scope")
+            session.add(picture_set)
+            session.commit()
+            session.refresh(picture_set)
+            for picture_id in ids:
+                session.add(
+                    PictureSetMember(set_id=int(picture_set.id), picture_id=picture_id)
+                )
+            session.commit()
+            return int(picture_set.id)
+
+        scope = DedupScope(
+            scope_type=ScopeType.SET, scope_id=str(_run(server, add_set))
+        )
+
+    def explain_member_lookup(session):
+        executed = []
+
+        def capture(_conn, _cursor, statement, parameters, _context, _many):
+            if "pixel_sha IN" in statement:
+                executed.append((statement, parameters))
+
+        engine = session.get_bind()
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            groups = tiers.build_exact_groups_for_keys_in_session(session, keys, scope)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        plans = [
+            " | ".join(
+                str(row[-1])
+                for row in session.connection()
+                .exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)
+                .all()
+            )
+            for statement, parameters in executed
+        ]
+        return len(groups), plans
+
+    group_count, plans = _run(server, explain_member_lookup)
+    assert group_count == len(keys)
+    assert len(plans) == 1, plans
+    assert "SEARCH picture USING INDEX ix_picture_pixel_sha" in plans[0], plans
+    assert "ix_picture_deleted" not in plans[0], plans
+    assert "INTEGER PRIMARY KEY" not in plans[0], plans
 
 
 # ── tier 2: bucketed near ─────────────────────────────────────────────────────
@@ -1290,6 +1416,75 @@ def test_scan_slices_yield_the_writer_between_near_buckets(server, monkeypatch):
     assert bucket_positions[0] < order.index("interactive") < bucket_positions[1]
 
 
+def test_the_exact_tier_holds_the_writer_one_page_at_a_time(server, monkeypatch):
+    """Tier 1 holds the writer for one page of keys at a time.
+
+    The keys are read on a reader after the start slice. Each page is its own
+    writer slice and publishes the running count, and an interactive callback
+    queued while the first page holds the writer runs before the second.
+    """
+    _seed(
+        server,
+        [{"pixel_sha": f"sha-{index // 2}", "size_bytes": 100} for index in range(14)],
+    )
+    monkeypatch.setattr(tiers, "EXACT_PAGE_MAX_KEYS", 3)
+    scan_id = _run(server, tiers.request_scan_in_session, TierPolicy(), None)["scan_id"]
+    task = DedupScanTask(server.vault.db, scan_id)
+    order: list[str] = []
+    published: list[tuple[int, int]] = []
+    original_persist = tiers.persist_groups_in_session
+    queued_interactive = threading.Event()
+
+    def counted_persist(session, groups, scan_id=None):
+        order.append(f"persist:{len(groups)}")
+        if not queued_interactive.is_set():
+            # An edit that arrives while the first page holds the writer.
+            queued_interactive.set()
+            server.vault.db.submit_task(
+                lambda _session: order.append("interactive"),
+                priority=DBPriority.IMMEDIATE,
+            )
+        return original_persist(session, groups, scan_id)
+
+    monkeypatch.setattr(tiers, "persist_groups_in_session", counted_persist)
+
+    def scan_counts(session):
+        scan = session.get(DedupScan, scan_id)
+        return scan.groups_found, scan.scanned_pictures
+
+    original_low_slice = task._run_low_slice
+    original_read = server.vault.db.run_immediate_read_task
+
+    def run_low_slice(func, *args):
+        order.append(f"writer:{func.__name__}")
+        result = original_low_slice(func, *args)
+        if func.__name__ == "_persist_exact_page_slice":
+            published.append(_run(server, scan_counts))
+        return result
+
+    def run_immediate_read_task(func, *args):
+        order.append(f"reader:{func.__name__}")
+        return original_read(func, *args)
+
+    monkeypatch.setattr(task, "_run_low_slice", run_low_slice)
+    monkeypatch.setattr(
+        server.vault.db, "run_immediate_read_task", run_immediate_read_task
+    )
+    summary = task._run_task()
+
+    assert summary["status"] == "complete"
+    assert summary["groups_found"] == 7
+    assert order[:2] == [
+        "writer:_start_scan_slice",
+        "reader:find_exact_keys_in_session",
+    ], order
+    persists = [i for i, item in enumerate(order) if item.startswith("persist:")]
+    assert [order[i] for i in persists] == ["persist:3", "persist:3", "persist:1"]
+    assert persists[0] < order.index("interactive") < persists[1], order
+    # The scope counts as seen once the last page of an exact-only scan is in.
+    assert published == [(3, 0), (6, 0), (7, 14)]
+
+
 def test_sliced_scan_preserves_cross_bucket_chaining_and_restart(server):
     ids = _seed(
         server,
@@ -1371,7 +1566,6 @@ def test_task_runner_shutdown_stops_scan_after_current_slice():
                     "scope_type": "global",
                     "scope_id": None,
                     "total_pictures": 100,
-                    "groups_found": 1,
                 }
             if func.__name__ == "_mark_pending_after_cancel":
                 assert priority == DBPriority.IMMEDIATE
@@ -1436,7 +1630,6 @@ def test_legacy_exact_plus_embedding_scan_has_defined_phase_progress(monkeypatch
                     "scope_type": "global",
                     "scope_id": None,
                     "total_pictures": 1,
-                    "groups_found": 0,
                 }
             if func.__name__ == "_embedding_scope_slice":
                 return None
@@ -1452,6 +1645,11 @@ def test_legacy_exact_plus_embedding_scan_has_defined_phase_progress(monkeypatch
                 }
             raise AssertionError(f"unexpected slice {func.__name__}")
 
+        def run_immediate_read_task(self, func, *args):
+            if func.__name__ == "find_exact_keys_in_session":
+                return []
+            raise AssertionError(f"unexpected read {func.__name__}")
+
     task = DedupScanTask(FakeDatabase(), scan_id=1)
     assert task._run_task()["scan_id"] == 1
     assert task.task_progress() == (3, 3)
@@ -1466,7 +1664,6 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
                     "scope_type": "global",
                     "scope_id": None,
                     "total_pictures": 0,
-                    "groups_found": 0,
                 }
             if func.__name__ == "_prepare_near_slice":
                 return []
@@ -1479,6 +1676,11 @@ def test_near_scan_with_no_buckets_keeps_finalisation_remaining():
                     "groups_found": 0,
                 }
             raise AssertionError(f"unexpected slice {func.__name__}")
+
+        def run_immediate_read_task(self, func, *args):
+            if func.__name__ == "find_exact_keys_in_session":
+                return []
+            raise AssertionError(f"unexpected read {func.__name__}")
 
     task = DedupScanTask(FakeDatabase(), scan_id=1)
     task._run_task()
@@ -2195,6 +2397,51 @@ def test_completed_rescan_retires_obsolete_exact_evidence(server):
     assert _run(server, lambda s: s.exec(select(DedupGroup)).all()) == []
 
 
+def _stored_memberships(server):
+    """Every stored group's member ids, each sorted, in order of lowest member."""
+
+    def read(session):
+        by_group: dict[int, list[int]] = {}
+        for group_id, picture_id in session.exec(
+            select(tiers.DedupGroupMember.group_id, tiers.DedupGroupMember.picture_id)
+        ).all():
+            by_group.setdefault(int(group_id), []).append(int(picture_id))
+        return sorted(sorted(picture_ids) for picture_ids in by_group.values())
+
+    return _run(server, read)
+
+
+def test_each_exact_page_is_built_from_the_pictures_as_they_are_now(
+    server, monkeypatch
+):
+    """A picture scrapheaped after the keys were read is not stored as a member."""
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "pair", "size_bytes": 100},
+            {"pixel_sha": "pair", "size_bytes": 100},
+            {"pixel_sha": "trio", "size_bytes": 100},
+            {"pixel_sha": "trio", "size_bytes": 100},
+            {"pixel_sha": "trio", "size_bytes": 100},
+        ],
+    )
+    assert _run_requested_scan(server)["status"] == "complete"
+    assert _stored_memberships(server) == [ids[0:2], ids[2:5]]
+    original_page_exact_keys = tiers.page_exact_keys
+
+    def scrapheap_then_page(keys):
+        _soft_delete(server, ids[4])
+        return original_page_exact_keys(keys)
+
+    monkeypatch.setattr(tiers, "page_exact_keys", scrapheap_then_page)
+    second = _run_requested_scan(server)
+
+    assert second["status"] == "complete"
+    assert second["groups_found"] == 2
+    assert second["retired_groups"] == 1
+    assert _stored_memberships(server) == [ids[0:2], ids[2:4]]
+
+
 def test_failed_and_cancelled_rescans_preserve_prior_complete_evidence(
     server, monkeypatch
 ):
@@ -2233,7 +2480,7 @@ def test_failed_and_cancelled_rescans_preserve_prior_complete_evidence(
     def fail_exact(_session, _scope):
         raise RuntimeError("forced exact scan failure")
 
-    monkeypatch.setattr(tiers, "find_exact_groups_in_session", fail_exact)
+    monkeypatch.setattr(tiers, "find_exact_keys_in_session", fail_exact)
     with pytest.raises(RuntimeError, match="forced exact scan failure"):
         DedupScanTask(server.vault.db, failed["scan_id"])._run_task()
     progress = _run(server, tiers.scan_progress_in_session, None)

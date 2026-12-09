@@ -87,10 +87,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, NamedTuple, Optional
 
 import numpy as np
-from sqlalchemy import case, func
+from sqlalchemy import case, func, true
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack
@@ -185,6 +185,14 @@ the same picture the grid shows as the stack's leader. A stack whose positions
 have been normalised has its leader at position 0, which is the design's
 statement of the rule; this constant is what makes the answer honest for a stack
 that has not been normalised yet."""
+
+EXACT_PAGE_MAX_KEYS = 100
+"""Most duplicated keys in one page of :func:`page_exact_keys`."""
+
+EXACT_PAGE_MAX_MEMBERS = 1000
+"""Most member pictures in one page of :func:`page_exact_keys`.
+
+A key is never split, so a key with more members is a page of its own."""
 
 MAX_BUCKET_MEMBERS = 4000
 """Cap on one tier-2 bucket. The within-bucket comparison is O(k^2) popcounts,
@@ -1398,23 +1406,27 @@ def assemble_group(
 # --- Tier 1: exact ----------------------------------------------------------
 
 
-def find_exact_groups_in_session(
+class ExactKey(NamedTuple):
+    """One duplicated tier-1 key and how many live pictures shared it."""
+
+    pixel_sha: str
+    size_bytes: Optional[int]
+    member_count: int
+
+
+def find_exact_keys_in_session(
     session: Session, scope: Optional[DedupScope] = None
-) -> list[DetectedGroup]:
-    """Tier 1. ``GROUP BY pixel_sha, size_bytes HAVING count(*) > 1``.
+) -> list[ExactKey]:
+    """Tier 1's keys: ``GROUP BY pixel_sha, size_bytes HAVING count(*) > 1``.
 
-    Two indexed-column queries: one aggregate to find the duplicated hashes, one
-    to pull the member ids for exactly those hashes. No image is decoded, no
-    model runs, and the whole tier is milliseconds on a library-sized table
-    because ``picture.pixel_sha`` is indexed.
-
-    See the module docstring for why ``size_bytes`` is a co-key.
+    No index covers the live ``(pixel_sha, size_bytes)`` key, so this reads
+    every live picture row in *scope*. It returns only the duplicated keys; their
+    members are read by :func:`build_exact_groups_for_keys_in_session`.
     """
     scope = scope or DedupScope()
     predicate = scope.picture_predicate()
-
     duplicated = (
-        select(Picture.pixel_sha, Picture.size_bytes)
+        select(Picture.pixel_sha, Picture.size_bytes, func.count(Picture.id))
         .where(
             Picture.pixel_sha.is_not(None),
             Picture.deleted.is_(False),
@@ -1424,24 +1436,74 @@ def find_exact_groups_in_session(
     )
     if predicate is not None:
         duplicated = duplicated.where(predicate)
-    keys = [(row[0], row[1]) for row in session.exec(duplicated).all()]
-    if not keys:
-        return []
+    return [
+        ExactKey(str(sha), size_bytes, int(count))
+        for sha, size_bytes, count in session.exec(duplicated).all()
+    ]
 
-    shas = sorted({key[0] for key in keys})
-    wanted = set(keys)
-    by_key: dict[tuple[Optional[str], Optional[int]], list[int]] = defaultdict(list)
+
+def page_exact_keys(keys: list[ExactKey]) -> list[list[ExactKey]]:
+    """Split *keys* into pages, keeping their order.
+
+    A page holds at most :data:`EXACT_PAGE_MAX_KEYS` keys and
+    :data:`EXACT_PAGE_MAX_MEMBERS` members. A key is never split: its members
+    are one group, and part of it would be stored under another signature.
+    """
+    pages: list[list[ExactKey]] = []
+    page: list[ExactKey] = []
+    page_members = 0
+    for key in keys:
+        if page and (
+            len(page) >= EXACT_PAGE_MAX_KEYS
+            or page_members + key.member_count > EXACT_PAGE_MAX_MEMBERS
+        ):
+            pages.append(page)
+            page = []
+            page_members = 0
+        page.append(key)
+        page_members += key.member_count
+    if page:
+        pages.append(page)
+    return pages
+
+
+def build_exact_groups_for_keys_in_session(
+    session: Session,
+    keys: list[ExactKey],
+    scope: Optional[DedupScope] = None,
+) -> list[DetectedGroup]:
+    """Build the tier-1 groups for *keys* from the pictures as they are now.
+
+    A key that no longer has two live members in *scope* produces no group.
+    """
+    scope = scope or DedupScope()
+    predicate = scope.picture_predicate()
+    in_scope = true() if predicate is None else predicate
+    by_key: dict[tuple[str, Optional[int]], list[int]] = {
+        (key.pixel_sha, key.size_bytes): [] for key in keys
+    }
+    shas = sorted({key.pixel_sha for key in keys})
     for start in range(0, len(shas), ID_CHUNK):
         chunk = shas[start : start + ID_CHUNK]
-        member_query = select(Picture.id, Picture.pixel_sha, Picture.size_bytes).where(
-            Picture.pixel_sha.in_(chunk), Picture.deleted.is_(False)
-        )
-        if predicate is not None:
-            member_query = member_query.where(predicate)
-        for picture_id, sha, size_bytes in session.exec(member_query).all():
-            key = (sha, size_bytes)
-            if key in wanted:
-                by_key[key].append(int(picture_id))
+        # Only ``pixel_sha IN`` is in the WHERE: without ANALYZE statistics
+        # SQLite plans ``deleted`` or a scope's ``id IN`` ahead of that index.
+        # The read also returns every scrapheaped copy and every other file
+        # size of these hashes, dropped here.
+        member_query = select(
+            Picture.id,
+            Picture.pixel_sha,
+            Picture.size_bytes,
+            Picture.deleted,
+            in_scope,
+        ).where(Picture.pixel_sha.in_(chunk))
+        for picture_id, sha, size_bytes, deleted, member in session.exec(
+            member_query
+        ).all():
+            if deleted or not member:
+                continue
+            ids = by_key.get((sha, size_bytes))
+            if ids is not None:
+                ids.append(int(picture_id))
 
     member_ids = [ids for ids in by_key.values() if len(ids) > 1]
     candidates = load_candidates(session, [pid for ids in member_ids for pid in ids])
@@ -1451,6 +1513,24 @@ def find_exact_groups_in_session(
         if len(members) < 2:
             continue
         groups.append(assemble_group(DedupTier.EXACT, 1.0, members))
+    return groups
+
+
+def find_exact_groups_in_session(
+    session: Session, scope: Optional[DedupScope] = None
+) -> list[DetectedGroup]:
+    """Tier 1 in one session: every exact group in *scope*.
+
+    :func:`find_exact_keys_in_session`, then
+    :func:`build_exact_groups_for_keys_in_session` over all of them. No image is
+    decoded and no model runs, but the key read covers every live picture row
+    in the scope.
+
+    See the module docstring for why ``size_bytes`` is a co-key.
+    """
+    scope = scope or DedupScope()
+    keys = find_exact_keys_in_session(session, scope)
+    groups = build_exact_groups_for_keys_in_session(session, keys, scope)
     logger.info(
         "[dedup-tier1] scope=%s produced %d exact group(s) from %d hash key(s)",
         scope.key,
@@ -3146,6 +3226,8 @@ __all__ = [
     "DEFAULT_PAGE_SIZE",
     "DEFAULT_STACK_MEMBER_PAGE_SIZE",
     "DEFAULT_THRESHOLD",
+    "EXACT_PAGE_MAX_KEYS",
+    "EXACT_PAGE_MAX_MEMBERS",
     "MAX_BUCKET_MEMBERS",
     "MAX_PAGE_SIZE",
     "MAX_STACK_MEMBER_PAGE_SIZE",
@@ -3165,12 +3247,14 @@ __all__ = [
     "DedupTier",
     "DedupVerdictKind",
     "DetectedGroup",
+    "ExactKey",
     "NearBucket",
     "ScopeType",
     "StackFacts",
     "TierPolicy",
     "assemble_group",
     "build_candidate_evidence",
+    "build_exact_groups_for_keys_in_session",
     "build_group_evidence",
     "build_group_stacks",
     "build_near_buckets",
@@ -3184,6 +3268,7 @@ __all__ = [
     "encode_queue_cursor",
     "find_embedding_groups_in_session",
     "find_exact_groups_in_session",
+    "find_exact_keys_in_session",
     "find_near_groups_in_session",
     "group_signature",
     "groups_from_pairs",
@@ -3191,6 +3276,7 @@ __all__ = [
     "load_candidates",
     "load_stack_facts",
     "near_pairs_in_bucket",
+    "page_exact_keys",
     "page_queue",
     "page_queue_in_session",
     "persist_groups_in_session",

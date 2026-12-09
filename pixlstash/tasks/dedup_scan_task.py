@@ -4,9 +4,11 @@ The design's first performance rule is that the queue never blocks on a full
 pass: it opens with whatever has been found so far, behind a "scanned N of M"
 banner. This task is what makes that true.
 
-* **Tier 1** runs first and in one shot. It is an indexed ``GROUP BY``, so it
-  completes in milliseconds and the queue is never empty while the slow tiers
-  work.
+* **Tier 1** runs first. Its duplicated keys are read once on a concurrent
+  reader, because that ``GROUP BY`` reads every live picture row in the scope.
+  The groups are then built and persisted one page of keys per writer slice
+  (:func:`~pixlstash.services.dedup_tier_service.page_exact_keys`), so the
+  queue fills while the slow tiers work and edits go through between pages.
 * **Tier 2** iterates the candidate buckets built by
   :func:`~pixlstash.services.dedup_tier_service.build_near_buckets`, persisting
   and committing after **each bucket**. A bucket's groups are visible in the
@@ -82,7 +84,7 @@ class DedupScanTask(BaseTask):
         # work is still running, so exposing scanned_pictures here would render
         # a false "N / N" completion for an active task.
         self._processed_count = 0
-        self._total_count = 2  # indexed exact setup + finalisation
+        self._total_count = 2  # exact tier + finalisation
 
     def _run_task(self):
         start = time.time()
@@ -97,12 +99,34 @@ class DedupScanTask(BaseTask):
                 scope_id=initial["scope_id"],
             )
             total_pictures = int(initial["total_pictures"])
-            found = int(initial["groups_found"])
             signatures_by_tier: dict[str, set[str]] = {
-                DedupTier.EXACT.value: set(initial.get("exact_signatures", [])),
+                DedupTier.EXACT.value: set(),
                 DedupTier.NEAR.value: set(),
                 DedupTier.EMBEDDING.value: set(),
             }
+            # The key read covers the whole scope, so it runs on a reader. The
+            # next writer slice checks for a cancel before it starts.
+            keys = self._db.run_immediate_read_task(
+                dedup_tier_service.find_exact_keys_in_session, scope
+            )
+            pages = dedup_tier_service.page_exact_keys(keys)
+            found = 0
+            for index, page in enumerate(pages, start=1):
+                persisted = self._run_low_slice(
+                    DedupScanTask._persist_exact_page_slice,
+                    self._scan_id,
+                    page,
+                    scope,
+                    found,
+                    total_pictures
+                    if not policy.near_enabled and index == len(pages)
+                    else None,
+                )
+                found += int(persisted["unresolved"])
+                signatures_by_tier[DedupTier.EXACT.value].update(
+                    persisted["signatures"]
+                )
+            exact_found = found
             incomplete_tiers: set[str] = set()
             partial_reasons: list[str] = []
             # Initialise for every persisted tier combination. The public
@@ -118,7 +142,7 @@ class DedupScanTask(BaseTask):
                     self._scan_id,
                     scope,
                 )
-                # exact setup + near setup + one phase per bucket + optional
+                # exact tier + near setup + one phase per bucket + optional
                 # embedding + finalisation. With zero buckets this still leaves
                 # distinct setup/final phases and never reports terminal early.
                 total_phases = 3 + len(buckets) + int(policy.embedding_enabled)
@@ -141,7 +165,7 @@ class DedupScanTask(BaseTask):
                         index,
                         len(buckets),
                         total_pictures,
-                        int(initial["groups_found"]),
+                        exact_found,
                         pair_cache,
                         seen_pictures,
                         pair_cap_reported,
@@ -324,7 +348,7 @@ class DedupScanTask(BaseTask):
 
     @staticmethod
     def _start_scan_slice(session: Session, scan_id: int) -> dict:
-        """Initialise a scan and publish tier 1 in one bounded indexed slice."""
+        """Prune stale groups, count the scope and mark the scan running."""
         scan = session.get(DedupScan, scan_id)
         if scan is None:
             raise ValueError(f"DedupScan {scan_id} no longer exists")
@@ -349,24 +373,41 @@ class DedupScanTask(BaseTask):
         scan.updated_at = datetime.now(timezone.utc)
         session.add(scan)
         session.commit()
-
-        exact_groups = dedup_tier_service.find_exact_groups_in_session(session, scope)
-        found = dedup_tier_service.persist_groups_in_session(
-            session, exact_groups, scan_id
-        )
-        scan = session.get(DedupScan, scan_id)
-        scan.groups_found = found
-        scan.scanned_pictures = total_pictures if not policy.near_enabled else 0
-        scan.updated_at = datetime.now(timezone.utc)
-        session.add(scan)
-        session.commit()
         return {
             "policy": policy.as_dict(),
             "scope_type": scope.scope_type.value,
             "scope_id": scope.scope_id,
             "total_pictures": total_pictures,
-            "groups_found": found,
-            "exact_signatures": [group.signature for group in exact_groups],
+        }
+
+    @staticmethod
+    def _persist_exact_page_slice(
+        session: Session,
+        scan_id: int,
+        keys: list[dedup_tier_service.ExactKey],
+        scope: DedupScope,
+        found_before: int,
+        scanned_pictures: Optional[int],
+    ) -> dict:
+        """Build and persist one page of exact groups and publish the count."""
+        groups = dedup_tier_service.build_exact_groups_for_keys_in_session(
+            session, keys, scope
+        )
+        unresolved = dedup_tier_service.persist_groups_in_session(
+            session, groups, scan_id
+        )
+        scan = session.get(DedupScan, scan_id)
+        if scan is None:
+            raise ValueError(f"DedupScan {scan_id} no longer exists")
+        scan.groups_found = found_before + unresolved
+        if scanned_pictures is not None:
+            scan.scanned_pictures = scanned_pictures
+        scan.updated_at = datetime.now(timezone.utc)
+        session.add(scan)
+        session.commit()
+        return {
+            "unresolved": unresolved,
+            "signatures": [group.signature for group in groups],
         }
 
     @staticmethod
