@@ -653,6 +653,9 @@ async function startImport(files, options = {}) {
     const intervalMs = 1000;
     let finalStatus = null;
     let outcomesSeen = 0;
+    // After a Cancel, nothing else can end the run while the server stays out
+    // of reach, so MAX_RETRIES polls in a row with no answer end it here.
+    let unansweredAfterCancel = 0;
 
     for (;;) {
       let st;
@@ -664,6 +667,10 @@ async function startImport(files, options = {}) {
         });
       } catch (err) {
         if (!noServerAnswer(err)) throw err;
+        if (cancelImport.value) {
+          unansweredAfterCancel += 1;
+          if (unansweredAfterCancel >= MAX_RETRIES) throw err;
+        }
         console.warn("[IMPORT] No answer to the status poll; retrying.", err);
         tasksStore.setImportRun(importRunId, {
           ...tasksStore.importRuns[importRunId],
@@ -672,6 +679,7 @@ async function startImport(files, options = {}) {
         await sleep(intervalMs);
         continue;
       }
+      unansweredAfterCancel = 0;
       if (st.stage === "staging") {
         // The commit that got no answer never started: discard the session,
         // as a refused commit does.

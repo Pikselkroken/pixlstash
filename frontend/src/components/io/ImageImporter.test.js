@@ -287,6 +287,25 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it("ends a cancelled import whose server never answers again", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    api.cancelStaging.mockRejectedValue(unanswered());
+    pollAnswers(unanswered());
+    await startImport();
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wrapper.emitted("import-error")).toHaveLength(1);
+
+    // The importer takes the next drop.
+    wrapper.vm.startImport([new File([new Uint8Array(100)], "next.zip")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.openStagingSession).toHaveBeenCalledTimes(2);
+  });
+
   it("restarts the deadline for the server once the body is sent", async () => {
     // A slow upload: the last byte goes out at 55 s of a 60 s deadline.
     api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {
