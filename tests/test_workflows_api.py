@@ -1729,6 +1729,13 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
             "G" * 100,
             None,
         ),
+        # ComfyUI's answer is not ours: a line break inside the name is read
+        # as a space, not a reason to answer 500.
+        (
+            {"name": "cuda:0 NVIDIA\nRTX 4090 : cudaMallocAsync", "type": "cuda"},
+            "NVIDIA RTX 4090",
+            None,
+        ),
     ],
 )
 def test_the_probe_names_the_card_comfyui_runs_on(
