@@ -210,7 +210,7 @@ def register_routes(router, server):
                             fmt_lower, "application/octet-stream"
                         )
                         stat = os.stat(wm_cache_path)
-                        etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
+                        etag = f'W/"{stat.st_size}-{stat.st_mtime_ns}"'
                         if request.headers.get("if-none-match") == etag:
                             return Response(
                                 status_code=304,
@@ -245,9 +245,7 @@ def register_routes(router, server):
             try:
                 if not apply_wm:
                     st = os.stat(file_path)
-                    headers["ETag"] = (
-                        f'W/"{st.st_size}-{int(st.st_mtime)}-{orientation}"'
-                    )
+                    headers["ETag"] = f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}"'
                     if request.headers.get("if-none-match") == headers["ETag"]:
                         return Response(status_code=304, headers=headers)
                 with Image.open(file_path) as pil_img:

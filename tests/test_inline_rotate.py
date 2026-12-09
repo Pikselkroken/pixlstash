@@ -1017,6 +1017,24 @@ def test_a_rotated_jpeg_is_still_streamed_untouched(client, server):
         )
 
 
+def test_a_second_turn_within_the_same_second_is_not_answered_304(client, server):
+    """A turn rewrites a JPEG in place at the same size, so a revalidation
+    after a second turn in the same second must still get the new file."""
+    picture_id = _upload(client, fmt="JPEG", size=(64, 48))
+    path = _file_path(server, picture_id)
+    url = f"{API}/pictures/{picture_id}.jpeg"
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    second = (os.stat(path).st_mtime_ns // 10**9 + 1) * 10**9
+    os.utime(path, ns=(second, second))
+    first = client.get(url)
+    assert _rotate(client, [picture_id], "cw").status_code == 200
+    os.utime(path, ns=(second + 5 * 10**8, second + 5 * 10**8))
+
+    again = client.get(url, headers={"If-None-Match": first.headers["etag"]})
+
+    assert (again.status_code, again.content) == (200, _file_bytes(server, picture_id))
+
+
 def test_a_served_rotated_png_keeps_its_comfyui_provenance(client, server):
     """A re-encode drops PNG text chunks, and this response is what gets saved.
 

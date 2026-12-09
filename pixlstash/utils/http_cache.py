@@ -55,7 +55,9 @@ def file_etag(path: str) -> str | None:
     except OSError as exc:
         logger.warning("Could not stat %s for an ETag: %s", path, exc)
         return None
-    return f'W/"{stat.st_size}-{int(stat.st_mtime)}"'
+    # Nanoseconds: a turn rewrites a file in place at the same size, and two
+    # rewrites within one second must still give two validators.
+    return f'W/"{stat.st_size}-{stat.st_mtime_ns}"'
 
 
 def conditional_file_response(

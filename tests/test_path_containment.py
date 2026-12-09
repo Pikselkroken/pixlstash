@@ -1050,10 +1050,21 @@ def test_a_converted_original_is_answered_304_until_its_rendering_changes(
         unchanged = owner.get(
             f"/pictures/{png_id}.png", headers={"If-None-Match": turned.headers["etag"]}
         )
+
+        # Rewritten by another program within one second, at the same size.
+        second = (png.stat().st_mtime_ns // 10**9 + 1) * 10**9
+        os.utime(png, ns=(second, second))
+        before = owner.get(f"/pictures/{png_id}.png")
+        Image.new("RGB", (16, 8), (30, 30, 200)).save(png, format="PNG", exif=exif)
+        os.utime(png, ns=(second + 5 * 10**8, second + 5 * 10**8))
+        rewritten = owner.get(
+            f"/pictures/{png_id}.png", headers={"If-None-Match": before.headers["etag"]}
+        )
     finally:
         owner.close()
 
     assert unchanged.status_code == 304
+    assert rewritten.status_code == 200
 
 
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
