@@ -1354,16 +1354,11 @@ class Picture(LibraryScoped, table=True):
             # grid silently dropped every stack whose cover sat in a sibling
             # folder. The predicates must be the same ones the outer query
             # applies, so each is compiled from the same source.
-            if "id" in search:
+            if isinstance(search.get("id"), Select):
                 # An id filter (a picture set, a share token's scope, a split).
-                # A list arrives here as a SELECT over a temp table (see
-                # `_picture_id_filter`); a scalar id is a one-picture scope.
-                id_scope = search["id"]
-                leader_scope.append(
-                    cls.id.in_(id_scope)
-                    if isinstance(id_scope, Select)
-                    else cls.id == id_scope
-                )
+                # Every list arrives here as a SELECT over a temp table (see
+                # `_picture_id_filter`); a single id is a lookup, not a scope.
+                leader_scope.append(cls.id.in_(search["id"]))
             if project_scope is not _NO_PROJECT_SCOPE and not isinstance(
                 project_scope, (list, tuple)
             ):
