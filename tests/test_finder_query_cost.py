@@ -49,6 +49,9 @@ from pixlstash.db_models import Character, Face, Picture, PictureStack
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
+from pixlstash.tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
@@ -252,6 +255,22 @@ def test_character_features_rollup_is_served_by_its_partial_index(tmp_path):
         assert any("ix_face_character_features" in line for line in plan), (
             f"character-features rollup is not using its partial index; plan was {plan}"
         )
+
+
+def test_source_face_probe_is_served_by_the_source_picture_index(tmp_path):
+    """The source-face probe reads generated pictures only, through
+    ``ix_picture_source_picture_id``; ``IS NOT NULL`` is no index term."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=3, with_faces=True)
+
+        needle = "where picture.source_picture_id"
+        with _StatementRecorder(vault.db._engine, needle) as rec:
+            MissingSourceFaceLikenessCharacterFinder(vault.db).find_task()
+
+        plan = _explain(vault, rec.only, rec.parameters[0])
+        assert plan[0].startswith(
+            "SEARCH picture USING INDEX ix_picture_source_picture_id"
+        ), plan
 
 
 def _seed_unassigned_stacks(vault, stacks: int) -> tuple[int, list[int]]:

@@ -25,7 +25,10 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
     def _fetch_candidates(self, session: Session, limit: int) -> list:
         stmt = (
             select(Picture)
-            .where(Picture.source_picture_id.is_not(None))
+            # ``> 0``, not ``IS NOT NULL``, which SQLite cannot look up in
+            # ix_picture_source_picture_id. Picture ids are positive, so both
+            # select the same rows.
+            .where(Picture.source_picture_id > 0)
             .where(
                 sa_exists(
                     select(Face.id).where(
