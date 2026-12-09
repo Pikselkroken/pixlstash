@@ -138,6 +138,7 @@ import {
   keepGroupSeparate,
   applyVerdictBatch,
   reopenGroup,
+  autoStackExact,
   listStackMembers,
   listMixedStacks,
   splitMixedStack,
@@ -2546,6 +2547,82 @@ describe("DuplicateQueue - a read-only session", () => {
     expect(
       wrapper.findComponent({ name: "DedupCompareDialog" }).props("readOnly"),
     ).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("DuplicateQueue: an Auto-stack dry run for an earlier opening", () => {
+  // Closing the dialog does not stop its dry run, which takes seconds on a
+  // large library. The user can widen the scope and open the dialog again
+  // meanwhile. The figures the dialog shows are the user's consent, and Stack
+  // runs over the scope on screen now, so the earlier reply must not fill it.
+  const dialog = (wrapper) =>
+    wrapper.findComponent({ name: "DedupAutoStackDialog" });
+  const trigger = (wrapper) =>
+    wrapper.find('[data-testid="auto-stack-trigger"]');
+  const SET_PREVIEW = { dry_run: true, groups: 2, pictures: 4 };
+  const LIBRARY_PREVIEW = { dry_run: true, groups: 3, pictures: 6 };
+
+  /** A promise the test settles by hand, to order two replies at will. */
+  function deferred() {
+    let resolve;
+    const promise = new Promise((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  /** Open on a set's queue, close, widen to the library, open again. */
+  async function reopenWider() {
+    routeMock.query = { scope: "set", scope_id: "12" };
+    const { wrapper, store } = await mountQueue([group("g1")]);
+    getCounts.mockResolvedValue({
+      unresolved_groups: 5,
+      by_tier: { exact: 3 },
+      scopes: [{ key: "set:12", unresolved_groups: 2, by_tier: { exact: 2 } }],
+      scan: { status: "complete" },
+    });
+    await store.refreshCounts();
+    await flushPromises();
+    const setReply = deferred();
+    const libraryReply = deferred();
+    autoStackExact
+      .mockReset()
+      .mockReturnValueOnce(setReply.promise)
+      .mockReturnValueOnce(libraryReply.promise);
+
+    await trigger(wrapper).trigger("click");
+    dialog(wrapper).vm.$emit("close");
+    await store.clearScope();
+    await flushPromises();
+    await trigger(wrapper).trigger("click");
+    expect(autoStackExact.mock.calls.map(([args]) => args.scopeType)).toEqual([
+      "set",
+      "global",
+    ]);
+    return { wrapper, setReply, libraryReply };
+  }
+
+  it("does not fill the reopened dialog while its own dry run is out", async () => {
+    const { wrapper, setReply } = await reopenWider();
+
+    setReply.resolve(SET_PREVIEW);
+    await flushPromises();
+    expect(dialog(wrapper).props("loading")).toBe(true);
+    expect(dialog(wrapper).props("preview")).not.toEqual(SET_PREVIEW);
+    wrapper.unmount();
+  });
+
+  it("keeps the reopened dialog's figures when the earlier reply lands last", async () => {
+    const { wrapper, setReply, libraryReply } = await reopenWider();
+
+    libraryReply.resolve(LIBRARY_PREVIEW);
+    await flushPromises();
+    setReply.resolve(SET_PREVIEW);
+    await flushPromises();
+    expect(dialog(wrapper).props("preview")).toEqual(LIBRARY_PREVIEW);
+    expect(dialog(wrapper).props("loading")).toBe(false);
+    expect(dialog(wrapper).props("previewFailed")).toBe(false);
     wrapper.unmount();
   });
 });
