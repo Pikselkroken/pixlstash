@@ -394,6 +394,37 @@ def test_a_share_link_sends_a_photo_stored_on_its_side_upright():
         gc.collect()
 
 
+def test_a_share_link_keeps_the_text_exif_chunk_of_a_png_it_turns():
+    """Pillow hands a tEXt chunk keyed ``exif`` over as bytes, not text."""
+    temp_dir, client, server = _setup()
+    try:
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        text = PngInfo()
+        text.add_text("exif", exif.tobytes())
+        buf = BytesIO()
+        Image.new("RGB", (40, 20)).save(buf, format="PNG", pnginfo=text)
+        result = upload_pictures_and_wait(
+            client, [("file", ("exif-text.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed"
+        pid = result["results"][0]["picture_id"]
+        link = mint_read_token(client, "link", resource_type="picture", resource_id=pid)
+
+        r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
+        assert r.status_code == 200, r.text
+        with Image.open(BytesIO(r.content)) as shown:
+            assert (shown.size, shown.getexif().get(0x0110)) == (
+                (20, 40),
+                "PixlCam 9000",
+            )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 @pytest.mark.parametrize("watermark", ["missing", "available"])
 def test_an_unmarked_cached_render_is_never_served_to_a_watermark_token(
     monkeypatch, watermark

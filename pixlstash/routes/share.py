@@ -113,12 +113,20 @@ def create_router(server) -> APIRouter:
                 with Image.open(file_path) as pil_img:
                     pil_img.load()
                     source_info = pil_img.info
+                    source_text = getattr(pil_img, "text", None) or {}
                     # Turned first, so the watermark lands the right way up.
                     if needs_transpose:
                         pil_img = exif_transposed(pil_img)
                     # A re-save drops a PNG's text chunks (ComfyUI's workflow
                     # among them), so they are carried across.
                     png_text = png_text_after_turn(source_info, pil_img.info)
+                    # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,
+                    # which png_text_after_turn leaves out. An ``eXIf`` chunk
+                    # fills the same ``info`` key but has no ``text`` entry.
+                    if "exif" in source_text and isinstance(
+                        pil_img.info.get("exif"), bytes
+                    ):
+                        png_text["exif"] = pil_img.info["exif"]
                     if apply_wm:
                         pil_img = apply_watermark(pil_img, wm_bytes)
 
