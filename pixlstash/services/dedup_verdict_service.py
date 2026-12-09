@@ -1571,8 +1571,8 @@ def _still_poses_a_decision(session: Session, group_id: int) -> bool:
 
     A request plans its groups once and applies them in order, and stacking one
     group can fold every stack a later group spans into one. The later group
-    then poses no decision and has left the queue, and applying it would move
-    its own cover to the front of the stack the earlier group kept, so the run
+    then poses no decision and has left the queue, and applying it would record
+    a verdict and an operation for a decision nobody was shown, so the run
     skips it and reports nothing for it. The test is the queue's own filter,
     restricted to this group's member rows.
     """
@@ -1582,6 +1582,47 @@ def _still_poses_a_decision(session: Session, group_id: int) -> bool:
         .limit(1)
     ).first()
     return still is not None
+
+
+def _touched_stack_leader(
+    session: Session, group_id: int, touched_picture_ids: set[int]
+) -> Optional[int]:
+    """The cover for a planned group an earlier group in the run partly stacked.
+
+    Stacking puts the cover at position 0, and a planned group's own cover is
+    its preselection. Once an earlier group in the run has stacked one of its
+    live members, the leader of that stack is the cover the earlier group kept,
+    so the later group passes it instead. As the leader of a stack the verdict
+    folds in, it is a legal cover. With several touched stacks, the one holding
+    the group's first touched member in member order wins.
+
+    Args:
+        session: The run's session.
+        group_id: The planned group.
+        touched_picture_ids: Every picture an applied group in this run changed.
+
+    Returns:
+        The leader's picture id, or ``None`` when no live member was touched and
+        the group keeps its preselection.
+    """
+    if not touched_picture_ids:
+        return None
+    members = session.exec(
+        select(Picture.id, Picture.stack_id)
+        .join(DedupGroupMember, DedupGroupMember.picture_id == Picture.id)
+        .where(DedupGroupMember.group_id == group_id, Picture.deleted.is_(False))
+        .order_by(DedupGroupMember.position)
+    ).all()
+    stack_id = next(
+        (sid for pid, sid in members if int(pid) in touched_picture_ids), None
+    )
+    if stack_id is None:
+        return None
+    return session.exec(
+        select(Picture.id).where(
+            Picture.stack_id == stack_id, Picture.stack_position == 0
+        )
+    ).first()
 
 
 def bulk_auto_stack_in_session(
@@ -1648,9 +1689,9 @@ def bulk_auto_stack_in_session(
         # where the badge and the button said 3. The 59 extra posed no decision
         # (`_stack_members` reuses their existing stack, so nothing is created),
         # and 21 of them would have had their curated cover replaced, because
-        # this path passes no cover and the group's preselection is forced to
-        # stack_position 0. One filter, so the count, the button and the run
-        # cannot disagree.
+        # this path passes no cover to a group no earlier group in the run
+        # touched, and the group's preselection is forced to stack_position 0.
+        # One filter, so the count, the button and the run cannot disagree.
         live_groups_filter(),
     )
     predicate = scope.picture_predicate()
@@ -1708,6 +1749,9 @@ def bulk_auto_stack_in_session(
             result = apply_stack_verdict_in_session(
                 session,
                 group.signature,
+                cover_picture_id=_touched_stack_leader(
+                    session, int(group.id), event_picture_ids
+                ),
                 batch_id=batch_id,
                 actor=actor,
                 source=source,

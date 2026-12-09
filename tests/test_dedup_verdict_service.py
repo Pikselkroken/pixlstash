@@ -3050,6 +3050,35 @@ def test_auto_stack_skips_a_group_an_earlier_group_in_the_run_folded(server):
     assert [row.batch_id for row in _operations(server)] == [report["batch_id"]]
 
 
+def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_group_touched(server):
+    """The user's stack [stacked_a, stacked_b] is led by stacked_a, and copy_a
+    and copy_b are loose copies, copy_b outscoring stacked_b. Stacking the first
+    group brings copy_a into the stack, and copy_b is still outside it, so the
+    second group is applied, under the stack's leader rather than its own
+    preselection.
+    """
+    stacked_a, stacked_b, copy_a, copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    stack_id = _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+    planned = _planned_signatures(server)
+    assert [_preselected_cover(server, sig) for sig in planned] == [stacked_a, copy_b]
+
+    _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    members = (stacked_a, stacked_b, copy_a, copy_b)
+    assert {_picture(server, pid).stack_id for pid in members} == {stack_id}
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [stacked_a]
+
+
 def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
 
