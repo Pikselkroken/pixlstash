@@ -1203,6 +1203,25 @@ def test_character_likeness_answers_a_person_id_that_is_no_number(set_env, perso
         assert r.status_code == 422, (r.request.url, r.text)
 
 
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_face_and_likeness_search_refuse_a_person_id_that_is_no_number(set_env, person):
+    """Each refuses "nobody" already. Past 64 bits each was a 500."""
+    client, _server, ids, _sets = set_env
+    face = f"{API_PREFIX}/pictures/face-search"
+    likeness = f"{API_PREFIX}/pictures/likeness-search"
+    source = {"source_picture_id": ids["m1"]}
+    for path, params, status in (
+        (face, {**source, "character_id": person}, 400),
+        (face, {**source, "exclude_character_id": person}, 422),
+        (face, {"source_character_id": person}, 422),
+        (likeness, {**source, "character_id": person}, 400),
+    ):
+        r = client.post(path, params=params)
+        assert r.status_code == status, (path, params, r.text)
+
+
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
     "Cluster N", in the view's order (reference first), on both the plain and
