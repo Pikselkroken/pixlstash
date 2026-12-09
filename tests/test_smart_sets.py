@@ -364,6 +364,37 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
     assert all(warning.startswith(refusal) for warning in warnings)
 
 
+def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
+    """The owner sees why a smart set stopped changing: the listing's own
+    refusal from the last refresh, gone once the rule is accepted again."""
+    server, client = env
+    accepted = "tag=smart-refused-list"
+    refused = f"{accepted}&tag_confidence_below=hat%3A1.5"
+    set_id = _smart(client, "Refused in the list", accepted)
+    assert _row(client, set_id)["smart"]["refused"] is None
+
+    def store(rule):
+        def write(session):
+            picture_set = session.get(PictureSet, set_id)
+            picture_set.smart = {**picture_set.smart, "filter": rule}
+            session.commit()
+
+        server.vault.db.run_task(write)
+
+    store(refused)
+    refresh_smart_sets(server, [set_id])
+    reason = _row(client, set_id)["smart"]["refused"]
+    assert reason.startswith("Invalid tag confidence 'hat:1.5'")
+    store(accepted)
+    assert _row(client, set_id)["smart"]["refused"] is None
+    store(refused)
+    refresh_smart_sets(server, [set_id])
+    store(accepted)
+    refresh_smart_sets(server, [set_id])
+    store(refused)
+    assert _row(client, set_id)["smart"]["refused"] is None
+
+
 def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
     """Set ids start again in each library, so a set with the same id and rule
     in another library is another set: its refusal is logged there too."""
