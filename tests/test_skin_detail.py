@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import layers as L
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import (
     FaceLandmarks,
@@ -483,6 +484,31 @@ def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
     layer["draw"]["dials"]["colour"]["hue_deg"] = 30.0
     out = draw_face(img, scene["face"], [StackEntry(layer, 1.0, entry.maps)])[0]
     assert not np.array_equal(out, _freckles_with(scene, colour=1.0))
+
+
+def test_the_colour_swatches_warm_with_the_dial_and_follow_the_stored_rule():
+    rule = default_rule("freckles")
+    swatches = L.freckle_swatches(rule)
+    assert len(swatches) == 101
+    assert all(len(s) == 7 and s[0] == "#" and int(s[1:], 16) >= 0 for s in swatches)
+
+    def lab(hex_):
+        rgb = [int(hex_[i : i + 2], 16) for i in (1, 3, 5)]
+        return cv2.cvtColor(np.uint8([[rgb[::-1]]]), cv2.COLOR_BGR2LAB)[0, 0].astype(
+            float
+        )
+
+    grey, warm = lab(swatches[0]), lab(swatches[-1])
+    # OpenCV's 8-bit a* and b* are offset by 128; colour 1 is more colourful and more yellow than colour 0.
+    assert (
+        np.hypot(warm[1] - 128, warm[2] - 128)
+        > np.hypot(grey[1] - 128, grey[2] - 128) + 3
+    )
+    assert warm[2] > grey[2] + 3
+    # A layer's own stored numbers set its swatches: colour 0 is the marks' colour, colour 1 the dial rule's.
+    rule["dials"]["colour"]["hue_deg"] = 30.0
+    other = L.freckle_swatches(rule)
+    assert other[0] == swatches[0] and other[-1] != swatches[-1]
 
 
 def test_every_freckle_part_has_skin_to_place_marks_on():

@@ -322,6 +322,8 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
         x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
     )
     assert (view["size"], view["uneven"], view["colour"]) == (0.0, 0.0, 0.0)
+    # The colour slider's mark, one swatch per 0.01 step, even for a layer saved before the dials.
+    assert len(view["colour_swatches"]) == 101
     r = env.client.patch(
         _url(env.Birch, f"/layers/{lid}"), json={"colour": 0.8, "size": 0.4}
     )

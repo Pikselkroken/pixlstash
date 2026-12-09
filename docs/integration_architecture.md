@@ -2326,6 +2326,7 @@ backend §8.3.
 Layer = { id, character_id, name, kind: "moles"|"freckles"|"blemishes",
           set_ids: [set id...],                 // [] = Not in a set
           amount, nose, size, uneven, colour,   // freckles only
+          colour_swatches: ["#rrggbb" x 101],   // freckles only: the colour dial's mark per 0.01 step
           moles: [{id, u, v, d_mm, part}],      // moles only
           blemishes: [{id, kind, u, v, d_mm, seed, part}], seed,   // blemishes only
           created_at, updated_at }

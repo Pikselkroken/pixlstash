@@ -27,7 +27,14 @@ from scipy.ndimage import map_coordinates
 
 from . import geometry as G
 from . import skin_map as SM
-from .colour import FACE_BLUR, add_lab, apply_drop, bgr_to_lab, luminance
+from .colour import (
+    FACE_BLUR,
+    add_lab,
+    apply_drop,
+    bgr_to_lab,
+    lab_to_bgr255,
+    luminance,
+)
 
 KINDS = ("freckles", "moles", "blemishes")
 
@@ -189,6 +196,33 @@ def freckle_dials(layer):
 def dial_rule(r):
     """The dials' drawing numbers: the layer's own, or today's for a layer saved before the dials existed."""
     return r.get("dials") or FRECKLE_RULE["dials"]
+
+
+def freckle_tint(r, colour):
+    """The freckles' (da*/dL*, db*/dL*) at a colour dial value (a number or an array): from the marks' chroma and
+    hue at 0 towards the dial rule's at 1."""
+    m, dr = r["marks"], dial_rule(r)["colour"]
+    chroma = m["chroma"] + colour * (dr["chroma"] - m["chroma"])
+    hue = np.radians(m["hue_deg"] + colour * (dr["hue_deg"] - m["hue_deg"]))
+    return (-chroma * np.cos(hue), -chroma * np.sin(hue))
+
+
+# What a colour swatch shows: a freckle's core darkened by SWATCH_DROP on a light skin (CIELAB). The darkening is
+# deeper than most freckles' so the colour reads at swatch size.
+SWATCH_SKIN_LAB = (72.0, 13.0, 17.0)
+SWATCH_DROP = 0.3
+
+
+def freckle_swatches(r, n=101):
+    """'#rrggbb' of a freckle on SWATCH_SKIN_LAB at n even steps of the colour dial from 0 to 1, drawn with the
+    rule r's own numbers, for the colour slider's mark."""
+    skin = lab_to_bgr255(np.tile(np.asarray(SWATCH_SKIN_LAB, np.float64), (1, n, 1)))
+    skin = np.clip(np.round(skin), 0, 255).astype(np.uint8)
+    D = np.full((1, n), SWATCH_DROP)
+    bgr = apply_drop(
+        skin, D, freckle_tint(r, np.linspace(0.0, 1.0, n)), r["marks"]["exponent"]
+    )[0]
+    return [f"#{int(c[2]):02x}{int(c[1]):02x}{int(c[0]):02x}" for c in bgr]
 
 
 # ---- freckles --------------------------------------------------------------------------------------------------
@@ -452,10 +486,7 @@ def draw_freckles(img, face, layer, maps, strength, s_face):
     amount, nose, colour = dials["amount"], dials["nose"], dials["colour"]
     dr = dial_rule(r)
     m = r["marks"]
-    # The colour dial moves the freckles from the marks' chroma and hue towards the dial rule's at colour 1.
-    chroma = m["chroma"] + colour * (dr["colour"]["chroma"] - m["chroma"])
-    hue = np.radians(m["hue_deg"] + colour * (dr["colour"]["hue_deg"] - m["hue_deg"]))
-    tint = (-chroma * np.cos(hue), -chroma * np.sin(hue))
+    tint = freckle_tint(r, colour)
     k = map_scale(maps["lab"], strength, r)
     e = thin_map(maps["ext"], amount, seeds["map_thin"], r) * k
     if (

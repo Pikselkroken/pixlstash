@@ -68,6 +68,24 @@ describe("SkinDetailLayerEditor", () => {
     await wrapper.get('[data-testid="skin-layer-colour"]').setValue(0.7);
     expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ amount: 0.9, nose: 0.3, size: 0, uneven: 0.2, colour: 0.7 });
     expect(wrapper.find('[data-testid="skin-layer-strength"]').exists()).toBe(false);
+    // No swatches from the server, no colour mark.
+    expect(wrapper.find('[data-testid="skin-layer-colour-mark"]').exists()).toBe(false);
     expect(wrapper.text()).not.toContain("Darkness");
+  });
+
+  // The Colour slider shows the freckle colour at its value, picked from the
+  // server's swatches (one per 0.01 step), and follows the slider.
+  it("marks the Colour slider with the freckle colour at its value", async () => {
+    const colour_swatches = Array.from({ length: 101 }, (_, i) => `#0000${i.toString(16).padStart(2, "0")}`);
+    const layer = { id: 9, name: "Freckles", kind: "freckles", set_ids: [1], colour: 0.6, colour_swatches };
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: { layer, kind: "freckles", characterId: 3, limits: LIMITS },
+    });
+    const mark = () => wrapper.get('[data-testid="skin-layer-colour-mark"]').attributes("style");
+    expect(mark()).toContain("--swatch: #00003c");
+    await wrapper.get('[data-testid="skin-layer-colour"]').setValue(1);
+    expect(mark()).toContain("--swatch: #000064");
+    await wrapper.get('[data-testid="skin-layer-colour"]').setValue(0);
+    expect(mark()).toContain("--swatch: #000000");
   });
 });
