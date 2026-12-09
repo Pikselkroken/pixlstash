@@ -38,6 +38,7 @@ from pixlstash.scoring import (
 from pixlstash.server import Server
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.base_task import TaskStatus
+from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.quality.anomaly_penalty import anomaly_penalty
@@ -1063,9 +1064,11 @@ def test_background_task_scores_and_honours_the_users_penalised_tags():
         _seed_prediction(server, pic_id, PENALISED_TAG, confidence=0.95)
 
         # Drive the finder by hand: the live WorkPlanner would otherwise claim and score
-        # the same picture concurrently, making the assertions below racy.
-        finder = server.vault._planner_work_finders[TaskType.SMART_SCORE]
+        # the same picture concurrently, making the assertions below racy. A new finder:
+        # the planner's may hold a claim on this picture that a task it handed off would
+        # release on completion, and once detached it never hears that completion.
         quiesce_background_work(server)
+        finder = MissingSmartScoreFinder(server.vault)
         assert hasattr(finder, "_vault"), "finder must carry the vault for thresholds"
 
         # 1) With the tag in the user's table it is charged.
