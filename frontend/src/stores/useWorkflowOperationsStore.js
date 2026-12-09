@@ -146,6 +146,7 @@ export const useWorkflowOperationsStore = defineStore("workflowOperations", () =
     // What each workflow's check answered can name model files.
     try {
       localStorage.removeItem(FIT_CACHE_KEY);
+      localStorage.removeItem("pixlstash:operationFits:v1"); // kept before rows had downloads
     } catch (err) {
       console.warn("[workflows] the remembered fits could not be cleared", err);
     }

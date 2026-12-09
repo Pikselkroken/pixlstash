@@ -74,7 +74,8 @@ export async function createSkinLayer(characterId, body) {
 }
 
 /**
- * Patch a layer (route 7): name, freckle amount/nose, mole list, or blemish
+ * Patch a layer (route 7): name, freckle dials (amount, nose, size, uneven,
+ * colour), mole list, or blemish
  * count / reshuffle.
  * @param {number|string} characterId
  * @param {number|string} layerId
@@ -122,7 +123,7 @@ export async function deleteSkinLayer(characterId, layerId) {
  * headers.
  * @param {number|string} pictureId
  * @param {Object<string, {set_id: number, strengths?: Object<string, number>, layers?: Object<string, Object>}>} people
- *   `layers` holds one layer's unsaved settings, drawn as if saved: `{amount, nose}`, `{moles}` or `{count}`.
+ *   `layers` holds one layer's unsaved settings, drawn as if saved: `{amount, nose, size, uneven, colour}`, `{moles}` or `{count}`.
  * @param {{signal?: AbortSignal}} [options]
  * @returns {Promise<{blob: Blob, drawn: number, skipped: number}>}
  */

@@ -717,14 +717,18 @@ function onPaste(event) {
 }
 
 function onKeydown(event) {
+  // Every key of a composition is the input method's. `searchInput` lags it,
+  // so the field can read empty while it is not, and Backspace would take a
+  // token.
+  if (isImeKey(event)) return;
   const field = event.target;
-  if (event.key === "Enter" && !isImeKey(event)) {
+  if (event.key === "Enter") {
     // Enter searches the words, whichever row is highlighted.
     event.preventDefault();
     runTextSearch();
     return;
   }
-  if (event.key === "Tab" && !isImeKey(event)) {
+  if (event.key === "Tab") {
     // With nothing to add, Tab moves focus as usual: never a keyboard trap.
     // Recent searches (an empty field) are not filters: they take a click.
     if (!listVisible.value || !query.value || !rows.value.length) return;
@@ -753,7 +757,7 @@ function onKeydown(event) {
     removeSelectedOrLast();
     return;
   }
-  if (event.key === "Escape" && !isImeKey(event)) {
+  if (event.key === "Escape") {
     event.preventDefault();
     if (selectionSize.value) {
       selectionSize.value = 0;

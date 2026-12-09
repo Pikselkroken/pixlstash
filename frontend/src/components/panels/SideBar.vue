@@ -78,6 +78,7 @@ import {
   isPictureDrag,
   readInternalDragPayload,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
 import { endSetDrag, startSetDrag } from "../../utils/setDrag.js";
@@ -3915,14 +3916,21 @@ async function fetchCharacterThumbnail(characterId) {
     // bytes only when the thumbnail actually changed. Re-adding a buster here
     // would defeat that (integration_architecture.md §9).
     const blob = await getCharacterThumbnail(characterId);
-
-    // Create an object URL for the blob
-    const blobUrl = URL.createObjectURL(blob);
-    characterThumbnails.value[characterId] = blobUrl;
+    setCharacterThumbnail(characterId, URL.createObjectURL(blob));
   } catch (e) {
     console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
-    characterThumbnails.value[characterId] = null;
+    setCharacterThumbnail(characterId, null);
   }
+}
+
+// Every refresh fetches each thumbnail again as a new object URL, and the blob
+// behind the old one stays in memory until that URL is revoked. The revoke
+// waits for the next render: until then the row, and the toolbar's
+// similarity-sort avatar (a copy through the sort store), still show it.
+function setCharacterThumbnail(characterId, url) {
+  const previous = characterThumbnails.value[characterId];
+  characterThumbnails.value[characterId] = url;
+  if (previous) nextTick(() => URL.revokeObjectURL(previous));
 }
 
 // --- Sorting & Pagination ---
@@ -4174,7 +4182,10 @@ async function handleDropOnSet(setId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(event.dataTransfer),
+      },
     );
     if (!files.length) {
       warnNothingImportable();
@@ -4304,7 +4315,10 @@ async function onCharacterDrop(characterId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(event.dataTransfer),
+      },
     );
     if (!files.length) {
       warnNothingImportable();

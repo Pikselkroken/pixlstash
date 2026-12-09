@@ -42,20 +42,12 @@
           }}</span>
           <span class="owp-badge">Built-in</span>
           <OperationFitStatus :fit="fitOf(card)" />
-          <span class="owp-act">
-            <AppButton
-              v-if="unsupported(card)"
-              size="sm"
-              variant="ghost"
-              icon-left="content-copy"
-              :disabled="!canOpenComfyui"
-              :tooltip="cloneTip"
-              @click="cloneAndEdit(card)"
-              >Clone &amp; edit</AppButton
-            >
-          </span>
+          <span class="owp-act"></span>
         </li>
       </ul>
+      <p v-else-if="shipped.length" class="owp-empty">
+        None of PixlStash's own fits here yet.
+      </p>
       <p v-else class="owp-empty">PixlStash ships no workflow for this yet.</p>
 
       <div class="owp-label">
@@ -143,11 +135,12 @@
             density="compact"
             color="primary"
             :model-value="false"
-            :disabled="!!fitOf(card).static"
+            :disabled="!!fitOf(card).static || card.built_in"
             :aria-label="`List ${card.name} in the menu`"
             @update:model-value="() => setListed(card.id, true)"
           />
           <span class="owp-name">{{ card.name }}</span>
+          <span v-if="card.built_in" class="owp-badge">Built-in</span>
           <OperationFitStatus :fit="fitOf(card)" />
           <span class="owp-act">
             <AppButton
@@ -190,6 +183,7 @@ import {
   openHeldInComfyui,
   useComfyuiOpen,
 } from "../../composables/useComfyuiOpen";
+import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { errorMessage } from "../../utils/apiError";
@@ -207,6 +201,7 @@ const props = defineProps({
 
 const store = useWorkflowsStore();
 const operations = useWorkflowOperationsStore();
+const tasksStore = useTasksStore();
 const { canOpenComfyui } = useComfyuiOpen();
 const headId = useId();
 
@@ -222,9 +217,16 @@ const candidates = computed(() =>
   store.cards.filter((card) => !op.value.whyNot(card)),
 );
 
-/** PixlStash's own that fit: always on the page, ticked unless switched off. */
-const builtIns = computed(() =>
+/** PixlStash's own of the right kind, the ones checked first. */
+const shipped = computed(() =>
   candidates.value.filter((card) => card.built_in).sort(byName),
+);
+
+/** PixlStash's own on the page, ticked unless switched off: all but those a
+ * check found cannot do the job, which go to the list below. One that only
+ * lacks a model or node stays, to be fixed here. */
+const builtIns = computed(() =>
+  shipped.value.filter((card) => !unfit.value.has(card.id)),
 );
 
 /** The owner's ticked ones, in menu order. One that no longer fits stays,
@@ -236,15 +238,16 @@ const listed = computed(() => {
     .filter((card) => card && !card.built_in);
 });
 
-/** The rest of the owner's workflows: the ones that may fit first. Only the
- * wrong kind of workflow cannot be ticked: a missing model or node is the
- * owner's to fix, and the dialog checks again before it runs. */
+/** The rest of the owner's workflows, and PixlStash's own that do not fit:
+ * the ones that may fit first. Only the wrong kind of workflow cannot be
+ * ticked: a missing model or node is the owner's to fix, and the dialog
+ * checks again before it runs. A built-in is switched on and off above. */
 const others = computed(() => {
   const shown = new Set(listed.value.map((card) => card.id));
   const query = (store.filters.name || "").trim().toLowerCase();
   const rest = store.cards.filter(
     (card) =>
-      !card.built_in &&
+      (!card.built_in || op.value.whyNot(card) || unfit.value.has(card.id)) &&
       !shown.has(card.id) &&
       (!query || (card.name || "").toLowerCase().includes(query)),
   );
@@ -259,9 +262,17 @@ const others = computed(() => {
 // the workflow changes: a new version or a change is a new key.
 
 const fits = ref({});
+/** Ids of PixlStash's own a check found cannot do the job. Kept through
+ * Check again, so a row does not come back while it is asked again. */
+const unfit = ref(new Set());
 const checkingId = ref(null);
 const checking = ref(false);
 let run = 0;
+/** Ids to ask afresh once, past what is remembered: rows that lacked models
+ * when a download landed. */
+const fresh = new Set();
+/** Whether the running check is a Check again, which asks every row afresh. */
+let askingAfresh = false;
 
 function cacheKey(card) {
   return `${props.operation}|${card.id}|${card.version ?? 1}|${card.changed_at ?? ""}`;
@@ -299,10 +310,20 @@ function fitOf(card) {
   return fits.value[card.id] || PENDING;
 }
 
+/** Whether a check answered that the workflow does not fit. */
+function isUnfit(fit) {
+  return fit.checked && !fit.fits;
+}
+
+/** Whether a check answered that it cannot do the job, not only lacks a
+ * model or node. */
+function cannotDo(fit) {
+  return isUnfit(fit) && !fit.missing;
+}
+
 /** Whether a row gets Clone & edit: it was found not to fit. */
 function unsupported(card) {
-  const fit = fitOf(card);
-  return fit.checked && !fit.fits;
+  return isUnfit(fitOf(card));
 }
 
 async function checkOne(card, cached) {
@@ -327,15 +348,21 @@ async function checkOne(card, cached) {
 /** Check every workflow that may fit, the menu's first, one at a time. */
 async function checkAll({ cached = true } = {}) {
   const mine = ++run;
-  const order = [...builtIns.value, ...listed.value, ...candidates.value];
+  askingAfresh = !cached;
+  const order = [...shipped.value, ...listed.value, ...candidates.value];
   const queue = [...new Map(order.map((card) => [card.id, card])).values()];
   const remembered = cached ? readCache() : {};
   const known = {};
   for (const card of queue) {
-    const hit = remembered[cacheKey(card)];
+    const hit = !fresh.has(card.id) && remembered[cacheKey(card)];
     if (hit) known[card.id] = hit;
   }
   fits.value = known;
+  if (cached) {
+    unfit.value = new Set(
+      Object.keys(known).filter((id) => cannotDo(known[id])),
+    );
+  }
   checking.value = true;
   try {
     for (const card of queue) {
@@ -344,7 +371,7 @@ async function checkAll({ cached = true } = {}) {
       checkingId.value = card.id;
       let fit;
       try {
-        fit = await checkOne(card, cached);
+        fit = await checkOne(card, cached && !fresh.has(card.id));
       } catch (err) {
         console.warn(`[workflows] could not check ${card.id} for ${props.operation}`, err);
         fit = {
@@ -355,7 +382,13 @@ async function checkAll({ cached = true } = {}) {
         };
       }
       if (mine !== run) return;
+      fresh.delete(card.id);
       fits.value = { ...fits.value, [card.id]: fit };
+      // An outage brings the row back, so its "Not checked" is seen.
+      const next = new Set(unfit.value);
+      if (cannotDo(fit)) next.add(card.id);
+      else next.delete(card.id);
+      unfit.value = next;
       // Only a definite answer is remembered: an outage is asked again.
       if (fit.checked) {
         const all = readCache();
@@ -396,6 +429,20 @@ watch(
 onBeforeUnmount(() => {
   run += 1;
 });
+
+// A landed download checks the rows that lacked models again, afresh: the
+// cached check may not see the new file yet. So is the row being checked,
+// whose answer may predate it, and a Check again under way stays one.
+watch(
+  () => tasksStore.downloadsLanded,
+  () => {
+    for (const [id, fit] of Object.entries(fits.value)) {
+      if (fit.download) fresh.add(id);
+    }
+    if (checkingId.value) fresh.add(checkingId.value);
+    if (fresh.size) void checkAll({ cached: !(checking.value && askingAfresh) });
+  },
+);
 
 // ── Choosing ─────────────────────────────────────────────────────────────
 

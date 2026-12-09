@@ -7902,8 +7902,14 @@ function resetThumbnailState() {
   }
 }
 
+// The length as well as the list: while a view streams in, each batch's rows
+// go into the same fetched list in place, and only its length says so.
 watch(
-  [() => expandedStackIds.value, () => lastFetchedGridImages.value],
+  [
+    () => expandedStackIds.value,
+    () => lastFetchedGridImages.value,
+    () => lastFetchedGridImages.value.length,
+  ],
   () => {
     emitStackStats();
   },
@@ -9489,9 +9495,11 @@ async function exportCurrentViewToZip(options = {}) {
       throw new Error("Missing task_id from export response.");
     }
 
+    // No deadline: the server ends every export as completed or failed, and
+    // answers 404 once it has lost the task, so the loop always stops. A
+    // large export can run well past ten minutes.
     let downloadUrl = null;
-    const maxAttempts = 600; // 600 × 1s = 10 minute timeout; suitable for very large collections
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    for (;;) {
       if (exportProgress.cancelRequested) {
         exportProgress.status = "cancelled";
         exportProgress.message = "Export cancelled.";
@@ -9522,10 +9530,6 @@ async function exportCurrentViewToZip(options = {}) {
       exportProgress.message = "Export cancelled.";
       exportProgress.visible = false;
       return;
-    }
-
-    if (!downloadUrl) {
-      throw new Error("Export timed out waiting for ZIP.");
     }
 
     const { blob, filename } = await downloadExport(downloadUrl);
@@ -9623,9 +9627,9 @@ async function exportCurrentViewToFolder(options = {}) {
       throw new Error("Missing task_id from export response.");
     }
 
+    // No deadline, as in exportCurrentViewToZip.
     let completedBody = null;
-    const maxAttempts = 600; // 600 × 1s = 10 minute timeout; suitable for very large collections
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    for (;;) {
       if (exportProgress.cancelRequested) {
         exportProgress.status = "cancelled";
         exportProgress.message = "Export cancelled.";
@@ -9654,10 +9658,6 @@ async function exportCurrentViewToFolder(options = {}) {
       exportProgress.message = "Export cancelled.";
       exportProgress.visible = false;
       return;
-    }
-
-    if (!completedBody) {
-      throw new Error("Export timed out.");
     }
 
     const count = exportProgress.processed;

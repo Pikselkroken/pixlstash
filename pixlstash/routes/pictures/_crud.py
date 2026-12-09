@@ -37,7 +37,7 @@ from pixlstash.services.set_lock_service import (
     locked_picture_ids,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import move_to_stack_front, normalize_stack_positions
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.utils.field_allowlist import (
     PICTURE_CROSS_OBJECT_FIELDS,
@@ -129,11 +129,24 @@ class ApplyScoresResponse(BaseModel):
     reset_triggered: bool
 
 
+class StackCoverChange(BaseModel):
+    stack_id: int
+    picture_id: int
+    previous_cover_id: int
+
+
 class SetFavouriteResponse(BaseModel):
     status: str
     favourite: bool
     updated_ids: list[int] = []
     updated_count: int
+    covers_changed: list[StackCoverChange] = Field(
+        default_factory=list,
+        description=(
+            "Stacks whose cover moved because a member was hearted: hearting a "
+            "stacked picture makes it the cover. Unhearting moves nothing."
+        ),
+    )
 
 
 class PictureFullMetadataResponse(BaseModel):
@@ -618,6 +631,7 @@ def register_routes(router, server):
                                 PictureProjectMember.project_id != project_id_target,
                             )
                             .order_by(PictureProjectMember.project_id.asc())
+                            .limit(1)
                         ).first()
                         pic.project_id = (
                             int(fallback_project_id)
@@ -873,7 +887,9 @@ def register_routes(router, server):
         summary="Mark or unmark favourite pictures",
         description=(
             "Sets `favourite` on every live picture named in `picture_ids`. "
-            "Recorded as one operation, so one undo reverts the batch."
+            "Hearting a stacked picture also makes it the cover of its stack; "
+            "`covers_changed` lists every stack whose cover moved. Recorded as "
+            "one operation, so one undo reverts the batch, covers included."
         ),
         response_model=SetFavouriteResponse,
     )
@@ -893,7 +909,9 @@ def register_routes(router, server):
             )
         picture_ids = sorted(set(raw_ids))
 
-        def _set_favourite(session: Session, ids: list[int], on: bool) -> list[int]:
+        def _set_favourite(
+            session: Session, ids: list[int], on: bool
+        ) -> tuple[list[int], list[dict]]:
             scope = scope_id_subquery(session, ids, name="_pixlstash_favourite_ids")
             changed = session.exec(
                 select(Picture.id).where(
@@ -909,25 +927,37 @@ def register_routes(router, server):
                     .values(favourite=on)
                 )
                 session.flush()
-            return sorted(int(pid) for pid in changed)
+            # The heart is the cover gesture (#3318): a newly hearted stack
+            # member leads its stack. Unhearting says nothing about the cover.
+            covers = move_to_stack_front(session, changed) if on else []
+            return sorted(int(pid) for pid in changed), covers
 
         verb = "Favourited" if favourite else "Unfavourited"
-        updated_ids, _operation = operation_log_service.run_recorded_metadata_task(
-            server.vault,
-            _set_favourite,
-            picture_ids,
-            favourite,
-            op_type="pictures.favourite",
-            picture_ids=picture_ids,
-            summary=f"{verb} {len(picture_ids)} picture(s)",
-            **operation_log_service.request_context(request),
+        (updated_ids, covers_changed), _ = (
+            operation_log_service.run_recorded_metadata_task(
+                server.vault,
+                _set_favourite,
+                picture_ids,
+                favourite,
+                op_type="pictures.favourite",
+                picture_ids=picture_ids,
+                # A heart can reorder its stack, so undo must put the order back.
+                expand_stacks=favourite,
+                # Deleted members are renumbered too.
+                expand_stacks_include_deleted=favourite,
+                summary=f"{verb} {len(picture_ids)} picture(s)",
+                **operation_log_service.request_context(request),
+            )
         )
 
         if updated_ids:
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
                 {
-                    "picture_ids": updated_ids,
+                    "picture_ids": sorted(
+                        set(updated_ids)
+                        | {c["previous_cover_id"] for c in covers_changed}
+                    ),
                     "origin_client_id": getattr(
                         request.state, "origin_client_id", None
                     ),
@@ -940,6 +970,7 @@ def register_routes(router, server):
             "favourite": favourite,
             "updated_ids": updated_ids,
             "updated_count": len(updated_ids),
+            "covers_changed": covers_changed,
         }
 
     @router.post(

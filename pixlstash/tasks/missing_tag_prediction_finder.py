@@ -11,6 +11,7 @@ from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from .base_task_finder import SimpleMissingFinder
 from .tag_prediction_backfill_task import TagPredictionBackfillTask
 from .task_type import TaskType
@@ -94,24 +95,31 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
         return super().find_task()
 
     def _fetch_candidates(self, session: Session, limit: int) -> list:
-        return self._fetch_missing_predictions(session, limit)
+        return self._fetch_missing_predictions(
+            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+        )
 
     @staticmethod
-    def _fetch_missing_predictions(session: Session, limit: int) -> list:
+    def _fetch_missing_predictions(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
         )
         has_real_tag = Picture.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel))
         no_prediction = ~Picture.tag_predictions.any()
-        return session.exec(
-            select(Picture)
-            .where(
-                has_real_tag,
-                no_prediction,
-                Picture.deleted.is_(False),
-                Picture.file_path.is_not(None),
+        stmt = select(Picture).where(
+            has_real_tag,
+            no_prediction,
+            Picture.deleted.is_(False),
+            Picture.file_path.is_not(None),
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
             )
-            .options(load_only(Picture.id, Picture.file_path))
+        return session.exec(
+            stmt.options(load_only(Picture.id, Picture.file_path))
             .order_by(Picture.id)
             .limit(limit)
         ).all()

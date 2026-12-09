@@ -310,6 +310,7 @@ _USER_COLUMNS_TO_COPY = (
     "last_seen_version",
     "whats_changed",
     "guide_welcome_seen",
+    "stack_cover_order",
 )
 
 _TOKEN_COLUMNS_TO_COPY = (

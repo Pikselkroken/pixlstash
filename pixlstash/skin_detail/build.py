@@ -224,7 +224,7 @@ def freckle_maps(seed):
 
     Returns:
         (lab, ext, fields). lab is (1024, 1024, 3) and ext is (EXT_N, EXT_N, 3), float32 of float16 values.
-        fields holds the layer's ``amount``, ``nose``, ``seeds`` and ``map`` (its sha256 is left for the caller,
+        fields holds the layer's dials (``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``seeds`` and ``map`` (its sha256 is left for the caller,
         which fills it after apply.save_maps writes the file).
 
     Raises:
@@ -236,8 +236,7 @@ def freckle_maps(seed):
     ext = _half_precision(generate(P, seed))
     lab = ext[_PAD : _PAD + G.MAP, _PAD : _PAD + G.MAP].copy()
     fields = dict(
-        amount=FRECKLE_LIMITS["amount"][2],
-        nose=FRECKLE_LIMITS["nose"][2],
+        {k: lim[2] for k, lim in FRECKLE_LIMITS.items()},
         seeds=_seeds(seed),
         map=dict(master_blur_map_px=float(P["layer_blur_map_px"])),
     )

@@ -92,6 +92,9 @@ class ComfyUIProbe:
         self._searched: frozenset[int] = frozenset()
         # The least this ComfyUI has been seen to hold: what /free leaves.
         self._floor_mb: int | None = None
+        # Moved on by ``watch`` to another address: a read begun before it is
+        # the old ComfyUI's, handed to its caller but never kept.
+        self._generation = 0
 
     @property
     def base_url(self) -> str | None:
@@ -108,6 +111,7 @@ class ComfyUIProbe:
                 self._pid = None
                 self._searched = frozenset()
                 self._floor_mb = None
+                self._generation += 1
 
     # ── reads ────────────────────────────────────────────────────────────
 
@@ -125,6 +129,7 @@ class ComfyUIProbe:
         # per TTL, not one per caller.
         if read_at and time.monotonic() - read_at < _ttl(value, max_age_s):
             return value
+        generation = self._generation
         try:
             value = self._get("/system_stats")
         except (requests.RequestException, ValueError) as exc:
@@ -132,7 +137,9 @@ class ComfyUIProbe:
                 "ComfyUI's stats at %s cannot be read: %s", self._base_url, exc
             )
             value = None
-        self._stats = (time.monotonic(), value)
+        with self._lock:
+            if generation == self._generation:
+                self._stats = (time.monotonic(), value)
         return value
 
     def _queue_now(self) -> dict | None:
@@ -141,6 +148,7 @@ class ComfyUIProbe:
         read_at, value = self._queue
         if read_at and time.monotonic() - read_at < _ttl(value, STATS_TTL_S):
             return value
+        generation = self._generation
         try:
             value = self._get("/queue")
         except (requests.RequestException, ValueError) as exc:
@@ -148,7 +156,9 @@ class ComfyUIProbe:
                 "ComfyUI's queue at %s cannot be read: %s", self._base_url, exc
             )
             value = None
-        self._queue = (time.monotonic(), value)
+        with self._lock:
+            if generation == self._generation:
+                self._queue = (time.monotonic(), value)
         return value
 
     def _entries(self) -> list | None:
@@ -176,6 +186,7 @@ class ComfyUIProbe:
         checked_at, mapped = self._mapping
         if checked_at and time.monotonic() - checked_at < MAPPING_TTL_S:
             return mapped
+        generation = self._generation
         if self.stats() is None:
             # Unreachable is not remote: keep the last answer and ask again,
             # rather than admit this ComfyUI's runs unchecked for a minute.
@@ -183,7 +194,9 @@ class ComfyUIProbe:
         found = self._map_device()
         if found is _UNREAD:
             return self._unread_answer(checked_at, mapped)
-        self._mapping = (time.monotonic(), found)
+        with self._lock:
+            if generation == self._generation:
+                self._mapping = (time.monotonic(), found)
         return found
 
     @staticmethod
@@ -261,6 +274,7 @@ class ComfyUIProbe:
 
     def usage_mb(self) -> int | None:
         """What ComfyUI holds, MB; None when it cannot be read."""
+        generation = self._generation
         row = self._device_row()
         if row is None:
             return None
@@ -269,10 +283,11 @@ class ComfyUIProbe:
             usage = held
         else:
             usage = max(int(row.get("torch_vram_total") or 0) // _MB, held or 0)
-        if usage is not None:
-            self._floor_mb = (
-                usage if self._floor_mb is None else min(usage, self._floor_mb)
-            )
+        with self._lock:
+            if usage is not None and generation == self._generation:
+                self._floor_mb = (
+                    usage if self._floor_mb is None else min(usage, self._floor_mb)
+                )
         return usage
 
     def kept_mb(self) -> int | None:
@@ -300,7 +315,9 @@ class ComfyUIProbe:
         PixlStash did not start ComfyUI and cannot start it again; the caller
         has the owner's yes. Returns True once the process has exited.
         """
-        pid = self._pid
+        with self._lock:
+            pid = self._pid
+            generation = self._generation
         # Asked again now: a pid read a while ago may name another process,
         # and a queue read a second ago may have missed a job just submitted.
         if pid is not None and self._listening_pid([pid]) is None:
@@ -311,6 +328,17 @@ class ComfyUIProbe:
                 "Not quitting ComfyUI at %s: %s",
                 self._base_url,
                 "no process of its is known" if pid is None else "it is not idle",
+            )
+            return False
+        with self._lock:
+            switched = generation != self._generation
+        if switched:
+            # The queue just read is the new address's, not this process's.
+            logger.info(
+                "Not quitting ComfyUI's process %s: the connection moved to %s "
+                "while it was checked",
+                pid,
+                self._base_url,
             )
             return False
         try:
@@ -351,25 +379,35 @@ class ComfyUIProbe:
         cannot attribute memory (Windows WDDM, Docker) or the process is not
         found, and the allocator's figure stands alone.
         """
-        card = self._mapping[1]
+        with self._lock:
+            generation = self._generation
+            card = self._mapping[1]
         if not card or card == UNMEASURED_DEVICE:
             return None
         processes = ledger().processes(card)
-        if self._pid not in processes and frozenset(processes) != self._searched:
-            self._searched = frozenset(processes)
-            found = self._listening_pid(processes)
-            if found is not None and self._pid is not None and found != self._pid:
-                # ComfyUI was restarted: its floor was another process's.
-                self._floor_mb = None
-            self._pid = found
-            if self._pid is None and processes:
-                logger.warning(
-                    "No process on ComfyUI's card listens on %s, so its memory "
-                    "is read from its allocator alone and may show as other "
-                    "apps'",
-                    self._base_url,
-                )
-        return processes.get(self._pid)
+        pid = self._pid
+        searched = None
+        if pid not in processes and frozenset(processes) != self._searched:
+            searched = frozenset(processes)
+            pid = self._listening_pid(processes)
+        with self._lock:
+            if generation != self._generation:
+                # The old address's card and port: no process of the new one's.
+                return None
+            if searched is not None:
+                if pid is not None and self._pid is not None and pid != self._pid:
+                    # ComfyUI was restarted: its floor was another process's.
+                    self._floor_mb = None
+                self._searched = searched
+                self._pid = pid
+        if searched is not None and pid is None and processes:
+            logger.warning(
+                "No process on ComfyUI's card listens on %s, so its memory "
+                "is read from its allocator alone and may show as other "
+                "apps'",
+                self._base_url,
+            )
+        return processes.get(pid)
 
     def _listening_pid(self, pids) -> int | None:
         """Which of *pids* listens on ComfyUI's port, or None."""

@@ -97,31 +97,28 @@
       </label>
     </template>
 
-    <!-- Freckles: amount and nose. -->
+    <!-- Freckles: one slider per dial the server gives limits for. -->
     <template v-if="kind === 'freckles'">
-      <label class="skin-layer__field">
-        <span>Amount</span>
+      <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field">
+        <span>{{ dial.label }}</span>
         <input
-          v-model.number="amount"
+          v-model.number="dials[dial.key]"
           type="range"
-          :min="limits.freckles.amount[0]"
-          :max="limits.freckles.amount[1]"
+          :min="limits.freckles[dial.key][0]"
+          :max="limits.freckles[dial.key][1]"
           step="0.01"
-          data-testid="skin-layer-amount"
+          :data-testid="`skin-layer-${dial.key}`"
         />
-        <output>{{ fmt(amount) }}</output>
-      </label>
-      <label class="skin-layer__field">
-        <span>Nose</span>
-        <input
-          v-model.number="nose"
-          type="range"
-          :min="limits.freckles.nose[0]"
-          :max="limits.freckles.nose[1]"
-          step="0.01"
-          data-testid="skin-layer-nose"
-        />
-        <output>{{ fmt(nose) }}</output>
+        <output>
+          <span
+            v-if="dial.key === 'colour' && colourSwatch"
+            class="colour-mark skin-layer__colour-mark"
+            :style="{ '--swatch': colourSwatch }"
+            aria-hidden="true"
+            data-testid="skin-layer-colour-mark"
+          ></span>
+          {{ fmt(dials[dial.key]) }}
+        </output>
       </label>
     </template>
 
@@ -165,7 +162,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
 import { faceMapForPicture } from "../../api/skinDetail.js";
@@ -176,7 +173,7 @@ import { errorMessage } from "../../utils/apiError.js";
  * @prop kind - "moles" | "freckles" | "blemishes".
  * @prop pictureSrc - the picture's own URL (from the api layer), for moles.
  * @emits draft(settings) - on every slider or mole change, the unsaved settings for the preview:
- *   `{amount, nose}`, `{moles: [{u, v, d_mm}]}` or `{count}`.
+ *   the freckle dials (`{amount, nose, size, uneven, colour}`), `{moles: [{u, v, d_mm}]}` or `{count}`.
  * @emits save({ body }) - `body` is the layer request for the kind.
  * @emits copy, reshuffle, cancel
  */
@@ -199,9 +196,28 @@ const selected = ref(0);
 const error = ref("");
 const rings = ref([]);
 const moles = ref([]);
-const amount = ref(props.layer?.amount ?? props.limits.freckles?.amount?.[2] ?? 0);
-const nose = ref(props.layer?.nose ?? props.limits.freckles?.nose?.[2] ?? 0);
-const count = ref(props.limits.blemish_count?.[2] ?? 6);
+// The freckle dials in the order they are shown; one the server gives no limits for is left out.
+const FRECKLE_DIALS = [
+  { key: "amount", label: "Amount" },
+  { key: "nose", label: "Nose" },
+  { key: "size", label: "Size" },
+  { key: "uneven", label: "Unevenness" },
+  { key: "colour", label: "Colour" },
+];
+const freckleDials = computed(() => FRECKLE_DIALS.filter((d) => Array.isArray(props.limits.freckles?.[d.key])));
+const dials = reactive(
+  Object.fromEntries(
+    FRECKLE_DIALS.map(({ key }) => [key, props.layer?.[key] ?? props.limits.freckles?.[key]?.[2] ?? 0]),
+  ),
+);
+// The freckle colour at the Colour slider's value, from the server's swatches (one per 0.01 step).
+const colourSwatch = computed(() => {
+  const swatches = props.layer?.colour_swatches;
+  if (!Array.isArray(swatches) || !swatches.length) return "";
+  const i = Math.round(Number(dials.colour) * (swatches.length - 1));
+  return swatches[Math.min(Math.max(i, 0), swatches.length - 1)];
+});
+const count = ref(props.limits.blemish_count?.[2] ?? 3);
 const maxMoles = computed(() => props.limits.max_moles ?? 3);
 const sizeRange = computed(() => {
   const r = props.limits.moles_d_mm;
@@ -224,8 +240,7 @@ watch(
     moles.value = (layer?.moles ?? []).map((m) => ({ ...m }));
     selected.value = 0;
     if (layer) {
-      amount.value = layer.amount ?? amount.value;
-      nose.value = layer.nose ?? nose.value;
+      for (const { key } of FRECKLE_DIALS) dials[key] = layer[key] ?? dials[key];
       // An existing blemish layer opens at its own count, so saving keeps it.
       if (Array.isArray(layer.blemishes)) count.value = layer.blemishes.length;
     }
@@ -242,7 +257,9 @@ watch(
 /** The unsaved settings the preview draws. */
 function settings() {
   if (props.kind === "moles") return { moles: moles.value.map(({ u, v, d_mm }) => ({ u, v, d_mm })) };
-  if (props.kind === "freckles") return { amount: Number(amount.value), nose: Number(nose.value) };
+  if (props.kind === "freckles") {
+    return Object.fromEntries(freckleDials.value.map(({ key }) => [key, Number(dials[key])]));
+  }
   return { count: Number(count.value) };
 }
 
@@ -480,6 +497,11 @@ function save() {
 .skin-layer__field output {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.skin-layer__colour-mark {
+  margin-right: var(--space-2);
+  vertical-align: middle;
 }
 
 .skin-layer__hint {

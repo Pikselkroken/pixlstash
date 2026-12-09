@@ -49,6 +49,7 @@ from pixlstash.hub.bootstrap import (
 )
 from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
@@ -340,11 +341,12 @@ class LibrarySwitchService:
     def _what_is_holding_the_library(self) -> Optional[str]:
         """Name the long-running work a switch is waiting on, when it can be.
 
-        The coordinator counts readers; it does not know what they are. These
-        two are the only holders that keep a lease for minutes rather than
-        milliseconds, so they are what an owner is actually waiting on when a
-        switch refuses. Returns ``None`` when nothing recognisable is running,
-        and the caller falls back to the coordinator's own words.
+        The coordinator counts readers; it does not know what they are. A
+        folder-mapping commit, a one-shot import and a committed upload import
+        are the holders that keep a lease for minutes rather than milliseconds,
+        so they are what an owner is actually waiting on when a switch refuses.
+        Returns ``None`` when nothing recognisable is running, and the caller
+        falls back to the coordinator's own words.
         """
         with self._server.folder_structure_commit_lock:
             commit = self._server.folder_structure_commit
@@ -352,6 +354,13 @@ class LibrarySwitchService:
                 return "a folder mapping is still being organised"
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             if isinstance(task, dict) and task.get("status") == "in_progress":
+                return "an import is still running"
+        for session in list(self._server.staging_sessions.values()):
+            task = session.get("task")
+            if task is not None and task.status in (
+                TaskStatus.PENDING,
+                TaskStatus.RUNNING,
+            ):
                 return "an import is still running"
         return None
 

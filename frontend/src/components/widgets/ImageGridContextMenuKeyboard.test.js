@@ -195,6 +195,48 @@ describe("grid context menu keyboard reach into the Add-to controls", () => {
     expect(document.activeElement.closest(".ate-menu")).toBe(flyout);
     wrapper.unmount();
   });
+
+  // Firefox sends a composition's real keys flagged `isComposing`; others send
+  // keyCode 229. Either way the key is the input method's, and it goes no
+  // further than the flyout: other host menus take the arrows or close on Tab.
+  it("leaves a composition's keys in the flyout's search box to the input method", async () => {
+    const wrapper = await mountMenu();
+    const trigger = menuEl().querySelectorAll(".ate-btn")[0];
+    trigger.focus();
+    await press(trigger, "ArrowRight");
+    await flushPromises();
+    await nextTick();
+
+    const flyout = trigger.closest(".ate").querySelector(".ate-menu");
+    const search = flyout.querySelector("input");
+    const leaked = vi.fn();
+    trigger.closest(".ate").addEventListener("keydown", leaked);
+    // The box is empty, so its caret is at the start, where ArrowLeft closes.
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of ["ArrowDown", "ArrowUp", "ArrowLeft", "Tab"]) {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        search.dispatchEvent(event);
+        await nextTick();
+        expect(event.defaultPrevented).toBe(false);
+        expect(document.activeElement).toBe(search);
+        expect(flyout.classList.contains("open")).toBe(true);
+      }
+    }
+    expect(leaked).not.toHaveBeenCalled();
+
+    await press(search, "ArrowDown");
+    expect(document.activeElement).toBe(flyout.querySelector(".ate-item"));
+    await press(document.activeElement, "ArrowUp");
+    expect(document.activeElement).toBe(search);
+    await press(search, "ArrowLeft");
+    expect(flyout.classList.contains("open")).toBe(false);
+    wrapper.unmount();
+  });
 });
 
 // The tools sit behind four group rows, so a keyboard user reaches them only if

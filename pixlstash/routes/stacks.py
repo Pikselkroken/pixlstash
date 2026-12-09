@@ -26,9 +26,15 @@ from pixlstash.services.stack_membership import (
     in_a_live_stack,
     reconcile_stack_membership,
 )
+from pixlstash.database import DBPriority
+from pixlstash.db_models.user import User
 from pixlstash.stacking import (
+    DEFAULT_STACK_COVER_ORDER,
     lead_with_a_still,
+    load_stack_cover_order,
     normalize_stack_positions,
+    sort_stack_by_cover_order,
+    stack_cover_sort_key,
     video_leads_a_still,
 )
 from pixlstash.scoring import (
@@ -660,12 +666,18 @@ def create_router(server) -> APIRouter:
             payload["updated_at"] = None
         return payload
 
-    def _stack_order_key(pic, smart_score_by_id: dict[int, float]):
-        score = pic.score or 0
-        smart_score = smart_score_by_id.get(pic.id, 0.0)
-        created_at = pic.created_at
-        created_ts = created_at.timestamp() if isinstance(created_at, datetime) else 0.0
-        return (-score, -smart_score, -created_ts, int(pic.id or 0))
+    def _stack_cover_order(request: Request) -> list[str]:
+        """The acting user's default order for a new stack (#3318)."""
+        user_id = server.auth.get_user_id(request)
+        if user_id is None:
+            return list(DEFAULT_STACK_COVER_ORDER)
+        raw = server.hub_engine.run_task(
+            lambda session: getattr(
+                session.get(User, user_id), "stack_cover_order", None
+            ),
+            priority=DBPriority.IMMEDIATE,
+        )
+        return load_stack_cover_order(raw)
 
     def _compute_smart_score_map(
         request: Request,
@@ -728,9 +740,10 @@ def create_router(server) -> APIRouter:
             request,
             [pic.id for pic in pictures if pic.id is not None],
         )
+        order = _stack_cover_order(request)
         ordered = sorted(
             pictures,
-            key=lambda pic: _stack_order_key(pic, smart_score_by_id),
+            key=lambda pic: stack_cover_sort_key(pic, order, smart_score_by_id),
         )
         ordered_ids = [pic.id for pic in ordered if pic.id is not None]
 
@@ -856,7 +869,8 @@ def create_router(server) -> APIRouter:
                 session,
                 stack_id=stack_id_value,
                 sort_mech=sort_mech_value,
-                select_fields=select_fields,
+                # The cover sort reads `deleted`; it is loaded, not returned.
+                select_fields=set(select_fields) | {"deleted"},
                 include_deleted=include_deleted_value,
             )
             return select_fields, pictures
@@ -949,6 +963,37 @@ def create_router(server) -> APIRouter:
         if name is not None and not isinstance(name, str):
             name = str(name)
 
+        def fetch_affected_ids(session: Session, ids: list[int]):
+            scope = scope_id_subquery(session, ids, name="_pixlstash_stack_cover_ids")
+            stack_ids = set(
+                session.exec(
+                    select(Picture.stack_id).where(
+                        Picture.id.in_(scope), Picture.stack_id.is_not(None)
+                    )
+                ).all()
+            )
+            if len(stack_ids) == 1:
+                return stack_ids, []
+            member_ids = (
+                session.exec(
+                    select(Picture.id).where(Picture.stack_id.in_(list(stack_ids)))
+                ).all()
+                if stack_ids
+                else []
+            )
+            return stack_ids, sorted(set(ids) | set(member_ids))
+
+        # A new stack, or a merge of several, is sorted once in the creator's
+        # default order so its best picture becomes the cover (#3318). Adding
+        # to one existing stack only appends, and leaves its cover alone.
+        _stack_ids_before, sort_ids = server.vault.db.run_task(
+            fetch_affected_ids, picture_ids
+        )
+        cover_order = _stack_cover_order(request) if sort_ids else None
+        smart_score_by_id = (
+            _compute_smart_score_map(request, sort_ids) if sort_ids else {}
+        )
+
         def create_or_assign_stack(
             session: Session,
             picture_ids: list[int],
@@ -976,6 +1021,7 @@ def create_router(server) -> APIRouter:
             )
 
             existing_stack_ids = {pic.stack_id for pic in pictures if pic.stack_id}
+            makes_a_stack = len(existing_stack_ids) != 1
             # A video someone already put in front of a still keeps its place.
             chosen_video_leads = {
                 sid for sid in existing_stack_ids if video_leads_a_still(session, sid)
@@ -1078,6 +1124,10 @@ def create_router(server) -> APIRouter:
             # Compact to guarantee unique, contiguous positions after any merge
             # or append that may have left gaps or duplicates.
             _compact_stack_positions_in_session(session, stack.id)
+            if cover_order is not None and makes_a_stack:
+                sort_stack_by_cover_order(
+                    session, stack.id, cover_order, smart_score_by_id
+                )
             if stack.id not in chosen_video_leads:
                 lead_with_a_still(session, stack.id)
 
@@ -1450,11 +1500,21 @@ def create_router(server) -> APIRouter:
             for idx, p in enumerate(ordered):
                 p.stack_position = idx
                 session.add(p)
+            # Live members ahead of Scrapheaped ones, so a deleted picture moved
+            # to the front (an old cover put back after it was deleted) never
+            # leads the stack.
+            session.flush()
+            normalize_stack_positions(session, stack_id_value)
 
             stack.updated_at = datetime.now(timezone.utc)
             session.add(stack)
             session.commit()
-            return [p.id for p in ordered]
+            return [
+                p.id
+                for p in sorted(
+                    ordered, key=lambda m: (m.stack_position, int(m.id or 0))
+                )
+            ]
 
         ordered_ids = server.vault.db.run_task(
             update_member_position, stack_id, picture_id, position

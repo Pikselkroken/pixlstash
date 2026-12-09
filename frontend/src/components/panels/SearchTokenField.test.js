@@ -209,6 +209,47 @@ describe("SearchTokenField", () => {
     expect(useSearchStore().searchInput).toBe("look");
   });
 
+  it("leaves the arrows of a composition to the input method", async () => {
+    await mountField();
+    await type("look");
+    const active = () => wrapper.find(".stf-row--active").text();
+    const first = active();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      const down = await press("ArrowDown", init);
+      expect(active()).toBe(first);
+      expect(down.defaultPrevented).toBe(false);
+    }
+    await press("ArrowDown");
+    const second = active();
+    expect(second).not.toBe(first);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await press("ArrowUp", init);
+      expect(active()).toBe(second);
+    }
+    await press("ArrowUp");
+    expect(active()).toBe(first);
+  });
+
+  // `searchInput` waits for a composition to end, so during the first one the
+  // field reads empty: these are the keys that act on tokens only then.
+  it("never takes a token on a composition's Backspace or Shift+←, though the field reads empty", async () => {
+    await mountField();
+    const filters = useFilterStore();
+    filters.tagFilter = ["rain"];
+    await flushPromises();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await press("Backspace", init);
+      expect(filters.tagFilter).toEqual(["rain"]);
+      await press("ArrowLeft", { shiftKey: true, ...init });
+      expect(wrapper.findAll(".stf-token--selected")).toHaveLength(0);
+    }
+
+    await press("ArrowLeft", { shiftKey: true });
+    expect(wrapper.findAll(".stf-token--selected")).toHaveLength(1);
+    await press("Backspace");
+    expect(filters.tagFilter).toEqual([]);
+  });
+
   it("Tab on the highlighted tag adds a Has filter and clears the text", async () => {
     await mountField();
     await type("look");

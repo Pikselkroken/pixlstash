@@ -89,6 +89,30 @@ describe("the main window", () => {
     expect(store.shownId).toBe("12");
   });
 
+  it("counts each picture it sends, but not a step taken on display 2", () => {
+    vi.spyOn(window, "open").mockReturnValue({ closed: false });
+    const store = useLightboxWindowStore();
+    store.connect();
+    expect(store.showCount).toBe(0);
+    // Opening the window is the first change: the pill flashes as it appears.
+    store.show(LOCATION, HREF);
+    expect(store.showCount).toBe(1);
+    store.receive(mine(store, { type: "here", id: 12 }));
+    store.show(LOCATION, HREF);
+    expect(store.showCount).toBe(2);
+    // The filmstrip on display 2 moved: that window is being looked at.
+    store.receive(mine(store, { type: "here", id: 13 }));
+    expect(store.showCount).toBe(2);
+  });
+
+  it("does not count a picture the browser refused to open a window for", () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const store = useLightboxWindowStore();
+    store.connect();
+    expect(store.show(LOCATION, HREF)).toBe(false);
+    expect(store.showCount).toBe(0);
+  });
+
   it("starts docked, and learns it is detached when a Lightbox window answers", () => {
     const store = useLightboxWindowStore();
     store.connect();

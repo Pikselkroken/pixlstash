@@ -86,7 +86,9 @@ describe("useSidebarRefresh", () => {
 
     api.refreshSidebar();
     expect(sidebar.refreshSidebar).toHaveBeenCalledTimes(1);
-    expect(stores.invalidate).toHaveBeenCalledTimes(1);
+    // The mounted sidebar refetches the shared lists itself; a second
+    // invalidation here would read each list twice.
+    expect(stores.invalidate).not.toHaveBeenCalled();
 
     // Delivered directly, so nothing is owed to a later instance.
     const remounted = { refreshSidebar: vi.fn() };

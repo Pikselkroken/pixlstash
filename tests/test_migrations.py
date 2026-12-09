@@ -1679,6 +1679,38 @@ def test_0152_adds_guide_welcome_seen_to_a_populated_vault():
         assert again.returncode == 0, again.stderr
 
 
+def test_0161_adds_stack_cover_order_to_a_populated_vault():
+    """The column arrives on an existing user as NULL (the default order), the
+    downgrade drops it, and a re-run is a no-op."""
+    previous = "0160_add_skin_detail_tables"
+
+    def present_columns(conn):
+        return {row[1] for row in conn.execute("PRAGMA table_info(user)")}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert "stack_cover_order" not in present_columns(conn)
+            insert_minimal_row(conn, "user", username="owner")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute(
+                "SELECT username, stack_cover_order FROM user"
+            ).fetchall() == [("owner", None)]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
+
+
 def test_0145_adds_control_state_to_a_populated_vault():
     """The column arrives, an existing suggestion reads as not a control, and a
     re-run is a no-op."""
@@ -2459,7 +2491,10 @@ def test_the_models_declare_autoincrement_on_every_rowid_table():
 
 # Columns migrations after 0156 add. The 0156 test leaves exactly these out of
 # its comparison, so a column the rebuild itself added would still fail it.
-_COLUMNS_ADDED_AFTER_0156 = {("reference_folder", "mount_points")}
+_COLUMNS_ADDED_AFTER_0156 = {
+    ("reference_folder", "mount_points"),
+    ("user", "stack_cover_order"),
+}
 
 
 def _schema_and_rows(conn, known=None):

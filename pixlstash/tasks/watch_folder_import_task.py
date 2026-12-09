@@ -20,6 +20,7 @@ from pixlstash.utils.caption_file_utils import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.path_utils import real_path
+from pixlstash.utils.sql_chunking import chunked
 from pixlstash.stacking import (
     assign_picture_to_stack,
     get_or_create_stack_for_picture,
@@ -159,6 +160,9 @@ class WatchFolderImportTask(BaseTask):
         self._total_candidates = int(total_candidates or 0)
         self._processed_count = 0
         self._stop_event = threading.Event()
+        # New pictures whose files are written into the library and whose rows
+        # are not saved yet. Emptied once the rows commit.
+        self._unsaved: list[Picture] = []
 
     def on_cancel(self) -> None:
         self._stop_event.set()
@@ -188,7 +192,77 @@ class WatchFolderImportTask(BaseTask):
         return None
 
     def _run_task(self):
-        new_pictures = []
+        try:
+            return self._import_candidates()
+        except BaseException:
+            # The finder offers the batch again, and each retry would write
+            # another copy, which the library scan then indexes as a picture.
+            self._remove_unsaved_copies()
+            raise
+
+    def _remove_unsaved_copies(self) -> None:
+        """Remove the library files and thumbnails of the pictures not saved.
+
+        A batch slower than the library scan's settle window can have a copy
+        indexed by that scan before the save fails. That copy is the scan's
+        picture now, and the retry finds it by its hash, so it stays. A file
+        that will not go is logged, so the error that stopped the import is
+        the one raised.
+        """
+        unsaved, self._unsaved = self._unsaved, []
+        if not unsaved:
+            return
+
+        def indexed_paths(session: Session, paths: list[str]) -> set[str]:
+            found: set[str] = set()
+            for chunk in chunked(paths):
+                found.update(
+                    session.exec(
+                        select(Picture.file_path).where(Picture.file_path.in_(chunk))
+                    ).all()
+                )
+            return found
+
+        try:
+            indexed = self._db.run_immediate_read_task(
+                indexed_paths, [pic.file_path for pic in unsaved]
+            )
+        except Exception as exc:
+            logger.error(
+                "Keeping the %d library files written for watched files whose "
+                "pictures were not saved: could not read which of them the "
+                "library scan has indexed, and it will index the others: %s",
+                len(unsaved),
+                exc,
+            )
+            return
+        for pic in unsaved:
+            copy = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+            if pic.file_path in indexed:
+                logger.warning(
+                    "Keeping %s, written for watched file %s: the library scan "
+                    "indexed it before the save failed",
+                    copy,
+                    pic.original_file_name,
+                )
+                continue
+            logger.warning(
+                "Removing %s, written for watched file %s: its picture was not saved",
+                copy,
+                pic.original_file_name,
+            )
+            try:
+                os.remove(copy)
+            except OSError as exc:
+                logger.error(
+                    "Could not remove %s, written for a picture that was not "
+                    "saved; the library scan will index it: %s",
+                    copy,
+                    exc,
+                )
+            ImageUtils.remove_thumbnail(self._db.image_root, pic.file_path)
+
+    def _import_candidates(self):
         stack_assignments = []
         delete_paths = []
         # Candidate paths that failed to process this pass, or that a stop came
@@ -318,7 +392,7 @@ class WatchFolderImportTask(BaseTask):
                 # inserter below.
                 attach_sidecars(pic, file_path, folder)
 
-                new_pictures.append(pic)
+                self._unsaved.append(pic)
                 pass_full_shas[full_sha] = file_path
 
                 # A manual workflow's run tags its output's name (#1688).
@@ -341,7 +415,7 @@ class WatchFolderImportTask(BaseTask):
 
         changed = []
         imported_ids = []
-        if new_pictures:
+        if self._unsaved:
 
             def insert_pictures(session: Session, pictures: list[Picture]):
                 session.add_all(pictures)
@@ -354,13 +428,15 @@ class WatchFolderImportTask(BaseTask):
                     else:
                         session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
                 session.commit()
+                # Saved: a failure from here on must not remove their files.
+                self._unsaved = []
                 for pic in pictures:
                     session.refresh(pic)
                 return pictures
 
             inserted = self._db.run_task(
                 insert_pictures,
-                new_pictures,
+                self._unsaved,
                 priority=DBPriority.IMMEDIATE,
             )
 
