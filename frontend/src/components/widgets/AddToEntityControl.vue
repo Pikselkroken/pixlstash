@@ -1016,6 +1016,14 @@ function onMenuKeydown(event) {
     return;
   }
 
+  // Every other key of a composition in the search box is the input method's.
+  // It stops here too: the menu around this control would take the arrows
+  // (SelectionMenu) or close on a Tab (the Studio card menu).
+  if (inSearch && isImeKey(event)) {
+    event.stopPropagation();
+    return;
+  }
+
   // "Back" in the flyout idiom. Inside the search box only at caret start, so
   // it stays a text-editing key while there is text to move through.
   if (key === "ArrowLeft" && props.placement === "right") {

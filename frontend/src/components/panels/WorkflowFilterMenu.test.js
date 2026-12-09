@@ -445,6 +445,31 @@ describe("the Workflows filter menu", () => {
     expect(document.activeElement).toBe(rootRow(wrapper, "checkpoint").element);
   });
 
+  it("leaves an input method's ↓ in the name and Checkpoint fields to it", async () => {
+    const { wrapper } = await mountMenu();
+    const composing = [{ isComposing: true }, { keyCode: 229 }];
+    const name = wrapper.find('input[aria-label="Filter workflows by name"]');
+    name.element.focus();
+    for (const init of composing) {
+      await name.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(document.activeElement).toBe(name.element);
+    }
+    await name.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rootRow(wrapper, "type").element);
+
+    const sub = await openSub(wrapper, "checkpoint");
+    const field = sub.find("input");
+    expect(document.activeElement).toBe(field.element);
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(document.activeElement).toBe(field.element);
+    }
+    await field.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(
+      sub.find('[aria-checked="true"]').element,
+    );
+  });
+
   it("keeps only the cards of the origin picked, All lifting it", async () => {
     const origins = ["comfyui", "pictures", "own"];
     const { wrapper, store } = await mountMenu({

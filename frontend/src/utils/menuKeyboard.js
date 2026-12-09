@@ -17,6 +17,8 @@
  * `tabindex="-1"` on these surfaces is for. `focusableChildren` skips
  * `[tabindex="-1"]`, so it never steals a row's turn. */
 
+import { isImeKey } from "./keyboard";
+
 const NAV_KEYS = ["ArrowDown", "ArrowUp", "Home", "End"];
 
 /**
@@ -26,6 +28,9 @@ const NAV_KEYS = ["ArrowDown", "ArrowUp", "Home", "End"];
  */
 export function onMenuKeydown(event) {
   if (!NAV_KEYS.includes(event.key)) return false;
+  // A menu's find field (the Studio scene's picker) sends its keys here too;
+  // while an input method composes in it, they are the composition's.
+  if (isImeKey(event)) return false;
   const menu = event.currentTarget;
   const rows = [...menu.querySelectorAll(".ctx-item")].filter(
     (el) =>
