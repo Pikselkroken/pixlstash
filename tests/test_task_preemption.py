@@ -716,12 +716,12 @@ class _ExitingTask(_QuickGpuTask):
 
     def estimated_vram_mb(self):
         if self._where == "admission":
-            raise SystemExit("test-exit")
+            raise SystemExit
         return 0
 
     def _run_task(self):
         if self._where == "work":
-            raise SystemExit("test-exit")
+            raise SystemExit
         return "done"
 
 
@@ -744,6 +744,7 @@ def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(where):
         assert exiting.status.value == "failed"
         assert len(endings[exiting.id]) == 1
         assert isinstance(endings[exiting.id][0], SystemExit)
+        assert exiting.error == "SystemExit"
         assert after.status.value == "completed"
     finally:
         runner.stop()

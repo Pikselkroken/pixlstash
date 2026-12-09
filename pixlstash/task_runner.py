@@ -822,7 +822,7 @@ class TaskRunner:
         self._requeue_counts.pop(task.id, None)
         if task._done_event.is_set():
             return
-        task.error = str(exc)
+        task.error = str(exc) or type(exc).__name__
         task.status = TaskStatus.FAILED
         task.completed_at = datetime.now(UTC)
         task._done_event.set()
