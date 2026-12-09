@@ -6171,9 +6171,12 @@ async function openCreatePersonForFace(face, query) {
  * flipped `createPersonOpen` to false by the time the window handler reads it.
  * So the key is taken in the CAPTURE phase, ahead of every bubble listener,
  * exactly as `ImageGridContextMenu` does, and the dialog is closed here.
+ *
+ * An input method's Escape in the name field cancels its composition and is
+ * left to it: `AppDialog` stops that one without closing.
  */
 function onCreatePersonKeydownCapture(e) {
-  if (!createPersonOpen.value || e.key !== "Escape") return;
+  if (!createPersonOpen.value || e.key !== "Escape" || isImeKey(e)) return;
   e.stopImmediatePropagation();
   e.preventDefault();
   handleCreatePersonClose();

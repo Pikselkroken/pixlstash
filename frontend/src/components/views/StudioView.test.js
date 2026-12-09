@@ -406,6 +406,25 @@ describe("selecting Studio cards", () => {
     expect(menu()).not.toBeNull();
   });
 
+  // The menu holds the project search. Firefox flags a composition's keys
+  // `isComposing`; others send keyCode 229. That Escape cancels the
+  // composition, not the menu.
+  it("leaves an input method's Escape to it while the card menu is open", async () => {
+    const wrapper = await mountAt("/studio?section=scenes");
+    await wrapper.find('[data-key="scene:1"]').trigger("contextmenu");
+    await flushPromises();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      menu().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...init }),
+      );
+      await flushPromises();
+      expect(menu()).not.toBeNull();
+    }
+    menu().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(menu()).toBeNull();
+  });
+
   it("ranges from the card clicked last, as the photo grid does", async () => {
     const overview = structuredClone(OVERVIEW);
     overview.scenes.push({

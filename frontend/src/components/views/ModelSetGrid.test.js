@@ -3971,6 +3971,51 @@ describe("hand-made sets (#1520)", () => {
       );
     });
 
+    // Firefox sends a composition's real keys flagged `isComposing`; others
+    // send keyCode 229. Either way the key is the input method's.
+    it("leaves the arrows and Enter of a composition to the input method", async () => {
+      createWorkflowSet.mockResolvedValue(handSet(12, []));
+      const { wrapper } = await openPicker();
+      const field = wrapper.find('[data-testid="workflow-template-picker"] input');
+      const keysOf = (selector) =>
+        wrapper.findAll(selector).map((r) => r.attributes("data-key"));
+      const composing = [{ isComposing: true }, { keyCode: 229 }];
+
+      for (const init of composing) {
+        await field.trigger("keydown", { key: "ArrowDown", ...init });
+        expect(keysOf(".wtp__row--cur")).toEqual([]);
+      }
+      await field.trigger("keydown", { key: "ArrowDown" });
+      await field.trigger("keydown", { key: "ArrowDown" });
+      expect(keysOf(".wtp__row--cur")).toEqual(["head:wan"]);
+
+      for (const init of composing) {
+        await field.trigger("keydown", { key: "ArrowUp", ...init });
+        expect(keysOf(".wtp__row--cur")).toEqual(["head:wan"]);
+        await field.trigger("keydown", { key: "ArrowRight", ...init });
+        expect(keysOf(".wtp__row--open")).toEqual([]);
+      }
+      await field.trigger("keydown", { key: "ArrowRight" });
+      expect(keysOf(".wtp__row--open")).toEqual(["head:wan"]);
+
+      for (const init of composing) {
+        await field.trigger("keydown", { key: "ArrowLeft", ...init });
+        expect(keysOf(".wtp__row--open")).toEqual(["head:wan"]);
+        await field.trigger("keydown", { key: "Enter", ...init });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(createWorkflowSet).not.toHaveBeenCalled();
+      }
+      await field.trigger("keydown", { key: "ArrowLeft" });
+      expect(keysOf(".wtp__row--open")).toEqual([]);
+      await field.trigger("keydown", { key: "ArrowUp" });
+      expect(keysOf(".wtp__row--cur")).toEqual(["head:zit"]);
+      await field.trigger("keydown", { key: "Enter" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(createWorkflowSet).toHaveBeenCalledWith(
+        expect.objectContaining({ template: "zit" }),
+      );
+    });
+
     it("opens the set a later press finds already made, rather than make a second", async () => {
       const fresh = { ...READY, new: true };
       const { store } = await mountGrid({

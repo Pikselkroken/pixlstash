@@ -350,20 +350,22 @@ function footAct() {
 function onKeydown(event) {
   const list = matches.value;
   if (event.key === "ArrowDown") {
+    // Kept from the host either way; a composition's arrow is the input
+    // method's, so it neither opens the menu nor moves the highlight.
+    event.stopPropagation();
+    if (isImeKey(event)) return;
+    event.preventDefault();
     // The one gesture that OPENS the menu: with it shut, the first press asks
     // for it rather than moving a highlight nobody can see.
     if (!menuShown.value) {
-      event.preventDefault();
-      event.stopPropagation();
       open();
       return;
     }
-    event.preventDefault();
-    event.stopPropagation();
     index.value = Math.min(shown.value + 1, rowCount.value - 1);
   } else if (event.key === "ArrowUp" && menuShown.value) {
-    event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
+    event.preventDefault();
     index.value = Math.max(shown.value - 1, -1);
   } else if (
     event.key === "Delete" &&
