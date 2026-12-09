@@ -2559,6 +2559,33 @@ describe("useDedupStore - scans and bulk auto-stack", () => {
     expect(store.busy).toBe(false);
   });
 
+  // A group an earlier group on the same page already collapsed is skipped by
+  // the server and comes back as a count, not a result. The page was still
+  // full, so the run must ask for the next one.
+  it("counts superseded groups toward a full page and the bar", async () => {
+    servePage([]);
+    const applied = (from, n) =>
+      Array.from({ length: n }, (_, i) => ({ signature: `s${from + i}` }));
+    const pages = [
+      { groups: 23, pictures: 46, results: applied(0, 23), failures: [],
+        superseded: 2 },
+      { groups: 4, pictures: 8, results: applied(23, 4), failures: [],
+        superseded: 0 },
+    ];
+    const store = useDedupStore();
+    const seenProgress = [];
+    autoStackExact.mockImplementation(async () => {
+      seenProgress.push({ ...store.autoStackProgress });
+      return pages.shift();
+    });
+    const result = await store.runAutoStack({ total: 29 });
+
+    expect(autoStackExact).toHaveBeenCalledTimes(2);
+    expect(seenProgress.map((p) => p.done)).toEqual([0, 25]);
+    expect(result.groups).toBe(27);
+    expect(result.superseded).toBe(2);
+  });
+
   it("stops a page that only repeats groups it already handled", async () => {
     servePage([]);
     const full = Array.from({ length: 25 }, (_, i) => ({ signature: `s${i}` }));

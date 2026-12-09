@@ -88,7 +88,7 @@ copy, reconciled against `routes/dedup.py` as shipped (2026-07-29).
 | `POST /dedup/verdicts/stack` | the "same picture" verdict | `VerdictResponse` |
 | `POST /dedup/verdicts/keep-separate` | the "different pictures" verdict | `VerdictResponse` |
 | `POST /dedup/verdicts/reopen` | un-resolve a group (clearing a stacked verdict also dissolves its stack) | `{ signature, previous_verdict, reopened_at, group_returned_to_queue, batch_id, unstacked_picture_ids }` |
-| `POST /dedup/auto-stack` | bulk-stack the exact tier, `dry_run` first | `{ batch_id, dry_run, groups, pictures, scope, dry_run_summary, results, failures }` |
+| `POST /dedup/auto-stack` | bulk-stack the exact tier, `dry_run` first | `{ batch_id, dry_run, groups, pictures, scope, dry_run_summary, results, failures, superseded }` |
 | `GET /dedup/mixed-stacks` | live stacks that do not hold together at the given threshold (§19) | `{ threshold, total, kept_total, live_stack_count, offset, limit, next_offset, stacks }` |
 | `POST /dedup/mixed-stacks/{stack_id}/split` | move the stranded members out of a mixed stack (§19) | `{ stack_id, split_picture_ids, remaining_picture_ids, stack_dissolved, batch_id }` |
 | `POST /dedup/mixed-stacks/{stack_id}/unstack` | dissolve a mixed stack (§19) | as split |
@@ -3518,7 +3518,7 @@ Applied (including a partially applied run):
   "results":  [ { …verdict…, "outcome": "applied" } ],
   "failures": [ { "signature": "…", "outcome": "blocked", "status_code": 423,
                   "error": { "code": "set_locked", … } } ],
-  "blocked": 1, "failed": 0 }
+  "blocked": 1, "failed": 0, "superseded": 0 }
 ```
 
 Only the **exact** tier is eligible; near and embedding groups always go through
@@ -3532,6 +3532,25 @@ the queue no matter how confident they look. Every group in the run shares one
 and **the `batch_id` is returned even on a partially applied run**, so work that
 did happen always comes back with its undo handle. Show `blocked` groups to the
 user: they are still in the queue awaiting an individual decision.
+
+**`superseded` counts planned groups the run itself took out of the queue.**
+The run is planned once and applied group by group. When stacking one group
+folds every stack a later group spans, the later group no longer poses a
+decision, so the run writes nothing for it and counts it here instead of in
+`results` or `failures`. Applying it would have moved its own cover over the
+cover the earlier group kept. A paged client counts `superseded` toward a full
+page; otherwise a page that skipped one looks like the last page. The field was
+added with a default of `0`, so an older client that ignores it still works.
+
+**A supplied `batch_id` must still be on top of History.** An applied run under
+a `batch_id` that already has applied operations is refused with **409**
+`{ "code": "batch_id_not_at_top", "message": …, "batch_id": … }` when another
+undoable operation has landed since (another tab, an MCP client, an import that
+restores a Scrapheap match). Appending would split the batch around that
+operation, and History could then undo neither. The refusal comes before any
+write. A new `batch_id`, or one still on top, is accepted as before. The paged
+dialog treats the 409 like any other page error: earlier pages stay applied
+and undo with the batch.
 
 ### Not in this API
 

@@ -2848,6 +2848,98 @@ def test_auto_stack_still_plans_a_group_that_folds_a_stack_in(server):
     assert {_picture(server, pid).stack_id for pid in ids} == {stack_id}
 
 
+def _seed_cascading_exact_groups(server) -> dict[str, int]:
+    """Exact groups A={a1,a2} and B={b1,b2} across two mixed stacks.
+
+    S1 holds a1 and b1, S2 holds a2 and b2 (each led by its A member), so both
+    groups span two stack units and both are live. Stacking either group folds
+    S1 and S2 together, which leaves the other group's members in one stack:
+    no longer a decision, and gone from the queue.
+    """
+    a1, a2, b1, b2 = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.0},
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 1.0},
+            {"pixel_sha": "bbb", "size_bytes": 200, "smart_score": 1.0},
+            {"pixel_sha": "bbb", "size_bytes": 200, "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [a1, b1], name="first mixed")
+    _stack_pictures(server, [a2, b2], name="second mixed")
+    _scan(server)
+    return {"a1": a1, "a2": a2, "b1": b1, "b2": b2}
+
+
+def _planned_signatures(server) -> list[str]:
+    """The exact groups in the order the run applies them."""
+    return _run(
+        server,
+        lambda session: [
+            str(signature)
+            for signature in session.exec(
+                select(DedupGroup.signature)
+                .where(DedupGroup.tier == verdicts.TIER_EXACT)
+                .order_by(DedupGroup.confidence.desc(), DedupGroup.id.asc())
+            ).all()
+        ],
+    )
+
+
+def test_auto_stack_leaves_a_group_an_earlier_group_in_the_run_collapsed(server):
+    """D1 within one run: a group the run itself took out of the queue is skipped.
+
+    The run is planned once. Stacking the first group folds both mixed stacks,
+    so the second group's members already share one stack and the queue would
+    no longer show it. Applying it anyway forced its own cover to the front,
+    replacing the cover the first group had just kept, and recorded a second
+    operation for a group that posed no decision.
+    """
+    ids = _seed_cascading_exact_groups(server)
+    first, _second = _planned_signatures(server)
+    first_cover = _preselected_cover(server, first)
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    assert len({_picture(server, pid).stack_id for pid in ids.values()}) == 1
+    leaders = [pid for pid in ids.values() if _picture(server, pid).stack_position == 0]
+    assert leaders == [first_cover]
+    assert [item["signature"] for item in report["results"]] == [first]
+    assert report["superseded"] == 1
+    assert report["failures"] == []
+    assert [row.batch_id for row in _operations(server)] == [report["batch_id"]]
+
+
+def test_auto_stack_still_stacks_a_group_an_earlier_group_only_touched(server):
+    """A touched group that still spans two stack units is applied, not skipped.
+
+    stacked_a and stacked_b already share a stack, and copy_a and copy_b are
+    their loose copies. Applying the first group moves the whole stack, so the
+    second group has a touched member. Its copy is still outside the stack, so
+    it still poses a decision and the run must stack it too.
+    """
+    stacked_a, stacked_b, copy_a, copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb"},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb"},
+        ],
+    )
+    stack_id = _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    assert report["groups"] == 2
+    assert report["superseded"] == 0
+    assert report["failures"] == []
+    members = (stacked_a, stacked_b, copy_a, copy_b)
+    assert {_picture(server, pid).stack_id for pid in members} == {stack_id}
+    assert [row.batch_id for row in _operations(server)] == [report["batch_id"]] * 2
+
+
 def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
 

@@ -1367,7 +1367,10 @@ class AutoStackRequestModel(BaseModel):
         description=(
             "Operation-log batch id. Omit to have the server mint one (`srv-…`); "
             "every stack in the run shares it, so N stacks reverse with one "
-            "undo. A supplied id must be client-namespaced `cli-…`."
+            "undo. A supplied id must be client-namespaced `cli-…`. An applied "
+            "run under an id that already has applied operations is refused "
+            "with 409 `batch_id_not_at_top` unless that batch is still the "
+            "newest in History, because appending to it would split its undo."
         ),
     )
     limit: Optional[int] = Field(
@@ -1465,6 +1468,16 @@ class AutoStackResponse(BaseModel):
         default=0, description="Groups refused by a guard, typically a locked set."
     )
     failed: int = Field(default=0, description="Groups that could not be resolved.")
+    superseded: int = Field(
+        default=0,
+        description=(
+            "Planned groups an earlier group in the same run took out of the "
+            "queue: stacking that group folded every stack the later one "
+            "spanned. Nothing is written for them, and they are neither in "
+            "`results` nor in `failures`. A paged client counts them toward a "
+            "full page."
+        ),
+    )
 
 
 # ── Mixed stacks (design D5 / B5) ────────────────────────────────────────────
@@ -2405,7 +2418,10 @@ def create_router(server) -> APIRouter:
             "why they get one consent dialog instead of per-group adjudication; "
             "near and embedding groups always go through the queue no matter how "
             "confident they look. Defaults to `dry_run=true`, which returns the "
-            "counts the dialog shows and writes nothing."
+            "counts the dialog shows and writes nothing. An applied run under a "
+            "supplied batch id that already has applied operations but is no "
+            "longer the newest batch in History is refused with 409 "
+            "`batch_id_not_at_top` before anything is written."
         ),
         response_model=AutoStackResponse,
     )

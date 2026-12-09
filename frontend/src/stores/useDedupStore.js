@@ -2906,12 +2906,16 @@ export const useDedupStore = defineStore("dedup", () => {
    * failures; otherwise they would head every page and the run would never
    * reach the rest.
    *
+   * A page's `superseded` groups were planned but taken out of the queue by
+   * an earlier group on the same page. They count toward a full page and
+   * toward the bar, or a page that skipped one would look like the last page.
+   *
    * @param {Object} [options]
    * @param {number} [options.total=0] - the dry run's group count, for the bar.
    * @returns {Promise<Object|null>} the run report, carrying `batch_id`, the
-   *   summed `groups` / `pictures`, every page's `results` and `failures`, and
-   *   `interrupted: true` when a page failed after earlier pages had applied.
-   *   Null when nothing was applied and the run failed.
+   *   summed `groups` / `pictures` / `superseded`, every page's `results` and
+   *   `failures`, and `interrupted: true` when a page failed after earlier
+   *   pages had applied. Null when nothing was applied and the run failed.
    */
   async function runAutoStack({ total = 0 } = {}) {
     busy.value = true;
@@ -2920,6 +2924,7 @@ export const useDedupStore = defineStore("dedup", () => {
       batch_id: batchId,
       groups: 0,
       pictures: 0,
+      superseded: 0,
       results: [],
       failures: [],
     };
@@ -2937,11 +2942,14 @@ export const useDedupStore = defineStore("dedup", () => {
         });
         const results = page?.results ?? [];
         const failures = page?.failures ?? [];
+        const superseded = Number(page?.superseded) || 0;
         report.groups += Number(page?.groups) || 0;
         report.pictures += Number(page?.pictures) || 0;
+        report.superseded += superseded;
         report.results.push(...results);
         report.failures.push(...failures);
-        const done = report.results.length + report.failures.length;
+        const done =
+          report.results.length + report.failures.length + report.superseded;
         autoStackProgress.value = { done, total: Math.max(total, done) };
         // A short page is the last one. The seen-set stops a page that only
         // repeats groups already handled, which would otherwise loop forever.
@@ -2949,7 +2957,8 @@ export const useDedupStore = defineStore("dedup", () => {
           (item) => !seen.has(item.signature),
         );
         fresh.forEach((item) => seen.add(item.signature));
-        if (results.length + failures.length < AUTO_STACK_PAGE_SIZE) break;
+        const planned = results.length + failures.length + superseded;
+        if (planned < AUTO_STACK_PAGE_SIZE) break;
         if (!fresh.length) break;
       }
     } catch (err) {
