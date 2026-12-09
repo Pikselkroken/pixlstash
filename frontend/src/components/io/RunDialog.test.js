@@ -1929,13 +1929,24 @@ describe("the body it sends", () => {
       const wrapper = await mountRun({ kind: "card", workflowId: KEY });
       // Nothing suggested while the read is out.
       expect(wrapper.vm.checkpointFixNote).toBe(
-        "realvisXL_v5.safetensors is not in this ComfyUI.",
+        "realvisXL_v5.safetensors is not in PixlStash or in this ComfyUI.",
       );
       wrapper.vm.setCheckpoint("typed.safetensors");
       answer({ replacements: [{ id: 7, filename: "juggernautXL.safetensors" }] });
       await flushPromises();
       expect(wrapper.vm.checkpointFix).toBeNull();
       expect(wrapper.find("[aria-label='Checkpoint']").exists()).toBe(true);
+    });
+
+    it("says ComfyUI alone lacks a checkpoint the shelf has", async () => {
+      const shelved = missing();
+      shelved.groups[0].reasons[0].models[0].on_shelf = true;
+      preflightWorkflowRun.mockResolvedValueOnce(shelved);
+      readModelSwap.mockReturnValue(new Promise(() => {}));
+      const wrapper = await mountRun({ kind: "card", workflowId: KEY });
+      expect(wrapper.vm.checkpointFixNote).toBe(
+        "realvisXL_v5.safetensors is not in this ComfyUI.",
+      );
     });
 
     it("asks again after a read that failed", async () => {

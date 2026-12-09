@@ -2473,7 +2473,7 @@ const checkpointOptions = computed(() => {
     {
       value: fix.file,
       label: fix.missing
-        ? `${shownModel(fix.file)} (not in this ComfyUI)`
+        ? `${shownModel(fix.file)} (${fix.offShelf ? "not in PixlStash or ComfyUI" : "not in this ComfyUI"})`
         : `${shownModel(fix.file)} (in place of ${shownModel(fix.was)})`,
     },
     ...modelOptionsOf(fix.options),
@@ -2490,7 +2490,7 @@ const checkpointFixNote = computed(() => {
   const fix = checkpointFix.value;
   if (!fix) return "";
   const gone = fix.missing
-    ? `${fix.file} is not in this ComfyUI.`
+    ? `${fix.file} is not in ${fix.offShelf ? "PixlStash or in this ComfyUI" : "this ComfyUI"}.`
     : `${fix.was} is not in this ComfyUI, so this workflow loads ${fix.file} in its place (set in the Workflow tab).`;
   // Nothing to suggest until the replacements are read.
   if (fix.loading) return gone;
@@ -2531,18 +2531,19 @@ async function offerCheckpoints(found, key) {
   const file = checkpointBase.value;
   if (!checkpointModel.value || checkpointFiles.value || !file) return;
   if (checkpointFix.value?.file === file) return;
-  const missing = found.some(
-    (reason) =>
-      reason?.code === "missing_models" &&
-      (reason.models || []).some(
-        (model) => BASE_MODEL_FOLDERS.includes(model?.folder) && model.file === file,
-      ),
-  );
+  const gone = found
+    .filter((reason) => reason?.code === "missing_models")
+    .flatMap((reason) => reason.models || [])
+    .find(
+      (model) => BASE_MODEL_FOLDERS.includes(model?.folder) && model.file === file,
+    );
+  const missing = Boolean(gone);
   const was = checkpointReplaced.value?.was || "";
   if (!missing && !was) return;
   const fix = {
     file,
     missing,
+    offShelf: missing && !gone.on_shelf,
     was,
     options: [],
     reason: "",
