@@ -1487,5 +1487,9 @@ def resolve_pending_people_with_faces(server, picture_ids: list[int]) -> int:
             "assigned; assigning now",
             len(ready),
         )
-        server.vault._process_pending_character_assignments(ready)
+        # Waited for, so the mapping answers with the person on their faces.
+        # The vault logs a failed write.
+        concurrent.futures.wait(
+            [server.vault._process_pending_character_assignments(ready)]
+        )
     return len(ready)

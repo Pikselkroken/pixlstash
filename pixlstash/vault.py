@@ -2383,21 +2383,23 @@ class Vault:
                 self.notify(EventType.CHANGED_PICTURES, picture_ids)
                 self.notify(EventType.PICTURE_IMPORTED, picture_ids)
 
-    def _process_pending_character_assignments(self, picture_ids: list[int]) -> None:
+    def _process_pending_character_assignments(self, picture_ids: list[int]) -> Future:
         """Honour deferred face-to-character assignments after face extraction runs.
 
         When POST /characters/{id}/faces is called before face extraction has run
         for a picture, the endpoint stores the target character id in
         Picture.pending_character_id.  This method is called after
-        FaceExtractionTask completes, runs once the face rows it queued are
-        written, and gives the stored character the
-        picture's largest face that names nobody, then clears the field. A face
+        FaceExtractionTask completes and queues a write that runs once the face
+        rows the task queued are written. That write gives the stored character
+        the picture's largest face that names nobody, then clears the field. A face
         that names someone else is never taken, and a picture with a face
         already naming the character is left as it is.
 
         A picture of several people (a run loading their LoRAs) waits in
         ``PicturePendingPerson`` rows instead; its faces are matched to them
         by likeness (``match_faces_to_characters``) and the rows deleted.
+
+        Returns the queued write's future.
         """
 
         def _assign_if_pending(session: Session) -> bool:
@@ -2472,18 +2474,27 @@ class Vault:
             session.commit()
             return assigned_any
 
-        # HIGH, not run_task's IMMEDIATE: FaceExtractionTask completes before
-        # its face rows are written, and they wait in the writer's queue at
-        # HIGH. Queued at the same priority, this runs after them; ahead of
+        def _notify_if_assigned(future) -> None:
+            try:
+                assigned = future.result()
+            except Exception:
+                logger.exception(
+                    "Failed to process pending character assignments for pictures %s",
+                    picture_ids,
+                )
+                return
+            if assigned:
+                self.notify(EventType.CHANGED_CHARACTERS)
+                self.notify(EventType.CHANGED_FACES)
+
+        # Queued, not awaited: this runs in a task completion callback on the
+        # GPU worker thread. HIGH, not IMMEDIATE: FaceExtractionTask completes
+        # before its face rows are written, and they wait in the writer's queue
+        # at HIGH. Queued at the same priority, this runs after them; ahead of
         # them it found no face and dropped the person.
-        try:
-            assigned = self.db.run_task(_assign_if_pending, priority=DBPriority.HIGH)
-        except Exception:
-            logger.exception("Failed to process pending character assignments")
-            return
-        if assigned:
-            self.notify(EventType.CHANGED_CHARACTERS)
-            self.notify(EventType.CHANGED_FACES)
+        future = self.db.submit_task(_assign_if_pending, priority=DBPriority.HIGH)
+        future.add_done_callback(_notify_if_assigned)
+        return future
 
     def _notify_worker_ids_processed(self, worker_type: TaskType, changed):
         self._notify_planner_ids_processed(worker_type, changed)

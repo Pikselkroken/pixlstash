@@ -576,7 +576,9 @@ def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
 
     _run(server, extract)
     with caplog.at_level("INFO", logger="pixlstash.vault"):
-        server.vault._process_pending_character_assignments([ids["other"]])
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
 
     assert _person_state(server, ids) == (None, None)
     assert [
@@ -604,9 +606,12 @@ def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
     matching = threading.Event()
     submit = db.submit_task
 
+    matches = []
+
     def submit_and_tell(func, *args, **kwargs):
         future = submit(func, *args, **kwargs)
         if threading.current_thread().name == "face-extraction-done":
+            matches.append(future)
             matching.set()
         return future
 
@@ -642,13 +647,16 @@ def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
     done.start()
     try:
         assert matching.wait(timeout=10)
+        # The hook runs on the GPU worker: it queues the match and returns
+        # while the writer is still held.
+        done.join(timeout=10)
+        assert not done.is_alive()
     finally:
         release.set()
-    done.join(timeout=10)
-    assert not done.is_alive()
     held.result(timeout=10)
 
     face_write.result(timeout=10)
+    matches[0].result(timeout=10)
     ids["unnamed_face"] = _run(server, found_face)
     assert _person_state(server, ids) == (None, ids["alice"])
 
@@ -677,7 +685,9 @@ def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(serve
     engine = server.vault.db._engine
     event.listen(engine, "checkout", reverse)
     try:
-        server.vault._process_pending_character_assignments([ids["other"]])
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
     finally:
         event.remove(engine, "checkout", reverse)
 
