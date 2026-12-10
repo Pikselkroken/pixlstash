@@ -7,6 +7,7 @@ strictly) and the token-to-grid reshape Grad-CAM depends on.
 
 import json
 
+import numpy as np
 import pytest
 import torch
 from PIL import Image
@@ -14,6 +15,7 @@ from safetensors.torch import save_file
 from torchvision import transforms
 
 from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     PIXLSTASH_TAGGER_CONFIG_FILENAME,
     PIXLSTASH_TAGGER_DINOV3_ARCH,
@@ -147,3 +149,50 @@ def test_gradcam_runs_on_a_non_square_token_grid(model_dir, monkeypatch):
     # Normalised to its peak, so a dead hook (an all-zero map) fails here.
     assert float(cam.min()) == 0.0 and float(cam.max()) == pytest.approx(1.0)
     assert service._model.classifier[2].weight.grad is None  # zeroed afterwards
+
+
+def test_tagging_normalises_the_batch_rather_than_each_picture(model_dir, monkeypatch):
+    """Each picture is only resized; the batch is normalised in one step.
+
+    The model's input must not change: the scores are those the torchvision
+    transform gives, picture by picture.
+    """
+    folder, reference = model_dir
+    service = _service(folder)
+    rng = np.random.default_rng(0)
+    images = [
+        Image.fromarray(rng.integers(0, 256, (70, 120, 3), dtype=np.uint8)),
+        Image.fromarray(rng.integers(0, 256, (150, 90, 3), dtype=np.uint8)),
+    ]
+    transform = transforms.Compose(
+        [
+            transforms.Resize((64, 64)),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+        ]
+    )
+    with torch.inference_mode():
+        expected = torch.sigmoid(
+            reference(torch.stack([transform(image) for image in images]))
+        ).tolist()
+
+    normalised = []
+    normalise = transforms.Normalize.forward
+
+    def counting_normalise(self, tensor):
+        normalised.append(tuple(tensor.shape))
+        return normalise(self, tensor)
+
+    monkeypatch.setattr(transforms.Normalize, "forward", counting_normalise)
+    items = list(enumerate(images))
+    # 0.4 keeps some of this random model's labels, so tag_items is compared
+    # on tags rather than on two empty lists.
+    tags, scores = service.tag_and_score_items(
+        items, threshold=0.4, image_size=64, min_confidence=0.0
+    )
+    assert service.tag_items(items, threshold=0.4, image_size=64) == tags
+    assert all(tags.values())
+    assert normalised == []
+
+    for key, row in enumerate(expected):
+        assert scores[key] == {sanitise_tag(label): p for label, p in zip(LABELS, row)}

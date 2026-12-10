@@ -84,6 +84,9 @@ PIXLSTASH_TAGGER_IMAGE_SIZE_FULL = 576
 # sized by the face and resized to 512.
 PIXLSTASH_TAGGER_IMAGE_SIZE_QUALITY_CROP = 512
 PIXLSTASH_TAGGER_IMAGE_SIZE_FIXED_QUALITY_CROP = 320
+# The ImageNet channel statistics the tagger's input is normalised with.
+_IMAGENET_MEAN = (0.485, 0.456, 0.406)
+_IMAGENET_STD = (0.229, 0.224, 0.225)
 
 # ------------------------------------------------------------------------- #
 # Grad-CAM anomaly-localisation tuning
@@ -538,7 +541,7 @@ class PixlStashTaggerService:
             stop_event: Optional threading.Event to interrupt inference.
             threshold_offset: Offset added to each label's base threshold.
             threshold: Override the default threshold base value.
-            image_size: Override image size for the transform.
+            image_size: Override the square size each image is resized to.
             pass_name: Logging label for debug output.
 
         Returns:
@@ -559,7 +562,6 @@ class PixlStashTaggerService:
         )
         if image_size is None:
             image_size = self._image_size_full
-        transform = self._get_transform(image_size)
 
         logger.debug(
             "Performing custom tagging (%s) on %d items...",
@@ -577,7 +579,7 @@ class PixlStashTaggerService:
             batch_tensors = []
             for path, image in batch:
                 try:
-                    batch_tensors.append(transform(image))
+                    batch_tensors.append(self._pixels(image, image_size))
                     batch_paths.append(path)
                 except Exception as e:
                     logger.error(
@@ -585,10 +587,10 @@ class PixlStashTaggerService:
                     )
             if not batch_tensors:
                 continue
-            inputs = torch.stack(batch_tensors)
+            pixels = torch.stack(batch_tensors)
             device = self._device
             try:
-                inputs = inputs.to(device=device, dtype=self._dtype)
+                inputs = self._model_input(pixels, device, self._dtype)
                 with torch.inference_mode():
                     logits = self._model(inputs)
                     probs = torch.sigmoid(logits).cpu().numpy()
@@ -599,7 +601,7 @@ class PixlStashTaggerService:
                     )
                     if self.reload_on_cpu():
                         logger.warning("PixlStash tagger is now running on CPU.")
-                        inputs = inputs.to(device="cpu", dtype=torch.float32)
+                        inputs = self._model_input(pixels, "cpu", torch.float32)
                         with torch.inference_mode():
                             logits = self._model(inputs)
                             probs = torch.sigmoid(logits).cpu().numpy()
@@ -641,7 +643,7 @@ class PixlStashTaggerService:
             stop_event: Optional threading.Event to interrupt.
             threshold_offset: Offset added to each label's base threshold.
             threshold: Override per-label threshold base value.
-            image_size: Override image size for the transform.
+            image_size: Override the square size each image is resized to.
             pass_name: Logging label for debug output.
             min_confidence: Floor for raw scores returned in the scores dict.
 
@@ -667,7 +669,6 @@ class PixlStashTaggerService:
         )
         if image_size is None:
             image_size = self._image_size_full
-        transform = self._get_transform(image_size)
 
         logger.debug(
             "Performing custom tagging+scoring (%s) on %d items...",
@@ -687,7 +688,7 @@ class PixlStashTaggerService:
             batch_tensors = []
             for path, image in batch:
                 try:
-                    batch_tensors.append(transform(image))
+                    batch_tensors.append(self._pixels(image, image_size))
                     batch_paths.append(path)
                 except Exception as e:
                     logger.error(
@@ -695,11 +696,11 @@ class PixlStashTaggerService:
                     )
             if not batch_tensors:
                 continue
-            inputs = torch.stack(batch_tensors)
+            pixels = torch.stack(batch_tensors)
             device = self._device
             dtype = self._dtype
             try:
-                inputs = inputs.to(device=device, dtype=dtype)
+                inputs = self._model_input(pixels, device, dtype)
                 with torch.inference_mode():
                     logits = self._model(inputs)
                     probs = torch.sigmoid(logits).float().cpu().numpy()
@@ -711,7 +712,7 @@ class PixlStashTaggerService:
                     if self.reload_on_cpu():
                         logger.warning("PixlStash tagger is now running on CPU.")
                         self._dtype = torch.float32
-                        inputs = inputs.to(device="cpu", dtype=torch.float32)
+                        inputs = self._model_input(pixels, "cpu", torch.float32)
                         with torch.inference_mode():
                             logits = self._model(inputs)
                             probs = torch.sigmoid(logits).float().cpu().numpy()
@@ -983,12 +984,32 @@ class PixlStashTaggerService:
             [
                 transforms.Resize((image_size, image_size)),
                 transforms.ToTensor(),
-                transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406],
-                    std=[0.229, 0.224, 0.225],
-                ),
+                transforms.Normalize(mean=_IMAGENET_MEAN, std=_IMAGENET_STD),
             ]
         )
+
+    @staticmethod
+    def _pixels(image: Image.Image, image_size: int):
+        """*image* resized to a square, as a uint8 HWC tensor.
+
+        The same PIL bilinear resize ``transforms.Resize`` makes, so
+        :meth:`_model_input` of a stack of these is the input the
+        torchvision transform gives.
+        """
+        import torch
+
+        resized = image.resize((image_size, image_size), Image.Resampling.BILINEAR)
+        return torch.from_numpy(np.array(resized))
+
+    @staticmethod
+    def _model_input(pixels, device, dtype):
+        """``ToTensor`` and ``Normalize`` of a uint8 NHWC batch, run on *device*."""
+        import torch
+
+        batch = pixels.to(device).permute(0, 3, 1, 2).to(torch.float32).div(255)
+        mean = torch.tensor(_IMAGENET_MEAN, device=device).view(1, 3, 1, 1)
+        std = torch.tensor(_IMAGENET_STD, device=device).view(1, 3, 1, 1)
+        return batch.sub_(mean).div_(std).to(dtype)
 
     def _get_transform(self, image_size: int) -> transforms.Compose:
         transform = self._transform_cache.get(image_size)
