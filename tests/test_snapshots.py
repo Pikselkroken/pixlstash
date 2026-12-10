@@ -336,8 +336,9 @@ def test_a_snapshot_that_fails_leaves_no_files(server, monkeypatch, failing_step
             server.vault.snapshot_service.create_snapshot("MANUAL")
         assert _snapshot_files(server) == set()
         assert _count_db_snapshots(server) == 0
+        assert layer.exists(), "the clean-up removed the live skin-detail map"
     finally:
-        layer.unlink()
+        layer.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
