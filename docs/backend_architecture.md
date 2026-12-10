@@ -14394,8 +14394,13 @@ translates.
   picture (`person_faces`: the person's first face, active InsightFace pack as
   §25.28, every picture stacked or not as the selectors see them, minority
   embedding widths and zero or non-finite embeddings dropped). A group of one
-  is `unclustered`. `# ponytail:` O(n²) distance matrix; cap or sample past
-  ~5k faces.
+  is `unclustered`. Average linkage holds the distance of every pair of faces,
+  so past `_MOST_LINKED` (5,000) it links a sample of that many, picked by a
+  golden-ratio hash of the picture id (the same faces give the same sample; a
+  face added later moves at most one other out), and every other face joins
+  the sampled group it is most like on average when that clears the
+  threshold, as a merge must, or stays unclustered. A look with too few faces
+  to land in the sample can come out unclustered.
 - **Centrality** is a face's cosine similarity to its group's centroid (the
   unit mean of the unit embeddings). The view sizes faces by it, and both
   reference selectors order by it, so "typical" means one thing.

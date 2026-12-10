@@ -128,7 +128,9 @@ def create_router(server) -> APIRouter:
         description=(
             "Clusters the person's faces (one a picture) by "
             "average-linkage on cosine distance: groups merge while the mean "
-            "likeness between their faces clears `threshold`. Each member "
+            "likeness between their faces clears `threshold`. Past 5,000 faces "
+            "a sample of 5,000 is clustered and every other face joins the "
+            "cluster it is most like, when that clears `threshold`. Each member "
             "carries its likeness to its cluster's centre. A face that matches "
             "no one is listed under `unclustered`. With `centre`, `centred` "
             "also ranks every face by likeness to that picture's face (422 "
