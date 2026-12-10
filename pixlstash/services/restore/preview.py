@@ -624,6 +624,8 @@ class PreviewMixin:
         counted but never fill the resource table, so the cap is spent on the
         rows the user cares about. Only id/path/hash columns are scanned - the
         now-retained embeddings are never pulled into memory for the full set.
+        A live picture with no stored hash is the exception: it is loaded
+        whole, in chunks, to compute one.
 
         Args:
             snap_session: Read session on the (upgraded) snapshot.
@@ -641,11 +643,18 @@ class PreviewMixin:
         ).all()
         snap_ids = {r[0] for r in snap_rows}
 
-        live_rows = self._vault.db.run_immediate_read_task(
-            lambda s: s.exec(select(Picture.id, Picture.metadata_hash)).all()
-        )
-        live_ids = {r[0] for r in live_rows}
-        live_hash = {pid: h for pid, h in live_rows}
+        def _live_hashes(session: Session) -> dict[int, str | None]:
+            hashes = dict(session.exec(select(Picture.id, Picture.metadata_hash)).all())
+            # A NULL stored hash means "not computed yet", and capture hashes
+            # such a row for the sidecar without storing it: compute it here
+            # the same way, so an untouched picture matches.
+            missing = [pid for pid, h in hashes.items() if h is None]
+            for chunk in chunked(missing):
+                hashes.update(_compute_picture_metadata_hashes(session, chunk))
+            return hashes
+
+        live_hash = self._vault.db.run_immediate_read_task(_live_hashes)
+        live_ids = set(live_hash)
 
         # Snapshot hashes: prefer the complete sidecar (legacy snapshots fall
         # back to the per-row metadata_hash scanned above).

@@ -14,7 +14,7 @@ import tempfile
 from contextlib import closing
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
@@ -2981,6 +2981,26 @@ def test_preview_full_detects_set_membership_change(server):
     assert preview.summary["pictures_to_revert"] == 1, preview.summary
     assert preview.summary["pictures_unchanged"] == 0, preview.summary
     assert pic.id in {r.id for r in preview.resources}
+
+
+def test_preview_full_hashes_a_picture_with_no_stored_hash(server):
+    """A migration that changes the hash resets every stored hash to NULL, and
+    a snapshot capture hashes such rows without storing the result. The
+    preview must hash them too, so a snapshot taken after the reset shows an
+    unchanged picture as unchanged."""
+    _create_file(server, "nohash.jpg")
+    _add_picture(server, filename="nohash.jpg", description="same")
+
+    def _null_live(session):
+        session.execute(sa_update(Picture).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_live)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    assert preview.summary["pictures_to_revert"] == 0, preview.summary
+    assert preview.summary["pictures_unchanged"] == 1, preview.summary
 
 
 # ---------------------------------------------------------------------------
