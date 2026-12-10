@@ -215,14 +215,6 @@ class FaceModelRefreshTask(BaseTask):
         elif is_multiframe:
             cap = VideoUtils.open_capture(file_path)
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning(
-                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
-                    file_path,
-                    pic.id,
-                )
-                cap.release()
-                return []
             sampled = [0] + list(
                 range(max(1, frame_count // 3), frame_count, max(1, frame_count // 3))
             )
@@ -235,6 +227,14 @@ class FaceModelRefreshTask(BaseTask):
                 # bboxes are already in original-pixel space: inv_scale == 1.0.
                 units.append((frame_index, frame, 1.0))
             cap.release()
+            # Checked after reading frame 0: a clip saved without its length
+            # reports no frame count but still has that frame.
+            if frame_count < 1 and not units:
+                logger.warning(
+                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
+                    file_path,
+                    pic.id,
+                )
         else:
             logger.warning(
                 "FaceModelRefreshTask: unsupported extension for %s (picture %s).",
@@ -259,8 +259,12 @@ class FaceModelRefreshTask(BaseTask):
             expanded = Face.expand_face_bbox(
                 det.bbox, image.shape[1], image.shape[0], face_expand_fraction
             )
+            detail = Face.widen_face_bbox(
+                det.bbox, image.shape[1], image.shape[0], face_expand_fraction
+            )
             if inv_scale != 1.0 and expanded:
                 expanded = [v * inv_scale for v in expanded]
+                detail = [v * inv_scale for v in detail]
             features_bytes = None
             if getattr(det, "embedding", None) is not None:
                 features_bytes = det.embedding.astype("float32").tobytes()
@@ -269,6 +273,7 @@ class FaceModelRefreshTask(BaseTask):
                     picture_id=pic.id,
                     face_index=-1,
                     bbox=expanded,
+                    detail_bbox=detail,
                     character_id=None,
                     frame_index=frame_index,
                     features=features_bytes,
@@ -733,6 +738,7 @@ class FaceModelRefreshTask(BaseTask):
             ef.features = nf.features
             ef.model_pack = model_pack
             ef.bbox = nf.bbox
+            ef.detail_bbox = nf.detail_bbox
             ef.frame_index = nf.frame_index
             ef.face_index = nf.face_index
             session.add(ef)
