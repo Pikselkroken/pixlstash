@@ -562,12 +562,29 @@ def write_sidecar(path: str, content: str) -> float | None:
     Writing is skipped when the file's text, decoded as `read_caption_text`
     decodes it, is already *content*, so a no-op write-back (e.g. tags changed
     but the description did not) leaves the file and its mtime untouched.
+
+    A file that is not UTF-8 is not replaced by *content* holding U+FFFD:
+    that is the mark an earlier read left for a character it could not
+    decode, and writing it would lose the character the file still holds.
+    Returns ``None`` then, as for a failed write.
     """
     try:
         require_regular_file(path)
         with open(path, "rb") as fh:
-            if _decode_caption(fh.read(), path) == content:
-                return get_sidecar_mtime(path)
+            raw = fh.read()
+        if _decode_caption(raw, path) == content:
+            return get_sidecar_mtime(path)
+        if "\ufffd" in content:
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                logger.warning(
+                    "Not writing caption file %s: it is not UTF-8, and the "
+                    "new text holds U+FFFD where an earlier read could not "
+                    "decode a character, so writing would lose it.",
+                    path,
+                )
+                return None
     except OSError as exc:
         # Missing, unreadable or not a regular file - fall through and (re)write
         # it. Logged at DEBUG so it satisfies the no-silent-failure policy

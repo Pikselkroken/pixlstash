@@ -157,8 +157,8 @@ def test_write_sidecar_does_not_open_a_named_pipe_at_its_name(tmp_path):
 
 
 def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
-    """A caption another tool saved in a legacy encoding is replaced, not
-    left in place by a compare read that cannot decode it."""
+    """A caption another tool saved in a legacy encoding is replaced by new
+    text that holds no U+FFFD."""
     target = tmp_path / "photo_tags.txt"
     target.write_bytes("café, dog".encode("cp1252"))
 
@@ -166,6 +166,23 @@ def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
 
     assert written is not None
     assert target.read_text(encoding="utf-8") == "cat, dog"
+
+
+def test_write_sidecar_does_not_write_u_fffd_over_a_caption_that_is_not_utf8(
+    tmp_path, caplog
+):
+    """Text read in with U+FFFD for the characters of a legacy caption would
+    lose those characters from the file, so the file is left as it is."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.utils.caption_file_utils"):
+        assert write_sidecar(str(target), "caf\ufffd, dog, cat") is None
+
+    assert target.read_bytes() == "café, dog".encode("cp1252")
+    assert any(
+        "Not writing caption file" in m and str(target) in m for m in caplog.messages
+    )
 
 
 def test_write_sidecar_leaves_a_cp1252_caption_that_holds_the_text(tmp_path):
