@@ -12,6 +12,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -125,6 +126,19 @@ class TagPredictionBackfillTask(BaseTask):
             if pic is not None and scores:
                 label_scores_by_pic_id[pic.id] = scores
 
+        # A picture on an unplugged drive is held, not written: zero rows would
+        # keep it out of the finder after the drive is back. Another stage may
+        # have held it first.
+        held = {
+            pic.id
+            for path, pic in pic_by_path.items()
+            if pic.id not in label_scores_by_pic_id
+            and (
+                self._db.unprocessable_images.mark_unreachable(pic.id, path)
+                or file_location_is_unreachable(path, ())
+            )
+        }
+        attempted_pic_ids = [pid for pid in attempted_pic_ids if pid not in held]
         unscored = [
             pid for pid in attempted_pic_ids if pid not in label_scores_by_pic_id
         ]
