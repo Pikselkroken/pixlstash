@@ -2460,32 +2460,45 @@ def test_the_purge_reaps_a_file_deleted_on_a_present_mount(
     hasattr(os, "getuid") and os.getuid() == 0,
     reason="root ignores the permission bits this test removes",
 )
-def test_a_subfolder_that_cannot_be_read_keeps_its_pictures(server, tmp_path):
-    """A subfolder of a reference folder that exists but cannot be entered
-    (permissions, an I/O error) hides its files from ``os.path.isfile`` while
-    the reference folder itself still lists entries. Neither the purge nor the
-    start-up cleanup may read its picture as deleted. A picture whose
-    subfolder was really removed is still reaped."""
+@pytest.mark.parametrize(
+    "locked_folder, mode",
+    [("", 0o444), ("locked", 0o444), ("locked", 0o000)],
+    ids=["library-folder-read-only", "subfolder-read-only", "subfolder-no-access"],
+)
+def test_a_folder_that_cannot_be_entered_keeps_its_pictures(
+    server, tmp_path, locked_folder, mode
+):
+    """A folder without execute permission hides its files from
+    ``os.path.isfile``, yet with read permission it still lists their names,
+    and a subfolder's library folder lists the subfolder. Neither the purge nor
+    the start-up cleanup may read its picture as deleted."""
     refs = tmp_path / "refs"
-    (refs / "locked").mkdir(parents=True)
-    locked_id, locked = _make_reference_picture(
-        server, str(refs), os.path.join("locked", "a.png"), allow_delete=True
+    locked = refs / locked_folder
+    locked.mkdir(parents=True)
+    picture_id, path = _make_reference_picture(
+        server, str(refs), os.path.join(locked_folder, "a.png"), allow_delete=True
     )
+
+    os.chmod(locked, mode)
+    try:
+        assert _purge(server, picture_id)["purged"] == 0
+        server._cleanup_missing_pictures()
+    finally:
+        os.chmod(locked, 0o755)
+    assert _get_picture(server, picture_id) is not None
+    assert _ledger_flags_for(server, path) == []
+
+
+def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
+    """The other direction: a subfolder that was really removed, below a
+    library folder that still lists a file, is not an unreadable folder, so
+    its picture is purged and recorded as removed."""
     other = tmp_path / "other"
     (other / "gone").mkdir(parents=True)
     (other / "notes.txt").write_text("kept")
     gone_id, gone = _make_reference_picture(
         server, str(other), os.path.join("gone", "b.png"), allow_delete=True
     )
-
-    os.chmod(refs / "locked", 0o000)
-    try:
-        assert _purge(server, locked_id)["purged"] == 0
-        server._cleanup_missing_pictures()
-    finally:
-        os.chmod(refs / "locked", 0o755)
-    assert _get_picture(server, locked_id) is not None
-    assert _ledger_flags_for(server, locked) == []
 
     shutil.rmtree(other / "gone")
     assert _purge(server, gone_id)["purged"] == 1
