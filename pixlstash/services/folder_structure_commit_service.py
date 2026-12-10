@@ -86,6 +86,9 @@ from pixlstash.services.set_lock_service import (
     locked_picture_ids,
 )
 from pixlstash.utils.service.label_ledger import POS, record_human_labels
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -1435,7 +1438,14 @@ def apply_local_mapping(
             ).all()
         ]
         result = CommitResult(pictures_indexed=len(pictures))
-        _link_pictures(session, pictures, assignments, root_path, image_root, result)
+        # Some of these pictures were indexed before the wizard ran and can
+        # already carry a smart score; a folder tag may be a flaw tag.
+        with invalidate_on_anomaly_change(
+            session, picture_ids, context="folder mapping tags"
+        ):
+            _link_pictures(
+                session, pictures, assignments, root_path, image_root, result
+            )
         if task_id:
             _settle_in_session(session, task_id, STATE_DONE)
         session.commit()

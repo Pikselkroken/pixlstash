@@ -44,6 +44,9 @@ from pixlstash.utils.service.label_ledger import (
     record_human_label,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from pixlstash.utils.service.tag_prediction_utils import (
     recompute_anomaly_tag_uncertainty,
 )
@@ -519,7 +522,12 @@ def reopen_suggestion(vault: "Vault", suggestion_id: int) -> dict:
             [suggestion.picture_id, suggestion.twin_picture_id],
             "reopen a suggestion touching a locked picture",
         )
-        _reverse_review(session, suggestion)
+        with invalidate_on_anomaly_change(
+            session,
+            [suggestion.picture_id, suggestion.twin_picture_id],
+            context="reopen tag suggestion",
+        ):
+            _reverse_review(session, suggestion)
         result = {
             "picture_id": suggestion.picture_id,
             "twin_picture_id": suggestion.twin_picture_id,
@@ -611,19 +619,24 @@ def _set_tag(
     ledger - ``present`` ⇒ POS, absent ⇒ NEG - so accepting/resolving a suggestion is
     durable supervision. Undo paths pass ``record=False`` and clear the ledger instead.
     """
-    existing = session.exec(
-        select(Tag).where(Tag.picture_id == picture_id, Tag.tag == tag_value)
-    ).first()
-    if present and existing is None:
-        for t in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all():
-            if is_tag_sentinel(t.tag):
-                session.delete(t)
-        session.add(Tag(picture_id=picture_id, tag=tag_value))
-    elif not present and existing is not None:
-        session.delete(existing)
-    if record:
-        record_human_label(session, picture_id, tag_value, POS if present else NEG)
-    session.flush()
+    with invalidate_on_anomaly_change(
+        session, [picture_id], context="review tag suggestion"
+    ):
+        existing = session.exec(
+            select(Tag).where(Tag.picture_id == picture_id, Tag.tag == tag_value)
+        ).first()
+        if present and existing is None:
+            for t in session.exec(
+                select(Tag).where(Tag.picture_id == picture_id)
+            ).all():
+                if is_tag_sentinel(t.tag):
+                    session.delete(t)
+            session.add(Tag(picture_id=picture_id, tag=tag_value))
+        elif not present and existing is not None:
+            session.delete(existing)
+        if record:
+            record_human_label(session, picture_id, tag_value, POS if present else NEG)
+        session.flush()
     recompute_anomaly_tag_uncertainty(session, picture_id)
 
 
@@ -836,7 +849,12 @@ def bulk_reopen(vault: "Vault", ids: list[int], review_id: int | None = None) ->
             if locked:
                 skipped_locked.update(locked)
                 continue
-            _reverse_review(session, suggestion)
+            with invalidate_on_anomaly_change(
+                session,
+                [suggestion.picture_id, suggestion.twin_picture_id],
+                context="reopen tag suggestion",
+            ):
+                _reverse_review(session, suggestion)
             tags.add(suggestion.tag)
             pic_ids.add(suggestion.picture_id)
             if suggestion.twin_picture_id:
@@ -1023,14 +1041,17 @@ def dismiss_suggestion(vault: "Vault", suggestion_id: int) -> dict:
             [suggestion.picture_id],
             "dismiss a suggestion on a locked picture",
         )
-        # A control's verdict is only recorded on the row (see accept_suggestion).
-        if suggestion.control_state is None:
-            record_human_label(
-                session,
-                suggestion.picture_id,
-                suggestion.tag,
-                NEG if suggestion.direction == "add" else POS,
-            )
+        with invalidate_on_anomaly_change(
+            session, [suggestion.picture_id], context="dismiss tag suggestion"
+        ):
+            # A control's verdict is only recorded on the row (see accept_suggestion).
+            if suggestion.control_state is None:
+                record_human_label(
+                    session,
+                    suggestion.picture_id,
+                    suggestion.tag,
+                    NEG if suggestion.direction == "add" else POS,
+                )
         suggestion.status = "DISMISSED"
         suggestion.reviewed_at = datetime.now(timezone.utc)
         result = {
