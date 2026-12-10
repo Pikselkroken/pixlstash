@@ -58,6 +58,7 @@ from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
     inbox_cutoff,
     is_truthy_flag,
+    numeric_id,
     parse_colour_entry,
     parse_instant,
 )
@@ -666,8 +667,12 @@ def select_pictures_for_listing(
     stream_state: dict | None = None,
     count_only: bool = False,
     only_deleted: bool = False,
+    check_only: bool = False,
 ):
     """List pictures for a request.
+
+    With `check_only`, it returns None right after the key check, which
+    raises 400 for a key that may not reach ``Picture.find``.
 
     When `stream_state` is a dict, the function operates in streaming mode:
     it over-fetches by one row at the SQL layer and records the pre-post-filter
@@ -778,9 +783,10 @@ def select_pictures_for_listing(
     def _character_id(value):
         if value == "ALL":
             return None
-        if value is not None and value != "" and str(value).isdigit():
-            return int(value)
-        return value
+        # Anything that is not a person's id ("UNASSIGNED", or a stray value
+        # such as "³") stays a string and matches no face.
+        person_id = numeric_id(value) if isinstance(value, str) else None
+        return value if person_id is None else person_id
 
     format, query_params = parse_request_params()
     if project_id is not None:
@@ -812,11 +818,10 @@ def select_pictures_for_listing(
             if isinstance(_character_ids_raw, list)
             else [_character_ids_raw]
         ):
-            try:
-                _cid = int(_v)
-                if _cid > 0:
-                    character_id_list.append(_cid)
-            except (TypeError, ValueError):
+            _cid = numeric_id(_v)
+            if _cid:
+                character_id_list.append(_cid)
+            else:
                 logger.warning(
                     "Ignoring invalid character_ids value %r in /pictures request",
                     _v,
@@ -893,6 +898,8 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail=f"Cannot filter pictures by '{key}'{hint}",
             )
+    if check_only:
+        return None
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
@@ -1223,6 +1230,18 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail="reference_character_id is required for CHARACTER_LIKENESS sort",
             )
+        if reference_character_id:
+            reference_character_id = numeric_id(reference_character_id)
+            # No person has id 0, and 0 would read as no reference below.
+            if not reference_character_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id must be a person's id",
+                )
+        # A person id that names no one ("nobody", "³") matches no face, as in
+        # the listing without this sort.
+        if isinstance(character_id, str) and character_id not in ("", "UNASSIGNED"):
+            return _empty_result()
         candidate_ids = server.vault.db.run_immediate_read_task(
             fetch_smart_score_candidate_ids,
             character_id,

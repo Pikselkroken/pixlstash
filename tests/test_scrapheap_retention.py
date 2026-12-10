@@ -3387,6 +3387,7 @@ def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
             {"sort": "CHARACTER_LIKENESS"},
             (400, "reference_character_id is required for CHARACTER_LIKENESS sort"),
         ),
+        ({"full_sha": "x"}, (400, "Cannot filter pictures by 'full_sha'")),
     ):
         resp = client.get("/pictures/export", params=bad)
         assert (resp.status_code, resp.json().get("detail")) == refusal

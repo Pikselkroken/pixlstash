@@ -378,6 +378,8 @@ class TaskRunner:
         try:
             need_mb = max(0, int(task.estimated_vram_mb()))
         except Exception as exc:
+            # Not SystemExit, which _run turns into a failed task: a plugin
+            # that quits while estimating is the code this task would run next.
             logger.warning(
                 "Task %s (%s) VRAM estimate failed; asking for none: %s",
                 task.id,
@@ -699,7 +701,11 @@ class TaskRunner:
 
             try:
                 self._handle(task, work_queue)
-            except Exception as exc:
+            except (Exception, SystemExit) as exc:
+                # SystemExit too, as the plugin loader catches it: a plugin's
+                # stray sys.exit() would otherwise end this thread without a
+                # log line (the thread excepthook ignores it) and strand every
+                # task queued behind it. KeyboardInterrupt still goes through.
                 self._fail_unhandled(task, exc)
 
         logger.debug("TaskRunner %s stopped.", self._name)
@@ -755,7 +761,8 @@ class TaskRunner:
                 self._report_vram_oom(
                     task, task.attempts_used, final=False, recovered=True
                 )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
+            # SystemExit too: see _run.
             error = exc
             preempted_by = self._preempted.get(task.id)
             if preempted_by is not None:
@@ -845,7 +852,7 @@ class TaskRunner:
             )
             self._fire_task_complete_callbacks(task, error)
 
-    def _fail_unhandled(self, task: BaseTask, exc: Exception) -> None:
+    def _fail_unhandled(self, task: BaseTask, exc: Exception | SystemExit) -> None:
         """Fail a task the worker could not finish, and keep the worker going.
 
         Reached only when something raised while the runner was handling a
@@ -871,7 +878,12 @@ class TaskRunner:
         self._requeue_counts.pop(task.id, None)
         if task._done_event.is_set():
             return
-        task.error = str(exc)
+        # The same error text BaseTask.run gives a task that raised.
+        task.error = (
+            f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, SystemExit) and str(exc)
+            else str(exc) or type(exc).__name__
+        )
         task.status = TaskStatus.FAILED
         task.completed_at = datetime.now(UTC)
         task._done_event.set()
