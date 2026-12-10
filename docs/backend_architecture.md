@@ -723,6 +723,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                     |
 | POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                 |
 | POST   | /api/v1/libraries/active                                                      | libraries       | Switch the active library                                     |
+| POST   | /api/v1/libraries/active/downgrade                                            | libraries       | Downgrade the open library to the last release                |
 | GET    | /api/v1/libraries/inspect                                                     | libraries       | Ask what a folder is                                          |
 | PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                              |
 | DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                          |
@@ -5605,6 +5606,28 @@ previous vault only after the coordinator verifies registry/vault/auth
 coherence. A recovery failure poisons the handles, enters terminal
 `UNAVAILABLE`, returns 503 before auth, closes sockets, and signals every
 retained listener to exit; it can never republish `READY` around a mixed tuple.
+
+### Downgrading the library for the last release
+
+Dev and rc builds offer to take the open library back down to the last final
+release, so that release opens it again instead of refusing it as "last opened
+by a newer PixlStash". `services/library_downgrade.py` holds `LAST_RELEASE` and
+`LAST_RELEASE_REVISION` (the vault head at that release's tag): **update both
+when a release ships.** `GET /version` reports `downgrade_to` only for a dev or
+rc build of a later version, and the title bar shows its button from that.
+
+`POST /libraries/active/downgrade` runs
+`LibrarySwitchService.downgrade_active_library`: it takes the switch lock,
+drains and closes the vault as a switch does, copies `vault.db` beside itself
+(`vault.db.before-downgrade-to-<release>-<time>`, SQLite's backup API) and runs
+`alembic downgrade` to the release revision on its own engine. The server then
+stays `UNAVAILABLE` with no vault: reopening would run this build's migrations
+and undo the downgrade. It is not shut down, because the desktop shell reports a
+backend that exits as a crash. A failed downgrade reopens the library, which
+upgrades whatever was left back to head; if that reopen fails too, the server
+shuts down as a failed switch does. Only the active library is downgraded, and
+the next start of a dev build upgrades it again. `test_library_switch.py` fails
+when `SECURITY.md`'s supported minor moves past `LAST_RELEASE`.
 
 ### The library lifecycle over HTTP
 
