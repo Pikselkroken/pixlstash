@@ -167,6 +167,11 @@ class RoutePolicy:
             that nonetheless authorise on picture scope (matrix §N4: the
             ``tag_suggestions`` mutators key on a ``suggestion_id`` that resolves to
             ``TagSuggestion.picture_id``). Only valid on a ``*_SCOPED`` policy.
+        character_query_params: Query parameters that name a character id. For a
+            resource-scoped token the gate refuses (403) a value outside
+            ``fetch_scope_allowed_character_ids``; a value that is not a number,
+            or names no character, is refused the same way. The owner and
+            unscoped tokens are not checked.
     """
 
     policy: AccessPolicy
@@ -178,6 +183,7 @@ class RoutePolicy:
     id_resolver: str | None = None
     library_independent: bool = False
     library_access: LibraryAccessMode = LibraryAccessMode.ACTIVE_VAULT
+    character_query_params: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.policy, AccessPolicy):

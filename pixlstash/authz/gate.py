@@ -85,6 +85,7 @@ from pixlstash.authz.policy import (
 )
 from pixlstash.authz.registry import CONDITIONALLY_MOUNTED_ROUTES, ROUTE_POLICIES
 from pixlstash.route_inventory import iter_api_route_contexts
+from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_character_ids
 
 if TYPE_CHECKING:
     from pixlstash.auth import AuthService
@@ -522,6 +523,14 @@ class AuthzGate:
             await run_in_threadpool(
                 enforce_similarity_source_scope, self._server, request
             )
+        if _is_resource_scoped(request) and any(
+            param in request.query_params
+            for param in route_policy.character_query_params
+        ):
+            # A set, picture or project token's characters are a database read (D1).
+            await run_in_threadpool(
+                self._enforce_character_query_params, request, route_policy
+            )
 
         policy = route_policy.policy
         if policy in (AccessPolicy.PUBLIC, AccessPolicy.ANY_TOKEN):
@@ -539,6 +548,39 @@ class AuthzGate:
             return
         # *_SCOPED single / body_ids batch / SCOPED_LIST → Step 4 object scoping.
         await self._enforce_scoped_policy(request, route_policy)
+
+    def _enforce_character_query_params(
+        self, request: Request, route_policy: RoutePolicy
+    ) -> None:
+        """Refuse a character id in ``route_policy.character_query_params`` that
+        the resource-scoped token cannot see.
+
+        The token's characters are :func:`fetch_scope_allowed_character_ids`,
+        the visibility the character list routes use. A value that is not a
+        number, or names no character, gets the same 403 as one outside the
+        grant, so the refusal does not say whether an id exists.
+        """
+        visible = fetch_scope_allowed_character_ids(self._server, request)
+        for param in route_policy.character_query_params:
+            for raw in request.query_params.getlist(param):
+                try:
+                    allowed = int(raw) in visible
+                except ValueError:
+                    allowed = False
+                if not allowed:
+                    logger.warning(
+                        "[authz-gate] scoped token named character %s=%r on %s %s "
+                        "but may see only %d character(s); refusing",
+                        param,
+                        raw,
+                        request.method,
+                        request.url.path,
+                        len(visible),
+                    )
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Token is not authorised for this character",
+                    )
 
     def _admit_comfyui_scope(self, request: Request) -> None:
         """Hold a ComfyUI-scope token to the routes its scope admits (#1811).
