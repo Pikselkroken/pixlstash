@@ -261,6 +261,27 @@ describe("useGridFetch streaming path", () => {
     expect(refs.lastFetchedGridImages.value).toHaveLength(3);
   });
 
+  it("fails the load when the early tail batch fails, rather than showing a shorter grid", async () => {
+    // 2,000 pictures: a 200-row first batch, a 200-row early tail from 1,800,
+    // and the background batch between them.
+    getPictureCount.mockResolvedValue({ count: 2000 });
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) =>
+      offset === 1800
+        ? Promise.reject(new Error("Network Error"))
+        : Promise.resolve({
+            pictures: Array.from({ length: batchLimit }, (_, i) => ({
+              id: offset + i + 1,
+            })),
+          }),
+    );
+    const { grid } = makeHarness();
+
+    const outcome = await grid.fetchAllGridImages({ force: true });
+
+    expect(grid.imagesError.value).toBe("Network Error");
+    expect(outcome.success).toBe(false);
+  });
+
   // The Stacks segments moved the store and the grid refetched, but the default
   // grid path built its own param set and left stack_state out of it, so the
   // same rows came back and the control looked dead. Assert the param on both
