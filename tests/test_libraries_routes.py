@@ -436,7 +436,7 @@ class TestSwitching:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)
 
-    def test_switch_waits_for_detached_import_and_never_cross_writes(
+    def test_a_switch_during_a_detached_import_is_refused_and_never_cross_writes(
         self, server, spare_library, monkeypatch
     ):
         from pixlstash.routes.pictures import _import as import_routes
@@ -448,8 +448,6 @@ class TestSwitching:
         )
         entered = threading.Event()
         release = threading.Event()
-        switched = threading.Event()
-        errors = []
         real_create = import_routes._create_picture_imports
 
         def paused_create(*args, **kwargs):
@@ -467,46 +465,28 @@ class TestSwitching:
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
-        assert entered.wait(timeout=10)
-
-        def do_switch():
-            try:
-                server.library_switch.switch_to(spare_library.uuid)
-            except Exception as exc:  # pragma: no cover - surfaced below
-                errors.append(exc)
-            finally:
-                switched.set()
-
-        switch_thread = threading.Thread(target=do_switch)
-        switch_thread.start()
         try:
             try:
-                deadline = time.monotonic() + 5
-                while server.library_coordinator.state.value != "switching":
-                    assert time.monotonic() < deadline
-                    time.sleep(0.01)
-                assert not switched.is_set()
-            finally:
-                # Inside the try, so an assertion that fires still releases and
-                # joins the paused import instead of leaving it parked on
-                # release.wait(10) holding the import lease.
-                release.set()
-                switch_thread.join(timeout=20)
-            assert not errors
-            assert switched.is_set()
-            assert server.library_registry.active_library().uuid == spare_library.uuid
-            assert (
-                server.vault.db.run_immediate_read_task(
-                    lambda session: len(session.exec(select(Picture)).all())
+                assert entered.wait(timeout=10)
+                switch = client.post(
+                    f"{API}/libraries/active", json={"uuid": spare_library.uuid}
                 )
-                == 0
-            )
-            assert (
+            finally:
+                # Released even when an assertion fires, so the paused import
+                # is not left parked on release.wait(10) holding its lease.
+                release.set()
+            assert switch.status_code == 409, switch.text
+            assert "an import is still running" in switch.text
+            assert server.library_registry.active_library().uuid == original.uuid
+            deadline = time.monotonic() + 20
+            while (
                 client.get(
                     f"{API}/pictures/import/status", params={"task_id": task_id}
-                ).status_code
-                == 404
-            )
+                ).json()["status"]
+                == "in_progress"
+            ):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
         finally:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)

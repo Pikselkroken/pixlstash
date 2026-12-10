@@ -5580,12 +5580,13 @@ bounded time for the old generation to drain, then re-resolves and validates the
 target fingerprint before any candidate migration. A second concurrent switch
 fails promptly with 409 rather than waiting behind the writer.
 
-When the drain times out (30 s), the switch is refused with 409 and, where it
-can, names the holder (`LibrarySwitchService._what_is_holding_the_library`): a
-folder-mapping commit, a one-shot import, or a committed upload import (its
-`PictureImportTask` holds a read lease from commit until it settles, so it holds
-the library while still queued). Otherwise the coordinator's own message is
-returned.
+A switch is refused with 409 before admission closes when
+`LibrarySwitchService._what_is_holding_the_library` names a holder that keeps
+its lease for minutes: a folder-mapping commit, a one-shot import, or a
+committed upload import (its `PictureImportTask` holds a read lease from commit
+until it settles, so it holds the library while still queued). When the drain
+times out (30 s), the switch is refused with 409, naming such a holder if one
+started meanwhile, otherwise with the coordinator's own message.
 
 While state is `SWITCHING`, new active-library requests receive 503 before auth;
 hub-only identity/registry routes remain available without guest-vault

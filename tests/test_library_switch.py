@@ -467,6 +467,38 @@ class TestFailingToSwitch:
         assert server.vault.image_root == library.path
         server.library_switch.switch_to(original.uuid)
 
+    def test_work_that_holds_the_library_refuses_before_the_drain(
+        self, server, second_library, monkeypatch
+    ):
+        """A folder-mapping commit keeps its read lease for minutes, so the
+        drain would only end in the same refusal after turning every request
+        away. The switch is refused before the drain starts."""
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        drains = []
+
+        def short_drain(timeout=30.0):
+            drains.append(timeout)
+            return real_begin_switch(timeout=0.2)
+
+        monkeypatch.setattr(coordinator, "begin_switch", short_drain)
+        before_vault = server.vault
+        lease = coordinator.acquire_read()
+        with server.folder_structure_commit_lock:
+            server.folder_structure_commit = {"task_id": "held", "status": "running"}
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match="a folder mapping is still being organised"
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+        finally:
+            with server.folder_structure_commit_lock:
+                server.folder_structure_commit = None
+            coordinator.release_read(lease)
+
+        assert drains == []
+        assert server.vault is before_vault
+
     def test_stale_comfyui_output_is_discarded_after_switch(
         self, server, tmp_path, monkeypatch
     ):
