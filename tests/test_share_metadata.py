@@ -102,8 +102,7 @@ def env():
         config_path = os.path.join(temp_dir, "server-config.json")
         with open(config_path, "w") as f:
             f.write(json.dumps({"port": 8000}))
-        server = Server(config_path)
-        try:
+        with Server(config_path) as server:
             client = TestClient(server.api)
             r = client.post(
                 "/login", json={"username": "testuser", "password": "testpassword"}
@@ -135,8 +134,6 @@ def env():
 
             server.vault.db.run_task(_set_prompt)
             yield SimpleNamespace(client=client, server=server, ids=ids, files=files)
-        finally:
-            server.close()
 
 
 def _ext(key: str) -> str:
@@ -342,9 +339,11 @@ def test_a_project_link_export_follows_the_links_choice(env, strip):
 def test_links_made_before_the_option_keep_sending_full_metadata(env):
     """The hub column every existing token gets on upgrade defaults to keep."""
     rows = env.server.hub_engine.run_immediate_read_task(
-        lambda session: session.connection()
-        .exec_driver_sql("PRAGMA table_info(usertoken)")
-        .fetchall()
+        lambda session: (
+            session.connection()
+            .exec_driver_sql("PRAGMA table_info(usertoken)")
+            .fetchall()
+        )
     )
     column = next(row for row in rows if row[1] == "strip_metadata")
     assert (column[3], str(column[4])) == (1, "0")  # NOT NULL DEFAULT 0
