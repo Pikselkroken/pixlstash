@@ -1,4 +1,5 @@
 import builtins
+import errno
 import logging
 import os
 import shutil
@@ -1313,6 +1314,193 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
         "Two of them must not cover the same files."
     )
     assert refused["plain"] is None
+
+
+# A folder is locked with `chmod 000`. Windows does not honour it and root reads
+# through it, so the tests that need a folder the server cannot read skip there.
+_CANNOT_LOCK_A_FOLDER = os.name == "nt" or os.geteuid() == 0
+_LOCK_SKIP_REASON = "chmod 000 does not lock a folder on Windows or for root"
+_CANNOT_READ_REASON = (
+    "PixlStash cannot read this folder. Check that the account it runs as may "
+    "open this folder and every folder above it."
+)
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_a_watch_folder_the_server_cannot_read_is_said_once(
+    tmp_path, monkeypatch, caplog
+):
+    """A watch folder, or a folder in it, that the server may not list imports
+    nothing. Wrong if the scan says nothing about it, passes over a folder
+    behind a parent it may not enter as missing, says it again on every scan,
+    leaves out a folder in it that it could not list, or stops importing the
+    rest of the watch folder."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    part = tmp_path / "part"
+    unlisted = (part / "sub", part / "other")
+    for folder in (locked, behind, *unlisted):
+        folder.mkdir(parents=True)
+    (part / "picture.png").write_bytes(b"png")
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(None)
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(finder, "_persist_db_last_checked", lambda updates: None)
+    rows = [
+        ImportFolder(id=index, folder=str(folder), label=folder.name)
+        for index, folder in enumerate((locked, behind, part), 1)
+    ]
+    locks = (locked, behind.parent, *unlisted)
+    logger_name = missing_watch_folder_import_finder.logger.name
+
+    try:
+        for folder in locks:
+            folder.chmod(0)
+        with caplog.at_level(logging.WARNING, logger=logger_name):
+            finder._find_task_from_db(rows)
+            task = finder._find_task_from_db(rows)
+            finder._find_task_from_db(rows)
+    finally:
+        for folder in locks:
+            folder.chmod(0o755)
+
+    said = {
+        folder.name: sum(str(folder) in r.getMessage() for r in caplog.records)
+        for folder in (locked, behind, part)
+    }
+    assert said == {"locked": 1, "watch": 1, "part": 1}
+    (part_said,) = [
+        r.getMessage() for r in caplog.records if str(part) in r.getMessage()
+    ]
+    for folder in unlisted:
+        assert os.path.join(os.path.realpath(part), folder.name) in part_said
+    assert [c["file_path"] for c in task._candidate_files] == [
+        os.path.join(os.path.realpath(part), "picture.png")
+    ]
+
+
+@pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
+def test_the_import_folder_list_says_the_server_cannot_read_a_folder(tmp_path):
+    """Wrong if a folder the server may not list reads as one with nothing new
+    in it, one behind a parent the server may not enter reads as not found, or
+    one it may list but not enter (``r`` without ``x``) reads as healthy,
+    although no file in it can be opened."""
+    locked = tmp_path / "locked"
+    behind = tmp_path / "gate" / "watch"
+    unentered = tmp_path / "unentered"
+    plain = tmp_path / "plain"
+    for folder in (locked, behind, unentered, plain):
+        folder.mkdir(parents=True)
+
+    # In its own folder, so the data folder does not contain the others.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+
+        def add_rows(session):
+            for folder in (locked, behind, unentered, plain):
+                session.add(ImportFolder(folder=str(folder), label=folder.name))
+            session.commit()
+
+        server.vault.db.run_task(add_rows)
+        locks = (locked, behind.parent, unentered)
+        try:
+            for folder in (locked, behind.parent):
+                folder.chmod(0)
+            unentered.chmod(0o400)
+            with TestClient(server.api) as client:
+                response = client.post(
+                    f"{API_PREFIX}/login",
+                    json={"username": "testuser", "password": "testpassword"},
+                )
+                assert response.status_code == 200, response.text
+                response = client.get(f"{API_PREFIX}/import-folders")
+                assert response.status_code == 200, response.text
+        finally:
+            for folder in locks:
+                folder.chmod(0o755)
+
+    listed = {
+        row["label"]: (row["missing"], row["refused"])
+        for row in response.json()["folders"]
+    }
+    assert listed == {
+        "locked": (False, _CANNOT_READ_REASON),
+        "watch": (False, _CANNOT_READ_REASON),
+        "unentered": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
+
+
+def test_a_watch_folder_on_a_mount_that_stopped_answering_reads_as_missing(
+    tmp_path, monkeypatch, caplog
+):
+    """A dropped network share or FUSE mount fails ``stat`` with an error that
+    is not a refusal. Wrong if such a folder reads as there, which sends it on
+    to the refusal and its advice about permissions, or if the log does not
+    keep the error."""
+    folder = tmp_path / "share"
+    folder.mkdir()
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if os.fspath(path) == str(folder):
+            raise OSError(errno.ENOTCONN, os.strerror(errno.ENOTCONN), str(folder))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    logger_name = missing_watch_folder_import_finder.logger.name
+    with caplog.at_level(logging.DEBUG, logger=logger_name):
+        assert missing_watch_folder_import_finder.watch_folder_missing(str(folder))
+    assert any(os.strerror(errno.ENOTCONN) in r.getMessage() for r in caplog.records)
+
+
+def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be_read(
+    tmp_path, monkeypatch
+):
+    """On Windows ``os.access`` reads only the read-only flag, not the folder's
+    access list, and on macOS it does not see a privacy (TCC) denial, so it
+    calls such a folder readable while listing it fails. Wrong if the row of a
+    folder whose listing is refused says nothing, or if a folder that lists is
+    refused."""
+    denied = tmp_path / "denied"
+    plain = tmp_path / "plain"
+    for folder in (denied, plain):
+        folder.mkdir()
+    refused_path = os.path.realpath(denied)
+    scandir = os.scandir
+
+    def refuse_listing(path="."):
+        if os.fspath(path) == refused_path:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+        return scandir(path)
+
+    # In its own folder, so the data folder does not contain the others.
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+
+        def add_rows(session):
+            for folder in (denied, plain):
+                session.add(ImportFolder(folder=str(folder), label=folder.name))
+            session.commit()
+
+        server.vault.db.run_task(add_rows)
+        with TestClient(server.api) as client:
+            response = client.post(
+                f"{API_PREFIX}/login",
+                json={"username": "testuser", "password": "testpassword"},
+            )
+            assert response.status_code == 200, response.text
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "scandir", refuse_listing)
+                assert os.access(refused_path, os.R_OK | os.X_OK)
+                response = client.get(f"{API_PREFIX}/import-folders")
+            assert response.status_code == 200, response.text
+
+    listed = {
+        row["label"]: (row["missing"], row["refused"])
+        for row in response.json()["folders"]
+    }
+    assert listed == {
+        "denied": (False, _CANNOT_READ_REASON),
+        "plain": (False, None),
+    }
 
 
 def test_a_link_in_a_watch_folder_to_a_file_outside_it_is_not_imported(
