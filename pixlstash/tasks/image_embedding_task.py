@@ -1,3 +1,5 @@
+import hashlib
+import io
 import logging
 import os
 import threading
@@ -44,14 +46,16 @@ class ImageEmbeddingTask(BaseTask):
     # asked for at use time instead - see `_aesthetic_config`.
     AESTHETIC_MODELS = {
         "ViT-L-14": {
-            "url": "https://github.com/christophschuhmann/improved-aesthetic-predictor/raw/main/sac%2Blogos%2Bava1-l14-linearMSE.pth",
+            "url": "https://github.com/christophschuhmann/improved-aesthetic-predictor/raw/61f2f07a2b16be5ffb40a10ba5adae4a74c9d0d9/sac%2Blogos%2Bava1-l14-linearMSE.pth",
             "filename": "sac+logos+ava1-l14-linearMSE.pth",
             "dim": 768,
+            "sha256": "21dd590f3ccdc646f0d53120778b296013b096a035a2718c9cb0d511bff0f1e0",
         },
         "ViT-B-32": {
-            "url": "https://raw.githubusercontent.com/LAION-AI/aesthetic-predictor/main/sa_0_4_vit_b_32_linear.pth",
+            "url": "https://raw.githubusercontent.com/LAION-AI/aesthetic-predictor/814214009feff106add4bb983807704ccdd5a0db/sa_0_4_vit_b_32_linear.pth",
             "filename": "sa_0_4_vit_b_32_linear.pth",
             "dim": 512,
+            "sha256": "c7b14cead230694acc7b9447974d3cad78003c72da032e402a303b6c2429e85f",
         },
     }
     AESTHETIC_SUPPORTED_CLIP = set(AESTHETIC_MODELS.keys())
@@ -454,10 +458,26 @@ class ImageEmbeddingTask(BaseTask):
                     body = response.raw.read(cap + 1, decode_content=True)
                 if len(body) > cap:
                     raise ValueError(f"{model_url} sent more than {cap} bytes.")
-                with open(model_path, "wb") as file_handle:
+                # Renamed into place, so a cut-off write never leaves a short
+                # file under the scorer's name.
+                partial = f"{model_path}.partial"
+                with open(partial, "wb") as file_handle:
                     file_handle.write(body)
+                os.replace(partial, model_path)
 
-            state_dict = torch.load(model_path, map_location="cpu", weights_only=True)
+            with open(model_path, "rb") as file_handle:
+                weights = file_handle.read()
+            actual = hashlib.sha256(weights).hexdigest()
+            if actual != config["sha256"]:
+                os.remove(model_path)
+                raise ValueError(
+                    f"{model_path} has SHA-256 {actual}, not the pinned "
+                    f"{config['sha256']}; it is deleted and downloaded again."
+                )
+            # Loaded from the bytes that were checked, not from the path again.
+            state_dict = torch.load(
+                io.BytesIO(weights), map_location="cpu", weights_only=True
+            )
             model = nn.Linear(model_dim, 1)
             model.load_state_dict(state_dict)
             model.eval()

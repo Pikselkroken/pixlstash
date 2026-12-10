@@ -1,5 +1,7 @@
 import functools
+import hashlib
 import io
+import logging
 import os
 import shutil
 import time
@@ -484,13 +486,13 @@ def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
     task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+    pin = hashlib.sha256(weights.getvalue()).hexdigest()
 
     def load_from(body, status=200):
         with serve_bytes(body, status=status) as url:
+            config = {"url": url, "path": str(path), "dim": 4, "sha256": pin}
             monkeypatch.setattr(
-                ImageEmbeddingTask,
-                "_aesthetic_config",
-                classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+                ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
             )
             task._ensure_model()
 
@@ -531,16 +533,54 @@ def test_a_scorer_file_cannot_call_code_when_it_is_loaded(monkeypatch, tmp_path)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
     monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    # Pinned to the file's own hash, so the load is what refuses it.
+    config = {
+        "url": "http://unused",
+        "path": str(path),
+        "dim": 4,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
     monkeypatch.setattr(
-        ImageEmbeddingTask,
-        "_aesthetic_config",
-        classmethod(lambda cls: {"url": "http://unused", "path": str(path), "dim": 4}),
+        ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
     )
 
     ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
 
     assert _CALLS_FROM_SCORER_FILE == []
     assert ImageEmbeddingTask._aesthetic_model is None
+
+
+def test_a_scorer_file_with_the_wrong_hash_is_refused_and_replaced(
+    monkeypatch, tmp_path, caplog
+):
+    """Wrong if a scorer file that does not match its pin is loaded or kept."""
+    path = tmp_path / "scorer.pth"
+    pinned, wrong = io.BytesIO(), io.BytesIO()
+    torch.save(torch.nn.Linear(4, 1).state_dict(), pinned)
+    torch.save(torch.nn.Linear(4, 1).state_dict(), wrong)
+    pin = hashlib.sha256(pinned.getvalue()).hexdigest()
+    path.write_bytes(wrong.getvalue())
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+
+    with serve_bytes(pinned.getvalue()) as url:
+        config = {"url": url, "path": str(path), "dim": 4, "sha256": pin}
+        monkeypatch.setattr(
+            ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
+        )
+        with caplog.at_level(logging.ERROR):
+            task._ensure_model()
+        assert ImageEmbeddingTask._aesthetic_model is None, "the wrong file is loaded"
+        assert not path.exists(), "the wrong file is kept"
+        assert pin in caplog.text
+        assert hashlib.sha256(wrong.getvalue()).hexdigest() in caplog.text
+
+        ImageEmbeddingTask._aesthetic_retry_at = 0.0
+        task._ensure_model()
+    assert ImageEmbeddingTask._aesthetic_model is not None, "the pinned file is not"
+    assert path.read_bytes() == pinned.getvalue()
 
 
 @pytest.mark.parametrize("scorer_loaded", [False, True], ids=["waiting", "loaded"])
