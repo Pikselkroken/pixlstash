@@ -65,6 +65,7 @@ from pixlstash.services.move_reconciliation_service import record_pending_review
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
 from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.reference_folder_validator import folder_unreadable
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -226,7 +227,7 @@ class ReferenceFolderScanTask(BaseTask):
             self._set_status(ReferenceFolderStatus.MOUNT_ERROR)
             return {"status": "mount_error", "folder_id": folder_id}
 
-        if not os.access(resolved, os.R_OK | os.X_OK):
+        if folder_unreadable(resolved):
             logger.warning(
                 "Reference folder %s (resolved: %s) is not readable - marking mount_error",
                 self._folder_path,
@@ -905,6 +906,8 @@ class ReferenceFolderScanTask(BaseTask):
                 )
                 if self._revoke_removed is not None:
                     self._revoke_removed("picture", removed_ids)
+                for picture_id in removed_ids:
+                    self._db.unprocessable_images.discard(picture_id)
                 logger.info(
                     "Reference folder %s: removed %d stale picture records.",
                     self._folder_path,

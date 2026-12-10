@@ -118,14 +118,19 @@ class OcrTask(BaseTask):
             )
             if os.path.splitext(path)[1].lower() not in SUPPORTED_IMAGE_EXTS:
                 continue
-            # Held before the read: a batch wholly on an unplugged drive reads as
-            # nothing at all, which the check below takes for the model failing.
-            if not os.path.exists(path) and (
-                self._db.unprocessable_images.mark_unreachable(pic.id, path)
-                or file_location_is_unreachable(path, ())
-            ):
-                held.add(pic.id)
-                continue
+            # Settled before the read: a batch made only of files on an unplugged
+            # drive, or only of deleted ones, reads as nothing at all, which the
+            # check below takes for the model failing. A file deleted from a
+            # folder that is there is stored as having no text; Read again still
+            # tries it, so its stored text is kept unless a read succeeds.
+            if not os.path.exists(path):
+                if self._db.unprocessable_images.mark_unreachable(
+                    pic.id, path
+                ) or file_location_is_unreachable(path, ()):
+                    held.add(pic.id)
+                    continue
+                if not self._interactive:
+                    continue
             path_to_id[path] = pic.id
 
         lines_by_path: dict = {}

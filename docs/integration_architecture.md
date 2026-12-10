@@ -1768,6 +1768,7 @@ read/write one.
 | `PATCH /libraries/{library_uuid}` | `local_owner_only` | `{ name }` → the library |
 | `DELETE /libraries/{library_uuid}` | `local_owner_only` | `{ status, library, inert_share_links }` |
 | `POST /libraries/active` | `local_owner_only` | `{ uuid }` → the library |
+| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; dev and rc builds only (`GET /version`'s `downgrade_to`) |
 
 **`can_manage` is the single gate the frontend reads.** The listing is
 `owner_only` so the Settings tab renders for any owner; every management verb is
@@ -2455,6 +2456,7 @@ Components must respect `isReadOnly` for any mutating UI (hide edit/delete affor
   - Every `<img src>` / `<video src>` URL built through `appendShareToken(url)`.
 - A share token is a `UserToken` with `scope=READ` and an optional `resource_type`/`resource_id` (picture set, character, project). The backend enforces scope per request; the SPA hides all write affordances when `isReadOnly` is true.
 - Backend never logs the token; frontend never sends it cross-origin.
+- A READ token's `strip_metadata` (#3143) decides whether pictures leave without EXIF, XMP and generation text. It is applied as the last step on every path that sends a picture to that token: `GET /pictures/{id}.{ext}` (as stored, or after the turn/watermark cache read), `/share/{token}.{ext}`, and the picture and project ZIP exports. The same token is also not given the generation data as JSON: `GET /pictures/{id}/metadata` leaves out the embedded metadata, every picture row has `comfyui_positive_prompt`, `comfyui_models` and `comfyui_loras` blanked (`redact_generation_fields`), and `GET /pictures/{id}/{field}` for those columns and `GET /comfyui/pictures/{id}/workflow` and `/recipe` answer 403. The orientation is kept. A format the stripper does not handle (a video, a GIF) goes as stored, and the share dialog greys the box for it. `POST /users/me/token` defaults it to `true` for a READ token tied to a resource (a share link) and `false` for any other, such as the read-only AI agent key; tokens from before the column keep `false` (full metadata), and the token list marks them *Sends full metadata*. `PATCH /users/me/token/{id}` changes it. Off sends the file as stored, and a re-encoded PNG keeps a real `eXIf` chunk.
 
 ---
 
@@ -3500,6 +3502,9 @@ Body: `{ "scope": {…}, "dry_run": true, "batch_id": null, "limit": null, "skip
 and writes nothing. Send `dry_run: false` to apply. The dialog applies in pages of
 `limit` groups under one `cli-` `batch_id` (one undo), passing earlier pages'
 failed signatures in `skip_signatures` so a refused group is not picked again.
+A page can report fewer than `limit` groups while more remain (a skipped group,
+below, reports nothing), so the dialog stops at the first page that reports no
+group it has not seen.
 
 Dry run:
 
@@ -3519,7 +3524,10 @@ Dry run:
 `dry_run_summary` is derived from the **same** snapshot as the top-level counts in
 a single read, so the dialog's figures can never disagree with each other. The
 union is not executed to produce them and nothing is written; a cover "gains" a
-facet when some other member of its group carries something it does not.
+facet when some other member of its group carries something it does not. The
+figures follow the run's order: a group the run will skip is not counted, and a
+group applied under an earlier group's cover is measured against that cover
+(both below).
 
 **`pictures` is the distinct stack-expanded set the run would move** (design
 B4), not the groups' member counts: a group that folds an existing stack in
@@ -3544,12 +3552,20 @@ the queue no matter how confident they look. Every group in the run shares one
 `batch_id`, so N stacks reverse with a single `POST
 /operations/batches/{batch_id}/undo`.
 
-**Every group is accounted for under exactly one `outcome`** — `applied`,
-`blocked` (a guard refused it, in practice a locked picture set at 423) or
-`failed` (it could not be resolved at all). One bad group never aborts the run,
-and **the `batch_id` is returned even on a partially applied run**, so work that
-did happen always comes back with its undo handle. Show `blocked` groups to the
-user: they are still in the queue awaiting an individual decision.
+**Every group the run tries is accounted for under exactly one `outcome`** —
+`applied`, `blocked` (a guard refused it, in practice a locked picture set at
+423) or `failed` (it could not be resolved at all). One bad group never aborts
+the run, and **the `batch_id` is returned even on a partially applied run**, so
+work that did happen always comes back with its undo handle. Show `blocked`
+groups to the user: they are still in the queue awaiting an individual decision.
+
+A request plans its groups once and applies them in order. When stacking one
+group folds every stack a later group spans into one, the later group has left
+the queue, so the run skips it and reports it in neither `results` nor
+`failures`. When an earlier group under the same `batch_id`, on this page or an
+earlier one, stacked only part of a later group, so a member is still outside
+that stack, the later group is applied with that stack's current leader as its
+cover, and the cover the earlier group kept stays in front.
 
 ### Not in this API
 
