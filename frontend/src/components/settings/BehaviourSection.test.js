@@ -413,6 +413,14 @@ describe("the loaded-state poll reads only while the pane can be seen", () => {
     expect(listTaggers).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for its read to answer before it reads again", async () => {
+    const listTaggers = await openPane({ active: true });
+    listTaggers.mockReturnValueOnce(new Promise(() => {}));
+
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(listTaggers).toHaveBeenCalledTimes(2);
+  });
+
   it("does not read while another tab is shown", async () => {
     const listTaggers = await openPane({ active: false });
     expect(listTaggers).toHaveBeenCalledTimes(1);

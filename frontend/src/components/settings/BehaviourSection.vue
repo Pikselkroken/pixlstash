@@ -112,7 +112,13 @@ async function fetchTaggerPlugins() {
   }
 }
 
+// One read at a time, so a server slower than the interval is not sent
+// another read on every tick while the last one still waits.
+let taggerLoadedReadInFlight = false;
+
 async function refreshTaggerLoaded() {
+  if (taggerLoadedReadInFlight) return;
+  taggerLoadedReadInFlight = true;
   try {
     const body = await listTaggers();
     const fresh = body?.plugins ?? [];
@@ -123,6 +129,8 @@ async function refreshTaggerLoaded() {
     });
   } catch {
     // Ignore poll errors silently.
+  } finally {
+    taggerLoadedReadInFlight = false;
   }
 }
 

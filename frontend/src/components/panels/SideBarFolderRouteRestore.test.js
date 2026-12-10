@@ -568,3 +568,42 @@ describe("sidebar context menu placement", () => {
     wrapper.unmount();
   });
 });
+
+describe("the folder status poll", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits for its read to answer before it reads again", async () => {
+    // FOLDER is on its first scan, so the poll runs while the sidebar is up.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const held = [];
+    let answered = false;
+    apiGet.mockImplementation((url) => {
+      if (String(url).includes("/reference-folders") && answered) {
+        return new Promise((resolve) => held.push(() => resolve(respond(url))));
+      }
+      if (String(url).includes("/reference-folders")) answered = true;
+      return Promise.resolve(respond(url));
+    });
+    const folderReads = () =>
+      apiGet.mock.calls.filter(([url]) =>
+        String(url).includes("/reference-folders"),
+      ).length;
+    const wrapper = await mountSidebar();
+    const before = folderReads();
+    expect(held).toHaveLength(1);
+
+    vi.advanceTimersByTime(9000);
+    await flushPromises();
+    expect(folderReads()).toBe(before);
+
+    held.shift()();
+    await flushPromises();
+    vi.advanceTimersByTime(3000);
+    await flushPromises();
+    expect(folderReads()).toBe(before + 1);
+
+    wrapper.unmount();
+  });
+});
