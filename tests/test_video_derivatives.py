@@ -31,6 +31,7 @@ from PIL import Image
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
@@ -310,6 +311,14 @@ def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path)
     picture = SimpleNamespace(id=1, file_path="recorded.mkv")
     units = refresh._load_detection_units(picture)
     assert [index for index, _, _ in units] == [0]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_prepared_for_tagging(tmp_path):
+    """The taggers' dataset prepper reads its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+
+    prepared = ImageLoadingDatasetPrepper([path])[0]
+    assert prepared is not None and [name for _, name in prepared] == [f"{path}#frame0"]
 
 
 def test_render_storyboard_lays_equal_tiles_left_to_right(tmp_path):
