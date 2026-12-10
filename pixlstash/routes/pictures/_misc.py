@@ -1321,6 +1321,10 @@ def register_routes(router, server):
             request.query_params.get("face_cluster"),
             request.query_params.get("face_cluster_threshold"),
         )
+        if face_cluster_ids is not None:
+            # A reference change renumbers the clusters and clears no stats
+            # cache, so the key names the cluster's pictures, not its number.
+            cache_key += f"|face_cluster:{sorted(face_cluster_ids)}"
         assignment_scope = (
             fetch_assignment_scope(server, request, scope_allowed)
             if character_id_raw == "UNASSIGNED"

@@ -1288,6 +1288,13 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             headers=shared,
         )
         assert resp.status_code == 403, resp.text
+        # Cached before the swap below, after which Cluster 2 is other pictures.
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(small)
 
         # Picking the small cluster as the reference moves it to Cluster 1.
         resp = client.put(
