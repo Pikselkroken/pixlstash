@@ -63,7 +63,7 @@ function installDesktop(accelState) {
 
 async function mountCompute(accelState) {
   const desktop = installDesktop(accelState);
-  const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+  const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
   await flushPromises();
   return { wrapper, desktop };
 }
@@ -231,7 +231,7 @@ describe("Desktop › Shell command", () => {
     const desktop = installDesktop({ runtime: null, accelerators: [] });
     desktop.getDesktopPrefs = vi.fn().mockResolvedValue(prefs);
     desktop.setDesktopPrefs = vi.fn().mockResolvedValue(prefs);
-    const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+    const wrapper = mount(ComputeSection, { props: { view: "backend", open: true } });
     await flushPromises();
     return { wrapper, desktop };
   }
@@ -385,7 +385,7 @@ describe("Which GPU PixlStash uses", () => {
   });
 
   it("is on a headless install, with Auto first and an integrated GPU listed but not pickable", async () => {
-    const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
     await flushPromises();
     const radios = wrapper.findAll('input[name="gpu-pick"]');
     expect(radios.map((r) => r.attributes("value"))).toEqual(["auto", "GPU-4090", "GPU-3060", "GPU-UHD"]);
@@ -396,7 +396,7 @@ describe("Which GPU PixlStash uses", () => {
   });
 
   it("is not committed until a different GPU is chosen, then Apply & restart is the one write", async () => {
-    const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
     await flushPromises();
     const apply = () => wrapper.findAll("button").find((b) => b.text() === "Apply & restart");
     expect(apply().attributes("disabled")).toBeDefined();
@@ -417,7 +417,7 @@ describe("Which GPU PixlStash uses", () => {
       bundled: { accel: "cpu", label: "Built-in (CPU)", active: false },
       items: [{ accel: "cuda", label: "NVIDIA GPU (CUDA)", installed: true, active: true, recommended: true }],
     });
-    const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
     await flushPromises();
     await wrapper.find('input[value="GPU-3060"]').setValue(true);
     await wrapper.findAll("button").find((b) => b.text() === "Apply & restart").trigger("click");
@@ -435,7 +435,7 @@ describe("Which GPU PixlStash uses", () => {
     compute.getComputeGpus
       .mockResolvedValueOnce(gpuAnswer())
       .mockResolvedValue(gpuAnswer({ selected: "GPU-3060" }));
-    const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
     await flushPromises();
     await wrapper.find('input[value="GPU-3060"]').setValue(true);
     const apply = () => wrapper.findAll("button").find((b) => b.text() === "Apply & restart");
@@ -448,7 +448,7 @@ describe("Which GPU PixlStash uses", () => {
 
   it("disables the VRAM limit when the settings it saves into cannot be read", async () => {
     compute.getUserConfig.mockReset().mockRejectedValue(new Error("offline"));
-    const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
     await flushPromises();
     expect(wrapper.text()).toContain("Failed to load the sharing settings.");
     expect(wrapper.findComponent({ name: "v-slider" }).attributes("disabled")).toBe("true");
@@ -460,7 +460,7 @@ describe("Which GPU PixlStash uses", () => {
   });
 
   it("writes the run-alone switch through the user config", async () => {
-    const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
     await flushPromises();
     const sw = wrapper.findAllComponents({ name: "v-switch" }).find(
       (c) => c.attributes("aria-label") === "Run a workflow alone after it runs out of memory",
@@ -469,6 +469,27 @@ describe("Which GPU PixlStash uses", () => {
     sw.vm.$emit("update:modelValue", false);
     await flushPromises();
     expect(compute.patchUserConfig).toHaveBeenCalledWith({ auto_exclusive_after_oom: false });
+  });
+
+  // Settings mounts every pane when it opens; `open` holds only while this
+  // pane's tab shows.
+  it("reads once, when its tab is first shown", async () => {
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: false } });
+    await flushPromises();
+    expect(compute.getComputeGpus).not.toHaveBeenCalled();
+    expect(compute.getUserConfig).not.toHaveBeenCalled();
+
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    expect(compute.getComputeGpus).toHaveBeenCalledTimes(1);
+    expect(compute.getUserConfig).toHaveBeenCalledTimes(1);
+
+    // Back to the tab: what it read, and any change not yet applied, stays.
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    expect(compute.getComputeGpus).toHaveBeenCalledTimes(1);
+    expect(compute.getUserConfig).toHaveBeenCalledTimes(1);
   });
 
   // Closing Settings unmounts the pane, so a limit moved just before the
@@ -503,7 +524,7 @@ describe("Server › API reference", () => {
   it("is the whole pane in a browser, and opens the server's /scalar", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     try {
-      const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+      const wrapper = mount(ComputeSection, { props: { view: "backend", open: true } });
       await flushPromises();
       expect(titles(wrapper)).toEqual(["API"]);
       expect(wrapper.find(".compute-links").exists()).toBe(false);
@@ -522,7 +543,7 @@ describe("Server › API reference", () => {
     desktop.getDesktopPrefs = vi
       .fn()
       .mockResolvedValue({ hideToTrayOnClose: true, shellCommand: null });
-    const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+    const wrapper = mount(ComputeSection, { props: { view: "backend", open: true } });
     await flushPromises();
     expect(titles(wrapper)).toEqual(["Remote access", "Desktop", "API"]);
     expect(wrapper.find('[data-guide="api.reference"]').exists()).toBe(true);

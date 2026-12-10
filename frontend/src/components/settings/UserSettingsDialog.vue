@@ -471,7 +471,10 @@ watch(
         role="region"
         aria-labelledby="settings-nav-compute"
       >
-        <ComputeSection :open="dialogOpen" view="compute" />
+        <ComputeSection
+          :open="dialogOpen && settingsTab === 'compute'"
+          view="compute"
+        />
       </div>
       <div
         v-if="!isReadOnly"
@@ -481,7 +484,10 @@ watch(
         role="region"
         aria-labelledby="settings-nav-backend"
       >
-        <ComputeSection :open="dialogOpen" view="backend" />
+        <ComputeSection
+          :open="dialogOpen && settingsTab === 'backend'"
+          view="backend"
+        />
       </div>
       <div
         v-if="!isReadOnly"

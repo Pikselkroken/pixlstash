@@ -33,7 +33,10 @@ vi.mock("./BehaviourSection.vue", () => ({
   },
 }));
 vi.mock("./ComputeSection.vue", () => ({
-  default: { template: '<div class="compute-stub" />' },
+  default: {
+    props: { open: Boolean },
+    template: '<div class="compute-stub" :data-open="String(open)" />',
+  },
 }));
 vi.mock("./LibrariesSection.vue", () => ({ default: sectionStub }));
 // The section carries its own deep-link anchor, on its heading (#2807).
@@ -294,6 +297,28 @@ describe("UserSettingsDialog library navigation", () => {
 
     await wrapper.find("#settings-nav-libraries").trigger("click");
     expect(opened()).toBe("false");
+  });
+
+  it("opens the Compute and Server panes only on their own tab", async () => {
+    sessionContext.value = { scope: "ALL" };
+    const wrapper = mount(UserSettingsDialog, {
+      props: { open: true, initialTab: "behaviour" },
+      global: { stubs: { VIcon: true } },
+    });
+    await nextTick();
+    const opened = () =>
+      ["compute", "backend"].map((id) =>
+        wrapper
+          .find(`#settings-pane-${id} .compute-stub`)
+          .attributes("data-open"),
+      );
+    expect(opened()).toEqual(["false", "false"]);
+
+    await wrapper.find("#settings-nav-compute").trigger("click");
+    expect(opened()).toEqual(["true", "false"]);
+
+    await wrapper.find("#settings-nav-backend").trigger("click");
+    expect(opened()).toEqual(["false", "true"]);
   });
 
   it("does not disclose the nav entry or pane in read-only/share mode", async () => {

@@ -589,7 +589,6 @@ onMounted(() => {
       };
     });
   }
-  loadForView();
 });
 
 onUnmounted(() => {
@@ -605,11 +604,18 @@ onUnmounted(() => {
   if (maxVramGbSavedTimer) clearTimeout(maxVramGbSavedTimer);
 });
 
+// Reads the first time `open` holds, and not again in this mount: `open`
+// follows the pane's tab, and a re-read on a return to it would overwrite
+// edits not yet applied or saved, such as the server draft and VRAM limit.
+let loaded = false;
 watch(
   () => props.open,
   (isOpen) => {
-    if (isOpen) loadForView();
+    if (!isOpen || loaded) return;
+    loaded = true;
+    loadForView();
   },
+  { immediate: true },
 );
 </script>
 
