@@ -960,6 +960,27 @@ def test_updates_registration_failure_releases_generation_lease(
         server._ws_clients = original
 
 
+def test_the_connected_frame_goes_before_an_event_broadcast_at_registration(
+    server, owner_client, monkeypatch
+):
+    """A tab reads the epoch from the first frame to decide whether to re-read
+    or reload, so no event may come before it, not even one broadcast the
+    moment the socket is registered."""
+
+    class BroadcastOnRegistration(list):
+        def append(self, client):
+            super().append(client)
+            server.handle_vault_event(EventType.CHANGED_CHARACTERS)
+
+    monkeypatch.setattr(
+        server, "_ws_clients", BroadcastOnRegistration(server._ws_clients)
+    )
+    with owner_client.websocket_connect(WS_UPDATES) as websocket:
+        assert websocket.receive_json()["type"] == "connected"
+        # The event reached this socket, so the order above was tested.
+        assert websocket.receive_json()["type"] == "characters_changed"
+
+
 _PEER = ("127.0.0.1", 54321)
 
 

@@ -253,6 +253,32 @@ describe("the New pictures pill", () => {
     );
     wrapper.unmount();
   });
+
+  it("reloads the view when the grid already shows a picture it holds", async () => {
+    // A load running when the import arrived can show it while the pill still
+    // holds it, and the insert skips a picture the grid shows: only a reload
+    // places it after a later change, such as the smart score it is sorted by.
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("id=300")
+          ? { data: [{ id: 300, created_at: "2026-01-01T00:00:00Z" }] }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    await settle(wrapper);
+    await wrapper.vm.insertGridImagesById([300]);
+    useWsStore().addPendingExternalImportIds([300, 301]);
+    await settle(wrapper);
+
+    await wrapper.find('[data-testid="pending-imports-pill"]').trigger("click");
+
+    expect(wrapper.emitted("load-sort-changed")).toHaveLength(1);
+    expect(wrapper.emitted("load-pending-imports")).toBeUndefined();
+    wrapper.unmount();
+  });
 });
 
 describe("the View changed externally pill", () => {
@@ -274,8 +300,8 @@ describe("the View changed externally pill", () => {
     useSearchStore().searchQuery = "beach";
     await settle(wrapper);
     rows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
-    useWsStore().addPendingExternalImportIds([5]);
     useWsStore().addSortChangedExternalIds([3, 5]);
+    useWsStore().addPendingExternalImportIds([5]);
     await settle(wrapper);
 
     vi.useFakeTimers();

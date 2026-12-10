@@ -181,6 +181,49 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it("ends on a refused batch with the server's reason", async () => {
+    api.stageFiles.mockImplementation(({ onUploadProgress }) => {
+      onUploadProgress({ loaded: 100, total: 100 });
+      return Promise.reject(
+        answered(413, {
+          detail: "Zip 'big.zip' contains too many files (max 50,000).",
+        }),
+      );
+    });
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
+      "Zip 'big.zip' contains too many files (max 50,000).",
+    );
+  });
+
+  it("does not send a refused batch again, even before its last byte", async () => {
+    // A proxy in front refuses the body before it has all been sent.
+    api.stageFiles.mockRejectedValue(
+      answered(413, "<html>413 Request Entity Too Large</html>"),
+    );
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([408, 429])(
+    "sends a batch again after a %i, which asks for a later try",
+    async (code) => {
+      stagedWhole();
+      api.stageFiles.mockRejectedValueOnce(
+        answered(code, { detail: "Later." }),
+      );
+      await startImport();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.stageFiles).toHaveBeenCalledTimes(2);
+      expect(wrapper.emitted("import-error")).toBeUndefined();
+    },
+  );
+
   it("restarts the deadline for the server once the body is sent", async () => {
     // A slow upload: the last byte goes out at 55 s of a 60 s deadline.
     api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {

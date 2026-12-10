@@ -58,6 +58,7 @@ from pixlstash.hub.registry import (
     validate_vault_folder,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.library_downgrade import downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.utils.media_files import count_media_files, has_media_files
 from pixlstash.utils.reference_folder_validator import (
@@ -287,6 +288,16 @@ class SwitchLibraryResponse(BaseModel):
             "was active before this call. They stop working until it is active "
             "again, and the owner is the only person who can see that happen."
         ),
+    )
+
+
+class DowngradeLibraryResponse(BaseModel):
+    """Body of ``POST /libraries/active/downgrade``."""
+
+    version: str = Field(description="The release the library now opens in.")
+    library: str = Field(description="The name of the downgraded library.")
+    backup: str = Field(
+        description="The copy of the library's database taken before it."
     )
 
 
@@ -875,6 +886,34 @@ def create_router(server) -> APIRouter:
             status="ok",
             library=_to_response(library, _caller_is_local(request)),
             active_share_links=share_links,
+        )
+
+    @router.post(
+        "/libraries/active/downgrade",
+        summary="Downgrade the open library to the last release",
+        description=(
+            "Dev and rc builds only. Closes the open library, saves a copy of "
+            "its database beside it, and migrates it down so the last release "
+            "can open it. The library stays closed until this server stops: "
+            "opening it again here would upgrade it again."
+        ),
+        tags=["libraries"],
+        response_model=DowngradeLibraryResponse,
+    )
+    def downgrade_library(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        version = downgrade_target(server._get_version())
+        if version is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Only a dev or rc build can downgrade a library.",
+            )
+        try:
+            library, backup = server.library_switch.downgrade_active_library()
+        except LibrarySwitchError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return DowngradeLibraryResponse(
+            version=version, library=library.name, backup=backup
         )
 
     return router

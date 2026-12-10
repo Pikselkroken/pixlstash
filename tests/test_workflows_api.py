@@ -22445,7 +22445,9 @@ def test_a_picture_of_two_people_has_its_faces_matched_to_them(runnable, person_
         ]
 
         server.vault.db.run_task(seed_faces)
-        server.vault._process_pending_character_assignments([picture_id])
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
         assert server.vault.db.run_task(faces) == {0: other, 1: person_lora}
         assert server.vault.db.run_task(pending) == []
 
