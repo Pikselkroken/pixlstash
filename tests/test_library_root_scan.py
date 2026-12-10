@@ -30,6 +30,7 @@ from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.server import Server
 from pixlstash.services import folder_structure_commit_service as commit_service
 from pixlstash.services import move_reconciliation_service
+from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
@@ -364,6 +365,42 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
         "unfollowed-gone/keep.png"
     ]
     assert os.path.isfile(renamed)
+
+
+def test_delete_forever_keeps_a_picture_renamed_to_its_render_name(server):
+    """A file at a destroyed picture's render name may be another picture the
+    owner renamed there; the picture's ordinary render still goes."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "rnd-purged")
+    _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (195, 2, 2))
+    _run_root_scan(server)
+    a_id = {p.file_path: p.id for p in _managed(server, "rnd-purged/")}[
+        "rnd-purged/a.png"
+    ]
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+    os.rename(c, renamed)
+    _run_root_scan(server)
+    render = ImageUtils.render_cache_path(
+        root, "rnd-purged/a.png", WATERMARK_CACHE_SUFFIX
+    )
+    _make_image(render, (195, 9, 9))
+
+    def _bin(session: Session):
+        pic = session.get(Picture, a_id)
+        pic.deleted = True
+        pic.deleted_at = datetime.now(timezone.utc)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_bin)
+    purge_scrapheap_pictures(server.vault, [a_id], include_protected=False)
+
+    assert [p.file_path for p in _managed(server, "rnd-purged/")] == [
+        f"rnd-purged/a{ORIENTED_CACHE_SUFFIX}.png"
+    ]
+    assert os.path.isfile(renamed)
+    assert not os.path.exists(render)
 
 
 def test_a_freshly_written_file_is_left_to_its_writer(server):

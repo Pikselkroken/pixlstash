@@ -122,6 +122,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.services.workflow_ghost_service import (
@@ -1586,6 +1587,7 @@ def remove_picture_files(
     targets: list[tuple[Optional[int], str, bool, Optional[str]]],
     reference_roots: tuple[str, ...] = (),
     mount_points: tuple[str, ...] = (),
+    keep: Optional[Callable[[str], bool]] = None,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -1608,6 +1610,8 @@ def remove_picture_files(
             means only *image_root* is honoured.
         mount_points: :meth:`Vault.reference_folder_mount_points`, so a file
             under an unplugged drive is not reported as removed.
+        keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
+            it answers ``True`` for is a picture and stays.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -1717,7 +1721,7 @@ def remove_picture_files(
                 file_path,
                 was_reference_protected,
             )
-        ImageUtils.remove_thumbnail(image_root, rel_path)
+        ImageUtils.remove_thumbnail(image_root, rel_path, keep)
         if pic_id is not None:
             # Its row went with the picture's (ON DELETE CASCADE).
             ImageUtils.remove_video_copy(image_root, pic_id)
@@ -1826,8 +1830,17 @@ def remove_picture_files_and_reconcile_ledger(
             exc,
         )
         reference_roots = mount_points = ()
+    # A file at a render's name may be a picture the owner renamed there, and
+    # stays.
+    pictures = vault.db.run_immediate_read_task(
+        pictures_at_renders, vault.image_root, [target[1] for target in targets]
+    )
     unconfirmed = remove_picture_files(
-        vault.image_root, targets, reference_roots, mount_points
+        vault.image_root,
+        targets,
+        reference_roots,
+        mount_points,
+        lambda stored: stored.casefold() in pictures,
     )
     if unconfirmed:
         vault.db.run_task(
