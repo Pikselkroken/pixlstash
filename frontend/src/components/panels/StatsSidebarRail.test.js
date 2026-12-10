@@ -1057,6 +1057,28 @@ describe("the selection's tag reads", () => {
     expect(tags.predictionReadFailed.value).toBe(false);
   });
 
+  it("ask for the tagger's thresholds once for several pictures, and keep them", async () => {
+    listTagPredictions.mockReset().mockImplementation(async (_, options) =>
+      options?.includeMeta === false
+        ? []
+        : { tag_predictions: [], meta: { label_thresholds: { rain: 0.4 } } },
+    );
+    const tags = useSelectionTags(() => [1, 2, 3]);
+    await tags.fetchSelectedImagePredictions();
+    expect(
+      listTagPredictions.mock.calls.map(([id, options]) => [id, options.includeMeta]),
+    ).toEqual([
+      [1, true],
+      [2, false],
+      [3, false],
+    ]);
+    expect(tags.labelThresholds.value).toEqual({ rain: 0.4 });
+    listTagPredictions.mockReset().mockImplementation(async () => ({
+      tag_predictions: [],
+      meta: {},
+    }));
+  });
+
   it("say a failed read failed, rather than show no tags", async () => {
     bulkFetchTags.mockRejectedValueOnce(new Error("offline"));
     const tags = useSelectionTags(() => [1, 2]);
