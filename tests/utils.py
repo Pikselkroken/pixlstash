@@ -12,6 +12,7 @@ import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 
+import cv2
 import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -25,6 +26,9 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
+from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import skin_map as SM
+from pixlstash.skin_detail.apply import FaceLandmarks
 
 API_PREFIX = "/api/v1"
 
@@ -574,6 +578,55 @@ def random_png(index: int) -> bytes:
     buf = BytesIO()
     Image.fromarray(pixels).save(buf, format="PNG")
     return buf.getvalue()
+
+
+# The skin-detail tests' synthetic face: the canonical face posed at a known
+# turn, so its landmarks are exact.
+SYNTHETIC_FACE_SIZE = 420
+SYNTHETIC_FACE_YAW_DEG = 20.0
+_SYNTHETIC_FACE_SCALE = 22.0  # px per cm of the canonical face
+
+
+def posed_face_points(points, yaw_deg=SYNTHETIC_FACE_YAW_DEG):
+    a = np.radians(yaw_deg)
+    ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    flip = np.diag([1.0, -1.0, -1.0])  # canonical y up, z out -> picture y down, z away
+    centre = [SYNTHETIC_FACE_SIZE / 2, SYNTHETIC_FACE_SIZE / 2 - 10, 0]
+    return (_SYNTHETIC_FACE_SCALE * (flip @ ry @ points.T)).T + centre
+
+
+def synthetic_face_landmarks(yaw_deg=SYNTHETIC_FACE_YAW_DEG):
+    lm68 = posed_face_points(G.A68, yaw_deg)
+    lm106 = np.zeros((106, 2))
+    lm106[G.NOSE106] = posed_face_points(G.N106, yaw_deg)[:, :2]
+    return FaceLandmarks(lm68=lm68, lm106=lm106, ref="synthetic")
+
+
+def synthetic_face_picture(face):
+    """Flat skin lit from the left, with dark eyes, brows and lips so the face has edges to measure."""
+    rng = np.random.default_rng(7)
+    img = np.empty((SYNTHETIC_FACE_SIZE, SYNTHETIC_FACE_SIZE, 3), np.float32)
+    img[:] = (150, 172, 214)  # BGR skin
+    img *= np.linspace(1.08, 0.92, SYNTHETIC_FACE_SIZE)[None, :, None]
+    for loop in SM.LOOPS.values():
+        cv2.fillPoly(img, [np.round(face.pts[loop]).astype(np.int32)], (60, 60, 90))
+    img += rng.normal(0, 1.5, img.shape)
+    return np.clip(cv2.GaussianBlur(img, (0, 0), 0.8), 0, 255).astype(np.uint8)
+
+
+def seeded_freckle_maps():
+    """A seeded freckle map: brown spots on the map's skin, grown to the padded canvas unchanged."""
+    rng = np.random.default_rng(11)
+    lab = np.zeros((G.MAP, G.MAP, 3), np.float32)
+    ys, xs = np.where(SM.skin_mask() > 0.9)
+    for i in rng.choice(len(xs), 400, replace=False):
+        spot = np.zeros((G.MAP, G.MAP), np.float32)
+        cv2.circle(spot, (int(xs[i]), int(ys[i])), int(rng.integers(3, 7)), 1.0, -1)
+        spot = cv2.GaussianBlur(spot, (0, 0), 1.5)
+        lab += spot[..., None] * np.array([-rng.uniform(3, 7), 1.0, 2.0], np.float32)
+    ext = np.zeros((G.EXT_N, G.EXT_N, 3), np.float32)
+    ext[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP] = lab
+    return lab, ext
 
 
 @contextlib.contextmanager
