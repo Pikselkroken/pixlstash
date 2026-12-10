@@ -79,6 +79,7 @@ import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
 import pixlstash.routes.picture_sets as picture_sets_module
 import pixlstash.routes.pictures._listing as listing_module
+import pixlstash.scoring.character_likeness as likeness_scoring
 import pixlstash.utils.rate_limiter as rl_module
 from pixlstash.db_models import (
     Character,
@@ -1964,6 +1965,7 @@ class TestResourceScopedReadTokenIsolation:
             deleted_only=False,
             stack_leaders_only=False,
             use_cache=False,
+            assignment_scope=None,
         ):
             # Mirrors the real function's contract: candidate_ids is
             # None (no restriction) unless a set/character/project
@@ -2559,6 +2561,110 @@ class TestResourceScopedReadTokenIsolation:
                 f"{API}/pictures/project",
                 json={"picture_ids": [env.pic_a, env.pic_b], "project_id": None},
             )
+
+    def test_likeness_sorted_no_character_counts_only_the_links_people(self, env):
+        """The likeness sort's No character list, its count and its stack
+        leaders count only the faces of people the link can see, as the
+        default No character view does.
+
+        The project holds both pictures and Q, the reference, whose faces are
+        stubbed. Each picture has an unnamed face; pic_a also shows R, who is
+        in no project. To the link both pictures have no character; to the
+        owner only pic_b has.
+        """
+        features = np.ones(8, np.float32).tobytes()
+
+        def _seed(session: Session):
+            q, r = Character(name="Q"), Character(name="R")
+            session.add_all([q, r])
+            session.flush()
+            session.add_all(
+                [
+                    CharacterProjectMember(character_id=q.id, project_id=env.project),
+                    PictureProjectMember(picture_id=env.pic_a, project_id=env.project),
+                    PictureProjectMember(picture_id=env.pic_b, project_id=env.project),
+                    Face(picture_id=env.pic_a, face_index=0, features=features),
+                    Face(
+                        picture_id=env.pic_a,
+                        face_index=1,
+                        character_id=r.id,
+                        features=features,
+                    ),
+                    Face(picture_id=env.pic_b, face_index=0, features=features),
+                ]
+            )
+            session.commit()
+            return int(q.id)
+
+        def _stack(session: Session):
+            stack = PictureStack()
+            session.add(stack)
+            session.flush()
+            for position, pid in enumerate((env.pic_a, env.pic_b)):
+                session.exec(
+                    update(Picture)
+                    .where(Picture.id == pid)
+                    .values(stack_id=stack.id, stack_position=position)
+                )
+            session.commit()
+
+        def _unseed(session: Session):
+            session.exec(
+                delete(Face).where(Face.picture_id.in_([env.pic_a, env.pic_b]))
+            )
+            session.commit()
+
+        q_id = env.server.vault.db.run_task(_seed)
+        token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        readers = {
+            "owner": (env.owner_client, None),
+            "link": (TestClient(env.server.api), {"Authorization": f"Bearer {token}"}),
+        }
+        params = {
+            "character_id": "UNASSIGNED",
+            "unassigned_by": "character",
+            "sort": "CHARACTER_LIKENESS",
+            "reference_character_id": str(q_id),
+        }
+
+        def read(name, stacked):
+            client, hdr = readers[name]
+            grid = {"fields": "grid"} if stacked else {}
+            with patch.object(
+                likeness_scoring,
+                "select_reference_faces_for_character",
+                lambda *_: [Face(features=features)],
+            ):
+                r = client.get(
+                    f"{API}/pictures", params={**params, **grid}, headers=hdr
+                )
+                assert r.status_code == 200, r.text
+                ids = {row["id"] for row in r.json()}
+                r = client.get(
+                    f"{API}/pictures/count",
+                    params={**params, "stack_leaders_only": stacked},
+                    headers=hdr,
+                )
+            assert r.status_code == 200, r.text
+            return ids, r.json()["count"]
+
+        try:
+            for name, expected in (
+                ("owner", {env.pic_b}),
+                ("link", {env.pic_a, env.pic_b}),
+            ):
+                assert read(name, False) == (expected, len(expected)), name
+            # Stacked, pic_a leads; its R face makes the owner's stack assigned.
+            env.server.vault.db.run_task(_stack)
+            for name, expected in (("owner", set()), ("link", {env.pic_a})):
+                assert read(name, True) == (expected, len(expected)), name
+        finally:
+            env.server.vault.db.run_task(_unseed)
 
     def test_likeness_groups_ignore_a_named_stack_mate_outside_the_scope(self, env):
         """Likeness groups over No character judge a stack by the mates inside

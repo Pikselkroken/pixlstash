@@ -24,9 +24,11 @@ from pixlstash.db_models import (
     PictureSetMember,
     Tag,
 )
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.services.face_clusters import reference_cluster_faces
 from pixlstash.utils.quality.smart_score_utils import smart_score_penalised_tags
 from pixlstash.utils.service.filter_helpers import combine_likeness_scores
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.pixl_logging import get_logger
 
@@ -507,7 +509,9 @@ def pack_reference_blobs(reference_faces: list) -> bytes | None:
     return header + matrix_norm.tobytes()
 
 
-def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
+def _scoped_stack_leader_clause(
+    character_id, candidate_ids: list[int] | None, visible_characters=None
+):
     """Build the scoped-leader stack-collapse clause for CHARACTER_LIKENESS queries.
 
     A stack is represented by its best-ranked live member *inside the filtered
@@ -529,6 +533,8 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     Args:
         character_id: Character filter (int, None/""/"ALL", or "UNASSIGNED").
         candidate_ids: Optional picture-id restriction (token scope / filters).
+        visible_characters: From :func:`_visible_characters`: for "UNASSIGNED",
+            the characters whose faces count as named; None counts every one.
 
     Returns:
         A SQLAlchemy boolean clause to apply with ``.where()``.
@@ -538,6 +544,14 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     member_face = aliased(Face)
     if character_id == "UNASSIGNED":
         named_face = aliased(Face)
+        named_face_query = select(named_face.id).where(
+            named_face.picture_id == Picture.id,
+            named_face.character_id.is_not(None),
+        )
+        if visible_characters is not None:
+            named_face_query = named_face_query.where(
+                named_face.character_id.in_(visible_characters)
+            )
         scope = [
             exists(
                 select(member_face.id).where(
@@ -545,12 +559,7 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
                     member_face.character_id.is_(None),
                 )
             ),
-            ~exists(
-                select(named_face.id).where(
-                    named_face.picture_id == Picture.id,
-                    named_face.character_id.is_not(None),
-                )
-            ),
+            ~exists(named_face_query),
         ]
     elif character_id is not None and character_id != "" and character_id != "ALL":
         scope = [
@@ -570,6 +579,23 @@ def _scoped_stack_leader_clause(character_id, candidate_ids: list[int] | None):
     return Picture.stack_leader_filter(scope)
 
 
+def _visible_characters(session: Session, assignment_scope: AssignmentScope | None):
+    """Return the characters whose faces make a picture assigned, for ``.in_()``.
+
+    ``None`` for the owner and a whole-library token: every named face counts.
+    For a scoped token only the faces of characters it can see count, as in
+    ``Picture.build_unassigned_conditions``, so the likeness sort's No
+    character view lists what the default sort lists for that token.
+    """
+    if assignment_scope is None:
+        return None
+    return scope_id_subquery(
+        session,
+        assignment_scope.character_ids,
+        name="_pixlstash_visible_character_ids",
+    )
+
+
 def find_pictures_by_character_likeness_sql(
     server,
     character_id,
@@ -582,6 +608,7 @@ def find_pictures_by_character_likeness_sql(
     stack_leaders_only: bool = False,
     use_cache: bool = False,
     return_ranking: bool = False,
+    assignment_scope: AssignmentScope | None = None,
 ) -> list:
     """List pictures by character likeness using SQL ORDER BY with LIMIT/OFFSET.
 
@@ -605,6 +632,8 @@ def find_pictures_by_character_likeness_sql(
         return_ranking: With ``use_cache``, return the whole cached
             ``[(picture_id, likeness), ...]`` list instead of a page; see
             :func:`character_likeness_ranking`.
+        assignment_scope: For "UNASSIGNED", what a scoped token can see (see
+            :func:`_visible_characters`); None for the owner.
 
     Returns:
         List of picture metadata dicts with a "character_likeness" field added,
@@ -635,6 +664,7 @@ def find_pictures_by_character_likeness_sql(
     timing_after_refs = time.perf_counter()
 
     def run_query(session: Session):
+        visible_characters = _visible_characters(session, assignment_scope)
         max_likeness = func.max(
             func.character_face_likeness(Face.features, refs_blob)
         ).label("likeness_score")
@@ -656,21 +686,22 @@ def find_pictures_by_character_likeness_sql(
             query = query.limit(limit).offset(offset)
         if stack_leaders_only:
             query = query.where(
-                _scoped_stack_leader_clause(character_id, candidate_ids)
+                _scoped_stack_leader_clause(
+                    character_id, candidate_ids, visible_characters
+                )
             )
         if character_id == "UNASSIGNED":
             other_face = aliased(Face)
-            query = query.where(Face.character_id.is_(None))
-            query = query.where(
-                ~exists(
-                    select(other_face.id)
-                    .where(
-                        other_face.picture_id == Face.picture_id,
-                        other_face.character_id.is_not(None),
-                    )
-                    .correlate(Face)
-                )
+            named_face_query = select(other_face.id).where(
+                other_face.picture_id == Face.picture_id,
+                other_face.character_id.is_not(None),
             )
+            if visible_characters is not None:
+                named_face_query = named_face_query.where(
+                    other_face.character_id.in_(visible_characters)
+                )
+            query = query.where(Face.character_id.is_(None))
+            query = query.where(~exists(named_face_query.correlate(Face)))
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_ids is not None:
@@ -687,6 +718,7 @@ def find_pictures_by_character_likeness_sql(
             bool(deleted_only),
             bool(stack_leaders_only),
             frozenset(candidate_ids) if candidate_ids is not None else None,
+            assignment_scope.character_ids if assignment_scope is not None else None,
         )
         ranking = server.vault.likeness_rankings.get_or_compute(
             key,
@@ -745,6 +777,7 @@ def character_likeness_ranking(
     candidate_ids: list[int] | None = None,
     deleted_only: bool = False,
     stack_leaders_only: bool = False,
+    assignment_scope: AssignmentScope | None = None,
 ) -> list[tuple[int, float]]:
     """Return the whole cached likeness ranking the stream pages slice.
 
@@ -766,6 +799,7 @@ def character_likeness_ranking(
         stack_leaders_only=stack_leaders_only,
         use_cache=True,
         return_ranking=True,
+        assignment_scope=assignment_scope,
     )
 
 
@@ -775,6 +809,7 @@ def count_pictures_by_character_likeness(
     candidate_ids: list[int] | None = None,
     deleted_only: bool = False,
     stack_leaders_only: bool = False,
+    assignment_scope: AssignmentScope | None = None,
 ) -> int:
     """Count pictures that would be returned by a CHARACTER_LIKENESS sort query.
 
@@ -789,12 +824,15 @@ def count_pictures_by_character_likeness(
         stack_leaders_only: If True, collapse each stack to one representative
             using scoped-leader semantics (see _scoped_stack_leader_clause), so
             the count matches what find_pictures_by_character_likeness_sql yields.
+        assignment_scope: For "UNASSIGNED", what a scoped token can see (see
+            :func:`_visible_characters`); None for the owner.
 
     Returns:
         Total number of distinct matching pictures.
     """
 
     def run_count(session: Session) -> int:
+        visible_characters = _visible_characters(session, assignment_scope)
         deleted_filter = (
             Picture.deleted.is_(True) if deleted_only else Picture.deleted.is_(False)
         )
@@ -805,21 +843,22 @@ def count_pictures_by_character_likeness(
         )
         if stack_leaders_only:
             query = query.where(
-                _scoped_stack_leader_clause(character_id, candidate_ids)
+                _scoped_stack_leader_clause(
+                    character_id, candidate_ids, visible_characters
+                )
             )
         if character_id == "UNASSIGNED":
             inner_face = aliased(Face)
-            query = query.where(Face.character_id.is_(None))
-            query = query.where(
-                ~exists(
-                    select(inner_face.id)
-                    .where(
-                        inner_face.picture_id == Face.picture_id,
-                        inner_face.character_id.is_not(None),
-                    )
-                    .correlate(Face)
-                )
+            named_face_query = select(inner_face.id).where(
+                inner_face.picture_id == Face.picture_id,
+                inner_face.character_id.is_not(None),
             )
+            if visible_characters is not None:
+                named_face_query = named_face_query.where(
+                    inner_face.character_id.in_(visible_characters)
+                )
+            query = query.where(Face.character_id.is_(None))
+            query = query.where(~exists(named_face_query.correlate(Face)))
         elif character_id is not None and character_id != "" and character_id != "ALL":
             query = query.where(Face.character_id == int(character_id))
         if candidate_ids is not None:
