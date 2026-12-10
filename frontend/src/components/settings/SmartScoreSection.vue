@@ -21,9 +21,9 @@ const emit = defineEmits(["update:hidden-tags", "update:apply-tag-filter"]);
 // no-op on screen until the maintainer's design pass mounts the notice host.
 const noticeStore = useNoticeStore();
 
-// Edits run one at a time, in click order. Each save sends a whole list, so an
-// edit builds its list at its turn from the one the last save left, not from
-// the list on screen when it was clicked.
+// Reads and edits run one at a time, in order. Each save sends a whole list, so
+// an edit builds its list at its turn from the one the last read or save left,
+// not from the list on screen when it was clicked.
 let turns = Promise.resolve();
 
 function inTurn(step) {
@@ -256,12 +256,12 @@ async function updateSmartScoreTagWeight(tag, weight) {
   });
 }
 
-onMounted(fetchData);
+onMounted(() => inTurn(fetchData));
 
 watch(
   () => props.open,
   (isOpen) => {
-    if (isOpen) fetchData();
+    if (isOpen) inTurn(fetchData);
   },
 );
 </script>
@@ -328,7 +328,9 @@ watch(
           hide-details
           :disabled="applyTagFilterLoading"
           label="Apply tag filter to all pictures and videos"
-          @update:model-value="setApplyTagFilter"
+          @update:model-value="
+            (value) => inTurn(() => setApplyTagFilter(value))
+          "
         />
       </div>
       <SettingsChipGrid class="smart-score__capped" empty="No hidden tags yet.">

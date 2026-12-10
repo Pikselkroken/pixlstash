@@ -16,6 +16,7 @@ vi.mock("../../api/config", () => ({
 }));
 
 import { getUserConfig, patchUserConfig } from "../../api/config";
+import SettingsAddTagRow from "./SettingsAddTagRow.vue";
 import SmartScoreSection from "./SmartScoreSection.vue";
 
 function deferred() {
@@ -91,5 +92,22 @@ describe("SmartScoreSection: Penalised Tags edits", () => {
       { "test-c": 2 },
     ]);
     expect(labels(wrapper)).toEqual(["test-c"]);
+  });
+
+  it("a tag added while the list loads joins the loaded list", async () => {
+    const read = deferred();
+    getUserConfig.mockReturnValueOnce(read.promise);
+    patchUserConfig.mockResolvedValue({});
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const addRow = wrapper.findAllComponents(SettingsAddTagRow)[0];
+    addRow.vm.$emit("update:modelValue", "test-x");
+    addRow.vm.$emit("add");
+    read.resolve(config({ "test-a": 3, "test-b": 4 }));
+    await flushPromises();
+
+    expect(savedLists()).toEqual([{ "test-a": 3, "test-b": 4, "test-x": 3 }]);
+    expect(labels(wrapper)).toEqual(["test-a", "test-b", "test-x"]);
   });
 });
