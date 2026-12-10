@@ -2156,6 +2156,49 @@ def test_a_subfolder_swapped_during_the_sweep_is_not_emptied_through(
     assert "leads elsewhere" in outcome.detail
 
 
+def test_a_destination_swapped_for_a_link_to_the_source_is_not_compared_with_it(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The copy is compared with the source by name before the source is
+    removed. A folder on the way to the copy swapped for a link to the source's
+    folder by then compares the source with itself."""
+    repoint = dir_mover_module._repoint
+
+    def repoint_then_a_swap(hub, plan):
+        moved = repoint(hub, plan)
+        _swap_for_a_link(dir_tree["destination_dir"], dir_tree["source_dir"])
+        return moved
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", repoint_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    source = dir_tree["source_dir"] / "sdxl"
+    assert (source / "alice.safetensors").is_file()
+    assert (source / "notes.txt").read_text() == "trained on 40 pictures"
+    assert outcome.status == STATUS_MOVED
+    assert "leads elsewhere" in outcome.detail
+
+
+def test_a_destination_folder_reached_through_a_link_still_moves_across_drives(
+    dir_tree, dir_cross_device, tmp_path
+):
+    """A registered folder that is itself a link was resolved when planned, so
+    the copy's path still leads where the plan found it."""
+    real = tmp_path / "big-drive" / "archive"
+    real.mkdir(parents=True)
+    linked = tmp_path / "linked-archive"
+    os.symlink(real, linked, target_is_directory=True)
+    linked_id = register_folder(dir_tree["hub"], linked)
+    plan = plan_directory_move(
+        dir_tree["hub"], dir_tree["source_id"], "sdxl", linked_id, ""
+    )
+
+    outcome = execute_directory_move(dir_tree["hub"], plan)
+
+    assert outcome.status == STATUS_MOVED, outcome.detail
+    _assert_moved_to(dir_tree, real, linked_id, "sdxl")
+
+
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):
     plan = plan_directory_move(
         dir_tree["hub"],

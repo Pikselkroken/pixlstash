@@ -13889,7 +13889,9 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   duplicate and never a dangling row. Just before each file and each emptied
   folder is removed, its folder's path is checked to still resolve where the
   plan found it, so a folder swapped for a link since, such as one to the copy,
-  stops the removal rather than taking the copy's files. A crash between the publication and the
+  stops the removal rather than taking the copy's files. The copy's own path is
+  checked the same way before the first removal, so a folder on the way to it
+  swapped for a link to the source does not compare the source with itself. A crash between the publication and the
   repoint commit is the accepted ceiling: rows naming the old place, which the
   next scan of both folders re-links by content.
 - **Samples and other files travel with the tree**, because the whole directory

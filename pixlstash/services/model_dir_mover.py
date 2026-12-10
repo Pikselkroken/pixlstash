@@ -564,6 +564,9 @@ def _copy(
     # Exactly the files just compared, never ``rmtree``: a file written after
     # the comparison is in no copy, so it and the directories holding it stay.
     try:
+        # The copy was listed by name too: a folder on the way to it swapped for
+        # a link to the source compares the source with itself.
+        require_as_planned(plan.destination_path)
         for relpath in source_files:
             full = os.path.join(plan.source_path, relpath)
             # Again, after the repoint and for each file: a folder on the way,
