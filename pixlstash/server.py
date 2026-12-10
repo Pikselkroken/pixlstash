@@ -28,7 +28,6 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from pillow_heif import register_heif_opener
@@ -1843,16 +1842,25 @@ class Server(
 
             return JSONResponse(
                 status_code=422,
-                # NOTE for validator authors: whatever a validator puts in its
-                # ValueError text reaches the caller in this body, so it must
-                # not carry a host path, a credential or the input value.
+                # Only which field failed and how. Pydantic's error also holds
+                # ``input`` (the submitted value, and for a missing field the
+                # whole body, passwords and tokens included), ``ctx`` (the
+                # bounds, or a validator's exception object) and ``url``, so
+                # none of those is sent.
                 #
-                # Encoded, not handed to JSONResponse raw: a validator that
-                # raises ValueError puts the exception OBJECT in the error's
-                # ``ctx`` (pydantic v2), which json.dumps cannot write, and the
-                # handler for a 422 would then itself fail with a 500. FastAPI's
-                # own default handler encodes for this reason.
-                content={"detail": jsonable_encoder(detail)},
+                # NOTE for validator authors: a validator's ValueError text
+                # reaches the caller as ``msg``, so it must not carry a host
+                # path, a credential or the input value.
+                content={
+                    "detail": [
+                        {
+                            "type": err["type"],
+                            "loc": list(err["loc"]),
+                            "msg": err["msg"],
+                        }
+                        for err in detail
+                    ]
+                },
                 headers=headers,
             )
 
