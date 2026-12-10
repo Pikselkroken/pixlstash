@@ -56,7 +56,9 @@ class MissingThumbnailFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def fetch_missing(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures with a file and no thumbnail, by id, none of *suppressed_ids*."""
         stmt = (
             select(Picture)

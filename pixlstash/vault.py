@@ -658,9 +658,10 @@ class Vault:
         """
         if self._disable_background_workers or self._planner_finders is not None:
             return
-        if not self._engine:
-            self._engine = self._create_engine()
-            self._bind_engine_services()
+        with self._engine_build_lock:
+            if not self._engine:
+                self._engine = self._create_engine()
+                self._bind_engine_services()
 
     def start(self) -> None:
         """Start background workers.
@@ -2200,7 +2201,11 @@ class Vault:
                         },
                     )
                 remaining = int(
-                    self.db.run_immediate_read_task(SmartScoreTask.count_remaining) or 0
+                    self.db.run_immediate_read_task(
+                        SmartScoreTask.count_remaining,
+                        self.db.unprocessable_images.active_suppressed_ids(),
+                    )
+                    or 0
                 )
                 if remaining == 0:
                     # Exclude ids already announced origin-stamped above: re-announcing
@@ -2668,7 +2673,10 @@ class Vault:
                 label = "pictures_tagged"
             elif worker_type == TaskType.TAG_PREDICTION_BACKFILL:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_tag_predictions)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_tag_predictions,
+                        self.db.unprocessable_images.active_suppressed_ids(),
+                    )
                     or 0
                 )
                 label = "tag_prediction_backfill"
@@ -2931,6 +2939,12 @@ class Vault:
                     or 0
                 )
                 label = "colours_counted"
+            elif worker_type == TaskType.SMART_SCORE:
+                missing = int(
+                    self.db.run_immediate_read_task(self._count_missing_smart_scores)
+                    or 0
+                )
+                label = "smart_scored"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
@@ -3100,23 +3114,32 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_tags(session: Session) -> int:
+    def _count_missing_tags(self, session: Session) -> int:
+        """Leaves out held pictures, as ``MissingTagFinder`` does."""
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
         )
-        result = session.exec(
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.tags.any(has_sentinel))
-        ).one()
+        )
+        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_tag_predictions(session: Session) -> int:
-        """Count pictures with real tags but no tag-prediction rows.
+    def _count_missing_tag_predictions(
+        session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Count pictures with real tags but no tag-prediction rows, leaving out
+        *suppressed_ids* as the finder does.
 
         These were tagged before predictions were written inline (or by a
         different engine then); the MissingTagPredictionFinder back-fills them.
@@ -3126,11 +3149,16 @@ class Vault:
         )
         has_real_tag = Picture.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel))
         no_prediction = ~Picture.tag_predictions.any()
-        result = session.exec(
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(has_real_tag, no_prediction, Picture.deleted.is_(False))
-        ).one()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
@@ -3164,14 +3192,20 @@ class Vault:
             return result[0]
         return result or 0
 
-    @staticmethod
-    def _count_missing_text_embeddings(session: Session) -> int:
-        result = session.exec(
+    def _count_missing_text_embeddings(self, session: Session) -> int:
+        """Leaves out held pictures, as ``MissingTextEmbeddingFinder`` does."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.description.is_not(None))
             .where(Picture.text_embedding.is_(None))
-        ).one()
+        )
+        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
@@ -3200,6 +3234,12 @@ class Vault:
         suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         return ImageEmbeddingTask.count_remaining(
             session, suppressed_ids=suppressed_ids
+        )
+
+    def _count_missing_smart_scores(self, session: Session) -> int:
+        """Mirrors ``MissingSmartScoreFinder._fetch_candidates``, so the row can reach 0."""
+        return SmartScoreTask.count_remaining(
+            session, self.db.unprocessable_images.active_suppressed_ids()
         )
 
     @staticmethod

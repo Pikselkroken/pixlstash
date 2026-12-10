@@ -16,6 +16,7 @@ has to be held in memory.
 """
 
 import os
+import re
 import shutil
 import time
 
@@ -50,6 +51,14 @@ _SCRATCH_DIRNAME = ".tmp"
 # capture, and the upgraded copy a restore or preview reads.
 SNAPSHOT_SCRATCH_PREFIX = "pixlstash_snapshot_"
 RESTORE_SCRATCH_PREFIX = "pixlstash_restore_"
+
+# The names tempfile.mkdtemp gives with one of those prefixes and no suffix:
+# the prefix, then eight characters from its alphabet. A folder that only
+# shares a prefix is not one of them.
+_SCRATCH_NAME = re.compile(
+    f"(?:{re.escape(SNAPSHOT_SCRATCH_PREFIX)}|{re.escape(RESTORE_SCRATCH_PREFIX)})"
+    "[a-z0-9_]{8}"
+)
 
 # Longer than any capture or restore can leave its directory unwritten. A
 # restore reads its copy without writing the directory for as long as its work
@@ -99,9 +108,8 @@ def sweep_snapshot_scratch(vault_root: str) -> None:
         logger.warning("Could not list snapshot scratch in %s: %s", root, exc)
         return
     cutoff = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS
-    prefixes = (SNAPSHOT_SCRATCH_PREFIX, RESTORE_SCRATCH_PREFIX)
     for entry in entries:
-        if not entry.name.startswith(prefixes):
+        if not _SCRATCH_NAME.fullmatch(entry.name):
             continue
         try:
             # is_dir stats the entry when the listing gave no type, and that

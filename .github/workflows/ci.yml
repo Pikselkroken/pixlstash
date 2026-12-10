@@ -677,6 +677,7 @@ jobs:
           tests/test_server_external_listener.py
           tests/test_share_copies.py
           tests/test_share_link_library_pin.py
+          tests/test_share_metadata.py
           tests/test_sidebar_counts_query_cost.py
           tests/test_skin_detail.py
           tests/test_skin_detail_api.py

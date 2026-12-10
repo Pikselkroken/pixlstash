@@ -342,15 +342,23 @@ class SmartScoreTask(BaseTask):
         return to_write
 
     @classmethod
-    def count_remaining(cls, session: Session) -> int:
-        """Count pictures that have an embedding but no stored smart score."""
-        result = session.exec(
+    def count_remaining(
+        cls, session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Count pictures that have an embedding but no stored smart score,
+        leaving out *suppressed_ids* as the finder does."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.image_embedding.is_not(None))
             .where(Picture.smart_score.is_(None))
             .where(Picture.deleted.is_(False))
-        ).one()
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
