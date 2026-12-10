@@ -60,6 +60,11 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
   // Discards a read that was already on the wire when the credential changed,
   // the same guard `useLibrariesStore.refresh` takes.
   let epoch = 0;
+  // Order of the folder-list reads started, and of the one whose answer is
+  // shown. An answer older than the shown one is dropped, or a read that left
+  // before a forget would bring the folder back.
+  let listReads = 0;
+  let listShown = 0;
 
   const scanningIds = computed(
     () =>
@@ -215,10 +220,14 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
    * it), so no folder is marked and no model called misplaced on a guess.
    */
   const comfyuiReads = ref(NO_COMFYUI_READS);
+  /** Reads started, and the one whose answer is shown (see `listReads`). */
+  let comfyuiAsked = 0;
+  let comfyuiShown = 0;
 
   /** Ask once per shelf visit; ComfyUI's folders rarely move under it. */
   async function loadComfyuiReads() {
     const startedAt = epoch;
+    const order = ++comfyuiAsked;
     let answer = NO_COMFYUI_READS;
     try {
       const body = await getComfyuiReads();
@@ -226,7 +235,9 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
     } catch (err) {
       console.warn("Could not read where ComfyUI loads models from", err);
     }
-    if (startedAt === epoch) comfyuiReads.value = answer;
+    if (startedAt !== epoch || order < comfyuiShown) return;
+    comfyuiShown = order;
+    comfyuiReads.value = answer;
   }
 
   /**
@@ -274,18 +285,20 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
 
   async function refresh({ quiet = false } = {}) {
     const startedAt = epoch;
+    const order = ++listReads;
     if (!quiet) loading.value = true;
     error.value = "";
     try {
       const next = await listModelFolders();
-      if (startedAt !== epoch) return;
+      if (startedAt !== epoch || order < listShown) return;
+      listShown = order;
       folders.value = next;
       loaded.value = true;
       announceFinishedScans();
       if (scanningIds.value.size) startPolling();
       else stopPolling();
     } catch (err) {
-      if (startedAt !== epoch) return;
+      if (startedAt !== epoch || order < listShown) return;
       error.value =
         errorDetail(err) || "Could not read the registered model folders.";
     } finally {

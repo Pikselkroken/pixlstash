@@ -15,6 +15,7 @@ const createModelFolder = vi.fn();
 const forgetModelFolder = vi.fn();
 const setDefaultModelFolder = vi.fn();
 const listModelFolderDirs = vi.fn();
+const getComfyuiReads = vi.fn();
 
 vi.mock("../api/modelFolders", () => ({
   MANAGED_KIND: "managed",
@@ -26,6 +27,7 @@ vi.mock("../api/modelFolders", () => ({
   forgetModelFolder: (...a) => forgetModelFolder(...a),
   setDefaultModelFolder: (...a) => setDefaultModelFolder(...a),
   listModelFolderDirs: (...a) => listModelFolderDirs(...a),
+  getComfyuiReads: (...a) => getComfyuiReads(...a),
 }));
 
 const fetchRows = vi.fn();
@@ -193,6 +195,24 @@ describe("forgetting", () => {
     });
   });
 
+  it("keeps a forgotten folder off when an older read answers last", async () => {
+    listModelFolders.mockResolvedValue([folder({ scan_status: "running" })]);
+    const store = useModelFoldersStore();
+    await store.refresh();
+    // The scan poll's read leaves before the forget and answers after it.
+    let answerPoll;
+    listModelFolders.mockReturnValueOnce(
+      new Promise((resolve) => (answerPoll = resolve)),
+    );
+    await vi.advanceTimersByTimeAsync(3000);
+
+    listModelFolders.mockResolvedValue([]);
+    await store.forget(store.folders[0]);
+    answerPoll([folder({ scan_status: "completed" })]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.folders).toEqual([]);
+  });
+
   it("says nothing was listed rather than 0 files", async () => {
     forgetModelFolder.mockResolvedValue({ tombstoned_files: 0 });
     const store = useModelFoldersStore();
@@ -223,6 +243,22 @@ describe("subfolder listings", () => {
     expect(store.dirListings.get(store.dirsKey(1, "")).listing.dirs).toEqual([
       { name: "new" },
     ]);
+  });
+});
+
+describe("where ComfyUI loads from", () => {
+  it("keeps the newer answer when an older read answers last", async () => {
+    // A shelf visit's read, then a rename's: ComfyUI answers the first last.
+    const store = useModelFoldersStore();
+    let answerVisit;
+    getComfyuiReads
+      .mockReturnValueOnce(new Promise((resolve) => (answerVisit = resolve)))
+      .mockResolvedValueOnce({ known: false, reads: [] });
+    const visit = store.loadComfyuiReads();
+    await store.loadComfyuiReads();
+    answerVisit({ known: true, reads: [{ folder_id: 1, subpath: "loras" }] });
+    await visit;
+    expect(store.comfyuiReads).toEqual({ known: false, reads: [] });
   });
 });
 
