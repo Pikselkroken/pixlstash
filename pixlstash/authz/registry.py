@@ -534,6 +534,11 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
             "reason above; do not re-derive it from the pivot."
         ),
     ),
+    ("POST", "/api/v1/libraries/active/downgrade"): RoutePolicy(
+        _LOOPBACK,
+        library_access=LibraryAccessMode.SWITCH_WRITER,
+        justification="§16.3 loopback tier, as for server restart: dev and rc builds only, it closes the active library, runs DDL on its database (the newer migrations' downgrades, after a backup copy beside it) and leaves the server with no library open until it stops, so every client loses the server. Takes no body and no path: the library is the active one, resolved from the registry. Only the person at the machine can then start the older release, so nothing off this host has a reason to reach it; allow_remote_host_ops never loosens it",
+    ),
     # ── model_shelf.py (the model shelf's reads; shelf plan B5) ──────────────
     # OWNER_ONLY on the DEFAULT library pin. ``library_independent`` is left at
     # False on purpose even though ``model`` lives in the hub: these routes join

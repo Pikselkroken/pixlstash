@@ -516,7 +516,12 @@ async function startImport(files, options = {}) {
               err,
             );
           }
-          if (bodySent) break;
+          // A refusal is the server's answer, and sending the batch again
+          // gets the same one. 408 and 429 ask for a later try instead.
+          const status = err?.response?.status;
+          const refused =
+            status >= 400 && status < 500 && status !== 408 && status !== 429;
+          if (bodySent || refused) break;
           if (attempt < MAX_RETRIES) {
             await sleep(1000);
           }
@@ -531,7 +536,9 @@ async function startImport(files, options = {}) {
         cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
           console.warn("Failed to cancel staging after upload error", e),
         );
-        finalizeError(lastError ? lastError.message : "The files could not be copied in.");
+        finalizeError(
+          errorMessage(lastError, "The files could not be copied in."),
+        );
         return;
       }
 

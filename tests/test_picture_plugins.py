@@ -728,6 +728,93 @@ def test_a_plugin_import_stores_the_full_hashes_it_knows():
             assert stored_full_sha(output_id) == expected
 
 
+def _plugin_edit(server, source, data: bytes) -> list[int]:
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    return import_derived_outputs(server, [source], [(data, ".png")], stack=False)[0]
+
+
+def _generation_edit(server, source, data: bytes) -> list[int]:
+    from pixlstash.services.comfyui_service import _import_comfyui_outputs
+
+    return _import_comfyui_outputs(
+        server,
+        [(data, ".png")],
+        output_dir=os.path.dirname(source.file_path),
+        reference_folder_id=source.reference_folder_id,
+        source_file_stem="photo",
+    )[0]
+
+
+@pytest.mark.parametrize("import_edit", [_plugin_edit, _generation_edit])
+def test_two_edits_of_one_picture_at_once_keep_both_files(monkeypatch, import_edit):
+    """An edit of a reference-folder picture is written beside it as
+    ``photo_edit<n>``. The second edit here picks its name in the moment
+    between the first finding ``photo_edit1`` free and writing it."""
+    from pixlstash.db_models import Picture, ReferenceFolder
+
+    first = _make_png_bytes((200, 0, 0))
+    second = _make_png_bytes((0, 0, 200))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            with open(path, "wb") as f:
+                f.write(_make_png_bytes((90, 60, 30)))
+
+            def add_source(session: Session) -> int:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.commit()
+                pic = Picture(
+                    file_path=path,
+                    reference_folder_id=folder.id,
+                    pixel_sha=ImageUtils.calculate_hash_from_file_path(path),
+                    format="PNG",
+                    original_file_name="photo.png",
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            real_create = ImageUtils.create_picture_from_bytes
+            pending = [second]
+            second_ids = []
+
+            def second_edit_gets_in_first(*args, **kwargs):
+                if pending:
+                    second_ids.extend(import_edit(server, source, pending.pop()))
+                return real_create(*args, **kwargs)
+
+            monkeypatch.setattr(
+                ImageUtils,
+                "create_picture_from_bytes",
+                staticmethod(second_edit_gets_in_first),
+            )
+            first_ids = import_edit(server, source, first)
+
+            paths = server.vault.db.run_task(
+                lambda session: [
+                    session.get(Picture, pid).file_path
+                    for pid in (*first_ids, *second_ids)
+                ]
+            )
+            for stored, data in zip(paths, (first, second)):
+                with open(stored, "rb") as f:
+                    assert f.read() == data
+            assert [os.path.basename(p) for p in paths] == [
+                "photo_edit2.png",
+                "photo_edit1.png",
+            ]
+
+
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     """With no captions in the request each picture's stored description is
     its caption, and a description that is only pending holds PixlStash's
