@@ -233,13 +233,16 @@ function stopCommittedImport(stagingId) {
     message: "Stopping - keeping what has arrived…",
     label: "Importing pictures",
   });
-  // A refusal (409: it had already finished) changes nothing: the poll still
-  // lands the run with whatever the server reports.
+  // A refusal (409) means the commit is still being checked ("committing") or
+  // the import had already finished. The stop is sent again once a poll reads
+  // "importing", which a finished import never does, so the poll still lands
+  // the run with whatever the server reports.
   cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((err) => {
     console.warn("Failed to stop the committed import", stagingId, err);
     // Only for the import still running: a stop for an earlier one that fails
     // late must not stop the next.
-    if (noServerAnswer(err) && stagingId === importingStagingId) {
+    const refused = err?.response?.status === 409;
+    if ((noServerAnswer(err) || refused) && stagingId === importingStagingId) {
       stopPending = true;
     }
   });
@@ -580,7 +583,7 @@ async function startImport(files, options = {}) {
     let commit = null;
     // Set when the commit got no answer. The server may have started the
     // import, and cancelling the session would stop it, so the first poll
-    // says which it was.
+    // past "committing" says which it was.
     let commitError = null;
     try {
       commit = await commitStaging({

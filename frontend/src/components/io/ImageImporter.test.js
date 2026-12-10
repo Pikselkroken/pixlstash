@@ -384,6 +384,32 @@ describe("ImageImporter staging", () => {
     expect(importRow().message).toMatch(/^Stopped\. /);
   });
 
+  it("sends a stop refused while a lost commit was still checking once it hands off", async () => {
+    stagedWhole();
+    api.commitStaging.mockRejectedValue(unanswered());
+    let stops = 0;
+    api.cancelStaging.mockImplementation(async () => {
+      if (++stops === 1) throw answered(409, { detail: "stage=committing" });
+      return {};
+    });
+    const stopped = () => stops > 1;
+    pollAnswers(status("committing"), () =>
+      status(stopped() ? "completed" : "importing", {
+        importedCount: 1,
+        cancelledCount: stopped() ? 1 : null,
+      }),
+    );
+    await startImport();
+    await vi.advanceTimersByTimeAsync(500);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(api.cancelStaging).toHaveBeenCalledTimes(2);
+    expect(importRow().message).toMatch(/^Stopped\. /);
+  });
+
   it("does not let a late lost stop from one import stop the next", async () => {
     stagedWhole();
     api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
