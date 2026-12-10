@@ -349,9 +349,7 @@ def find_pictures_by_character_likeness(
         descending: Whether to sort in descending order.
         candidate_ids: Optional list of candidate picture ids to filter by.
     """
-    reference_character_id = numeric_id(reference_character_id)
-    if reference_character_id is None:
-        return []
+    reference_character_id = int(reference_character_id)
 
     timing_start = time.perf_counter()
 

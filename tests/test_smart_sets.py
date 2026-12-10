@@ -591,8 +591,8 @@ def test_the_likeness_sort_refuses_reference_person_zero(env):
     "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
 )
 def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
-    """As an unknown id: a person matches no face, and a reference has none
-    to compare with. Each was a 500."""
+    """A person matches no face, and a reference must name someone, as the
+    listing answers them."""
     server, client = env
     alike, other = _pictures(server, "set-likeness", [3, 3])
     r = client.post("/characters", json={"name": f"Set likeness {uuid.uuid4()}"})
@@ -632,8 +632,13 @@ def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person)
     assert pictures(character_id=person, reference_character_id=reference) == pictures(
         character_id=unknown, reference_character_id=reference
     )
-    assert pictures(reference_character_id=person) == pictures(
-        reference_character_id=unknown
+    r = client.get(
+        f"/picture_sets/{set_id}",
+        params={"sort": "CHARACTER_LIKENESS", "reference_character_id": person},
+    )
+    assert (r.status_code, r.json().get("detail")) == (
+        400,
+        "reference_character_id must be a person's id",
     )
 
 

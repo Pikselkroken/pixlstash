@@ -84,7 +84,11 @@ from pixlstash.utils.service.smart_set_refresher import (
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
-from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    is_truthy_flag,
+    numeric_id,
+)
 
 logger = get_logger(__name__)
 
@@ -1543,10 +1547,16 @@ def create_router(server) -> APIRouter:
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
+            reference_id = numeric_id(reference_character_id)
+            if not reference_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id must be a person's id",
+                )
             pictures = find_pictures_by_character_likeness(
                 server,
                 character_id,
-                reference_character_id,
+                reference_id,
                 0,
                 sys.maxsize,
                 descending,
