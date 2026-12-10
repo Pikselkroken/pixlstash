@@ -10,9 +10,12 @@ from typing import TYPE_CHECKING
 from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.pixl_logging import get_logger
 
 if TYPE_CHECKING:
     from sqlmodel import Session
+
+logger = get_logger(__name__)
 
 # Paths that must never be used as reference folder roots.
 # Applied on both Linux and macOS; extended lists handle platform differences.
@@ -389,7 +392,8 @@ def folder_unreadable(path: str) -> bool:
     try:
         with os.scandir(path):
             pass
-    except OSError:
+    except OSError as exc:
+        logger.debug("Folder %s cannot be listed: %s", path, exc)
         return True
     return not os.access(path, os.X_OK)
 

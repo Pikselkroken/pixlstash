@@ -20,6 +20,7 @@ so a false refusal is limited to a file that really lies outside them.
 """
 
 import json
+import logging
 import ntpath
 import os
 import shutil
@@ -296,9 +297,12 @@ def test_blocklist_still_accepts_an_ordinary_folder_and_a_benign_symlink(tmp_pat
     assert validate_reference_folder_path("pictures") is not None
 
 
-def test_a_folder_the_server_cannot_list_is_not_accessible(tmp_path, monkeypatch):
+def test_a_folder_the_server_cannot_list_is_not_accessible(
+    tmp_path, monkeypatch, caplog
+):
     """The folder is opened, not asked about: ``os.access`` passes a folder
-    whose listing a Windows access list or a macOS privacy denial refuses."""
+    whose listing a Windows access list or a macOS privacy denial refuses.
+    The log keeps the refusal."""
     refused = tmp_path / "refused"
     refused.mkdir()
     ordinary = tmp_path / "ordinary"
@@ -314,10 +318,14 @@ def test_a_folder_the_server_cannot_list_is_not_accessible(tmp_path, monkeypatch
     monkeypatch.setattr(os, "scandir", refuse_listing)
     assert os.access(refused_path, os.R_OK | os.X_OK)
 
-    assert (
-        validate_reference_folder_accessible(str(refused))
-        == f"Path is not readable: {refused_path}"
-    )
+    with caplog.at_level(
+        logging.DEBUG, logger="pixlstash.utils.reference_folder_validator"
+    ):
+        assert (
+            validate_reference_folder_accessible(str(refused))
+            == f"Path is not readable: {refused_path}"
+        )
+    assert any("listing refused" in r.getMessage() for r in caplog.records)
     assert validate_reference_folder_accessible(str(ordinary)) is None
 
 
