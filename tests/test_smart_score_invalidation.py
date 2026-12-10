@@ -842,20 +842,23 @@ def test_penalised_tag_config_change_invalidates_only_matching_pictures():
         carrier_tag = _upload_picture(client, "Bad1.png")
         carrier_pred = _upload_picture(client, "Bad2.png")
         bystander = _upload_picture(client, "Changed1.png")
-        for pic_id in (carrier_tag, carrier_pred, bystander):
+        predicted_only = _upload_picture(client, "Changed2.png")
+        for pic_id in (carrier_tag, carrier_pred, bystander, predicted_only):
             _set_smart_score(server, pic_id, 0.5)
 
-        # One carries an applied Tag, one only an anomaly TagPrediction - the penalty
-        # reads both, so invalidation must cover both.
+        # One carries an applied Tag, one a human POS verdict - the penalty can charge
+        # the tag through either, so invalidation must cover both.
         server.vault.db.run_task(
             lambda s: (
                 s.add(Tag(picture_id=carrier_tag, tag=PENALISED_TAG)),
                 s.commit(),
             )
         )
-        _seed_prediction(server, carrier_pred, PENALISED_TAG, confidence=0.9)
+        _seed_human_prediction(server, carrier_pred, PENALISED_TAG, POS)
         # The bystander carries an *unrelated* penalised tag, so it is not just "untagged".
         _seed_prediction(server, bystander, "bad anatomy", confidence=0.9)
+        # A model prediction with no applied Tag is not charged, so its score stands.
+        _seed_prediction(server, predicted_only, PENALISED_TAG, confidence=0.9)
 
         cleared = server.vault.db.run_task(
             lambda s: (
@@ -867,10 +870,11 @@ def test_penalised_tag_config_change_invalidates_only_matching_pictures():
         assert _get_smart_score(server, carrier_tag) is None
         assert _get_smart_score(server, carrier_pred) is None
         assert _get_smart_score(server, bystander) == 0.5
+        assert _get_smart_score(server, predicted_only) == 0.5
 
         missing = _find_missing_ids(server)
         assert carrier_tag in missing and carrier_pred in missing
-        assert bystander not in missing
+        assert bystander not in missing and predicted_only not in missing
     finally:
         server.close()
         temp_dir.cleanup()
@@ -903,6 +907,7 @@ def test_patch_config_invalidates_only_pictures_with_the_changed_tag():
         _set_smart_score(server, carrier, 0.5)
         _set_smart_score(server, bystander, 0.5)
         _seed_prediction(server, carrier, PENALISED_TAG, confidence=0.9)
+        _seed_tag(server, carrier, PENALISED_TAG)
         _seed_prediction(server, bystander, "bad anatomy", confidence=0.9)
 
         # Re-weight only PENALISED_TAG; leave every other tag where it was.
@@ -926,8 +931,8 @@ def test_patch_config_invalidates_only_pictures_with_the_changed_tag():
 # The tagger's ``threshold_offset`` moves both the anomaly apply gate and the penalty's
 # ``u = (p - t)/(1 - t)`` normalisation, so every cached score with an anomaly component
 # goes stale when it changes. Unlike a penalised-tag re-weight it is not scoped by tag -
-# but it is still bounded to pictures that actually carry an anomaly ``TagPrediction``,
-# because a picture with no anomaly term cannot have moved.
+# but it is still bounded to pictures with an applied anomaly ``Tag``, because only
+# those carry a model term the offset can move.
 
 
 def _patch_threshold_offset(client, offset):
@@ -950,13 +955,17 @@ def test_invalidate_all_anomaly_scores_clears_only_anomaly_bearing_pictures():
         anomaly = _upload_picture(client, "Bad1.png")
         content_only = _upload_picture(client, "Bad2.png")
         clean = _upload_picture(client, "Changed1.png")
-        for pic_id in (anomaly, content_only, clean):
+        predicted_only = _upload_picture(client, "Changed2.png")
+        for pic_id in (anomaly, content_only, clean, predicted_only):
             _set_smart_score(server, pic_id, 0.5)
 
-        # Only the first carries an anomaly-vocabulary prediction; the second carries a
-        # pure content prediction; the third carries none.
+        # Only the first carries an applied anomaly tag; the second carries a pure
+        # content prediction; the third carries none; the fourth only an anomaly
+        # prediction that was never applied, which the penalty does not charge.
         _seed_prediction(server, anomaly, PENALISED_TAG, confidence=0.9)
+        _seed_tag(server, anomaly, PENALISED_TAG)
         _seed_prediction(server, content_only, CONTENT_TAG, confidence=0.9)
+        _seed_prediction(server, predicted_only, PENALISED_TAG, confidence=0.9)
 
         cleared = server.vault.db.run_task(
             lambda s: (
@@ -968,10 +977,12 @@ def test_invalidate_all_anomaly_scores_clears_only_anomaly_bearing_pictures():
         assert _get_smart_score(server, anomaly) is None
         assert _get_smart_score(server, content_only) == 0.5
         assert _get_smart_score(server, clean) == 0.5
+        assert _get_smart_score(server, predicted_only) == 0.5
 
         missing = _find_missing_ids(server)
         assert anomaly in missing
         assert content_only not in missing and clean not in missing
+        assert predicted_only not in missing
     finally:
         server.close()
         temp_dir.cleanup()
@@ -992,6 +1003,7 @@ def test_threshold_offset_change_invalidates_anomaly_scores_via_patch():
             _set_smart_score(server, pic_id, 0.5)
         _seed_prediction(server, anomaly, PENALISED_TAG, confidence=0.9)
         _seed_prediction(server, content_only, CONTENT_TAG, confidence=0.9)
+        _seed_tag(server, anomaly, PENALISED_TAG)
 
         # Default offset is 0.0; move it so the anomaly normalisation shifts.
         assert _patch_threshold_offset(client, 0.15).status_code == 200
@@ -1011,6 +1023,7 @@ def test_identical_threshold_offset_save_is_a_noop():
     try:
         pic_id = _upload_picture(client)
         _seed_prediction(server, pic_id, PENALISED_TAG, confidence=0.9)
+        _seed_tag(server, pic_id, PENALISED_TAG)
 
         # Establish a non-default offset first, then score the picture.
         assert _patch_threshold_offset(client, 0.2).status_code == 200
@@ -1709,6 +1722,7 @@ def test_penalised_tag_change_invalidates_atomically_no_second_task():
         _set_smart_score(server, carrier, 0.5)
         _set_smart_score(server, bystander, 0.5)
         _seed_prediction(server, carrier, PENALISED_TAG, confidence=0.9)
+        _seed_tag(server, carrier, PENALISED_TAG)
         _seed_prediction(server, bystander, "bad anatomy", confidence=0.9)
 
         # Record the DB tasks enqueued during the PATCH so we can prove the invalidation

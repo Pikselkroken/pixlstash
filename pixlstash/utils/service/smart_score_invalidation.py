@@ -44,6 +44,7 @@ from pixlstash.utils.quality.anomaly_penalty import (
     _family_max_weights,
     normalise_tag_weights,
 )
+from pixlstash.utils.service.label_ledger import HUMAN, POS
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.sql_chunking import chunked
 
@@ -344,13 +345,17 @@ def invalidate_for_penalised_tag_change(
     re-score of every picture on any settings edit - tens of thousands of GPU-backed
     recomputes to fix a few hundred rows.
 
-    "Carrying" spans both label sources the penalty reads: an applied :class:`Tag` row,
-    or an anomaly :class:`TagPrediction` row (which is what
-    :func:`~pixlstash.scoring.smart_score.fetch_anomaly_confidences` actually feeds the
-    scorer, including human POS/NEG decisions). Predictions are matched without a
-    confidence gate on purpose: a weight change must invalidate a picture whose
-    prediction sits either side of the apply threshold, and over-invalidating a handful
-    of rows is far cheaper than missing a stale score.
+    "Carrying" spans what
+    :func:`~pixlstash.scoring.smart_score.fetch_anomaly_confidences` charges: an
+    applied :class:`Tag` row (a model prediction counts only beside one) or a human
+    POS decision on a :class:`TagPrediction` row (which counts without one). A model
+    prediction with no applied tag, or a human NEG, adds nothing to the penalty, so
+    its weight cannot move the score. The tagger stores a prediction for each label
+    scoring 0.05 or more, applied or not, so matching on predictions would clear
+    pictures the change cannot affect. Neither is gated on confidence, on purpose:
+    a weight change must invalidate a picture whose prediction sits either side of
+    the apply threshold, and over-invalidating a handful of rows is far cheaper than
+    missing a stale score.
 
     Issued as one bulk UPDATE per tag chunk with an ``IN (subquery)``, so no picture ids
     are round-tripped into Python. Does **not** commit - the caller owns the transaction.
@@ -372,14 +377,16 @@ def invalidate_for_penalised_tag_change(
     cleared = 0
     for chunk in chunked(tags):
         tagged = select(Tag.picture_id).where(func.lower(Tag.tag).in_(chunk))
-        predicted = select(TagPrediction.picture_id).where(
-            func.lower(TagPrediction.tag).in_(chunk)
+        confirmed = select(TagPrediction.picture_id).where(
+            func.lower(TagPrediction.tag).in_(chunk),
+            TagPrediction.label_source == HUMAN,
+            TagPrediction.label_state == POS,
         )
         result = session.exec(
             update(Picture)
             .where(
                 Picture.smart_score.is_not(None),
-                or_(Picture.id.in_(tagged), Picture.id.in_(predicted)),
+                or_(Picture.id.in_(tagged), Picture.id.in_(confirmed)),
             )
             .values(smart_score=None)
         )
@@ -395,7 +402,7 @@ def invalidate_for_penalised_tag_change(
 
 
 def invalidate_all_anomaly_scores(session: "Session", *, context: str) -> int:
-    """NULL the cached score of every picture that carries an anomaly prediction.
+    """NULL the cached score of every picture that carries an applied anomaly tag.
 
     The tagger's ``threshold_offset`` moves *two* things at once for every anomaly
     detection: the apply gate in
@@ -407,13 +414,14 @@ def invalidate_all_anomaly_scores(session: "Session", *, context: str) -> int:
     tag the way :func:`invalidate_for_penalised_tag_change` is.
 
     The set is still bounded to *anomaly-bearing* pictures rather than the whole vault:
-    the scorer's anomaly inputs come solely from :class:`TagPrediction` rows in the anomaly
-    vocabulary (:data:`~pixlstash.utils.quality.anomaly_penalty.ANOMALY_PENALTY_TAGS` -
-    exactly what ``fetch_anomaly_confidences`` reads). A picture with no such prediction has
-    no anomaly term, so the offset cannot have moved its score, and re-scoring it would be a
-    needless GPU-backed recompute. Predictions are matched without a confidence gate on
-    purpose: the offset shifts the gate itself, so a prediction sitting either side of the
-    old threshold can cross it and must be re-evaluated.
+    ``fetch_anomaly_confidences`` charges a model prediction in the anomaly vocabulary
+    (:data:`~pixlstash.utils.quality.anomaly_penalty.ANOMALY_PENALTY_TAGS`) only when the
+    picture carries the matching applied :class:`Tag`. A human POS is full evidence at any
+    threshold and a human NEG adds nothing, so a picture with no applied anomaly tag has no
+    term the offset can move, and re-scoring it would be a needless GPU-backed recompute.
+    The tags are matched without a confidence gate on purpose: the offset shifts the gate
+    itself, so a prediction sitting either side of the old threshold can cross it and must
+    be re-evaluated.
 
     Issued as one bulk UPDATE per tag chunk with an ``IN (subquery)``, so no picture ids are
     round-tripped into Python. Does **not** commit - the caller owns the transaction.
@@ -435,14 +443,12 @@ def invalidate_all_anomaly_scores(session: "Session", *, context: str) -> int:
         return 0
     cleared = 0
     for chunk in chunked(tags):
-        predicted = select(TagPrediction.picture_id).where(
-            func.lower(TagPrediction.tag).in_(chunk)
-        )
+        tagged = select(Tag.picture_id).where(func.lower(Tag.tag).in_(chunk))
         result = session.exec(
             update(Picture)
             .where(
                 Picture.smart_score.is_not(None),
-                Picture.id.in_(predicted),
+                Picture.id.in_(tagged),
             )
             .values(smart_score=None)
         )
