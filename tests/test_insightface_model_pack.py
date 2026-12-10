@@ -1109,7 +1109,9 @@ def test_a_refresh_that_runs_out_of_file_handles_does_not_hold_the_picture(
         )
         monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
         monkeypatch.setattr(
-            "pixlstash.tasks.face_model_refresh_task.open", _no_handles, raising=False
+            "pixlstash.utils.image_processing.image_utils.open",
+            _no_handles,
+            raising=False,
         )
         task._run_task()
 
