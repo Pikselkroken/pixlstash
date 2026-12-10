@@ -321,7 +321,9 @@ def apply_members_in_session(
     ids that joined or left, empty when nothing changed, and commits only then.
 
     ``project_ids`` are the projects ``rule_ids`` were matched in. When the set
-    is no longer in exactly those, nothing is written.
+    is no longer in exactly those, nothing is written. When the set is in
+    projects, a matched picture in none of them is left out, and its rule row
+    leaves.
     """
     picture_set = session.get(PictureSet, set_id)
     if picture_set is None or not picture_set.smart or picture_set.locked:
