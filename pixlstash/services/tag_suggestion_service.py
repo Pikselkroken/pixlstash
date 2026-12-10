@@ -24,6 +24,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.db_models.tag import is_tag_sentinel
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.db_models.tag_suggestion import TagSuggestion
@@ -71,6 +72,7 @@ def resolve_filter_picture_ids(
     project_id: int | None = None,
     set_id: int | None = None,
     character_id: str | None = None,
+    assignment_scope: AssignmentScope | None = None,
 ) -> set[int] | None:
     """Resolve the review-scope filter params to an intersection of suspect picture ids.
 
@@ -84,6 +86,8 @@ def resolve_filter_picture_ids(
         project_id: Optional project id filter.
         set_id: Optional picture-set id filter.
         character_id: Optional character id (numeric string, or ``"UNASSIGNED"``).
+        assignment_scope: The token's view of assignments for ``"UNASSIGNED"``
+            (``None`` for the owner).
     """
     if project_id is None and set_id is None and not character_id:
         return None
@@ -94,6 +98,7 @@ def resolve_filter_picture_ids(
             project_id=project_id,
             set_id=set_id,
             character_id=character_id,
+            assignment_scope=assignment_scope,
         )
 
     return vault.db.run_immediate_read_task(_fetch)

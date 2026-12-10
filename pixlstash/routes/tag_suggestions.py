@@ -17,7 +17,10 @@ from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import tag_scan_service, tag_suggestion_service
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
-from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.service.filter_helpers import (
+    fetch_assignment_scope,
+    fetch_scope_allowed_picture_ids,
+)
 
 logger = get_logger(__name__)
 
@@ -273,13 +276,18 @@ def _resolve_review_picture_ids(
 
     An empty set is a valid, non-error result meaning "no in-scope suspects".
     """
+    scope_ids = fetch_scope_allowed_picture_ids(server, request)
     filter_ids = tag_suggestion_service.resolve_filter_picture_ids(
         server.vault,
         project_id=project_id,
         set_id=set_id,
         character_id=character_id,
+        assignment_scope=(
+            fetch_assignment_scope(server, request, scope_ids)
+            if character_id == "UNASSIGNED"
+            else None
+        ),
     )
-    scope_ids = fetch_scope_allowed_picture_ids(server, request)
 
     if scope_ids is None:
         return filter_ids

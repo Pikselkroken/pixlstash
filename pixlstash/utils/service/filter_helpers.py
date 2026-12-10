@@ -853,14 +853,20 @@ def _set_scope_picture_ids(session: Session, set_id: int) -> set[int]:
     return {int(r[0]) for r in rows if r[0] is not None}
 
 
-def _character_scope_picture_ids(session: Session, character_id: str) -> set[int]:
+def _character_scope_picture_ids(
+    session: Session,
+    character_id: str,
+    assignment_scope: AssignmentScope | None = None,
+) -> set[int]:
     """Picture ids matching a character filter (excluding soft-deleted).
 
     ``"UNASSIGNED"`` means a picture that has at least one face whose
     ``character_id`` is NULL and *no* face assigned to any character - the same
     EXISTS/NOT-EXISTS clause used by the picture-scoring queries (see
-    ``pixlstash.scoring``). A numeric id matches pictures having a Face
-    with that ``character_id``.
+    ``pixlstash.scoring``). With an ``assignment_scope`` only a face named as
+    one of its characters counts as assigned, as in
+    ``Picture.build_unassigned_conditions``. A numeric id matches pictures
+    having a Face with that ``character_id``.
     """
     base = (
         select(Face.picture_id)
@@ -869,15 +875,22 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
     )
     if character_id == "UNASSIGNED":
         other_face = aliased(Face)
-        query = base.where(Face.character_id.is_(None)).where(
-            ~exists(
-                select(other_face.id)
-                .where(
-                    other_face.picture_id == Face.picture_id,
-                    other_face.character_id.is_not(None),
+        named_face_query = select(other_face.id).where(
+            other_face.picture_id == Face.picture_id,
+            other_face.character_id.is_not(None),
+        )
+        if assignment_scope is not None:
+            named_face_query = named_face_query.where(
+                other_face.character_id.in_(
+                    scope_id_subquery(
+                        session,
+                        assignment_scope.character_ids,
+                        name="_pixlstash_visible_character_ids",
+                    )
                 )
-                .correlate(Face)
             )
+        query = base.where(Face.character_id.is_(None)).where(
+            ~exists(named_face_query.correlate(Face))
         )
     else:
         query = base.where(Face.character_id == int(character_id))
@@ -891,6 +904,7 @@ def fetch_tag_review_scope_picture_ids(
     project_id: int | None = None,
     set_id: int | None = None,
     character_id: str | None = None,
+    assignment_scope: AssignmentScope | None = None,
 ) -> set[int] | None:
     """Resolve the tag-review scope filters to an intersection of picture ids.
 
@@ -907,6 +921,10 @@ def fetch_tag_review_scope_picture_ids(
             ``"UNASSIGNED"``. A numeric id matches pictures with a Face for that
             character; ``"UNASSIGNED"`` matches pictures with an unassigned face
             and no assigned face.
+        assignment_scope: What a scoped token can see, from
+            ``fetch_assignment_scope``; ``None`` for the owner. For
+            ``"UNASSIGNED"``, only a face named as one of its characters
+            counts as assigned.
 
     Returns:
         ``None`` when no dimension is provided (no scope - caller should not
@@ -928,7 +946,7 @@ def fetch_tag_review_scope_picture_ids(
         result = set_ids if result is None else (result & set_ids)
 
     if character_id is not None and character_id != "":
-        char_ids = _character_scope_picture_ids(session, character_id)
+        char_ids = _character_scope_picture_ids(session, character_id, assignment_scope)
         result = char_ids if result is None else (result & char_ids)
 
     return result

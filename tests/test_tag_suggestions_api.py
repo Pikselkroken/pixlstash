@@ -1543,6 +1543,54 @@ def test_scoped_token_filter_cannot_widen_to_other_set():
         gc.collect()
 
 
+def test_project_token_no_character_filter_counts_only_its_people():
+    temp_dir, client, server, _set_a, _set_b, pic_a, pic_b, _token_a = (
+        _setup_scoped_token_env()
+    )
+    try:
+        server.vault._work_planner.stop()
+        _wait_for_task_runner_idle(server)
+        _clear_faces(server, [pic_a, pic_b])
+        r = client.post(f"{API}/projects", json={"name": "Shoot"})
+        assert r.status_code in (200, 201), r.text
+        project_id = r.json()["id"]
+        _add_to_project(server, pic_a, project_id)
+        _add_to_project(server, pic_b, project_id)
+        # A character outside the project: a project token cannot see it.
+        r = client.post(f"{API}/characters", json={"name": "Rival"})
+        assert r.status_code in (200, 201), r.text
+        rival = r.json()["character"]["id"]
+        _add_face(server, pic_a, None, 0)
+        _add_face(server, pic_a, rival, 1)
+        _add_face(server, pic_b, None, 0)
+        r = client.post(
+            f"{API}/users/me/token",
+            json={
+                "description": "project read",
+                "scope": "READ",
+                "resource_type": "project",
+                "resource_id": project_id,
+            },
+        )
+        assert r.status_code == 200, r.text
+        bearer = TestClient(server.api)
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        params = {"character_id": "UNASSIGNED"}
+
+        # The token sees no named face on pic_a, so it is No character for
+        # the token, as in its picture listing.
+        resp = bearer.get(f"{API}/tag_suggestions", params=params, headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert {r["picture_id"] for r in resp.json()} == {pic_a, pic_b}
+        # The owner sees the rival's face on pic_a.
+        resp = client.get(f"{API}/tag_suggestions", params=params)
+        assert {r["picture_id"] for r in resp.json()} == {pic_b}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def _suggestion_id_for(server, picture_id):
     """The id of the (single) seeded suggestion for *picture_id*."""
 
