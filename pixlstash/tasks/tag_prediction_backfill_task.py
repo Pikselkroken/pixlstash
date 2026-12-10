@@ -26,15 +26,6 @@ logger = get_logger(__name__)
 TAGGER_FAILURE_LIMIT = 3
 
 
-def _decodes_for_the_tagger(path: str) -> bool:
-    """Whether the tagger's loader gets anything to score from *path*."""
-    try:
-        return bool(tagger_items(path))
-    except Exception as exc:
-        logger.debug("%s does not decode for the tagger: %s", path, exc)
-        return False
-
-
 class TagPredictionBackfillTask(BaseTask):
     """Generate TagPrediction rows for pictures that have tags but no predictions.
 
@@ -158,15 +149,24 @@ class TagPredictionBackfillTask(BaseTask):
         }
         # A picture the tagger decoded and did not answer was never scored
         # (inference failed partway), so it gets no rows and stays due, and the
-        # task fails below, until the limit gives it zero rows. Held pictures
-        # are left out: their files are not opened while the drive is away.
-        never_scored = {
-            pic.id
-            for path, pic in pic_by_path.items()
-            if pic.id not in held
-            and path not in full_scores_by_path
-            and _decodes_for_the_tagger(path)
-        }
+        # task fails below, until the limit gives it zero rows. One that cannot
+        # be read for now (out of file handles, say) gets no rows either and is
+        # read again, a few times at most. Held pictures are left out: their
+        # files are not opened while the drive is away.
+        never_scored: set[int] = set()
+        read_again: set[int] = set()
+        for path, pic in pic_by_path.items():
+            if pic.id in held or path in full_scores_by_path:
+                continue
+            try:
+                if tagger_items(path):
+                    never_scored.add(pic.id)
+            except Exception as exc:
+                registry = self._db.unprocessable_images
+                if registry.retry_after_read_error(pic.id, path, exc):
+                    read_again.add(pic.id)
+                else:
+                    logger.debug("%s does not decode for the tagger: %s", path, exc)
         given_up = self._count_tagger_failures(never_scored, label_scores_by_pic_id)
         if given_up:
             logger.error(
@@ -183,7 +183,7 @@ class TagPredictionBackfillTask(BaseTask):
         attempted_pic_ids = [
             pid
             for pid in attempted_pic_ids
-            if pid not in held and pid not in never_scored
+            if pid not in held and pid not in never_scored and pid not in read_again
         ]
         unscored = [
             pid for pid in attempted_pic_ids if pid not in label_scores_by_pic_id

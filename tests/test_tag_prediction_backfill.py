@@ -6,6 +6,7 @@ rows while never touching the Tag table.
 """
 
 import contextlib
+import errno
 from types import SimpleNamespace
 
 import pytest
@@ -394,6 +395,53 @@ def test_a_tagger_that_fails_partway_gives_zero_rows_only_to_a_file_that_will_no
         assert (task.status, sorted(rows)) == (
             TaskStatus.FAILED,
             [(ids["scored.png"], 0.9), (ids["broken.png"], 0.0)],
+        )
+
+
+def test_a_file_that_cannot_be_opened_for_now_is_read_again_rather_than_scored_zero(
+    tmp_path, monkeypatch
+):
+    """Out of file handles, both the tagger's read and the decode check fail.
+    Zero rows would keep the picture out of the finder for good, so it gets
+    none and stays due, to be read again."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "scored.png")
+    Image.new("RGB", (8, 8)).save(tmp_path / "busy.png")
+    real_open = Image.open
+
+    def open_out_of_handles(fp, *args, **kwargs):
+        if str(fp).endswith("busy.png"):
+            raise OSError(errno.EMFILE, "Too many open files", str(fp))
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", open_out_of_handles)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        names = ("scored.png", "busy.png")
+        ids = {name: _add_picture(session, name, tags=["dog"]) for name in names}
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def answer_all(items, **kwargs):
+            keys = [key for key, _ in items]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=answer_all
+        )
+        pictures = [session.get(Picture, ids[name]) for name in names]
+        TagPredictionBackfillTask(_Db(), _pixlstash_workflow(tagger), pictures).run()
+
+        rows = session.exec(
+            select(TagPrediction.picture_id, TagPrediction.confidence)
+        ).all()
+        due = MissingTagPredictionFinder._fetch_missing_predictions(session, 100)
+        assert (rows, [p.id for p in due]) == (
+            [(ids["scored.png"], 0.9)],
+            [ids["busy.png"]],
         )
 
 
