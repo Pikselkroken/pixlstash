@@ -167,6 +167,8 @@ export function useGridFetch(
   const lastFetchKey = ref("");
   const lastFetchError = ref({ key: "", at: 0 });
   const lastFetchSuccess = ref({ key: "", at: 0 });
+  // Cancels the running load's reads when the next load starts.
+  let loadAbort = null;
   // False after a load of the Scrapheap, which the server lists one row per
   // picture; useStackOrdering's collapseStackImages reads it.
   const loadFoldsStacks = ref(true);
@@ -730,6 +732,9 @@ export function useGridFetch(
     }
     lastFetchKey.value = fetchKey;
     const loadId = (gridLoadEpoch.value += 1);
+    loadAbort?.abort();
+    loadAbort = new AbortController();
+    const { signal } = loadAbort;
     if (typeof onGridFetchStart === "function") {
       onGridFetchStart({
         loadId,
@@ -761,7 +766,7 @@ export function useGridFetch(
         return cached.matches;
       let raw;
       try {
-        raw = await search(id);
+        raw = await search(id, { signal });
       } catch (error) {
         error.gridFetchPhase = phase;
         throw error;
@@ -772,7 +777,7 @@ export function useGridFetch(
       if (ranked.length) {
         const rows = await listPicturesByIds(
           ranked.map((r) => r.picture_id),
-          { fields: "grid" },
+          { fields: "grid", signal },
         );
         if (fetchAllGridImages.lastRequestId !== requestId) return null;
         for (const pic of Array.isArray(rows) ? rows : []) {
@@ -810,7 +815,9 @@ export function useGridFetch(
         fetchMode = "likeness-groups";
         const threshold = getStackThreshold(sortStore.stackThreshold);
         const likenessGroupParams = buildLikenessGroupQueryParams();
-        const data = await getLikenessGroups(threshold, likenessGroupParams);
+        const data = await getLikenessGroups(threshold, likenessGroupParams, {
+          signal,
+        });
         if (fetchAllGridImages.lastRequestId !== requestId) {
           if (isSortedFetch && options?.showProgress === true)
             completeSmartScoreProgress(loadId, 0, false);
@@ -908,7 +915,7 @@ export function useGridFetch(
         fetchMode = "face-likeness-search";
         // Face likeness search: POST to face-search with source_face_id.
         const queryFaceId = faceLikenessSearchFaceId.value;
-        const faceResultsRaw = await faceSearch(queryFaceId);
+        const faceResultsRaw = await faceSearch(queryFaceId, { signal });
         const faceResults = Array.isArray(faceResultsRaw) ? faceResultsRaw : [];
         if (!faceResults.length) {
           images = [];
@@ -916,6 +923,7 @@ export function useGridFetch(
           const idOrder = faceResults.map((r) => r.picture_id);
           const rows = await listPicturesByIds(idOrder, {
             fields: "grid",
+            signal,
           });
           const picturesById = {};
           for (const pic of Array.isArray(rows) ? rows : []) {
@@ -928,7 +936,7 @@ export function useGridFetch(
         // Reverse image search: POST to likeness-search with stored CLIP embeddings.
         // Multiple IDs are combined with min similarity (must match all sources).
         const queryPicIds = reverseImageSearchPictureIds.value;
-        const likenessRaw = await likenessSearch(queryPicIds);
+        const likenessRaw = await likenessSearch(queryPicIds, { signal });
         const likenessResults = Array.isArray(likenessRaw) ? likenessRaw : [];
         if (!likenessResults.length) {
           images = [];
@@ -936,6 +944,7 @@ export function useGridFetch(
           const idOrder = likenessResults.map((r) => r.picture_id);
           const rows = await listPicturesByIds(idOrder, {
             fields: "grid",
+            signal,
           });
           const picturesById = {};
           for (const pic of Array.isArray(rows) ? rows : []) {
@@ -958,7 +967,10 @@ export function useGridFetch(
             ? cached.rows
             : null;
         if (!rows) {
-          const body = await searchPictures(searchText, { query: params });
+          const body = await searchPictures(searchText, {
+            query: params,
+            signal,
+          });
           rows = Array.isArray(body) ? body : [];
           if (
             textSearchResults &&
@@ -1269,6 +1281,7 @@ export function useGridFetch(
             const body = await streamPictures(streamQuery, {
               offset,
               batchLimit: STREAM_BATCH,
+              signal,
             });
             if (fetchAllGridImages.lastRequestId !== requestId) return;
             const pictures = body?.pictures ?? [];
@@ -1328,6 +1341,7 @@ export function useGridFetch(
         const countStartedAt = getNowMs();
         const countBody = await getPictureCount(
           `stack_leaders_only=true${_charSuffix}${_sortSuffix}${_formatSuffix}${_filterSuffix}`,
+          { signal },
         );
         if (fetchAllGridImages.lastRequestId !== requestId) return;
         fetchPhaseTimings.countMs = Math.max(0, getNowMs() - countStartedAt);
@@ -1421,6 +1435,7 @@ export function useGridFetch(
           streamPictures(streamQuery, {
             offset: 0,
             batchLimit: FIRST_BATCH,
+            signal,
           }),
         );
         // Tail batch: for collections where the gap exceeds TAIL_THRESHOLD.
@@ -1432,6 +1447,7 @@ export function useGridFetch(
                 streamPictures(streamQuery, {
                   offset: potentialLastBatchStart,
                   batchLimit: LAST_BATCH,
+                  signal,
                 }),
               )
             : Promise.resolve(null)
@@ -1504,6 +1520,7 @@ export function useGridFetch(
             streamPictures(streamQuery, {
               offset: bgOff,
               batchLimit: limit,
+              signal,
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;

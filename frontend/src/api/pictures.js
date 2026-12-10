@@ -167,13 +167,15 @@ export async function getPictureThumbnailBlob(id, { cacheBuster } = {}) {
  * grid uses it to size its placeholder scroll area before any row has loaded.
  *
  * @param {string} [query=""] - pre-encoded filter query string, no leading `?`.
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object>} the response body, whose `count` is the total.
  */
-export async function getPictureCount(query = "") {
+export async function getPictureCount(query = "", { signal } = {}) {
   const url = query
     ? `/pictures/count?${query}`
     : `/pictures/count`;
-  return unwrap(apiClient.get(url));
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
@@ -187,15 +189,15 @@ export async function getPictureCount(query = "") {
  * @param {Object} options
  * @param {number} options.offset
  * @param {number} options.batchLimit
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object>} the response body, whose `pictures` is the batch.
  */
 export async function streamPictures(
   query,
-  { offset, batchLimit },
+  { offset, batchLimit, signal },
 ) {
-  return unwrap(apiClient.get(
-    `/pictures/stream?${query}&offset=${offset}&batch_limit=${batchLimit}`,
-  ));
+  const url = `/pictures/stream?${query}&offset=${offset}&batch_limit=${batchLimit}`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
@@ -203,17 +205,19 @@ export async function streamPictures(
  *
  * @param {number|string} threshold - similarity cut-off.
  * @param {string} [query=""] - pre-encoded filter query string.
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Array<Object>>} the grouped pictures (the response body).
  */
 export async function getLikenessGroups(
   threshold,
   query = "",
+  { signal } = {},
 ) {
-  return unwrap(apiClient.get(
-    `/pictures/likeness-groups?threshold=${encodeURIComponent(threshold)}${
-      query ? `&${query}` : ""
-    }`,
-  ));
+  const url = `/pictures/likeness-groups?threshold=${encodeURIComponent(threshold)}${
+    query ? `&${query}` : ""
+  }`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
@@ -229,20 +233,22 @@ export async function getLikenessGroups(
  * @param {Object} [options]
  * @param {number} [options.topN=500]
  * @param {number} [options.threshold] - minimum likeness to include.
+ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
  * @returns {Promise<Array<Object>>} ranked matches (the response body).
  */
 export async function faceSearch(
   sourceFaceId,
-  { topN = 500, threshold } = {},
+  { topN = 500, threshold, signal } = {},
 ) {
   const params = new URLSearchParams({
     source_face_id: String(sourceFaceId),
     top_n: String(topN),
   });
   if (threshold != null) params.append("threshold", String(threshold));
-  return unwrap(apiClient.post(
-    `/pictures/face-search?${params.toString()}`,
-  ));
+  const url = `/pictures/face-search?${params.toString()}`;
+  return unwrap(
+    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
+  );
 }
 
 /**
@@ -269,6 +275,7 @@ export async function faceSearch(
  *   than the UI's default cut so the slider can be widened without a refetch.
  * @param {boolean} [options.excludeAssigned=true]
  * @param {boolean} [options.includeReferenceScores=true]
+ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
  * @returns {Promise<Array<Object>>} ranked matches (the response body).
  */
 export async function characterFaceSearch(
@@ -278,6 +285,7 @@ export async function characterFaceSearch(
     threshold = 0.5,
     excludeAssigned = true,
     includeReferenceScores = true,
+    signal,
   } = {},
 ) {
   const params = new URLSearchParams({
@@ -291,9 +299,10 @@ export async function characterFaceSearch(
   if (includeReferenceScores) {
     params.append("include_reference_scores", "true");
   }
-  return unwrap(apiClient.post(
-    `/pictures/face-search?${params.toString()}`,
-  ));
+  const url = `/pictures/face-search?${params.toString()}`;
+  return unwrap(
+    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
+  );
 }
 
 /**
@@ -311,9 +320,11 @@ export async function characterFaceSearch(
  * slider's useful range is unknown until `cohesion` comes back.
  *
  * @param {number|string} setId
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
  * @returns {Promise<Array<Object>>} ranked matches (the response body).
  */
-export async function setLikenessSearch(setId) {
+export async function setLikenessSearch(setId, { signal } = {}) {
   const params = new URLSearchParams({
     source_set_id: String(setId),
     top_n: "500",
@@ -321,9 +332,10 @@ export async function setLikenessSearch(setId) {
     exclude_set_id: String(setId),
     include_tag_counts: "true",
   });
-  return unwrap(apiClient.post(
-    `/pictures/likeness-search?${params.toString()}`,
-  ));
+  const url = `/pictures/likeness-search?${params.toString()}`;
+  return unwrap(
+    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
+  );
 }
 
 /**
@@ -336,11 +348,12 @@ export async function setLikenessSearch(setId) {
  * @param {Object} [options]
  * @param {number} [options.topN=500]
  * @param {number} [options.threshold=0.05]
+ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
  * @returns {Promise<Array<Object>>} ranked matches (the response body).
  */
 export async function likenessSearch(
   sourcePictureIds,
-  { topN = 500, threshold = 0.05 } = {},
+  { topN = 500, threshold = 0.05, signal } = {},
 ) {
   const params = new URLSearchParams();
   sourcePictureIds.forEach((id) =>
@@ -348,9 +361,10 @@ export async function likenessSearch(
   );
   params.append("top_n", String(topN));
   params.append("threshold", String(threshold));
-  return unwrap(apiClient.post(
-    `/pictures/likeness-search?${params.toString()}`,
-  ));
+  const url = `/pictures/likeness-search?${params.toString()}`;
+  return unwrap(
+    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
+  );
 }
 
 /**
@@ -362,12 +376,15 @@ export async function likenessSearch(
  * @param {number} [options.topN=10000]
  * @param {string} [options.query=""] - pre-encoded filter query string to
  *   narrow the search to the current scope.
+ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
  * @returns {Promise<Array<Object>>} the matching pictures (the response body).
  */
-export async function searchPictures(text, { topN = 10000, query = "" } = {}) {
-  return unwrap(apiClient.get(
-    `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`,
-  ));
+export async function searchPictures(
+  text,
+  { topN = 10000, query = "", signal } = {},
+) {
+  const url = `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
@@ -1061,17 +1078,19 @@ export async function clearGuestScoreSession() {
  * @param {boolean} [options.onlyDeleted] - read them from the Scrapheap.
  * @param {string} [options.viewQuery] - a listing query string to narrow the
  *   ids by (the grid's own view): only ids the view would list come back.
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Array<Object>>} the pictures (the response body).
  */
 export async function listPicturesByIds(
   ids,
-  { fields, onlyDeleted, viewQuery } = {},
+  { fields, onlyDeleted, viewQuery, signal } = {},
 ) {
   const params = new URLSearchParams(viewQuery);
   ids.forEach((id) => params.append("id", String(id)));
   if (fields) params.set("fields", fields);
   if (onlyDeleted) params.set("only_deleted", "true");
-  return unwrap(apiClient.get(`/pictures?${params.toString()}`));
+  const url = `/pictures?${params.toString()}`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**

@@ -129,6 +129,38 @@ describe("useGridFetch sort-progress lifecycle", () => {
   });
 });
 
+describe("useGridFetch: leaving a view while it loads", () => {
+  beforeEach(() => {
+    getPictureCount.mockReset();
+    streamPictures.mockReset();
+    getPictureCount.mockResolvedValue({ count: 2 });
+  });
+
+  it("cancels the left view's reads, without reporting a failure", async () => {
+    // Settles only when cancelled, as a read the server is slow to answer.
+    streamPictures
+      .mockImplementationOnce(
+        (_query, { signal }) =>
+          new Promise((_resolve, reject) =>
+            signal?.addEventListener("abort", () =>
+              reject(new Error("canceled")),
+            ),
+          ),
+      )
+      .mockResolvedValueOnce({ pictures: [{ id: 101 }, { id: 102 }] });
+    const { grid } = makeHarness();
+
+    const left = grid.fetchAllGridImages({ force: true });
+    await vi.waitFor(() => expect(streamPictures).toHaveBeenCalledTimes(1));
+    useFilterStore().favouriteOnlyFilter = true;
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(streamPictures.mock.calls[0][1].signal?.aborted).toBe(true);
+    await left;
+    expect(grid.imagesError.value).toBeNull();
+  });
+});
+
 describe("useGridFetch streaming path", () => {
   beforeEach(() => {
     vi.clearAllMocks();
