@@ -1084,7 +1084,9 @@ def test_restore_resource_picture_replaces_dependents(server):
         # Snapshot state for pic: 2 tags, 1 face, member of set_a.
         session.add(Tag(picture_id=pic.id, tag="keep1"))
         session.add(Tag(picture_id=pic.id, tag="keep2"))
-        session.add(Face(picture_id=pic.id, frame_index=0, face_index=0))
+        session.add(
+            Face(picture_id=pic.id, frame_index=0, face_index=0, model_pack="buffalo_l")
+        )
         set_a = PictureSet(name="set_a")
         session.add(set_a)
         session.commit()
@@ -1136,7 +1138,8 @@ def test_restore_resource_picture_replaces_dependents(server):
         )
         live_faces = session.exec(
             text(
-                "SELECT id, frame_index, face_index FROM face WHERE picture_id = :pid"
+                "SELECT id, frame_index, face_index, model_pack FROM face "
+                "WHERE picture_id = :pid"
             ).bindparams(pid=pic.id)
         ).all()
         live_psm_set_ids = [
@@ -1161,6 +1164,7 @@ def test_restore_resource_picture_replaces_dependents(server):
     # Faces: only the snapshot's one face remains; live-added face is gone.
     assert len(live_faces) == 1, f"got {len(live_faces)} faces, expected 1"
     assert live_faces[0].frame_index == 0
+    assert live_faces[0].model_pack == "buffalo_l"
     # PSM: only the snapshot's set_a membership, not the live set_b membership.
     assert live_psm_set_ids == [set_a_id], (
         f"expected membership in [{set_a_id}], got {live_psm_set_ids}"
