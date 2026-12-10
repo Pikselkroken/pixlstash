@@ -1343,6 +1343,33 @@ def select_pictures_for_listing(
             if not allowed:
                 return _empty_result()
             query_params["id"] = allowed
+    if set_filter_ids:
+        set_candidate_ids = server.vault.db.run_immediate_read_task(
+            _set_candidate_ids_for_session
+        )
+        if not set_candidate_ids:
+            return _empty_result()
+        existing_ids = query_params.get("id")
+        # `existing_ids` may already be `[]` -- a real "nothing matches
+        # this token's scope" result computed by scope_picture_id/
+        # shared_only/split above -- which is falsy but distinct from "no
+        # id filter was ever set" (None). `is not None` preserves that
+        # distinction; a plain truthiness check would treat the
+        # already-empty scope intersection as unset and hand back every
+        # picture in the set, discarding the scope narrowing.
+        if existing_ids is not None:
+            # existing_ids may be a list of strings (query params, or ids
+            # populated by an earlier filter such as scope_picture_id,
+            # shared_only, or split -- all of which stringify their ids),
+            # while set_candidate_ids is always set[int]. Intersecting the
+            # two directly with mismatched types silently yields an empty
+            # set every time, which is why a scoped token's ?split= query
+            # came back empty instead of narrowed. Normalize to int first.
+            existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+            query_params["id"] = list(existing_id_set & set_candidate_ids)
+        else:
+            query_params["id"] = list(set_candidate_ids)
+
     if character_id == "UNASSIGNED":
         unassigned_project_id = None
         unassigned_project_only = False
@@ -1510,33 +1537,6 @@ def select_pictures_for_listing(
         )
         pics = _record_sql_count(pics)
     else:
-        if set_filter_ids:
-            set_candidate_ids = server.vault.db.run_immediate_read_task(
-                _set_candidate_ids_for_session
-            )
-            if not set_candidate_ids:
-                return _empty_result()
-            existing_ids = query_params.get("id")
-            # `existing_ids` may already be `[]` -- a real "nothing matches
-            # this token's scope" result computed by scope_picture_id/
-            # shared_only/split above -- which is falsy but distinct from "no
-            # id filter was ever set" (None). `is not None` preserves that
-            # distinction; a plain truthiness check would treat the
-            # already-empty scope intersection as unset and hand back every
-            # picture in the set, discarding the scope narrowing.
-            if existing_ids is not None:
-                # existing_ids may be a list of strings (query params, or ids
-                # populated by an earlier filter such as scope_picture_id,
-                # shared_only, or split -- all of which stringify their ids),
-                # while set_candidate_ids is always set[int]. Intersecting the
-                # two directly with mismatched types silently yields an empty
-                # set every time, which is why a scoped token's ?split= query
-                # came back empty instead of narrowed. Normalize to int first.
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
-                query_params["id"] = list(existing_id_set & set_candidate_ids)
-            else:
-                query_params["id"] = list(set_candidate_ids)
-
         if character_id is not None and character_id != "":
 
             def get_picture_ids_for_character(session, character_id):
