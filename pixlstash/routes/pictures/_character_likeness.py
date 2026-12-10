@@ -33,7 +33,7 @@ from pixlstash.scoring import (
     pack_reference_blobs,
     select_reference_faces_for_character,
 )
-from pixlstash.utils.query.predicate_filter import numeric_id
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     fetch_scope_allowed_character_ids,
@@ -107,7 +107,7 @@ class BatchCharacterLikenessRequest(BaseModel):
     reference_character_id: int = Field(
         ...,
         ge=1,
-        le=2**63 - 1,
+        le=_SQLITE_MAX_INT,
         description=(
             "Id of the character whose reference faces define the likeness "
             "target. Each picture's faces are scored against this character's "
@@ -235,7 +235,7 @@ def register_routes(router, server):
     def get_picture_character_likeness(
         request: Request,
         id: str,
-        reference_character_id: int = Query(..., ge=1, le=2**63 - 1),
+        reference_character_id: int = Query(..., ge=1, le=_SQLITE_MAX_INT),
         character_id: str = Query(None),
     ):
         try:
@@ -696,7 +696,7 @@ def register_routes(router, server):
         reference_character_id: int = Form(
             ...,
             ge=1,
-            le=2**63 - 1,
+            le=_SQLITE_MAX_INT,
             description="Character to score each uploaded image's face(s) against.",
         ),
         combine: str = Form(

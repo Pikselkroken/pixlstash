@@ -42,7 +42,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_count,
     open_search_image,
 )
-from pixlstash.utils.query.predicate_filter import numeric_id
+from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     collect_set_filter_ids,
@@ -263,7 +263,7 @@ def register_routes(router, server):
         source_character_id: int | None = Query(
             None,
             ge=1,
-            le=2**63 - 1,
+            le=_SQLITE_MAX_INT,
             description=(
                 "Use this character's reference faces as the query, so the search "
                 "finds more pictures of that person. Combine defaults to `max` for "
@@ -273,7 +273,7 @@ def register_routes(router, server):
         exclude_character_id: int | None = Query(
             None,
             ge=1,
-            le=2**63 - 1,
+            le=_SQLITE_MAX_INT,
             description=(
                 "Drop pictures that already contain a face assigned to this "
                 "character. Pair it with `source_character_id` to search for only "
