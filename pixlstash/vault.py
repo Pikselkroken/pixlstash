@@ -3177,9 +3177,10 @@ class Vault:
             session, suppressed_ids=suppressed_ids
         )
 
-    @staticmethod
-    def _count_pending_likeness_parameters(session: Session) -> int:
-        return LikenessParameterUtils.count_pending_parameters(session)
+    def _count_pending_likeness_parameters(self, session: Session) -> int:
+        return LikenessParameterUtils.count_pending_parameters(
+            session, self.db.unprocessable_images.active_suppressed_ids()
+        )
 
     def _count_missing_text_score(self, session: Session) -> int:
         """Mirrors ``MissingTextScoreFinder._fetch_candidates``, so the row can reach 0."""
