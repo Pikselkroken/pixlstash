@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import tempfile
+import threading
 import time
 
 from fastapi.testclient import TestClient
@@ -17,7 +18,7 @@ from pixlstash.utils.service.picture_stats import (
     get_cached_picture_stats,
 )
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -390,6 +391,66 @@ def test_stats_cache_expires_after_ttl(monkeypatch):
             "Stats should be recomputed after TTL expires"
         )
     finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_burst_of_stats_reads_leaves_connections_and_threads_free(monkeypatch):
+    """Stats reads past two wait holding neither a pooled connection nor a
+    worker thread, so other reads still answer during a burst."""
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    release = threading.Event()
+    holding = []
+    count_basics = picture_stats_module._compute_basic_counts
+
+    def held(session, pic_subq, params):
+        # The session keeps the connection its first query took until it closes.
+        counts = count_basics(session, pic_subq, params)
+        holding.append(params)
+        release.wait(60)
+        return counts
+
+    threads = []
+    answers = []
+    try:
+        _upload_picture(client, "Bad1.png")
+        quiesce_background_work(server)
+        monkeypatch.setattr(picture_stats_module, "_compute_basic_counts", held)
+        # Inside ``with`` every request shares one event loop and its 40 worker
+        # threads, as under uvicorn; outside it each request gets a loop of its own.
+        with client:
+            try:
+                for i in range(45):
+                    threads.append(
+                        threading.Thread(
+                            target=client.get, args=(f"/pictures/stats?_r={i}",)
+                        )
+                    )
+                    threads[-1].start()
+                deadline = time.monotonic() + 10
+                while len(holding) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                # Time for the other reads to queue behind the first two.
+                time.sleep(1)
+                probe = threading.Thread(
+                    target=lambda: answers.append(
+                        client.get("/pictures/count").status_code
+                    )
+                )
+                threads.append(probe)
+                probe.start()
+                probe.join(5)
+                assert len(holding) == 2
+                assert answers == [200]
+            finally:
+                release.set()
+                for thread in threads:
+                    thread.join(60)
+    finally:
+        release.set()
+        clear_stats_cache()
         server.close()
         temp_dir.cleanup()
         gc.collect()

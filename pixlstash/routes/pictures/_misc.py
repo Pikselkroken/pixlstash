@@ -2,6 +2,8 @@ import os
 from collections import defaultdict, deque
 from datetime import datetime
 
+import anyio
+from anyio.lowlevel import RunVar
 from fastapi import (
     Body,
     HTTPException,
@@ -16,6 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
 from typing import Literal, Optional
 
+from pixlstash.auth import _loop_limiter
 from pixlstash.db_models import (
     Face,
     Picture,
@@ -70,6 +73,13 @@ from ._helpers import (
 
 
 logger = get_logger(__name__)
+
+# A stats read holds one of the vault's pooled connections for nearly its whole
+# run, and the stats panel sends one per section it shows. This many run at
+# once, on worker threads apart from the ones sync routes run on; the rest wait
+# on the event loop and hold neither.
+_STATS_READ_SLOTS = 2
+_stats_read_limiter: RunVar[anyio.CapacityLimiter] = RunVar("_stats_read_limiter")
 
 
 class SortMechanismResponse(BaseModel):
@@ -1226,7 +1236,14 @@ def register_routes(router, server):
         description="Returns tag statistics for the current view filter, cached for 60 seconds.",
         response_model=PictureStatsResponse,
     )
-    def get_picture_stats(request: Request):
+    async def get_picture_stats(request: Request):
+        return await anyio.to_thread.run_sync(
+            _picture_stats,
+            request,
+            limiter=_loop_limiter(_stats_read_limiter, _STATS_READ_SLOTS),
+        )
+
+    def _picture_stats(request: Request) -> dict:
         cache_key = str(sorted(request.query_params.multi_items()))
 
         # Include scope identity in the cache key to prevent cross-token cache
