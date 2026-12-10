@@ -184,6 +184,7 @@ class ImageUtils:
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 info = img.info or {}
                 png_text = {}
@@ -259,6 +260,7 @@ class ImageUtils:
     @functools.lru_cache(maxsize=512)
     def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
         try:
+            require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
@@ -850,6 +852,7 @@ class ImageUtils:
         loading full pixel data.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 w, h = img.size
                 mode = img.mode
@@ -882,6 +885,7 @@ class ImageUtils:
     def load_image_or_video(file_path):
         """Load an image or video (first frame) and return an RGB numpy array."""
         try:
+            require_regular_file(file_path)
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
@@ -914,6 +918,7 @@ class ImageUtils:
         The returned array has its longest side <= ``max_side``.
         """
         try:
+            require_regular_file(file_path)
             arr = None
             try:
                 with Image.open(file_path) as img:
@@ -1565,6 +1570,7 @@ class ImageUtils:
         Returns ``(None, 1.0)`` on failure.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # The full-size long edge, from the header (no pixel decode). A
                 # turn keeps the long edge, so this holds whether ``img.size``
