@@ -7610,6 +7610,10 @@ it. Top to bottom:
   **one action**: Move where the server says `relocatable`, Forget where the
   owner associated the folder, and an invisible placeholder otherwise so the
   column holds. No glyph, no scan age, no per-row scan.
+- **A folder the path rules refuse**, pinned or listed, gets a line of its own
+  under its path in the error colour: `Not scanned.` and the server's
+  `refused` reason (backend §25.13). The download card leaves it to the default
+  card while the two are one folder.
 - **The foot**: `N folders · size`, and a status line where Rescan all used to
   be: `Kept up to date as models are added or removed`, or `Scanning N folders…`
   while the server is scanning. There is nothing to press.
