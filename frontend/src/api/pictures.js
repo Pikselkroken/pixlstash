@@ -366,7 +366,7 @@ export async function likenessSearch(
  */
 export async function searchPictures(text, { topN = 10000, query = "" } = {}) {
   return unwrap(apiClient.get(
-    `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`,
+    `/pictures/search?query=${encodeURIComponent(text)}&limit=${topN}${query ? `&${query}` : ""}`,
   ));
 }
 

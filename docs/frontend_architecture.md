@@ -1535,10 +1535,10 @@ id, and `generation_input` locks an image by sha256 **and** id, so a picture
 that was never imported cannot be locked.
 
 **Two ceilings, both stated on screen.** The browse path pages at 120 with
-`Show more`. The search path has no server-side ceiling to inherit — `GET
-/pictures/search` ignores `top_n` and defaults its `limit` to `sys.maxsize` —
-and this grid is not virtualised, so the cap is applied client-side and the
-panel says it cut the list. The browse path also asks for an explicit
+`Show more`. The search path inherits only the main grid's ceiling —
+`searchPictures` asks `GET /pictures/search` for at most 10,000 rows as
+`limit` — and this grid is not virtualised, so the cap is applied client-side
+and the panel says it cut the list. The browse path also asks for an explicit
 `fields=id,file_path` rather than `fields=grid`, because the route reads `grid`
 as "this is the picture grid" and silently forces `stack_leaders_only`: a picker
 that could not offer a stacked variant, and whose browse and search results

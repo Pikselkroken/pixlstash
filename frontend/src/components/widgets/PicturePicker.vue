@@ -334,9 +334,8 @@ const emit = defineEmits(["close", "pick"]);
 // a 28k-picture library is narrowed; paging is the honest fallback, never the
 // route, which is why `Show more` is a button rather than an infinite scroll.
 const BATCH = 120;
-// The same ceiling for search, which needs one imposed HERE: `GET
-// /pictures/search` ignores `top_n` and defaults its `limit` to `sys.maxsize`,
-// so a loose query answers with every picture that clears the server's match
+// The same ceiling for search, which needs one imposed HERE: `searchPictures`
+// asks for up to 10,000 of the pictures that clear the server's match
 // floors and this grid is not virtualised. Cut, and SAID (see `capped` below) -
 // a silent truncation reads as "that is all there is".
 const SEARCH_CAP = 120;
@@ -636,7 +635,7 @@ async function load({ append = false } = {}) {
     }
     if (text) {
       // Search answers in one shot, so there is nothing to page through - and
-      // no ceiling on the way back either, so one is applied here.
+      // its ceiling is the main grid's, so this list's own is applied here.
       const rows = await searchPictures(text, { query: scopeParams().toString() });
       if (seq !== loadSeq) return;
       let all = Array.isArray(rows) ? rows : [];
