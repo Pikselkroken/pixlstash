@@ -917,6 +917,17 @@ describe("the view-changed pill while the tagger runs", () => {
     host = null;
     expect(wsStore.sortChangedExternalIds).toEqual([]);
   });
+
+  // useGridRealtimeSync raises this pill straight on the store, for a smart
+  // score that lands on a fresh import under a smart-score sort.
+  it("does not offer a picture the new-pictures pill holds", () => {
+    const { wsStore } = mountApi();
+    wsStore.addPendingExternalImportIds([5, 6]);
+
+    wsStore.addSortChangedExternalIds([5, 7]);
+
+    expect(wsStore.sortChangedExternalIds).toEqual([7]);
+  });
 });
 
 describe("useUpdatesSocket: the grid adapter", () => {

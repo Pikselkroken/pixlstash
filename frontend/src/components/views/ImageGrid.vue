@@ -457,7 +457,7 @@
           variant="primary"
           icon-left="image-plus-outline"
           data-testid="pending-imports-pill"
-          @click="emit('load-pending-imports')"
+          @click="handlePendingImportsPillClick"
         >
           <!-- The click runs the search again, and the new pictures may not
                match it: say what the click does, not that they will show. -->
@@ -2802,8 +2802,7 @@ watch(
 
 // Count the pill's pictures as seen so the reload its click asks for does not
 // flash them as new. An id the New pictures pill also holds is a real import
-// (a scan's bare change or a smart-score recompute can put it in both), so it
-// keeps its flash.
+// (one this pill took before that pill did), so it keeps its flash.
 function handleSortChangedPillClick() {
   const imports = new Set(wsStore.pendingExternalImportIds);
   for (const id of wsStore.sortChangedExternalIds) {
@@ -2811,6 +2810,21 @@ function handleSortChangedPillClick() {
     previousImageIds.add(getPictureId(id));
   }
   emit("load-sort-changed");
+}
+
+// The insert skips a picture the grid already shows, and a load that was
+// running when an import arrived can show it while this pill still holds it:
+// the View changed externally reload places it, with any change since.
+function handlePendingImportsPillClick() {
+  const shown = new Set(
+    lastFetchedGridImages.value.map((img) => getPictureId(img?.id)),
+  );
+  const held = wsStore.pendingExternalImportIds;
+  if (held.some((id) => shown.has(getPictureId(id)))) {
+    handleSortChangedPillClick();
+    return;
+  }
+  emit("load-pending-imports");
 }
 
 watch(
