@@ -732,6 +732,11 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             "project": ([("project_id", project_id)], [scored]),
             "min score": ([("min_score", 3)], [scored]),
             "max score": ([("max_score", 4)], [in_person]),
+            # With a range, unscored adds the unrated to it, also once sorted.
+            "max score or unscored, sorted": (
+                [("max_score", 4), ("unscored", 1), ("sort", "DATE")],
+                [in_person, in_library],
+            ),
             "smart score": ([("smart_score_bucket", "4-5")], [in_library]),
             # Bad2.png is 1792x2304, the only one of 4 megapixels or more.
             "resolution": ([("resolution_bucket", "4-8mp")], [in_person]),

@@ -523,6 +523,9 @@ def find_pictures_by_text(
             only_deleted=only_deleted,
             id=list(score_map.keys()),
             min_score=min_score,
+            # Beside a range, unscored adds the unrated to it; alone it is the
+            # unrated only, so dropping the range here would drop rated matches.
+            max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
             colour_filter=colour_filter or None,
