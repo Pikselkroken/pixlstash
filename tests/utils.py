@@ -2,6 +2,7 @@ import contextlib
 import functools
 import json
 import os
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -16,7 +17,7 @@ import cv2
 import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import func, update
+from sqlalchemy import event, func, update
 from sqlmodel import delete, select, text
 
 from pixlstash.db_models import User, UserToken
@@ -411,6 +412,24 @@ def let_next_insert_reuse_id(server, model, row_id: int) -> None:
         session.commit()
 
     server.vault.db.run_task(_rewind)
+
+
+@contextlib.contextmanager
+def sqlite_variable_limit(server, limit: int = 999):
+    """Pin every vault connection's bound-variable limit to *limit* (999 is
+    SQLite's default before 3.32), so a thousand ids are past it."""
+    engine = server.vault.db._engine
+
+    def _set_limit(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+
+    event.listen(engine, "connect", _set_limit)
+    engine.dispose()
+    try:
+        yield
+    finally:
+        event.remove(engine, "connect", _set_limit)
+        engine.dispose()
 
 
 _SHARE_TARGET_MODELS = {

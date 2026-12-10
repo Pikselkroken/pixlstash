@@ -104,11 +104,11 @@ from pixlstash.services.workflow_hash import asset_reference, normalized_filenam
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
-from tests.test_scrapheap_retention import _sqlite_variable_limit
 from tests.utils import (
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
+    sqlite_variable_limit,
     upload_pictures_and_wait,
 )
 from tests.workflow_graphs import make_graph
@@ -2458,7 +2458,7 @@ class TestResourceScopedReadTokenIsolation:
             raise_server_exceptions=False,
             cookies=env.owner_client.cookies,
         )
-        with _sqlite_variable_limit(env.server):
+        with sqlite_variable_limit(env.server):
             projects, people = [
                 owner.post(f"{API}/{kind}/membership", json={"picture_ids": selection})
                 for kind in ("projects", "characters")
@@ -4619,7 +4619,7 @@ class TestResourceScopedReadTokenIsolation:
         paths = ("/pictures/comfyui_models", "/pictures/comfyui_loras", "/tags")
         env.server.vault.db.run_task(_fill_set_a)
         try:
-            with _sqlite_variable_limit(env.server):
+            with sqlite_variable_limit(env.server):
                 answers = {
                     name: [client.get(f"{API}{path}") for path in paths]
                     for name, client in (("link", link), ("owner", env.owner_client))
