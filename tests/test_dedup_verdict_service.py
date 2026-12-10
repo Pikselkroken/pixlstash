@@ -737,6 +737,38 @@ def test_auto_stack_reads_its_copies_faces_in_one_query(server):
     assert pending == [alice] * 4
 
 
+def test_auto_stack_holds_no_planned_group_across_its_commits(server):
+    """Every commit expires each row the session holds, so a run that keeps its
+    planned groups across one commit per group pays groups x groups expiries."""
+    _seed(
+        server,
+        [{"pixel_sha": sha} for sha in ("aaa", "aaa", "bbb", "bbb", "ccc", "ccc")],
+    )
+    _scan(server)
+
+    def run(session):
+        held = []
+
+        def record(committing):
+            held.append(
+                sum(
+                    isinstance(obj, DedupGroup)
+                    for obj in committing.identity_map.values()
+                )
+            )
+
+        event.listen(session, "before_commit", record)
+        try:
+            verdicts.bulk_auto_stack_in_session(session, None, None, False, None)
+        finally:
+            event.remove(session, "before_commit", record)
+        return held
+
+    held = _run(server, run)
+
+    assert held and max(held) == 1
+
+
 # ── keep separate, and the memory ─────────────────────────────────────────────
 
 

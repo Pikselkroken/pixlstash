@@ -1616,7 +1616,12 @@ def bulk_auto_stack_in_session(
         handle.
     """
     scope = scope or DedupScope()
-    query = select(DedupGroup).where(
+    # Each group's verdict commits, and every commit expires each ORM row the
+    # session holds, so G planned groups held across G commits cost G * G
+    # expiries. The run plans from (id, signature) rows instead; only the dry
+    # run, which commits nothing, reads whole groups.
+    columns = (DedupGroup,) if dry_run else (DedupGroup.id, DedupGroup.signature)
+    query = select(*columns).where(
         DedupGroup.resolved.is_(False),
         DedupGroup.tier == TIER_EXACT,
         # THE SAME filter the queue list, the badge and the tier counts apply.
