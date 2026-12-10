@@ -854,9 +854,16 @@ class FaceExtractionTask(BaseTask):
                             img.shape[0],
                             face_expand_fraction,
                         )
+                        detail_bbox = Face.widen_face_bbox(
+                            face.bbox,
+                            img.shape[1],
+                            img.shape[0],
+                            face_expand_fraction,
+                        )
                         # Scale bbox from loaded-image space to original pixel space.
                         if inv_scale != 1.0 and expanded_bbox:
                             expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                            detail_bbox = [v * inv_scale for v in detail_bbox]
                         features_bytes = None
                         if hasattr(face, "embedding") and face.embedding is not None:
                             features_bytes = face.embedding.astype("float32").tobytes()
@@ -865,6 +872,7 @@ class FaceExtractionTask(BaseTask):
                                 picture_id=pic.id,
                                 face_index=-1,
                                 bbox=expanded_bbox,
+                                detail_bbox=detail_bbox,
                                 character_id=None,
                                 frame_index=0,
                                 features=features_bytes,
@@ -941,17 +949,25 @@ class FaceExtractionTask(BaseTask):
                                     file_path,
                                     frame_index,
                                 )
+                            detail_bbox = Face.widen_face_bbox(
+                                face.bbox,
+                                frame.shape[1],
+                                frame.shape[0],
+                                face_expand_fraction,
+                            )
                             if frame_index == 0:
                                 # Loaded-frame space, matching first_frame.
                                 first_bboxes.append(expanded_bbox)
                             # Scale bbox from loaded-frame space to source pixels.
                             if inv_scale != 1.0 and expanded_bbox:
                                 expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                                detail_bbox = [v * inv_scale for v in detail_bbox]
                             face_objects.append(
                                 Face(
                                     picture_id=pic.id,
                                     face_index=-1,
                                     bbox=expanded_bbox,
+                                    detail_bbox=detail_bbox,
                                     character_id=None,
                                     frame_index=frame_index,
                                     features=features_bytes,

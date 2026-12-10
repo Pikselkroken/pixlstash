@@ -3600,11 +3600,15 @@ puts the run's prompt (`string_a`) before the expression its describer reads
 off the crop, and `prompt_text_target` writes a typed prompt into `string_a`
 rather than cutting the joined text. Its mask is the run's `selection`: the
 Edit tab's Detail face tool sends a face's box from
-`POST /pictures/{id}/faces/detail-boxes` (a POST because it queues GPU
-work), which re-runs detection on the
-extractor's 512 px copy and answers each stored face's box widened without
+`POST /pictures/{id}/faces/detail-boxes` (a POST because it can queue GPU
+work and write), which answers each stored face's box widened without
 the 64 px round-up (`services.face_detail_boxes`); the stored box is 2.7 to
-several times the area on a small face and turns the head when redrawn. A stored
+several times the area on a small face and turns the head when redrawn.
+Face extraction, the drawn-face pass and the model refresh store that box
+as `Face.detail_bbox` (a box drawn by hand stores itself; a rotate turns it),
+so the route reads it. Only a picture with a face stored before the column
+re-runs detection on the extractor's 512 px copy, and the boxes it finds are
+kept, so that happens once per picture. A stored
 document is capped at `MAX_WORKFLOW_FILE_BYTES` serialised (413). Its saved recipes stay, unfiled. An automatic id
 is a 409: hide it instead.
 
