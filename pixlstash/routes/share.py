@@ -172,8 +172,9 @@ def create_router(server) -> APIRouter:
                     pil_img.save(buf, format=out_fmt, **save_kwargs)
                     content = buf.getvalue()
                     if strip:
-                        # A ValueError (a file that cannot be walked) is the
-                        # 500 below: it cannot be promised clean.
+                        # A ValueError (a file that cannot be walked) falls to
+                        # this block's ``except Exception``: logged with the
+                        # picture id and answered 500, never sent unstripped.
                         content = strip_shared_metadata(content, what)
                     return Response(
                         content=content,
