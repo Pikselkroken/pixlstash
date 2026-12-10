@@ -10,6 +10,7 @@ from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
 from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
+from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 
 
@@ -354,14 +355,21 @@ def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
     )
 
 
-def test_a_picture_tagged_outside_the_preload_is_turned_upright(tmp_path):
-    """A picture the tag preload did not hold is loaded by the built-in
-    tagger's own fallback or the WD14 dataset; both turn a photo stored on its
-    side upright, as the preload does."""
+@pytest.fixture
+def sideways_photo(tmp_path):
+    """A photo stored 40x20 with EXIF orientation 6, so it is shown 20x40."""
     path = str(tmp_path / "sideways.jpg")
     exif = Image.Exif()
     exif[0x0112] = 6  # stored landscape, shown portrait
     Image.new("RGB", (40, 20), "black").save(path, quality=90, exif=exif)
+    return path
+
+
+def test_a_picture_tagged_outside_the_preload_is_turned_upright(sideways_photo):
+    """A picture the tag preload did not hold is loaded by the built-in
+    tagger's own fallback or the WD14 dataset; both turn a photo stored on its
+    side upright, as the preload does."""
+    path = sideways_photo
     seen = []
 
     def tag_items(items, **_kwargs):
@@ -385,3 +393,37 @@ def test_a_picture_tagged_outside_the_preload_is_turned_upright(tmp_path):
     # A portrait picture is padded to a square at its sides, not above and below.
     white = prepped == 255
     assert white.all(axis=(0, 2)).any() and not white.all(axis=(1, 2)).any()
+
+
+def test_tag_scores_and_the_tagger_plugin_turn_a_picture_upright(sideways_photo):
+    """The tag score pass and the built-in tagger plugin load a picture the
+    preload did not hold themselves; both turn a photo stored on its side
+    upright, as the preload does."""
+    seen = []
+
+    def record(items, **_kwargs):
+        seen.extend(image.size for _key, image in items)
+        return {}
+
+    service = SimpleNamespace(
+        is_loaded=lambda: True,
+        score_items=record,
+        tag_and_score_items=lambda items, **_kwargs: (record(items), {}),
+        _image_size_full=448,
+    )
+    workflow = TaggingWorkflow(
+        engine=SimpleNamespace(
+            pixlstash_tagger_service=service,
+            wd14_service=None,
+            lifecycle=SimpleNamespace(ensure_tagging_ready=lambda *_args: True),
+        ),
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+    plugin = PixlStashTaggerPlugin()
+    plugin.bind_service(service)
+
+    workflow.score_images_custom([sideways_photo])
+    plugin.tag_images([sideways_photo], {})
+
+    assert seen == [(20, 40), (20, 40)]

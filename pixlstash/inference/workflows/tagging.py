@@ -369,7 +369,7 @@ class TaggingWorkflow:
             try:
                 img = preloaded_map.get(path)
                 if img is None:
-                    img = Image.open(path).convert("RGB")
+                    img = exif_transposed(Image.open(path)).convert("RGB")
                 items.append((path, img))
             except Exception as exc:
                 logger.error("Could not load %s for scoring: %s", path, exc)
