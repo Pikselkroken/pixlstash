@@ -184,6 +184,7 @@ class ImageUtils:
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 info = img.info or {}
                 png_text = {}
@@ -259,6 +260,7 @@ class ImageUtils:
     @functools.lru_cache(maxsize=512)
     def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
         try:
+            require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
@@ -850,6 +852,7 @@ class ImageUtils:
         loading full pixel data.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 w, h = img.size
                 mode = img.mode
