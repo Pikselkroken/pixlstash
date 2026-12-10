@@ -26,7 +26,7 @@ from pixlstash.tasks import (
     watch_folder_import_task,
 )
 from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
-from pixlstash.utils import reference_folder_validator
+from pixlstash.utils import caption_file_utils, path_utils, reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.utils import named_pipe
 
@@ -365,7 +365,7 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
     could never become a candidate again. The fix has the task report the failed
     path back to the finder, which forgets it and re-discovers it on the next
     scan. We simulate the transient failure by making
-    ``ImageUtils.calculate_hash_from_file_path`` raise once for the target file,
+    ``ImageUtils.calculate_hash_from_file`` raise once for the target file,
     then succeed, and assert the file is eventually imported.
     """
     from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -400,10 +400,10 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         # and on Windows the temp directory's short name resolves to its
         # long one.
         target_normcase = os.path.normcase(os.path.realpath(target_dst))
-        real_calculate_hash = ImageUtils.calculate_hash_from_file_path
+        real_calculate_hash = ImageUtils.calculate_hash_from_file
         failed_once = {"done": False}
 
-        def flaky_calculate_hash(file_path):
+        def flaky_calculate_hash(handle, file_path):
             if (
                 not failed_once["done"]
                 and os.path.normcase(os.path.realpath(file_path)) == target_normcase
@@ -412,11 +412,11 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
                 raise PermissionError(
                     f"[Errno 13] Permission denied (simulated): {file_path}"
                 )
-            return real_calculate_hash(file_path)
+            return real_calculate_hash(handle, file_path)
 
         monkeypatch.setattr(
             ImageUtils,
-            "calculate_hash_from_file_path",
+            "calculate_hash_from_file",
             staticmethod(flaky_calculate_hash),
         )
 
@@ -762,15 +762,15 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
-        real_calculate_hash = ImageUtils.calculate_hash_from_file_path
+        real_calculate_hash = ImageUtils.calculate_hash_from_file
 
-        def hash_then_stop(file_path):
+        def hash_then_stop(handle, file_path):
             task.on_cancel()
-            return real_calculate_hash(file_path)
+            return real_calculate_hash(handle, file_path)
 
         # The stop lands while the first file is read, so it is imported.
         monkeypatch.setattr(
-            ImageUtils, "calculate_hash_from_file_path", staticmethod(hash_then_stop)
+            ImageUtils, "calculate_hash_from_file", staticmethod(hash_then_stop)
         )
         task.run()
         unreached = task.candidate_paths[1:]
@@ -846,7 +846,7 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
         written = []
-        real_create = ImageUtils.create_picture_from_file
+        real_create = ImageUtils.create_picture_from_bytes
         real_run_task = db.run_task
 
         def create_and_note(*args, **kwargs):
@@ -861,7 +861,7 @@ def test_an_import_whose_save_fails_leaves_no_copy_and_is_offered_again(
 
         with monkeypatch.context() as patched:
             patched.setattr(
-                ImageUtils, "create_picture_from_file", staticmethod(create_and_note)
+                ImageUtils, "create_picture_from_bytes", staticmethod(create_and_note)
             )
             patched.setattr(db, "run_task", the_save_fails)
             with pytest.raises(sqlite3.OperationalError) as failed:
@@ -1550,9 +1550,10 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
         _link_folder(tmp_path / "probe", elsewhere, link)
     except (OSError, NotImplementedError):
         pytest.skip(f"{link}s are not available here")
-    create_picture = ImageUtils.create_picture_from_file
+    create_picture = ImageUtils.create_picture_from_bytes
     resolves_within = watch_folder_import_task._resolves_within
     checked = os.path.realpath(held)
+    refused = []
 
     def swap():
         swapped.rename(tmp_path / "scanned")
@@ -1560,7 +1561,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
 
     def create_then_swap(**kwargs):
         picture = create_picture(**kwargs)
-        swap()
+        _swap_unless_held_open(swap, refused)
         return picture
 
     def check_then_swap(path, folder):
@@ -1578,7 +1579,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
         task = finder._find_task_from_db(rows)
         if moment == "read":
             monkeypatch.setattr(
-                ImageUtils, "create_picture_from_file", create_then_swap
+                ImageUtils, "create_picture_from_bytes", create_then_swap
             )
         else:
             monkeypatch.setattr(
@@ -1586,6 +1587,8 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
             )
         task.run()
 
+    if refused:
+        pytest.skip(_HELD_OPEN)
     assert (tmp_path / "scanned").exists()
     assert (led_to / "picture.png").exists()
 
@@ -1647,3 +1650,281 @@ def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
     assert [pic.original_file_name for pic in pictures] == ["checked.png"]
+
+
+_HELD_OPEN = (
+    "Windows refuses to rename or replace a file, or a folder above it, while "
+    "the import holds the file open, so this swap cannot happen there"
+)
+
+
+def _swap_unless_held_open(swap, refused):
+    """Run *swap*. On Windows, record a refusal from the open file instead.
+
+    The test then skips with `_HELD_OPEN`. Only a refusal skips it, so the
+    swap is tested again if the import stops holding the file open.
+    """
+    try:
+        swap()
+    except PermissionError as exc:
+        if os.name != "nt":
+            raise
+        refused.append(exc)
+
+
+def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=False):
+    """Scan *watch*, call *hook* once the task is built, import, and return the
+    pictures."""
+    rows = [
+        ImportFolder(
+            id=1,
+            folder=str(watch),
+            label="watch",
+            delete_after_import=delete_after_import,
+        )
+    ]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(
+            server.vault.db
+        )
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        assert task is not None
+        hook()
+        task.run()
+        return server.vault.db.run_task(lambda session: Picture.find(session))
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [
+        "check",
+        pytest.param(
+            "resolve",
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="Windows checks the handle, not a walk"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("swapped_in", ["link", "file", "folder"])
+def test_a_watched_file_swapped_after_its_check_is_read_as_it_is_opened(
+    tmp_path, monkeypatch, moment, swapped_in
+):
+    """The import checks a file by its path, then opens it. Anyone who can
+    write to the folder can swap the file in between: after the link check
+    (*check*), or after the open resolved the path and before it walked to it
+    (*resolve*). Wrong if a link to a file outside swapped in, or the file's
+    folder swapped for a link to a folder outside, is imported, or if a plain
+    file swapped in is not imported as the file it now is."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    outside = root / "outside"
+    (watch / "sub").mkdir(parents=True)
+    outside.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "secret.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(outside / "picture.png")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "sub" / "picture.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(root / "replacement.png")
+    target = str(watch / "sub" / "picture.png")
+    try:
+        (root / "probe").symlink_to(outside / "secret.png")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    swapped = []
+
+    def swap():
+        swapped.append(target)
+        if swapped_in == "folder":
+            (watch / "sub").rename(root / "scanned")
+            (watch / "sub").symlink_to(outside, target_is_directory=True)
+            return
+        os.remove(target)
+        if swapped_in == "link":
+            os.symlink(outside / "secret.png", target)
+        else:
+            shutil.copy(root / "replacement.png", target)
+
+    def hook():
+        if moment == "check":
+            check = WatchFolderImportTask._input_outside_folder
+
+            def check_then_swap(file_path, folder):
+                outside_found = check(file_path, folder)
+                if file_path == target and not swapped:
+                    swap()
+                return outside_found
+
+            monkeypatch.setattr(
+                WatchFolderImportTask,
+                "_input_outside_folder",
+                staticmethod(check_then_swap),
+            )
+        else:
+            resolve = path_utils.real_path
+
+            def resolve_then_swap(path):
+                resolved = resolve(path)
+                if path == target and not swapped:
+                    swap()
+                return resolved
+
+            monkeypatch.setattr(path_utils, "real_path", resolve_then_swap)
+
+    pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
+
+    assert swapped == [target], "the swap hook never ran"
+    if swapped_in == "file":
+        assert [pic.pixel_sha for pic in pictures] == [
+            ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
+        ]
+    else:
+        assert pictures == []
+
+
+def test_a_sidecar_swapped_for_a_link_after_its_check_is_not_read(
+    tmp_path, monkeypatch
+):
+    """A sidecar is checked by its path, then read. Anyone who can write to the
+    folder can show every check a plain file and every read a link. Wrong if
+    the file outside the link leads to is read into the picture, or if the
+    picture beside it is not imported."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    outside = root / "outside"
+    watch.mkdir()
+    outside.mkdir()
+    (outside / "notes.txt").write_text("Private notes kept outside the folder.")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(watch / "honest.png")
+    (watch / "honest.txt").write_text("A quiet forest at noon.")
+    sidecar = str(watch / "own.txt")
+    (watch / "own.txt").write_text("A calm lake at dawn.")
+    try:
+        (root / "probe").symlink_to(outside / "notes.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    swapped = []
+
+    def hook():
+        check = caption_file_utils._out_of_bounds
+
+        def check_plain_then_link(path, folder, **kwargs):
+            if path != sidecar:
+                return check(path, folder, **kwargs)
+            os.remove(sidecar)
+            Path(sidecar).write_text("A calm lake at dawn.")
+            refused = check(path, folder, **kwargs)
+            os.remove(sidecar)
+            os.symlink(outside / "notes.txt", sidecar)
+            swapped.append(path)
+            return refused
+
+        monkeypatch.setattr(caption_file_utils, "_out_of_bounds", check_plain_then_link)
+
+    pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
+
+    assert swapped, "the swap hook never ran"
+    assert {(pic.original_file_name, pic.description) for pic in pictures} == {
+        ("honest.png", "A quiet forest at noon."),
+        ("own.png", None),
+    }
+
+
+def test_a_watch_folder_swapped_for_a_link_before_its_sidecars_are_read(
+    tmp_path, monkeypatch
+):
+    """A picture's sidecars are read after its file. Anyone who can write to the
+    watch folder's parent can swap the folder for a link in between. Wrong if a
+    sidecar is then read from where the link leads, because the bound moved
+    with the folder."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    elsewhere = root / "elsewhere"
+    watch.mkdir()
+    elsewhere.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "own.png")
+    (elsewhere / "own.txt").write_text("Private notes kept outside the folder.")
+    try:
+        (root / "probe").symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    swapped = []
+    refused = []
+
+    def swap():
+        watch.rename(root / "scanned")
+        watch.symlink_to(elsewhere, target_is_directory=True)
+        swapped.append(str(watch))
+
+    def hook():
+        attach = watch_folder_import_task.attach_sidecars
+
+        def swap_then_attach(*args, **kwargs):
+            _swap_unless_held_open(swap, refused)
+            return attach(*args, **kwargs)
+
+        monkeypatch.setattr(
+            watch_folder_import_task, "attach_sidecars", swap_then_attach
+        )
+
+    pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
+
+    if refused:
+        pytest.skip(_HELD_OPEN)
+    assert swapped == [str(watch)], "the swap hook never ran"
+    assert [(pic.original_file_name, pic.description) for pic in pictures] == [
+        ("own.png", None)
+    ]
+
+
+def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
+    tmp_path, monkeypatch
+):
+    """Delete after import runs once the whole batch is saved, by name. Wrong
+    if a new file put under the imported file's name in the meantime is
+    deleted, though it was never imported, or if an unchanged file is kept."""
+    root = Path(os.path.realpath(tmp_path))
+    watch = root / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "replaced.png")
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "kept.png")
+    Image.new("RGB", (8, 8), color=(0, 200, 0)).save(root / "replacement.png")
+    replaced = str(watch / "replaced.png")
+    replaced_with = []
+    refused = []
+
+    def replace():
+        replaced_with.append(replaced)
+        shutil.copy(root / "replacement.png", root / "incoming.png")
+        os.replace(root / "incoming.png", replaced)
+
+    def hook():
+        create = ImageUtils.create_picture_from_bytes
+
+        def create_then_replace(**kwargs):
+            picture = create(**kwargs)
+            if kwargs.get("original_file_name") == "replaced.png":
+                _swap_unless_held_open(replace, refused)
+            return picture
+
+        monkeypatch.setattr(
+            ImageUtils, "create_picture_from_bytes", create_then_replace
+        )
+
+    pictures = _run_watch_import(
+        tmp_path, monkeypatch, watch, hook, delete_after_import=True
+    )
+
+    if refused:
+        pytest.skip(_HELD_OPEN)
+    assert replaced_with == [replaced], "the replacement hook never ran"
+    assert sorted(pic.original_file_name for pic in pictures) == [
+        "kept.png",
+        "replaced.png",
+    ]
+    assert not (watch / "kept.png").exists()
+    assert ImageUtils.calculate_hash_from_file_path(replaced) == (
+        ImageUtils.calculate_hash_from_file_path(str(root / "replacement.png"))
+    )

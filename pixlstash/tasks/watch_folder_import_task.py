@@ -7,6 +7,11 @@ from typing import Optional
 
 from sqlmodel import Session, select
 
+try:  # Windows-only; wraps the delete's handle as a file descriptor.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
 from pixlstash.database import DBPriority
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
@@ -19,7 +24,13 @@ from pixlstash.utils.caption_file_utils import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.pixl_logging import get_logger
-from pixlstash.utils.path_utils import real_path
+from pixlstash.utils.path_utils import (
+    final_path_of_handle,
+    is_within,
+    open_folder_nofollow,
+    open_within,
+    real_path,
+)
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.stacking import (
     assign_picture_to_stack,
@@ -42,40 +53,32 @@ def _resolves_within(path: str, folder: str) -> bool:
     *folder* is not resolved again: a folder replaced by a link since the scan
     would then contain everything the link leads to.
     """
-    return _is_within(real_path(path), folder)
+    return is_within(real_path(path), folder)
 
 
-def _is_within(resolved: str, folder: str) -> bool:
-    """Whether the resolved path *resolved* lies inside *folder*, as spelled."""
-    try:
-        return os.path.commonpath([folder, resolved]) == folder
-    except ValueError:  # on another drive
-        return False
+def _remove_within(file_path: str, folder: str, imported: tuple[int, int]) -> None:
+    """Remove *file_path*, found under *folder*, if it is still the file that
+    was imported, without following a link.
 
-
-def _remove_within(file_path: str, folder: str) -> None:
-    """Remove *file_path*, found under *folder*, without following a link.
+    *imported* is the ``(st_dev, st_ino)`` of the file the import read. A file
+    put in its place since, or a link, is not that file and is not removed.
 
     Each folder from the root down is opened without following a link, and the
-    file is removed relative to the last one. *folder* is resolved, so a folder
-    on the way that is a link was swapped in since the check, and it fails the
-    removal rather than leading it elsewhere.
+    file is checked and removed relative to the last one. *folder* is resolved,
+    so a folder on the way that is a link was swapped in since the check, and
+    it fails the removal rather than leading it elsewhere.
     """
     if os.name == "nt":
-        _remove_by_handle(file_path, folder)
+        _remove_by_handle(file_path, folder, imported)
         return
-    # O_PATH needs only search permission, so a folder on the way that can be
-    # passed through but not listed (another user's 0711 home) does not stop
-    # the walk.
-    flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
     inside = Path(os.path.relpath(os.path.dirname(file_path), folder)).parts
-    fd = os.open("/", flags)
+    fd = open_folder_nofollow(os.path.join(folder, *inside))
     try:
-        for name in Path(folder).parts[1:] + inside:
-            child = os.open(name, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        os.unlink(os.path.basename(file_path), dir_fd=fd)
+        name = os.path.basename(file_path)
+        found = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if (found.st_dev, found.st_ino) != imported:
+            raise OSError("it is no longer the file that was imported")
+        os.unlink(name, dir_fd=fd)
     finally:
         os.close(fd)
 
@@ -89,12 +92,13 @@ _FILE_DISPOSITION_INFO = 4
 _INVALID_HANDLE_VALUE = (1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1
 
 
-def _remove_by_handle(file_path: str, folder: str) -> None:
-    """Delete *file_path* through one handle, checked to be inside *folder*.
+def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) -> None:
+    """Delete *file_path* through one handle, checked to be inside *folder* and
+    to be the file *imported* names.
 
     Windows has no ``dir_fd``. The handle is opened on the name itself, not
-    where a link there leads, and the path it resolves to is checked before
-    the delete goes through that same handle.
+    where a link there leads, and the path it resolves to and the file it is
+    are checked before the delete goes through that same handle.
     """
     api = _win32()
     handle = api.CreateFileW(
@@ -109,25 +113,26 @@ def _remove_by_handle(file_path: str, folder: str) -> None:
     if handle == _INVALID_HANDLE_VALUE:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        buffer = ctypes.create_unicode_buffer(32768)
-        if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
-            raise ctypes.WinError(ctypes.get_last_error())
-        resolved = buffer.value
-        # The same prefixes os.path.realpath strips, so it compares with
-        # *folder* as the scan resolved it.
-        if resolved.startswith("\\\\?\\UNC\\"):
-            resolved = "\\\\" + resolved[8:]
-        elif resolved.startswith("\\\\?\\"):
-            resolved = resolved[4:]
-        if not _is_within(resolved, folder):
+        # A descriptor, so `os.fstat` names the file as it did for the read.
+        # It owns the handle from here and closes it.
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except BaseException:
+        api.CloseHandle(handle)
+        raise
+    try:
+        resolved = final_path_of_handle(handle)
+        if not is_within(resolved, folder):
             raise ValueError(f"it now leads to {resolved}, outside {folder}")
+        found = os.fstat(fd)
+        if (found.st_dev, found.st_ino) != imported:
+            raise OSError("it is no longer the file that was imported")
         delete = ctypes.c_ubyte(1)
         if not api.SetFileInformationByHandle(
             handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
         ):
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
-        api.CloseHandle(handle)
+        os.close(fd)
 
 
 class WatchFolderImportTask(BaseTask):
@@ -331,95 +336,120 @@ class WatchFolderImportTask(BaseTask):
                 self._processed_count += 1
                 continue
 
-            # The checks above and the reads below each resolve the path anew,
-            # so a swap landing between them is still read through (#3040).
+            # Opened once, and checked on the handle: a link swapped in since
+            # the check above fails the open, and the hash, the copy and the
+            # file removed after import are all the file that was checked.
             try:
-                pixel_sha = ImageUtils.calculate_hash_from_file_path(file_path)
-                size_bytes = os.path.getsize(file_path)
-                # The sampled hash leaves most of a large file unread, so a file
-                # is a copy of another only when their full hashes agree.
-                full_sha = ImageUtils.calculate_full_hash_from_file_path(file_path)
+                source = open_within(file_path, folder)
             except Exception as exc:
                 logger.warning(
-                    "Failed to hash watched file %s: %s (will retry on next scan)",
+                    "Failed to open watched file %s: %s (will retry on next scan)",
                     file_path,
                     exc,
                 )
                 failed_paths.append(file_path)
                 self._processed_count += 1
                 continue
-
-            candidates = self._db.run_task(
-                import_dedup_service.load_match_candidates_in_session,
-                [(pixel_sha, size_bytes)],
-            )
-            existing = import_dedup_service.confirmed_match(
-                candidates,
-                (pixel_sha, size_bytes, full_sha),
-                self._db.image_root,
-                learned,
-            )
-            if existing is not None:
-                logger.info(
-                    "Not importing watched file %s: the library already has it "
-                    "as picture %s",
-                    file_path,
-                    existing.id,
-                )
-                self._processed_count += 1
-                continue
-
-            try:
-                if full_sha in pass_full_shas:
-                    logger.info(
-                        "Not importing watched file %s: it is a copy of %s, "
-                        "imported in the same pass",
+            with source:
+                try:
+                    pixel_sha = ImageUtils.calculate_hash_from_file(source, file_path)
+                    # The sampled hash leaves most of a large file unread, so a
+                    # file is a copy of another only when their full hashes agree.
+                    source.seek(0)
+                    image_bytes = source.read()
+                    size_bytes = len(image_bytes)
+                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to hash watched file %s: %s (will retry on next scan)",
                         file_path,
-                        pass_full_shas[full_sha],
+                        exc,
                     )
+                    failed_paths.append(file_path)
+                    self._processed_count += 1
                     continue
-                pic = ImageUtils.create_picture_from_file(
-                    image_root_path=self._db.image_root,
-                    source_file_path=file_path,
-                    pixel_sha=pixel_sha,
-                    # Placement on write (v1.11 Phase 4b). A watch folder knows
-                    # nothing about the picture's projects or people, so this is
-                    # the unfiled folder in a laid-out library and nothing at
-                    # all in one without a layout. The picture leaves the moment
-                    # something files it.
-                    subfolder=resolve_placement(self._db),
+
+                candidates = self._db.run_task(
+                    import_dedup_service.load_match_candidates_in_session,
+                    [(pixel_sha, size_bytes)],
                 )
-                pic.imported_at = datetime.now(timezone.utc)
-                import_source_folder = candidate.get("import_source_folder")
-                if isinstance(import_source_folder, str) and import_source_folder:
-                    pic.import_source_folder = import_source_folder
-
-                # Detect tags + description sidecars next to the source image.
-                # Import folders have no per-folder suffix config, so probe the
-                # known conventions; any tags are stashed on the row for the
-                # inserter below.
-                attach_sidecars(pic, file_path, folder)
-
-                self._unsaved.append(pic)
-                pass_full_shas[full_sha] = file_path
-
-                # A manual workflow's run tags its output's name (#1688).
-                pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
-
-                stack_id, source_id = parse_stack_tags_from_filename(file_path)
-                if stack_id or source_id:
-                    stack_assignments.append((pic, stack_id, source_id))
-                if bool(candidate.get("delete_after_import", False)):
-                    delete_paths.append((file_path, folder))
-            except Exception as exc:
-                logger.warning(
-                    "Failed to import watched file %s: %s (will retry on next scan)",
-                    file_path,
-                    exc,
+                existing = import_dedup_service.confirmed_match(
+                    candidates,
+                    (pixel_sha, size_bytes, full_sha),
+                    self._db.image_root,
+                    learned,
                 )
-                failed_paths.append(file_path)
-            finally:
-                self._processed_count += 1
+                if existing is not None:
+                    logger.info(
+                        "Not importing watched file %s: the library already has it "
+                        "as picture %s",
+                        file_path,
+                        existing.id,
+                    )
+                    self._processed_count += 1
+                    continue
+
+                try:
+                    if full_sha in pass_full_shas:
+                        logger.info(
+                            "Not importing watched file %s: it is a copy of %s, "
+                            "imported in the same pass",
+                            file_path,
+                            pass_full_shas[full_sha],
+                        )
+                        continue
+                    created_at = ImageUtils.extract_created_at_from_metadata(
+                        image_bytes
+                    ) or datetime.fromtimestamp(
+                        os.fstat(source.fileno()).st_mtime, tz=timezone.utc
+                    )
+                    pic = ImageUtils.create_picture_from_bytes(
+                        image_root_path=self._db.image_root,
+                        image_bytes=image_bytes,
+                        pixel_sha=pixel_sha,
+                        created_at=created_at,
+                        original_file_name=os.path.basename(file_path),
+                        # Placement on write (v1.11 Phase 4b). A watch folder knows
+                        # nothing about the picture's projects or people, so this is
+                        # the unfiled folder in a laid-out library and nothing at
+                        # all in one without a layout. The picture leaves the moment
+                        # something files it.
+                        subfolder=resolve_placement(self._db),
+                    )
+                    pic.imported_at = datetime.now(timezone.utc)
+                    import_source_folder = candidate.get("import_source_folder")
+                    if isinstance(import_source_folder, str) and import_source_folder:
+                        pic.import_source_folder = import_source_folder
+
+                    # Detect tags + description sidecars next to the source image.
+                    # Import folders have no per-folder suffix config, so probe the
+                    # known conventions; any tags are stashed on the row for the
+                    # inserter below.
+                    attach_sidecars(pic, file_path, folder, resolved=True)
+
+                    self._unsaved.append(pic)
+                    pass_full_shas[full_sha] = file_path
+
+                    # A manual workflow's run tags its output's name (#1688).
+                    pic.run_workflow_id = parse_workflow_tag_from_filename(file_path)
+
+                    stack_id, source_id = parse_stack_tags_from_filename(file_path)
+                    if stack_id or source_id:
+                        stack_assignments.append((pic, stack_id, source_id))
+                    if bool(candidate.get("delete_after_import", False)):
+                        opened = os.fstat(source.fileno())
+                        delete_paths.append(
+                            (file_path, folder, (opened.st_dev, opened.st_ino))
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to import watched file %s: %s (will retry on next scan)",
+                        file_path,
+                        exc,
+                    )
+                    failed_paths.append(file_path)
+                finally:
+                    self._processed_count += 1
 
         import_dedup_service.save_full_shas(self._db, learned)
 
@@ -485,7 +515,7 @@ class WatchFolderImportTask(BaseTask):
             logger.info("Added %d new pictures from watch folders.", len(imported_ids))
 
             if delete_paths:
-                for file_path, folder in delete_paths:
+                for file_path, folder, imported in delete_paths:
                     # The batch's files are removed once all of it is in, and
                     # by then the watch folder or a folder in it can be a link.
                     file_folder = os.path.dirname(file_path)
@@ -499,7 +529,7 @@ class WatchFolderImportTask(BaseTask):
                         )
                         continue
                     try:
-                        _remove_within(file_path, folder)
+                        _remove_within(file_path, folder, imported)
                     except Exception as exc:
                         logger.warning(
                             "Failed to delete watched file %s: %s",

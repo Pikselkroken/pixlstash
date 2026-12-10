@@ -1555,8 +1555,8 @@ def test_a_duplicate_signature_is_refused_as_a_bad_request_not_a_crash():
     exception OBJECT in the error's ``ctx``. Serialising that raw is a
     ``TypeError`` INSIDE the handler, so a 422 came back as a 500 with no detail
     — a live bug against a shipped release, not a hypothetical. The handler
-    encodes first (``server.py``); this is the assertion that says why, on the
-    endpoint that has the validator.
+    leaves ``ctx`` out (``server.py``); this is the assertion that says why, on
+    the endpoint that has the validator.
     """
     temp_dir, client, server, _ids, _token, _set_id = _env()
     try:

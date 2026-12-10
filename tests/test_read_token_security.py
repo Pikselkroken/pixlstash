@@ -104,6 +104,7 @@ from pixlstash.services.workflow_hash import asset_reference, normalized_filenam
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
+from tests.test_scrapheap_retention import _sqlite_variable_limit
 from tests.utils import (
     bearer_client,
     let_next_insert_reuse_id,
@@ -1701,6 +1702,95 @@ class TestResourceScopedReadTokenIsolation:
             "picture_sets": [48, 64],
         }
 
+    def test_the_tag_filter_applies_no_hidden_tags_under_a_token(self, env):
+        """``apply_tag_filter`` under a token answers as it does without.
+
+        The owner hides a tag that pic_a carries. GET /users/me/config keeps
+        that list from every token, so a filtered view that dropped pic_a
+        would tell the token which tags the owner hides. The owner's own
+        filtered views still drop it.
+        """
+        hidden = "owner-hidden"
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            session.add(Tag(picture_id=env.pic_a, tag=hidden))
+            for pid in (env.pic_a, env.pic_b):
+                session.add(Face(picture_id=pid, character_id=person.id))
+                session.add(
+                    PictureProjectMember(picture_id=pid, project_id=env.project)
+                )
+            session.commit()
+            return int(person.id)
+
+        person_id = env.server.vault.db.run_task(_seed)
+        tokens = {
+            "set": env.token_a,
+            "person": mint_read_token(
+                env.owner_client,
+                "person token",
+                resource_type="character",
+                resource_id=person_id,
+            ),
+            "project": mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            ),
+        }
+        views = {
+            "list": ("set", "/pictures"),
+            "set view": ("set", f"/picture_sets/{env.set_a}"),
+            "person summary": ("person", f"/characters/{person_id}/summary"),
+            "project summary": ("project", f"/projects/{env.project}/summary"),
+        }
+
+        def answer(client, path, params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            if "image_count" in body:
+                return body["image_count"]
+            rows = body["pictures"] if isinstance(body, dict) else body
+            return {row["id"] for row in rows}
+
+        def both(client, path):
+            return (
+                answer(client, path, {}),
+                answer(client, path, {"apply_tag_filter": "true"}),
+            )
+
+        config = f"{API}/users/me/config"
+        r = env.owner_client.patch(config, json={"hidden_tags": [hidden]})
+        assert r.status_code == 200, r.text
+        try:
+            owner = {
+                view: both(env.owner_client, path) for view, (_, path) in views.items()
+            }
+            visitor = {
+                view: both(bearer_client(env.server, tokens[who]), path)
+                for view, (who, path) in views.items()
+            }
+        finally:
+            env.owner_client.patch(config, json={"hidden_tags": []})
+
+        a, b = env.pic_a, env.pic_b
+        assert owner == {
+            "list": ({a, b}, {b}),
+            "set view": ({a}, set()),
+            "person summary": (2, 1),
+            "project summary": (2, 1),
+        }
+        assert visitor == {
+            "list": ({a}, {a}),
+            "set view": ({a}, {a}),
+            "person summary": (2, 2),
+            "project summary": (2, 2),
+        }
+
     def test_project_token_reads_no_character_picture_outside_its_project(self, env):
         """A character filed under the project shows a project link only its
         faces, reference pictures and counts inside the project.
@@ -2334,6 +2424,55 @@ class TestResourceScopedReadTokenIsolation:
         assert env.pic_b not in leaked, (
             "character membership leaked out-of-scope picture B (assigned)"
         )
+
+    def test_membership_menus_read_a_selection_past_the_sqlite_variable_limit(
+        self, env
+    ):
+        """The project and person menus read the membership of a selection of
+        more pictures than SQLite binds in one statement."""
+
+        def _seed(session: Session) -> int:
+            person = Character(name="Menu person")
+            session.add(person)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=env.pic_b,
+                    frame_index=0,
+                    face_index=7,
+                    character_id=person.id,
+                    bbox=[0, 0, 4, 4],
+                )
+            )
+            session.add(
+                PictureProjectMember(project_id=env.project, picture_id=env.pic_b)
+            )
+            session.commit()
+            return int(person.id)
+
+        person_id = env.server.vault.db.run_task(_seed)
+        top = max(env.pic_a, env.pic_b)
+        selection = [env.pic_a, env.pic_b, *range(top + 1, top + 999)]
+        owner = TestClient(
+            env.server.api,
+            raise_server_exceptions=False,
+            cookies=env.owner_client.cookies,
+        )
+        with _sqlite_variable_limit(env.server):
+            projects, people = [
+                owner.post(f"{API}/{kind}/membership", json={"picture_ids": selection})
+                for kind in ("projects", "characters")
+            ]
+
+        assert [projects.status_code, people.status_code] == [200, 200], [
+            projects.text,
+            people.text,
+        ]
+        assert projects.json() == {
+            "project_assignments": {str(env.project): [env.pic_b]},
+            "unassigned_picture_ids": sorted(set(selection) - {env.pic_b}),
+        }
+        assert people.json()["character_assignments"] == {str(person_id): [env.pic_b]}
 
     def test_unassigned_listing_cannot_leak_out_of_scope_pictures(self, env):
         """character_id=UNASSIGNED must honour token scope. Regression for the
@@ -4442,6 +4581,72 @@ class TestResourceScopedReadTokenIsolation:
         assert {"tag-a-only", "tag-b-only"} <= owner_tags, (
             f"Owner did not see full tag vocab: {owner_tags}"
         )
+
+    def test_filter_menus_of_a_scope_past_the_sqlite_variable_limit(self, env):
+        """A set link holding more pictures than SQLite binds in one statement
+        lists its own checkpoints, LoRAs and tags, and still not set B's."""
+        self._seed_comfyui_vocab(env.server, env.pic_a, env.pic_b)
+        for pic_id, tag in ((env.pic_a, "tag-a-only"), (env.pic_b, "tag-b-only")):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic_id}/tags", json={"tag": tag}
+            )
+            assert r.status_code == 200, r.text
+
+        def _fill_set_a(session: Session):
+            pics = [
+                Picture(file_path=f"/home/me/pictures/many-{n}.png")
+                for n in range(1000)
+            ]
+            session.add_all(pics)
+            session.flush()
+            session.add_all(
+                PictureSetMember(set_id=env.set_a, picture_id=pic.id) for pic in pics
+            )
+            session.commit()
+
+        def _remove_filler(session: Session):
+            filler = select(Picture.id).where(
+                Picture.file_path.like("/home/me/pictures/many-%")
+            )
+            session.exec(
+                delete(PictureSetMember).where(PictureSetMember.picture_id.in_(filler))
+            )
+            session.exec(delete(Picture).where(Picture.id.in_(filler)))
+            session.commit()
+
+        link = TestClient(env.server.api, raise_server_exceptions=False)
+        link.headers["Authorization"] = f"Bearer {env.token_a}"
+        paths = ("/pictures/comfyui_models", "/pictures/comfyui_loras", "/tags")
+        env.server.vault.db.run_task(_fill_set_a)
+        try:
+            with _sqlite_variable_limit(env.server):
+                answers = {
+                    name: [client.get(f"{API}{path}") for path in paths]
+                    for name, client in (("link", link), ("owner", env.owner_client))
+                }
+        finally:
+            env.server.vault.db.run_task(_remove_filler)
+
+        statuses = {name: [r.status_code for r in rs] for name, rs in answers.items()}
+        assert statuses == {"link": [200, 200, 200], "owner": [200, 200, 200]}, {
+            name: [r.text for r in rs] for name, rs in answers.items()
+        }
+        menus = {
+            name: (
+                sorted(option["value"] for option in models.json()),
+                sorted(option["value"] for option in loras.json()),
+                {row["tag"]: row["count"] for row in tags.json()},
+            )
+            for name, (models, loras, tags) in answers.items()
+        }
+        assert menus == {
+            "link": (["model-a-only"], ["lora-a-only"], {"tag-a-only": 1}),
+            "owner": (
+                ["model-a-only", "model-b-only"],
+                ["lora-a-only", "lora-b-only"],
+                {"tag-a-only": 1, "tag-b-only": 1},
+            ),
+        }
 
     def test_scoped_token_cannot_read_other_picture_comfyui_workflow(self, env):
         """GET /comfyui/pictures/{id}/workflow must enforce scope (R1).
