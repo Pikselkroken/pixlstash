@@ -542,7 +542,10 @@ def write_sidecar(path: str, content: str) -> float | None:
     """
     try:
         require_regular_file(path)
-        with open(path, "r", encoding="utf-8") as fh:
+        # errors="replace" as in `read_caption_text`: a caption another tool
+        # saved in a legacy encoding must compare, not raise UnicodeDecodeError,
+        # which the OSError handler below does not catch.
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
             if fh.read() == content:
                 return get_sidecar_mtime(path)
     except OSError as exc:
