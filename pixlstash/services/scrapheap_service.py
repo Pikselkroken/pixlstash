@@ -1951,6 +1951,8 @@ def purge_scrapheap_pictures(
         removal_targets.append(target)
     purged_ids = [pid for pid in plan.picture_ids if pid not in skipped_restored]
     vault.revoke_share_links("picture", purged_ids)
+    for picture_id in purged_ids:
+        vault.db.unprocessable_images.discard(picture_id)
     # The hub reach (§B4). It runs HERE — after the rows are gone and before the
     # files are removed — because a retained ghost copies the thumbnail off disk,
     # and because a `deleted_file_log` entry in the vault says nothing about a

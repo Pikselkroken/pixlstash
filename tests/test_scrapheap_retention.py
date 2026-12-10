@@ -1258,6 +1258,26 @@ def test_delete_forever_still_destroys_everything_it_should(server, tmp_path):
     assert _ledger_flags_for(server, prot_path) == [True]
 
 
+def test_delete_forever_drops_the_hold_on_a_picture_it_destroys(server, tmp_path):
+    """A picture on an unplugged drive is held while the drive is away, and
+    the next picture added can take the destroyed picture's id."""
+    client = _client(server)
+    drive = tmp_path / "drive"
+    pic_id, path = _make_reference_picture(
+        server, str(drive), "pic.png", allow_delete=True
+    )
+    delete_resp = client.delete(f"/pictures/{pic_id}")
+    assert delete_resp.status_code == 200, delete_resp.text
+    shutil.move(str(drive), str(tmp_path / "unplugged"))
+    holds = server.vault.db.unprocessable_images
+    holds.mark_unreachable(pic_id, path)
+    assert holds.is_suppressed(pic_id)
+
+    body = _delete_forever(client, False)
+    assert body["deleted_count"] == 1, body
+    assert not holds.is_suppressed(pic_id)
+
+
 # ── The server must require its own confirmation, not trust the dialog ────────
 
 
