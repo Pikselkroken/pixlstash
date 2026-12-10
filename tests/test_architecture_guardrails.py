@@ -4075,15 +4075,16 @@ def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
     """Return (line, enclosing function) for every ``name(...)`` or
     ``x.name(...)`` call to one of ``names``.
 
-    Calls are matched by name, so an alias (``VC = cv2.VideoCapture``) is
-    not seen.
+    The enclosing function is the outermost one, so a call in a function
+    nested inside an allowed site counts as the site's own. Calls are
+    matched by name, so an alias (``VC = cv2.VideoCapture``) is not seen.
     """
     hits = []
 
     def visit(node, owner):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                visit(child, child.name)
+                visit(child, child.name if owner == "<module>" else owner)
                 continue
             if isinstance(child, ast.Call) and (
                 getattr(child.func, "attr", None) in names
@@ -4127,6 +4128,13 @@ def test_video_capture_guardrail_has_teeth():
     assert not _calls_to("cap = VideoUtils.open_capture(p)", {"VideoCapture"})
     planted = "def describe(cap):\n    cap.grab(), cap.retrieve(), cap.read()\n"
     assert _calls_to(planted, _FRAME_READS) == [(2, "describe")] * 3
+    planted = (
+        "class VideoUtils:\n"
+        "    def describe(cap):\n"
+        "        def peek():\n"
+        "            return cap.grab()\n"
+    )
+    assert _calls_to(planted, _FRAME_READS) == [(4, "describe")]
 
 
 # ---------------------------------------------------------------------------
