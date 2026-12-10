@@ -350,8 +350,7 @@ class FaceModelRefreshTask(BaseTask):
                     ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
                 )
                 try:
-                    with open(file_path, "rb") as handle:
-                        handle.read(1)
+                    ImageUtils.require_readable(file_path)
                 except OSError as exc:
                     logger.warning(
                         "FaceModelRefreshTask: cannot read %s (picture %s): %s; "

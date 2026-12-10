@@ -116,7 +116,9 @@ class MissingTagFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def fetch_missing_tags(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_tags(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures awaiting tags whose faces are known, by id, none of *suppressed_ids*."""
         pending = select(Tag.picture_id).where(
             Tag.tag >= TAG_PENDING_SENTINEL, Tag.tag < _SENTINEL_RANGE_END
