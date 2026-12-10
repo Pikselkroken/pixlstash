@@ -137,21 +137,25 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
 
     @staticmethod
     def fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
-        """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*."""
+        """Up to *limit* pictures with no face rows yet, live ones before deleted
+        ones and then by id, none of *suppressed_ids*. Returned in id order."""
         # The no-face check runs on an alias walked through a covering index.
         # Ordered by id, the plain form scans the picture table and reads every
-        # row, embeddings and all, when no picture is left to scan.
+        # row, embeddings and all, when no picture is left to scan. The
+        # (deleted, id) order is ix_picture_deleted's own, so the walk needs no
+        # sort and stops after *limit* ids when most pictures are faceless.
         candidate = aliased(Picture)
         faceless = select(candidate.id).where(~candidate.faces.any())
-        stmt = select(Picture).where(Picture.id.in_(faceless))
         if suppressed_ids:
             # At the query, not in `_filter_and_claim`: a run of undecodable
             # pictures long enough to fill the window would otherwise hand back
             # a candidate list that claims nothing, forever, and the work behind
             # them would never be reached at all.
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            faceless = faceless.where(
+                candidate.id.notin_(scope_id_subquery(session, suppressed_ids))
             )
+        faceless = faceless.order_by(candidate.deleted, candidate.id).limit(limit)
+        stmt = select(Picture).where(Picture.id.in_(faceless))
         return session.exec(
             stmt.options(selectinload(Picture.faces)).order_by(Picture.id).limit(limit)
         ).all()

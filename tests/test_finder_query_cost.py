@@ -700,6 +700,40 @@ def test_face_extraction_probe_reads_picture_rows_only_for_faceless_ids(tmp_path
         assert any("picture_1 USING COVERING INDEX" in line for line in plan), plan
 
 
+def test_face_extraction_probe_stops_at_its_limit_when_no_picture_has_faces(
+    tmp_path,
+):
+    """On a first import every picture is faceless; the candidate walk stops at
+    the window instead of collecting every faceless id first."""
+    from pixlstash.tasks.missing_face_extraction_finder import (
+        MissingFaceExtractionFinder,
+    )
+
+    def ticks_for(count: int) -> int:
+        root = tmp_path / str(count)
+        root.mkdir()
+        with Vault(image_root=str(root)) as vault:
+
+            def seed(session: Session):
+                session.add_all(
+                    Picture(file_path=f"p{i}.png", format="png", width=4, height=4)
+                    for i in range(count)
+                )
+                session.commit()
+
+            vault.db.run_task(seed)
+            needle = "not (exists (select 1 from face"
+            with _ProgressTicks(vault.db._engine, needle) as probe:
+                vault.db.run_immediate_read_task(
+                    lambda s: MissingFaceExtractionFinder.fetch_missing_features(s, 8)
+                )
+            assert len(probe.statements) == 1, probe.statements
+            return probe.ticks
+
+    small, large = ticks_for(300), ticks_for(3000)
+    assert large <= small + 2, (small, large)
+
+
 def test_a_tag_drain_leaves_wd14_to_the_idle_sweep(tmp_path):
     """The drain used to tear the WD14 session down; with per-row dependencies
     a finder drains many times per pass, so the session now outlives the drain
