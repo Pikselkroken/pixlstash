@@ -1496,6 +1496,8 @@ def file_location_is_unreachable(
     lists nothing, as the mount point an unplugged drive leaves behind does, the
     location is unreachable and we must not claim anything about the file.
     Below a library folder that is there, a missing file or folder was deleted.
+    A file whose own path cannot be read, in a folder it cannot enter or after
+    an I/O error, is unreachable too.
     A path outside every library folder is judged by its own folder. A link is
     judged by where it points, so a link into a drive that is not mounted is
     unreachable and a link to a deleted file is not.
@@ -1531,6 +1533,12 @@ def file_location_is_unreachable(
             away,
         )
         return True
+    try:
+        os.stat(target)
+    except OSError as exc:
+        if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            logger.warning("%s; the file counts as unreachable, not deleted", exc)
+            return True
     location = next(
         (root for root in roots if path_is_within(target, root)),
         os.path.dirname(target),

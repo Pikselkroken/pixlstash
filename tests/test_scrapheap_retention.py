@@ -2456,6 +2456,42 @@ def test_the_purge_reaps_a_file_deleted_on_a_present_mount(
     assert _get_picture(server, away_id) is None
 
 
+@pytest.mark.skipif(
+    hasattr(os, "getuid") and os.getuid() == 0,
+    reason="root ignores the permission bits this test removes",
+)
+def test_a_subfolder_that_cannot_be_read_keeps_its_pictures(server, tmp_path):
+    """A subfolder of a reference folder that exists but cannot be entered
+    (permissions, an I/O error) hides its files from ``os.path.isfile`` while
+    the reference folder itself still lists entries. Neither the purge nor the
+    start-up cleanup may read its picture as deleted. A picture whose
+    subfolder was really removed is still reaped."""
+    refs = tmp_path / "refs"
+    (refs / "locked").mkdir(parents=True)
+    locked_id, locked = _make_reference_picture(
+        server, str(refs), os.path.join("locked", "a.png"), allow_delete=True
+    )
+    other = tmp_path / "other"
+    (other / "gone").mkdir(parents=True)
+    (other / "notes.txt").write_text("kept")
+    gone_id, gone = _make_reference_picture(
+        server, str(other), os.path.join("gone", "b.png"), allow_delete=True
+    )
+
+    os.chmod(refs / "locked", 0o000)
+    try:
+        assert _purge(server, locked_id)["purged"] == 0
+        server._cleanup_missing_pictures()
+    finally:
+        os.chmod(refs / "locked", 0o755)
+    assert _get_picture(server, locked_id) is not None
+    assert _ledger_flags_for(server, locked) == []
+
+    shutil.rmtree(other / "gone")
+    assert _purge(server, gone_id)["purged"] == 1
+    assert _ledger_flags_for(server, gone) == [True]
+
+
 def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
     server, tmp_path, monkeypatch
 ):
