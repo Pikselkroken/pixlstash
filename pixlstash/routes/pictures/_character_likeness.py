@@ -8,9 +8,10 @@
   against a reference character without persisting anything.
 
 Object scope: the single-id GET is a per-object data endpoint declared
-``PICTURE_SCOPED`` in ``pixlstash/authz/registry.py`` (gated centrally). The batch
-and upload endpoints filter inline via ``fetch_scope_allowed_picture_ids`` /
-``fetch_scope_allowed_character_ids``.
+``PICTURE_SCOPED`` in ``pixlstash/authz/registry.py`` (gated centrally); its
+reference character is checked inline via ``fetch_scope_allowed_character_ids``,
+as the upload endpoint checks it. The batch and upload endpoints filter inline
+via ``fetch_scope_allowed_picture_ids`` / ``fetch_scope_allowed_character_ids``.
 """
 
 import asyncio
@@ -238,6 +239,15 @@ def register_routes(router, server):
             pic_id = int(id)
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid picture id")
+        scope_allowed = fetch_scope_allowed_character_ids(server, request)
+        if (
+            scope_allowed is not None
+            and int(reference_character_id) not in scope_allowed
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Token does not have access to the reference character.",
+            )
 
         def fetch_picture_characters(session):
             pic = session.exec(

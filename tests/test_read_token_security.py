@@ -3322,10 +3322,17 @@ class TestResourceScopedReadTokenIsolation:
         and GPU-free; the out-of-scope (negative) path is rejected by
         ``enforce_picture_scope`` before any ML/DB work runs.
         """
-        # A reference character is required by the endpoint's query.
+        # A reference character is required by the endpoint's query. Its face
+        # on pic_a puts it inside the set-A token's character scope.
         r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
         assert r.status_code == 200, r.text
         ref_char_id = r.json()["character"]["id"]
+
+        def _seed(session: Session):
+            session.add(Face(picture_id=env.pic_a, character_id=ref_char_id))
+            session.commit()
+
+        env.server.vault.db.run_task(_seed)
 
         client = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {env.token_a}"}
@@ -3376,6 +3383,77 @@ class TestResourceScopedReadTokenIsolation:
         assert "ready" in body, (
             f"character_likeness response missing 'ready' flag: {body}"
         )
+
+    def test_scoped_token_cannot_score_against_a_person_outside_its_scope(self, env):
+        """GET /pictures/{id}/character_likeness refuses a reference person
+        the token cannot see, on every ``character_id`` branch, and still
+        scores against one it can.
+
+        A set token's people are those with a face in the set: ``Ref`` has a
+        face on pic_a (set A), ``Other`` only on pic_b (set B). A person id
+        that does not exist is refused like ``Other``, so the 403 does not say
+        whether an id exists.
+        """
+
+        def _seed(session: Session):
+            ref = Character(name="Ref")
+            other = Character(name="Other")
+            session.add_all([ref, other])
+            session.flush()
+            face = Face(picture_id=env.pic_a, character_id=ref.id)
+            session.add(face)
+            session.add(Face(picture_id=env.pic_b, character_id=other.id))
+            session.commit()
+            return int(ref.id), int(other.id), int(face.id)
+
+        ref_id, other_id, face_id = env.server.vault.db.run_task(_seed)
+        path = f"{API}/pictures/{env.pic_a}/character_likeness"
+        assert_real_route(
+            env.server.api,
+            "GET",
+            path,
+            template=f"{API}/pictures/{{id}}/character_likeness",
+        )
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+
+        def score(http, person_id, character_id=None, **kwargs):
+            params = {"reference_character_id": str(person_id)}
+            if character_id is not None:
+                params["character_id"] = character_id
+            with (
+                patch.object(
+                    likeness_module,
+                    "select_reference_faces_for_character",
+                    lambda session, character_id, max_refs=10: [],
+                ),
+                patch.object(
+                    likeness_module,
+                    "compute_character_likeness_for_faces",
+                    lambda reference_faces, candidate_faces: {face_id: 0.75},
+                ),
+            ):
+                return http.get(path, params=params, **kwargs)
+
+        missing_id = other_id + 1000
+        for character_id in (None, "ALL", "UNASSIGNED", str(ref_id)):
+            for person_id in (other_id, missing_id):
+                r = score(client, person_id, character_id, headers=hdr)
+                assert r.status_code == 403, (
+                    f"set-A token scored pic_a against person {person_id} "
+                    f"(character_id={character_id}): {r.status_code} {r.text}"
+                )
+
+        # The owner may score against Other, so the refusal is the token's.
+        r = score(env.owner_client, other_id)
+        assert r.status_code == 200, r.text
+        assert r.json()["character_likeness"] == 0.75, r.json()
+
+        r = score(client, ref_id, headers=hdr)
+        assert r.status_code == 200, (
+            f"set-A token wrongly refused a person in its scope: {r.text}"
+        )
+        assert r.json()["character_likeness"] == 0.75, r.json()
 
     def test_scoped_token_cannot_read_stack_outside_scope(self, env):
         """Stack read endpoints must not leak out-of-scope pictures. Regression
