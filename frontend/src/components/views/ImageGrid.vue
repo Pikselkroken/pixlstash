@@ -8525,7 +8525,15 @@ function updateVisibleThumbnails() {
   // Lazily load members for expanded stacks that have scrolled into view.
   void loadExpandedStacksInView();
 
-  if (rangeCovers(loadedRanges.value, start, end)) return;
+  // Ask only for what lies between the first and last slot no loaded range
+  // covers. A scroll step moves the window a row or two, so the window as a
+  // whole is never inside one loaded range and would otherwise be asked for
+  // again in full.
+  const loadedAt = (slot) =>
+    loadedRanges.value.some(([from, to]) => slot >= from && slot < to);
+  while (start < end && loadedAt(start)) start++;
+  while (end > start && loadedAt(end - 1)) end--;
+  if (start >= end) return;
   if (rangeCovers(pendingRanges, start, end)) return;
 
   // Debounce fetches to avoid excessive requests

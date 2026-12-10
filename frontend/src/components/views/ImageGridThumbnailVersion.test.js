@@ -258,6 +258,41 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
+  it("asks a scroll step only for the slots no loaded range covers", async () => {
+    // A scroll step moves the window a row or two, so it straddles the ranges
+    // earlier steps loaded without fitting inside any one of them.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vm.allGridImages = Array.from({ length: 400 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      format: "jpg",
+      imported_at: "2026-08-01T10:00:00",
+      thumbnail: null,
+      tags: [],
+    }));
+    vm.visibleStart = 150;
+    vm.visibleEnd = 200;
+    await settle(wrapper);
+    const start = vm.renderStart;
+    const end = vm.renderEnd;
+    const middle = Math.floor((start + end) / 2);
+    await vm.fetchThumbnailsBatch(start, middle);
+    await vm.fetchThumbnailsBatch(middle, end - 3);
+    apiPost.mockClear();
+
+    vm.updateVisibleThumbnails();
+    await new Promise((r) => setTimeout(r, 150));
+
+    const askedIds = apiPost.mock.calls
+      .filter(([url]) => String(url).includes("/pictures/thumbnails"))
+      .map(([, body]) => body.ids);
+    // Picture ids are slot + 1: the three slots left at the end of the window.
+    expect(askedIds).toEqual([[end - 2, end - 1, end].map(String)]);
+    wrapper.unmount();
+  });
+
   it("does not re-fetch a range it has already loaded", async () => {
     // Applying the server URL changes `allGridImages`, and the range bookkeeping
     // must not read that as work still outstanding.
