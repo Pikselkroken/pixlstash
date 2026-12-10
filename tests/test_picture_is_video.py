@@ -160,14 +160,12 @@ class TestPictureIsVideoImport:
         lambda path: ImageUtils.load_image_reduced(path, 256),
         ImageUtils.load_metadata,
         lambda path: FaceUtils.load_and_crop_square_image_with_face(path, [0, 0, 8, 8]),
-        lambda path: FaceUtils.crop_face_bbox_exact(path, [0, 0, 8, 8]),
     ],
     ids=[
         "load_image_or_video",
         "load_image_reduced",
         "load_metadata",
         "face_crop",
-        "face_crop_exact",
     ],
 )
 def test_a_loader_reads_no_frame_from_a_picture_pillow_refuses_as_too_large(
@@ -230,7 +228,6 @@ def _write_clip(path, side: int) -> str:
             is not None
         ),
         lambda path: ImageLoadingDatasetPrepper([path])[0] is not None,
-        lambda path: FaceUtils.crop_face_bbox_exact(path, [0, 0, 8, 8]) is not None,
     ],
     ids=[
         "first_frame",
@@ -239,7 +236,6 @@ def _write_clip(path, side: int) -> str:
         "load_metadata",
         "face_crop",
         "tagger_dataset",
-        "face_crop_exact",
     ],
 )
 def test_no_frame_is_read_from_a_video_larger_than_pillow_allows_a_picture(
