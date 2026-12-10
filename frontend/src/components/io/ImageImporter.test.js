@@ -364,6 +364,26 @@ describe("ImageImporter staging", () => {
     expect(wrapper.emitted("import-cancelled")).toHaveLength(1);
   });
 
+  it("ends as cancelled when Cancel discarded the session of a lost commit that never started", async () => {
+    stagedWhole();
+    api.commitStaging.mockRejectedValue(unanswered());
+    // The stop discards the session, and the server then no longer knows it.
+    pollAnswers(
+      unanswered(),
+      answered(404, { detail: "Staging session not found" }),
+    );
+    await startImport();
+    await vi.advanceTimersByTimeAsync(500);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(api.cancelStaging).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("import-error")).toBeUndefined();
+    expect(wrapper.emitted("import-cancelled")).toHaveLength(1);
+  });
+
   it("does not discard an answered commit's session on a reply with no stage", async () => {
     stagedWhole();
     api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });

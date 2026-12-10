@@ -669,6 +669,12 @@ async function startImport(files, options = {}) {
           outcomesFrom: outcomesSeen,
         });
       } catch (err) {
+        // Cancel's stop discards the session of a lost commit that never
+        // started, and the server then no longer knows it.
+        if (cancelImport.value && commitError && err.response?.status === 404) {
+          finalizeCancelled();
+          return;
+        }
         if (!noServerAnswer(err)) throw err;
         if (cancelImport.value) {
           unansweredAfterCancel += 1;
