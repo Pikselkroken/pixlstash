@@ -72,13 +72,24 @@ def downgrade_vault_file(vault_path: str) -> str:
     # tries in one second would lose the first copy.
     if os.path.exists(backup):
         raise FileExistsError(f"A backup is already at {backup}; try again.")
-    with (
-        contextlib.closing(
-            sqlite3.connect(sqlite_file_uri(vault_path, read_only=True), uri=True)
-        ) as source,
-        contextlib.closing(sqlite3.connect(backup)) as target,
-    ):
-        source.backup(target)
+    try:
+        with (
+            contextlib.closing(
+                sqlite3.connect(sqlite_file_uri(vault_path, read_only=True), uri=True)
+            ) as source,
+            contextlib.closing(sqlite3.connect(backup)) as target,
+        ):
+            source.backup(target)
+    except Exception:
+        # A half-written copy must not sit there looking like the backup. The
+        # check above means this call created it, so it is ours to remove.
+        logger.exception("Could not back up %s to %s", vault_path, backup)
+        try:
+            if os.path.exists(backup):
+                os.remove(backup)
+        except OSError:
+            logger.exception("Could not remove the partial backup %s", backup)
+        raise
     logger.info("Backed up %s to %s before downgrading it", vault_path, backup)
 
     config = _alembic_config(sqlite_url(vault_path))

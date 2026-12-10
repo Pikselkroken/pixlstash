@@ -1430,6 +1430,21 @@ class TestDowngradingToTheLastRelease:
 
         assert earlier.read_bytes() == b"test-earlier-backup"
 
+    def test_a_failed_backup_leaves_no_partial_copy(self, tmp_path, monkeypatch):
+        # Not a database: SQLite opens it lazily, so the copy is created
+        # first and backup() then fails.
+        vault_path = str(tmp_path / VAULT_FILENAME)
+        Path(vault_path).write_bytes(b"test-not-a-database" * 64)
+        monkeypatch.setattr(
+            "pixlstash.services.library_downgrade.time.strftime",
+            lambda _fmt: "20260101-000000",
+        )
+
+        with pytest.raises(sqlite3.DatabaseError):
+            downgrade_vault_file(vault_path)
+
+        assert not list(tmp_path.glob("*.before-downgrade-to-*"))
+
     def test_the_library_is_downgraded_backed_up_and_left_closed(self, tmp_path):
         from fastapi.testclient import TestClient
 
