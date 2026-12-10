@@ -87,10 +87,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, NamedTuple, Optional
 
 import numpy as np
-from sqlalchemy import case, func
+from sqlalchemy import case, delete, func, true, update
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture, PictureStack
@@ -185,6 +185,14 @@ the same picture the grid shows as the stack's leader. A stack whose positions
 have been normalised has its leader at position 0, which is the design's
 statement of the rule; this constant is what makes the answer honest for a stack
 that has not been normalised yet."""
+
+EXACT_PAGE_MAX_KEYS = 100
+"""Most duplicated keys in one page of :func:`page_exact_keys`."""
+
+EXACT_PAGE_MAX_MEMBERS = 1000
+"""Most member pictures in one page of :func:`page_exact_keys`.
+
+A key is never split, so a key with more members is a page of its own."""
 
 MAX_BUCKET_MEMBERS = 4000
 """Cap on one tier-2 bucket. The within-bucket comparison is O(k^2) popcounts,
@@ -1398,23 +1406,27 @@ def assemble_group(
 # --- Tier 1: exact ----------------------------------------------------------
 
 
-def find_exact_groups_in_session(
+class ExactKey(NamedTuple):
+    """One duplicated tier-1 key and how many live pictures shared it."""
+
+    pixel_sha: str
+    size_bytes: Optional[int]
+    member_count: int
+
+
+def find_exact_keys_in_session(
     session: Session, scope: Optional[DedupScope] = None
-) -> list[DetectedGroup]:
-    """Tier 1. ``GROUP BY pixel_sha, size_bytes HAVING count(*) > 1``.
+) -> list[ExactKey]:
+    """Tier 1's keys: ``GROUP BY pixel_sha, size_bytes HAVING count(*) > 1``.
 
-    Two indexed-column queries: one aggregate to find the duplicated hashes, one
-    to pull the member ids for exactly those hashes. No image is decoded, no
-    model runs, and the whole tier is milliseconds on a library-sized table
-    because ``picture.pixel_sha`` is indexed.
-
-    See the module docstring for why ``size_bytes`` is a co-key.
+    No index covers the live ``(pixel_sha, size_bytes)`` key, so this reads
+    every live picture row in *scope*. It returns only the duplicated keys; their
+    members are read by :func:`build_exact_groups_for_keys_in_session`.
     """
     scope = scope or DedupScope()
     predicate = scope.picture_predicate()
-
     duplicated = (
-        select(Picture.pixel_sha, Picture.size_bytes)
+        select(Picture.pixel_sha, Picture.size_bytes, func.count(Picture.id))
         .where(
             Picture.pixel_sha.is_not(None),
             Picture.deleted.is_(False),
@@ -1424,24 +1436,74 @@ def find_exact_groups_in_session(
     )
     if predicate is not None:
         duplicated = duplicated.where(predicate)
-    keys = [(row[0], row[1]) for row in session.exec(duplicated).all()]
-    if not keys:
-        return []
+    return [
+        ExactKey(str(sha), size_bytes, int(count))
+        for sha, size_bytes, count in session.exec(duplicated).all()
+    ]
 
-    shas = sorted({key[0] for key in keys})
-    wanted = set(keys)
-    by_key: dict[tuple[Optional[str], Optional[int]], list[int]] = defaultdict(list)
+
+def page_exact_keys(keys: list[ExactKey]) -> list[list[ExactKey]]:
+    """Split *keys* into pages, keeping their order.
+
+    A page holds at most :data:`EXACT_PAGE_MAX_KEYS` keys and
+    :data:`EXACT_PAGE_MAX_MEMBERS` members. A key is never split: its members
+    are one group, and part of it would be stored under another signature.
+    """
+    pages: list[list[ExactKey]] = []
+    page: list[ExactKey] = []
+    page_members = 0
+    for key in keys:
+        if page and (
+            len(page) >= EXACT_PAGE_MAX_KEYS
+            or page_members + key.member_count > EXACT_PAGE_MAX_MEMBERS
+        ):
+            pages.append(page)
+            page = []
+            page_members = 0
+        page.append(key)
+        page_members += key.member_count
+    if page:
+        pages.append(page)
+    return pages
+
+
+def build_exact_groups_for_keys_in_session(
+    session: Session,
+    keys: list[ExactKey],
+    scope: Optional[DedupScope] = None,
+) -> list[DetectedGroup]:
+    """Build the tier-1 groups for *keys* from the pictures as they are now.
+
+    A key that no longer has two live members in *scope* produces no group.
+    """
+    scope = scope or DedupScope()
+    predicate = scope.picture_predicate()
+    in_scope = true() if predicate is None else predicate
+    by_key: dict[tuple[str, Optional[int]], list[int]] = {
+        (key.pixel_sha, key.size_bytes): [] for key in keys
+    }
+    shas = sorted({key.pixel_sha for key in keys})
     for start in range(0, len(shas), ID_CHUNK):
         chunk = shas[start : start + ID_CHUNK]
-        member_query = select(Picture.id, Picture.pixel_sha, Picture.size_bytes).where(
-            Picture.pixel_sha.in_(chunk), Picture.deleted.is_(False)
-        )
-        if predicate is not None:
-            member_query = member_query.where(predicate)
-        for picture_id, sha, size_bytes in session.exec(member_query).all():
-            key = (sha, size_bytes)
-            if key in wanted:
-                by_key[key].append(int(picture_id))
+        # Only ``pixel_sha IN`` is in the WHERE: without ANALYZE statistics
+        # SQLite plans ``deleted`` or a scope's ``id IN`` ahead of that index.
+        # The read also returns every scrapheaped copy and every other file
+        # size of these hashes, dropped here.
+        member_query = select(
+            Picture.id,
+            Picture.pixel_sha,
+            Picture.size_bytes,
+            Picture.deleted,
+            in_scope,
+        ).where(Picture.pixel_sha.in_(chunk))
+        for picture_id, sha, size_bytes, deleted, member in session.exec(
+            member_query
+        ).all():
+            if deleted or not member:
+                continue
+            ids = by_key.get((sha, size_bytes))
+            if ids is not None:
+                ids.append(int(picture_id))
 
     member_ids = [ids for ids in by_key.values() if len(ids) > 1]
     candidates = load_candidates(session, [pid for ids in member_ids for pid in ids])
@@ -1451,6 +1513,24 @@ def find_exact_groups_in_session(
         if len(members) < 2:
             continue
         groups.append(assemble_group(DedupTier.EXACT, 1.0, members))
+    return groups
+
+
+def find_exact_groups_in_session(
+    session: Session, scope: Optional[DedupScope] = None
+) -> list[DetectedGroup]:
+    """Tier 1 in one session: every exact group in *scope*.
+
+    :func:`find_exact_keys_in_session`, then
+    :func:`build_exact_groups_for_keys_in_session` over all of them. No image is
+    decoded and no model runs, but the key read covers every live picture row
+    in the scope.
+
+    See the module docstring for why ``size_bytes`` is a co-key.
+    """
+    scope = scope or DedupScope()
+    keys = find_exact_keys_in_session(session, scope)
+    groups = build_exact_groups_for_keys_in_session(session, keys, scope)
     logger.info(
         "[dedup-tier1] scope=%s produced %d exact group(s) from %d hash key(s)",
         scope.key,
@@ -1872,33 +1952,43 @@ def persist_groups_in_session(
     files produce the same signature, so the row is refreshed in place and the
     queue does not grow duplicates of its own. A group whose signature already
     carries a live verdict is stored ``resolved=True`` and never re-asked.
+
+    The writes are set-based: one lookup per chunk of signatures, one insert for
+    the new groups, one update for the stored ones, and one delete and one
+    insert for their members. A signature given twice is one row, refreshed by
+    the later occurrence as a stored row would be, with that occurrence's
+    members.
     """
     if not groups:
         return 0
     resolved_signatures = verdict_signatures_in_session(
         session, (group.signature for group in groups)
     )
+    signatures = sorted({group.signature for group in groups})
+    rows: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(signatures), ID_CHUNK):
+        for group_id, signature, tier in session.exec(
+            select(DedupGroup.id, DedupGroup.signature, DedupGroup.tier).where(
+                DedupGroup.signature.in_(signatures[start : start + ID_CHUNK])
+            )
+        ).all():
+            rows[str(signature)] = {"id": int(group_id), "tier": str(tier)}
+    stored_rows = list(rows.values())
+
+    members: dict[str, list[int]] = {}
     unresolved = 0
     for group in groups:
-        existing = session.exec(
-            select(DedupGroup).where(DedupGroup.signature == group.signature)
-        ).first()
         resolved = group.signature in resolved_signatures
-        if existing is None:
-            row = DedupGroup(
-                signature=group.signature,
-                tier=group.tier.value,
-                confidence=group.confidence,
-                member_count=len(group.members),
-                cover_picture_id=group.cover_picture_id,
-                evidence=json.dumps(group.evidence),
-                resolved=resolved,
-                scan_id=scan_id,
-            )
-            session.add(row)
-            session.flush()
-        else:
-            row = existing
+        row = rows.get(group.signature)
+        if row is None:
+            row = rows[group.signature] = {
+                "signature": group.signature,
+                "tier": group.tier.value,
+                "confidence": group.confidence,
+                "cover_picture_id": group.cover_picture_id,
+                "evidence": json.dumps(group.evidence),
+            }
+        elif tier_strength(group.tier.value) >= tier_strength(row["tier"]):
             # Tier precedence: a stronger tier is never downgraded by a weaker
             # one rediscovering the same signature. Exact pairs are perceptually
             # identical too, so a near-enabled rescan finds every one of them
@@ -1907,39 +1997,61 @@ def persist_groups_in_session(
             # Tier, confidence and evidence describe the *same* finding, so they
             # move together - mixing a stored exact tier with a near
             # confidence would misreport both.
-            if tier_strength(group.tier.value) >= tier_strength(row.tier):
-                row.tier = group.tier.value
-                row.confidence = group.confidence
-                row.evidence = json.dumps(group.evidence)
-                row.cover_picture_id = group.cover_picture_id
-            else:
-                logger.debug(
-                    "[dedup] keeping tier %s for signature %s; %s rediscovered "
-                    "the same group with weaker evidence",
-                    row.tier,
-                    group.signature,
-                    group.tier.value,
-                )
-            # Membership is pinned by the signature (it hashes the sorted member
-            # content keys), so it is refreshed either way: a re-import can give
-            # the same content new picture ids.
-            row.member_count = len(group.members)
-            row.resolved = resolved
-            row.scan_id = scan_id
-            session.add(row)
-            session.exec(
-                DedupGroupMember.__table__.delete().where(
-                    DedupGroupMember.__table__.c.group_id == row.id
-                )
+            row.update(
+                tier=group.tier.value,
+                confidence=group.confidence,
+                evidence=json.dumps(group.evidence),
+                cover_picture_id=group.cover_picture_id,
             )
-        for position, member in enumerate(group.members):
-            session.add(
-                DedupGroupMember(
-                    group_id=int(row.id), picture_id=member.id, position=position
-                )
+        else:
+            logger.debug(
+                "[dedup] keeping tier %s for signature %s; %s rediscovered "
+                "the same group with weaker evidence",
+                row["tier"],
+                group.signature,
+                group.tier.value,
             )
+        # Membership is pinned by the signature (it hashes the sorted member
+        # content keys), so it is refreshed either way: a re-import can give
+        # the same content new picture ids.
+        row.update(member_count=len(group.members), resolved=resolved, scan_id=scan_id)
+        members[group.signature] = [member.id for member in group.members]
         if not resolved:
             unresolved += 1
+
+    new_rows = [row for row in rows.values() if "id" not in row]
+    if new_rows:
+        created_at = datetime.now(timezone.utc)
+        for group_id, signature in session.execute(
+            DedupGroup.__table__.insert().returning(
+                DedupGroup.__table__.c.id, DedupGroup.__table__.c.signature
+            ),
+            [{**row, "created_at": created_at} for row in new_rows],
+        ).all():
+            rows[str(signature)]["id"] = int(group_id)
+    if stored_rows:
+        session.execute(update(DedupGroup), stored_rows)
+        stored_ids = sorted(row["id"] for row in stored_rows)
+        for start in range(0, len(stored_ids), ID_CHUNK):
+            session.execute(
+                DedupGroupMember.__table__.delete().where(
+                    DedupGroupMember.__table__.c.group_id.in_(
+                        stored_ids[start : start + ID_CHUNK]
+                    )
+                )
+            )
+    session.execute(
+        DedupGroupMember.__table__.insert(),
+        [
+            {
+                "group_id": rows[signature]["id"],
+                "picture_id": picture_id,
+                "position": position,
+            }
+            for signature, picture_ids in members.items()
+            for position, picture_id in enumerate(picture_ids)
+        ],
+    )
     session.commit()
     return unresolved
 
@@ -1950,72 +2062,94 @@ def prune_stale_groups_in_session(session: Session) -> int:
     Called after any verdict and at the start of a rescan. Without it a group
     whose members were soft-deleted would keep inflating the sidebar badge, and
     the badge is the whole reason the verdict memory exists.
+
+    One ``DELETE``: a group survives only while two of its members are live
+    pictures, so a group with no member rows goes too. Its member rows follow
+    through their ``ON DELETE CASCADE`` key.
     """
-    live_counts = dict(
-        session.exec(
-            select(DedupGroupMember.group_id, func.count(DedupGroupMember.picture_id))
-            .join(Picture, Picture.id == DedupGroupMember.picture_id)
-            .where(Picture.deleted.is_(False))
-            .group_by(DedupGroupMember.group_id)
-        ).all()
+    live_groups = (
+        select(DedupGroupMember.group_id)
+        .join(Picture, Picture.id == DedupGroupMember.picture_id)
+        .where(Picture.deleted.is_(False))
+        .group_by(DedupGroupMember.group_id)
+        .having(func.count(DedupGroupMember.picture_id) >= 2)
     )
-    removed = 0
-    for row in session.exec(select(DedupGroup)).all():
-        if live_counts.get(int(row.id), 0) >= 2:
-            continue
-        session.delete(row)
-        removed += 1
+    removed = int(
+        session.execute(
+            delete(DedupGroup).where(DedupGroup.id.not_in(live_groups))
+        ).rowcount
+    )
     if removed:
         session.commit()
         logger.info("[dedup] pruned %d stale group(s)", removed)
     return removed
 
 
-def retire_obsolete_scan_groups_in_session(
+def obsolete_scan_group_ids_in_session(
     session: Session,
     scan_id: int,
     signatures_by_tier: dict[str, set[str]],
     complete_tiers: Iterable[str],
-) -> int:
-    """Retire evidence absent from one successfully completed scan generation.
+) -> list[int]:
+    """Return the ids of groups one completed scan generation no longer found.
 
     ``DedupScan`` rows are reused, so a schema generation column would be
     redundant: the running task carries this generation's final signatures and
     reconciles only at successful finalisation. ``DedupGroup.scan_id`` limits
-    deletion to evidence last produced by this same scope; a global or sibling
-    scoped scan that subsequently refreshed a row owns it and cannot be deleted
-    here. Failed/cancelled tasks never call this function, and partial tiers are
-    omitted from ``complete_tiers`` so their prior complete evidence survives.
+    the choice to evidence last produced by this same scope; a global or sibling
+    scoped scan that subsequently refreshed a row owns it. Failed/cancelled
+    tasks never call this function, and partial tiers are omitted from
+    ``complete_tiers`` so their prior complete evidence survives.
 
-    Deletions are left uncommitted so the caller can commit them atomically with
-    the terminal scan status.
+    Reads only ids, tiers and signatures, never the evidence, so it can run on
+    a reader; :func:`delete_scan_groups_in_session` deletes the result.
     """
     completed = {str(tier) for tier in complete_tiers}
     if not completed:
-        return 0
+        return []
     current = {
         tier: {str(signature) for signature in signatures_by_tier.get(tier, set())}
         for tier in completed
     }
     rows = session.exec(
-        select(DedupGroup).where(
+        select(DedupGroup.id, DedupGroup.tier, DedupGroup.signature).where(
             DedupGroup.scan_id == int(scan_id),
             DedupGroup.tier.in_(sorted(completed)),
         )
     ).all()
+    return [
+        int(group_id)
+        for group_id, tier, signature in rows
+        if signature not in current.get(tier, set())
+    ]
+
+
+def delete_scan_groups_in_session(
+    session: Session, scan_id: int, group_ids: list[int]
+) -> int:
+    """Delete the *group_ids* that scan *scan_id* still owns; return the count.
+
+    The ids may have been chosen on a reader, and a global or sibling scoped
+    scan that refreshed one of them since owns it now, so ``scan_id`` is
+    checked again here. Member rows follow through their ``ON DELETE CASCADE``
+    key. Left uncommitted so the caller can commit the deletions atomically
+    with the terminal scan status.
+    """
     removed = 0
-    for row in rows:
-        if row.signature in current.get(row.tier, set()):
-            continue
-        session.delete(row)
-        removed += 1
+    for start in range(0, len(group_ids), ID_CHUNK):
+        removed += int(
+            session.execute(
+                delete(DedupGroup).where(
+                    DedupGroup.id.in_(group_ids[start : start + ID_CHUNK]),
+                    DedupGroup.scan_id == int(scan_id),
+                )
+            ).rowcount
+        )
     if removed:
         logger.info(
-            "[dedup-scan] retiring %d obsolete group(s) from scan %s across "
-            "complete tiers %s",
+            "[dedup-scan] retiring %d obsolete group(s) from scan %s",
             removed,
             scan_id,
-            sorted(completed),
         )
     return removed
 
@@ -3154,6 +3288,8 @@ __all__ = [
     "DEFAULT_PAGE_SIZE",
     "DEFAULT_STACK_MEMBER_PAGE_SIZE",
     "DEFAULT_THRESHOLD",
+    "EXACT_PAGE_MAX_KEYS",
+    "EXACT_PAGE_MAX_MEMBERS",
     "MAX_BUCKET_MEMBERS",
     "MAX_PAGE_SIZE",
     "MAX_STACK_MEMBER_PAGE_SIZE",
@@ -3173,12 +3309,14 @@ __all__ = [
     "DedupTier",
     "DedupVerdictKind",
     "DetectedGroup",
+    "ExactKey",
     "NearBucket",
     "ScopeType",
     "StackFacts",
     "TierPolicy",
     "assemble_group",
     "build_candidate_evidence",
+    "build_exact_groups_for_keys_in_session",
     "build_group_evidence",
     "build_group_stacks",
     "build_near_buckets",
@@ -3189,9 +3327,11 @@ __all__ = [
     "counts_response",
     "cover_order_key",
     "decode_queue_cursor",
+    "delete_scan_groups_in_session",
     "encode_queue_cursor",
     "find_embedding_groups_in_session",
     "find_exact_groups_in_session",
+    "find_exact_keys_in_session",
     "find_near_groups_in_session",
     "group_signature",
     "groups_from_pairs",
@@ -3199,6 +3339,8 @@ __all__ = [
     "load_candidates",
     "load_stack_facts",
     "near_pairs_in_bucket",
+    "obsolete_scan_group_ids_in_session",
+    "page_exact_keys",
     "page_queue",
     "page_queue_in_session",
     "persist_groups_in_session",
@@ -3206,7 +3348,6 @@ __all__ = [
     "queue_response",
     "request_scan",
     "request_scan_in_session",
-    "retire_obsolete_scan_groups_in_session",
     "run_scan_now_in_session",
     "scan_progress",
     "scan_progress_in_session",
