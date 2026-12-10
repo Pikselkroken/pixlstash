@@ -30,6 +30,7 @@ from tests.utils import (
     API_PREFIX,
     bearer_client,
     mint_read_token,
+    quiesce_background_work,
     upload_pictures_and_wait,
 )
 
@@ -673,6 +674,9 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         )
         files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
         ids = [_upload_picture(client, name) for name in files]
+        # The background smart scorer would fill in the smart scores the
+        # "smart score" view relies on being unset.
+        quiesce_background_work(server)
         stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
         scored, in_person, in_library, unmatched = ids
         for pid in (scored, in_person, in_library):
