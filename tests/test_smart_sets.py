@@ -579,10 +579,13 @@ def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
 
 def test_the_likeness_sort_refuses_reference_person_zero(env):
     """No person has id 0. Read as no reference, a 0 would have the count
-    count every picture with a face while the listing stays empty."""
+    count every picture with a face while the listing stays empty. A set's
+    listing refuses it the same way."""
     _, client = env
     params = {"sort": "CHARACTER_LIKENESS", "reference_character_id": "0"}
-    for path in ("/pictures", "/pictures/count"):
+    r = client.post("/picture_sets", json={"name": f"Zero likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    for path in ("/pictures", "/pictures/count", f"/picture_sets/{set_id}"):
         r = client.get(path, params=params)
         assert r.status_code == 400, (path, r.text)
 
