@@ -13,6 +13,7 @@ work onto another picture's file.
 
 import os
 import tempfile
+import threading
 import time
 
 import pytest
@@ -271,8 +272,8 @@ class _WriteBetween:
     and only then queue the write that acts on the judgement. Whatever the
     library commits in between, such as the move-pictures route, lands on a
     row that has already been judged. Handed to the task as its database, this
-    makes that window deterministic: when the task submits the writer callback
-    named ``callback_name``, ``before`` runs first.
+    makes that window deterministic: when the task submits the database
+    callback named ``callback_name``, a write or a read, ``before`` runs first.
     """
 
     def __init__(self, db, callback_name, before):
@@ -284,11 +285,18 @@ class _WriteBetween:
     def __getattr__(self, name):
         return getattr(self._db, name)
 
-    def run_task(self, func, *args, **kwargs):
+    def _run_before(self, func):
         if not self.fired and getattr(func, "__name__", None) == self._callback_name:
             self.fired = True
             self._before()
+
+    def run_task(self, func, *args, **kwargs):
+        self._run_before(func)
         return self._db.run_task(func, *args, **kwargs)
+
+    def run_immediate_read_task(self, func, *args, **kwargs):
+        self._run_before(func)
+        return self._db.run_immediate_read_task(func, *args, **kwargs)
 
 
 def test_moved_file_keeps_its_picture(server, tmp_path):
@@ -417,11 +425,13 @@ def test_a_removal_overtaken_by_a_move_keeps_the_picture(server, tmp_path):
 
 
 def test_a_removal_is_not_made_on_a_file_that_came_back(server, tmp_path):
-    """A row whose file is back at its path by the time of the delete is kept.
+    """A row whose file is back at its path by the time the delete is queued
+    is kept.
 
     The removal rests on the file being absent. A file put back at the same
     path leaves the row exactly as the scan read it, so only a fresh look at
-    the disk shows the decision no longer holds.
+    the disk shows the decision no longer holds. The file comes back while the
+    scan reads the move journal, after the walk and before that look.
     """
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -438,7 +448,7 @@ def test_a_removal_is_not_made_on_a_file_that_came_back(server, tmp_path):
     os.makedirs(os.path.dirname(parked))
     os.rename(original, parked)
     database = _WriteBetween(
-        server.vault.db, "delete_removed", lambda: os.rename(parked, original)
+        server.vault.db, "_load_move_journal", lambda: os.rename(parked, original)
     )
     result = _run_scan(server, folder_id, folder_dir, database=database)
 
@@ -1535,11 +1545,12 @@ def test_the_purge_sweep_keeps_a_picture_moved_after_it_looked(server, tmp_path)
 
 
 def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
-    """A file back at its path by the time of the purge keeps its row.
+    """A file back at its path by the time the purge is queued keeps its row.
 
     The row is untouched, so only a fresh look at the disk shows the purge no
     longer holds. Purging anyway would also write a ``file_removed=True``
-    ledger row that keeps the live file out of the library for good.
+    ledger row that keeps the live file out of the library for good. The file
+    comes back while the sweep reads the move journal, after its first look.
     """
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -1558,7 +1569,7 @@ def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
     os.makedirs(os.path.dirname(parked))
     os.rename(original, parked)
     database = _WriteBetween(
-        server.vault.db, "_purge_pictures", lambda: os.rename(parked, original)
+        server.vault.db, "_load_move_journal", lambda: os.rename(parked, original)
     )
     result = _purge_with(server, database, snapshot)
 
@@ -1575,3 +1586,56 @@ def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
     assert _ledger_rows(server, original) == [], (
         "a purge that did not happen must not bar the path from import"
     )
+
+
+def _looked_from(monkeypatch, check, path):
+    """Record the thread each ``os.path.<check>`` call on *path* runs on."""
+    threads = []
+    real = getattr(os.path, check)
+
+    def recording(candidate):
+        if candidate == path:
+            threads.append(threading.current_thread())
+        return real(candidate)
+
+    monkeypatch.setattr(os.path, check, recording)
+    return threads
+
+
+def test_the_scan_looks_at_the_disk_before_its_write_not_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A stat inside the write would hold up every write while a share hangs."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    os.remove(gone)
+    writer = server.vault.db.run_task(lambda _session: threading.current_thread())
+
+    looked_from = _looked_from(monkeypatch, "lexists", gone)
+    assert _run_scan(server, folder_id, folder_dir)["removed_count"] == 1
+
+    assert looked_from, "no look at the path was recorded"
+    assert writer not in looked_from, "the scan looked at the disk inside its write"
+
+
+def test_the_purge_sweep_looks_at_the_disk_before_its_write_not_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A stat inside the write would hold up every write while a share hangs."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    os.remove(gone)
+    writer = server.vault.db.run_task(lambda _session: threading.current_thread())
+
+    looked_from = _looked_from(monkeypatch, "isfile", gone)
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+
+    assert looked_from, "no look at the path was recorded"
+    assert writer not in looked_from, "the sweep looked at the disk inside its write"

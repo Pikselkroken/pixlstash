@@ -151,6 +151,23 @@ class MissingFilePurgeTask(BaseTask):
                 repaired,
             )
 
+        # The purge rests on the file being absent, and a file put back at its
+        # path leaves the row unchanged, so the path is looked at again just
+        # before the write is queued. Here rather than inside the write: a stat
+        # on a hung share would hold up every write.
+        still_missing = []
+        for pic in missing:
+            if os.path.isfile(resolved_paths[pic.id]):
+                logger.info(
+                    "MissingFilePurgeTask: not purging picture %s - its file is "
+                    "back at %s.",
+                    pic.id,
+                    pic.file_path,
+                )
+                continue
+            still_missing.append(pic)
+        missing = still_missing
+
         if not missing:
             return {"purged": 0, "repaired": repaired, "deferred": deferred}
 
@@ -160,7 +177,7 @@ class MissingFilePurgeTask(BaseTask):
             len(self._pictures),
         )
 
-        purged_ids = self._db.run_task(self._purge_pictures, missing, image_root)
+        purged_ids = self._db.run_task(self._purge_pictures, missing)
         if self._revoke_removed is not None:
             self._revoke_removed("picture", purged_ids)
         for picture_id in purged_ids:
@@ -354,19 +371,14 @@ class MissingFilePurgeTask(BaseTask):
         return repaired
 
     @staticmethod
-    def _purge_pictures(
-        session: Session, pictures: list, image_root: str | None
-    ) -> list[int]:
+    def _purge_pictures(session: Session, pictures: list) -> list[int]:
         """Delete picture rows and log them to deleted_file_log.
 
         *pictures* are the rows as the batch read them, before this write was
         queued. A row another writer has since repointed, such as the
         move-pictures route, may name a live file now, so it is neither deleted
         nor logged: the ledger entry would bar its old path from being imported
-        again. A row whose file is back at its path, resolved against
-        *image_root* as :meth:`_run_task` resolved it, is kept too, because the
-        purge rested on that file being absent. The next pass judges both as
-        they are.
+        again. The next pass judges it as it is.
 
         Returns:
             The ids of the rows deleted.
@@ -393,16 +405,6 @@ class MissingFilePurgeTask(BaseTask):
                     pic.id,
                     pic.file_path,
                     db_pic.file_path,
-                )
-                continue
-            if os.path.isfile(
-                ImageUtils.resolve_picture_path(image_root, pic.file_path)
-            ):
-                logger.info(
-                    "MissingFilePurgeTask: not purging picture %s - its file is "
-                    "back at %s.",
-                    pic.id,
-                    pic.file_path,
                 )
                 continue
             # Log the deletion only if not already recorded. The path is stored

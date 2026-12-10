@@ -843,8 +843,25 @@ class ReferenceFolderScanTask(BaseTask):
                     len(settling),
                 )
                 still_missing = []
-            # Each id carries the stored path the removal was decided on.
-            removals = [(pic.id, pic.file_path) for pic in still_missing]
+            # Each id carries the stored path the removal was decided on. The
+            # removal rests on the file being absent, and a file put back at
+            # the same path leaves the row unchanged, so the path is looked at
+            # again just before the write is queued. Here rather than inside
+            # the write: a stat on a hung share would hold up every write.
+            removals: list[tuple[int, str]] = []
+            for pic in still_missing:
+                # lexists, because the walk lists symlinked files, dangling
+                # ones included.
+                if os.path.lexists(self._on_disk(pic.file_path)):
+                    logger.info(
+                        "Reference folder %s: not deleting picture %d - its "
+                        "file is back at %s.",
+                        self._folder_path,
+                        pic.id,
+                        pic.file_path,
+                    )
+                    continue
+                removals.append((pic.id, pic.file_path))
 
             def delete_removed(
                 session: Session, decisions: list[tuple[int, str]]
@@ -853,10 +870,8 @@ class ReferenceFolderScanTask(BaseTask):
                 # another writer has since repointed, such as the move-pictures
                 # route, may now name a live file, and deleting it by id would
                 # take its tags, score and sets with it. Only a row still at the
-                # path the scan read is deleted. The decision also rested on the
-                # file being absent, and a file put back at the same path leaves
-                # the row unchanged, so the path is looked at again. The next
-                # scan judges what is kept.
+                # path the scan read is deleted. The next scan judges what is
+                # kept.
                 ids = [pic_id for pic_id, _ in decisions]
                 locked = locked_picture_ids(session, ids)
                 if locked:
@@ -882,17 +897,6 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_id,
                             seen_path,
                             pic.file_path,
-                        )
-                        continue
-                    # lexists, because the walk lists symlinked files, dangling
-                    # ones included.
-                    if os.path.lexists(self._on_disk(seen_path)):
-                        logger.info(
-                            "Reference folder %s: not deleting picture %d - its "
-                            "file is back at %s.",
-                            self._folder_path,
-                            pic_id,
-                            seen_path,
                         )
                         continue
                     session.delete(pic)
