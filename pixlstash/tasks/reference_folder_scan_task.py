@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from PIL import Image
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, delete, select
 
 from pixlstash.database import DBPriority
@@ -461,7 +462,28 @@ class ReferenceFolderScanTask(BaseTask):
                 if self._is_root
                 else Picture.reference_folder_id == folder_id
             )
-            return list(session.exec(select(Picture).where(owner)).all())
+            # Only the columns this scan reads; the rows are detached once this
+            # returns. The full row carries the embedding and likeness blobs,
+            # which a root scan would read for the whole library on every pass.
+            query = (
+                select(Picture)
+                .where(owner)
+                .options(
+                    load_only(
+                        Picture.id,
+                        Picture.file_path,
+                        Picture.pixel_sha,
+                        Picture.size_bytes,
+                        Picture.deleted,
+                        Picture.tags_file,
+                        Picture.tags_file_mtime,
+                        Picture.description_file,
+                        Picture.description_file_mtime,
+                        Picture.description,
+                    )
+                )
+            )
+            return list(session.exec(query).all())
 
         existing_pictures: list[Picture] = self._db.run_task(
             fetch_existing, priority=DBPriority.LOW

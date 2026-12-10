@@ -18,6 +18,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -501,6 +502,37 @@ def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
     assert [os.path.basename(p.file_path) for p in _pictures(server, folder_dir)] == [
         "new.png"
     ]
+
+
+def test_a_scan_reads_no_embedding_columns(server, tmp_path):
+    """The scan keys the folder's pictures by path. The embedding and likeness
+    blobs are not used there, and a root scan would read them for the whole
+    library on every pass."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+
+    reads = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        collapsed = " ".join(statement.split()).lower()
+        if "from picture where picture.reference_folder_id = ?" in collapsed and (
+            tuple(parameters) == (folder_id,)
+        ):
+            reads.append(collapsed)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        _run_scan(server, folder_id, folder_dir)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert len(reads) == 1, reads
+    assert "picture.file_path" in reads[0]
+    for column in ("text_embedding", "image_embedding", "likeness_parameters"):
+        assert f"picture.{column}" not in reads[0]
 
 
 def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_path):
