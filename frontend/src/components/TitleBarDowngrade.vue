@@ -13,7 +13,6 @@ import AppDialog from "./widgets/AppDialog.vue";
 const props = defineProps({
   // The release to go back to, from `GET /version`'s `downgrade_to`.
   version: { type: String, required: true },
-  compact: { type: Boolean, default: false },
 });
 
 const { confirm } = useConfirm();
@@ -47,6 +46,8 @@ async function downgrade() {
 </script>
 
 <template>
+  <!-- Icon only at every width: at 1281px, just above the fold, the bar has no
+       room for a label (titlebar-narrow.spec.js). The tooltip is its name. -->
   <AppBarButton
     icon="history"
     :icon-size="18"
@@ -54,10 +55,7 @@ async function downgrade() {
     :loading="busy"
     data-testid="titlebar-downgrade"
     @click="downgrade"
-    ><template v-if="!compact" #default
-      >Downgrade to v{{ version }}</template
-    ></AppBarButton
-  >
+  />
   <!-- No way out on purpose: the library is closed until PixlStash restarts. -->
   <AppDialog
     :open="done"

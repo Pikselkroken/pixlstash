@@ -51,9 +51,9 @@ describe("TitleBarDowngrade", () => {
 
   it("names the release it goes back to", () => {
     const wrapper = mountButton();
-    expect(wrapper.get('[data-testid="titlebar-downgrade"]').text()).toContain(
-      "Downgrade to v2.0.4",
-    );
+    expect(
+      wrapper.get('[data-testid="titlebar-downgrade"]').attributes("aria-label"),
+    ).toBe("Downgrade your library to v2.0.4");
   });
 
   it("does nothing when the question is cancelled", async () => {

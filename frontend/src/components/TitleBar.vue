@@ -481,7 +481,6 @@ const close = () => desktop?.windowClose?.();
       <TitleBarDowngrade
         v-if="downgradeTo && !isReadOnly && !slim"
         :version="downgradeTo"
-        :compact="narrow"
       />
       <TitleBarTasks v-if="!isReadOnly && !slim" :compact="narrow" />
       <!-- The Guide (#2825): what PixlStash can do, and where to click. -->
