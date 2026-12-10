@@ -227,7 +227,8 @@ def register_routes(router, server):
         folders), so the async routes call it on a worker thread.
 
         Returns:
-            Whether the thumbnail was stale (and has now been discarded).
+            Whether the cached file must not be served: it was stale and is now
+            discarded, or another request discarded it first.
         """
         source_path = server.vault.library_picture_path(file_path)
         if not source_path or not os.path.exists(source_path):
@@ -236,6 +237,10 @@ def register_routes(router, server):
             if os.path.getmtime(source_path) <= os.path.getmtime(thumb_path):
                 return False
         except OSError as exc:
+            if not os.path.exists(thumb_path):
+                # A concurrent check for the same picture removed it after the
+                # caller found it.
+                return True
             logger.debug(
                 "Could not compare thumbnail mtime for id=%s (%s); serving the "
                 "cached bitmap",

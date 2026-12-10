@@ -466,6 +466,29 @@ def test_cached_media_routes_read_the_vault_off_the_event_loop(
     assert on_loop and not any(on_loop), f"{route} read the vault on the event loop"
 
 
+def test_a_storyboard_another_request_discarded_is_made_again(
+    server, owner, tmp_path, monkeypatch
+):
+    """The staleness check runs on a worker thread, so a second request for the
+    same stale storyboard can discard the file after this one found it and
+    before it reads the file's time. The file is gone, so it is made again."""
+    pic = _library_clip(server, tmp_path)
+    root, stored = server.vault.image_root, _file_path(server, pic)
+    cached = ImageUtils.write_derived_media_bytes(root, stored, "storyboard", b"sb")
+    os.utime(cached, (0, 0))  # Older than its source, so stale.
+    real_getmtime = os.path.getmtime
+
+    def discarded_meanwhile(path):
+        if os.path.abspath(path) == os.path.abspath(cached) and os.path.exists(path):
+            os.remove(path)
+        return real_getmtime(path)
+
+    monkeypatch.setattr(os.path, "getmtime", discarded_meanwhile)
+    r = owner.get(STORYBOARD.format(id=pic))
+    assert r.status_code == 200, r.text
+    assert Image.open(io.BytesIO(r.content)).format == "WEBP"
+
+
 def test_library_switch_clears_the_storyboard_locks(server):
     clear = server._clear_thumbnail_runtime_cache
     locks = closure_vars(clear)["storyboard_generation_locks"]
