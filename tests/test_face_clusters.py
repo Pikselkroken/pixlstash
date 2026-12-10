@@ -1,5 +1,6 @@
 """Face clusters, on synthetic embeddings (no server)."""
 
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -115,6 +116,23 @@ def test_a_single_seed_holds_together_perfectly_and_no_seed_is_refused():
     assert cluster.members[0] == (2, pytest.approx(1.0))
     with pytest.raises(ValueError):
         seeded_cluster(faces, [98, 99])
+
+
+def test_cohesion_is_the_mean_pair_likeness_without_a_pair_matrix():
+    """Cohesion is the mean likeness of every two faces, but a likeness matrix
+    of n faces is n * n floats: 128 MB at 4,000."""
+    faces = _faces_of(_person(), range(1, 4001), spread=1.0)
+    units = np.array([vec / np.linalg.norm(vec) for _, vec in faces])
+    n = len(units)
+    expected = ((units @ units.T).sum() - n) / (n * (n - 1))
+    tracemalloc.start()
+    try:
+        cluster, _ = seeded_cluster(faces, range(1, n + 1))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert cluster.cohesion == pytest.approx(expected, abs=1e-12)
+    assert peak < n * n * 8 // 4
 
 
 def test_probable_faces_are_unassigned_look_alikes_on_other_pictures():

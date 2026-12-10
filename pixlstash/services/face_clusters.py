@@ -170,7 +170,10 @@ def _cohesion(units: np.ndarray) -> float:
     n = len(units)
     if n < 2:
         return 1.0
-    return float(((units @ units.T).sum() - n) / (n * (n - 1)))
+    # Every ordered pair's likeness, each face with itself included, sums to
+    # the squared length of the summed vectors: no n-by-n matrix is built.
+    summed = units.sum(axis=0)
+    return float((summed @ summed - n) / (n * (n - 1)))
 
 
 def seeded_cluster(
