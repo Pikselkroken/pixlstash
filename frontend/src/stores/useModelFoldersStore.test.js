@@ -244,6 +244,25 @@ describe("session reset", () => {
     await vi.advanceTimersByTimeAsync(9000);
     expect(listModelFolders).not.toHaveBeenCalled();
   });
+
+  it("reads a subfolder listing again when the last session's read is out", async () => {
+    // That read's answer belongs to the old session and is dropped, so a
+    // listing that joined it would stay empty.
+    const store = useModelFoldersStore();
+    let answerOld;
+    listModelFolderDirs
+      .mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)))
+      .mockResolvedValueOnce({ dirs: [{ name: "loras" }] });
+    store.loadDirs(1, "");
+    store.resetForSession();
+    const reading = store.loadDirs(1, "");
+    answerOld({ dirs: [{ name: "old" }] });
+    await reading;
+    expect(store.dirListings.get(store.dirsKey(1, ""))?.listing).toEqual({
+      dirs: [{ name: "loras" }],
+    });
+  });
 });
 
 describe("sentence helpers", () => {

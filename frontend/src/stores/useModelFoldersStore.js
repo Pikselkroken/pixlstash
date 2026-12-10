@@ -526,6 +526,9 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
     devices.value = [];
     announcing.clear();
     dirListings.value = new Map();
+    // A read still out belongs to the old session and its answer is dropped:
+    // a listing that joined it would never fill.
+    dirsInFlight.clear();
     treeExpanded.value = new Set();
     treeClosedDrives.value = new Set();
     comfyuiReads.value = NO_COMFYUI_READS;
