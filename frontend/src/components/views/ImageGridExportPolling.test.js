@@ -8,6 +8,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useSearchStore } from "../../stores/useSearchStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
 
@@ -15,6 +16,8 @@ const apiGet = vi.fn();
 const apiPost = vi.fn();
 // What `GET /pictures/export/status` answers, per test.
 const exportStatus = vi.fn();
+// What `GET /pictures/search` answers, per test.
+const searchRows = vi.fn();
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref, computed } = await import("vue");
@@ -112,6 +115,7 @@ beforeEach(() => {
     }
   });
   exportStatus.mockReset();
+  searchRows.mockReset().mockResolvedValue([]);
   apiGet.mockReset().mockImplementation(async (url, config) => {
     const path = String(url);
     if (path === "/pictures/export/status") {
@@ -119,6 +123,9 @@ beforeEach(() => {
     }
     if (path === "/pictures/export" || path.startsWith("/pictures/export?")) {
       return { data: { task_id: TASK_ID } };
+    }
+    if (path.startsWith("/pictures/search?")) {
+      return { data: await searchRows() };
     }
     if (path === ZIP_URL) {
       return {
@@ -200,4 +207,28 @@ describe.each(kinds)("$name", (kind) => {
     kind.expectFinished(answers);
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
+});
+
+// The result pill's "In text" switch narrows a text search in the grid only.
+it("exports only the matches of a search narrowed to In text", async () => {
+  searchRows.mockResolvedValue([
+    { id: 1, text_match: true },
+    { id: 2, text_match: false },
+    { id: 3, text_match: true },
+  ]);
+  await mountGrid();
+  const searchStore = useSearchStore();
+  searchStore.searchQuery = "cat";
+  await vi.advanceTimersByTimeAsync(1000);
+  searchStore.textMatchesOnly = true;
+  exportStatus.mockResolvedValue(kinds[0].completed(2));
+
+  await wrapper.vm.exportCurrentViewToZip({});
+
+  const started = apiGet.mock.calls
+    .map(([url]) => String(url))
+    .find((url) => url.startsWith("/pictures/export?"));
+  const params = new URLSearchParams(started.split("?")[1]);
+  expect(params.getAll("id")).toEqual(["1", "3"]);
+  expect(params.get("query")).toBeNull();
 });
