@@ -323,9 +323,17 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
     }
   }
 
+  // One read at a time, so a server slower than the interval is not sent
+  // another read on every tick while the last one still waits.
+  let pollRead = null;
   function startPolling() {
     if (pollHandle !== null) return;
-    pollHandle = setInterval(() => refresh({ quiet: true }), POLL_MS);
+    pollHandle = setInterval(() => {
+      if (pollRead) return;
+      pollRead = refresh({ quiet: true }).finally(() => {
+        pollRead = null;
+      });
+    }, POLL_MS);
   }
 
   function stopPolling() {

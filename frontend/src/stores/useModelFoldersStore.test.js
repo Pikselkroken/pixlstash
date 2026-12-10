@@ -91,6 +91,16 @@ describe("scanning", () => {
     expect(listModelFolders).toHaveBeenCalledTimes(reads);
   });
 
+  it("waits for its read to answer before it reads again", async () => {
+    listModelFolders.mockResolvedValue([folder({ scan_status: "running" })]);
+    const store = useModelFoldersStore();
+    await store.refresh();
+    listModelFolders.mockReturnValue(new Promise(() => {}));
+
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(listModelFolders).toHaveBeenCalledTimes(2);
+  });
+
   it("announces the first scan of a folder it added, and not the server's own", async () => {
     // Folder 1 is being rescanned by the server; folder 2 was just added.
     createModelFolder.mockResolvedValue(
