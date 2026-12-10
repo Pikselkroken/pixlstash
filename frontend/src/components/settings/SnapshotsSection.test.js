@@ -14,8 +14,9 @@ vi.mock("vuetify/components", () => ({
   VProgressLinear: { template: "<i />" },
   VSwitch: {
     name: "v-switch",
-    props: ["modelValue", "label"],
-    template: '<span class="switch" :data-on="String(modelValue)">{{ label }}</span>',
+    props: ["modelValue", "label", "disabled"],
+    template:
+      '<span class="switch" :data-on="String(modelValue)" :data-disabled="String(disabled)">{{ label }}</span>',
   },
   VTooltip: { template: "<span />" },
 }));
@@ -47,6 +48,24 @@ describe("SnapshotsSection", () => {
     const wrapper = mount(SnapshotsSection, { props: { open: true } });
     await flushPromises();
     expect(serverConfig.getSnapshotSettings).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".switch").attributes("data-on")).toBe("false");
+    wrapper.unmount();
+  });
+
+  it("holds the Automatic snapshots switch until the saved setting is read", async () => {
+    let finishRead;
+    serverConfig.getSnapshotSettings.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+    const wrapper = mount(SnapshotsSection, { props: { open: true } });
+    await flushPromises();
+    expect(wrapper.find(".switch").attributes("data-disabled")).toBe("true");
+
+    finishRead({ daily_snapshots: false });
+    await flushPromises();
+    expect(wrapper.find(".switch").attributes("data-disabled")).toBe("false");
     expect(wrapper.find(".switch").attributes("data-on")).toBe("false");
     wrapper.unmount();
   });
