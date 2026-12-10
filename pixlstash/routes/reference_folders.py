@@ -458,11 +458,58 @@ def create_router(server) -> APIRouter:
                 detail="Sidecar path would escape the destination folder.",
             )
 
+    def _claim_name(path: str) -> None:
+        """Create an empty file at *path*, so no other writer can take the name.
+
+        Raises:
+            FileExistsError: If anything is already at *path*.
+        """
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+
+    def _move_onto_claim(source: str, destination: str) -> None:
+        """Move *source* onto *destination*, which ``_claim_name`` created.
+
+        A move that fails removes the claim, so nothing is left at the name.
+        """
+        try:
+            try:
+                # Not shutil.move's own first step, os.rename: on Windows it
+                # refuses to replace the claim.
+                os.replace(source, destination)
+            except OSError as exc:
+                logger.debug(
+                    "Could not rename %s to %s (%s); copying it instead.",
+                    source,
+                    destination,
+                    exc,
+                )
+                # Where a rename cannot work, as across devices, shutil.move
+                # copies onto the claim and then deletes the source.
+                shutil.move(source, destination)
+        except Exception:
+            try:
+                os.remove(destination)
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove %s after a failed move of %s onto it: %s",
+                    destination,
+                    source,
+                    exc,
+                )
+            raise
+
     def _unique_destination_file(
         source_path: str,
         destination_dir: str,
         sidecar_suffixes: list[str],
     ) -> str:
+        """Claim the first free name for *source_path* in *destination_dir*.
+
+        A name counts as free only when no file named after it with one of
+        *sidecar_suffixes* is there either. The name is taken with
+        ``_claim_name``, and the next one is tried when another writer got
+        there between the check and the claim.
+        """
         base_name = os.path.basename(source_path)
         stem, ext = os.path.splitext(base_name)
         counter = 0
@@ -480,7 +527,15 @@ def create_router(server) -> APIRouter:
                 _sidecar_sibling_path(candidate, suffix) for suffix in sidecar_suffixes
             )
             if not any(os.path.exists(path) for path in collisions):
-                return candidate
+                os.makedirs(os.path.dirname(candidate), exist_ok=True)
+                try:
+                    _claim_name(candidate)
+                    return candidate
+                except FileExistsError:
+                    logger.info(
+                        "%s was taken after it was checked; trying the next name.",
+                        candidate,
+                    )
             counter += 1
 
     def _carry_cached_files(pairs) -> None:
@@ -1362,8 +1417,7 @@ def create_router(server) -> APIRouter:
                 destination_path = _unique_destination_file(
                     source_path, destination_dir, sidecar_suffixes
                 )
-                os.makedirs(os.path.dirname(destination_path), exist_ok=True)
-                shutil.move(source_path, destination_path)
+                _move_onto_claim(source_path, destination_path)
                 rollback_moves.append((destination_path, source_path))
 
                 moved_sidecars = {}
@@ -1371,13 +1425,19 @@ def create_router(server) -> APIRouter:
                     destination_sidecar = _sidecar_sibling_path(
                         destination_path, suffix
                     )
-                    if os.path.exists(destination_sidecar):
+                    try:
+                        _claim_name(destination_sidecar)
+                    except FileExistsError:
+                        logger.info(
+                            "%s is taken; the sidecar takes the next free name.",
+                            destination_sidecar,
+                        )
                         destination_sidecar = _unique_destination_file(
                             sidecar,
                             os.path.dirname(destination_path),
                             [],
                         )
-                    shutil.move(sidecar, destination_sidecar)
+                    _move_onto_claim(sidecar, destination_sidecar)
                     rollback_moves.append((destination_sidecar, sidecar))
                     moved_sidecars[key] = destination_sidecar
 
@@ -1458,7 +1518,8 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        shutil.move(destination, source)
+                        _claim_name(source)
+                        _move_onto_claim(destination, source)
                     except Exception as exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",
@@ -1470,7 +1531,8 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        shutil.move(destination, source)
+                        _claim_name(source)
+                        _move_onto_claim(destination, source)
                     except Exception as rollback_exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",

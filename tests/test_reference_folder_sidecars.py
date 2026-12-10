@@ -1651,6 +1651,150 @@ def test_move_reference_picture_blocks_sidecar_escaping_destination(server, tmp_
     assert _picture(server, pic_id).file_path == img
 
 
+def _cat_to_move(server, tmp_path, *, with_tags=False):
+    source_dir = str(tmp_path / "source")
+    dest_dir = str(tmp_path / "dest")
+    source_folder_id = _make_folder(server, source_dir)
+    dest_folder_id = _make_folder(server, dest_dir)
+    img = _make_image(source_dir, "cat.png")
+    pic_id = _index_picture(server, source_folder_id, img)
+    if with_tags:
+        tags_path = os.path.join(source_dir, "cat_tags.txt")
+        _write(tags_path, "cat, calm")
+        _set_picture_sidecars(server, pic_id, tags_file=tags_path)
+    with open(img, "rb") as fh:
+        picture = fh.read()
+    return source_dir, dest_dir, dest_folder_id, img, pic_id, picture
+
+
+def _contents(folder):
+    contents = {}
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), "rb") as fh:
+            contents[name] = fh.read()
+    return contents
+
+
+def _arrives_after_every_check(monkeypatch, path):
+    """Put another file at *path* while ``os.path.exists`` still answers False
+    for it, as when another writer gets there right after each check."""
+    _write(path, "another file")
+    real_exists = os.path.exists
+    monkeypatch.setattr(
+        os.path, "exists", lambda p: False if p == path else real_exists(p)
+    )
+
+
+def test_move_keeps_a_file_that_arrives_at_the_chosen_name(
+    server, tmp_path, monkeypatch
+):
+    client = _login_client(server)
+    _, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path, with_tags=True
+    )
+    _arrives_after_every_check(monkeypatch, os.path.join(dest_dir, "cat.png"))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    # The picture takes the next name, and its sidecar follows that name.
+    assert _contents(dest_dir) == {
+        "cat.png": b"another file",
+        "cat_1.png": picture,
+        "cat_1_tags.txt": b"cat, calm",
+    }
+    pic = _picture(server, pic_id)
+    assert (pic.file_path, pic.tags_file) == (
+        os.path.join(dest_dir, "cat_1.png"),
+        os.path.join(dest_dir, "cat_1_tags.txt"),
+    )
+
+
+def test_move_keeps_a_file_that_arrives_at_the_sidecar_name(
+    server, tmp_path, monkeypatch
+):
+    client = _login_client(server)
+    _, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path, with_tags=True
+    )
+    _arrives_after_every_check(monkeypatch, os.path.join(dest_dir, "cat_tags.txt"))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(dest_dir) == {
+        "cat.png": picture,
+        "cat_tags.txt": b"another file",
+        "cat_tags_1.txt": b"cat, calm",
+    }
+    assert _picture(server, pic_id).tags_file == os.path.join(
+        dest_dir, "cat_tags_1.txt"
+    )
+
+
+def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(
+    server, tmp_path, monkeypatch
+):
+    """A rolled-back move does not put a file back over one that took its old
+    name meanwhile; the moved file stays at its destination instead."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    moved = os.path.join(dest_dir, "cat.png")
+    real_hash = ImageUtils.calculate_hash_from_file_path
+
+    def another_file_arrives_and_the_hash_differs(path):
+        if path != moved:
+            return real_hash(path)
+        _write(img, "another file")
+        return "0" * 64
+
+    monkeypatch.setattr(
+        ImageUtils,
+        "calculate_hash_from_file_path",
+        another_file_arrives_and_the_hash_differs,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 409, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": b"another file"},
+        {"cat.png": picture},
+    )
+
+
+def test_a_failed_move_leaves_nothing_at_the_destination(server, tmp_path):
+    """A picture in a folder the server cannot delete from cannot be moved, and
+    the move leaves no file at the name it chose."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+
+    os.chmod(source_dir, 0o555)
+    try:
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    finally:
+        os.chmod(source_dir, 0o755)
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({"cat.png": picture}, {})
+
+
 def test_scan_refuses_to_persist_unsafe_detected_suffix(server, tmp_path):
     """The scan is the second door into the folder's suffix columns.
 
