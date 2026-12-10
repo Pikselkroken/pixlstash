@@ -14,9 +14,10 @@ Provenance: ``is_default`` is True for a filing seeding made and False for one t
 user made. A user move and an import both write False. Seeding never rewrites an
 existing row.
 
-The map answer carries only the filings of tags a picture carries; the rest of the
-vocabulary is paged by :func:`list_tags_in_session`. An import's undo payload names
-its tags compactly (see :func:`restore_tag_group_moves_in_session`).
+The map answer carries only the filings of tags a picture outside the Scrapheap
+carries; the rest of the vocabulary is paged by :func:`list_tags_in_session`. An
+import's undo payload names its tags compactly (see
+:func:`restore_tag_group_moves_in_session`).
 """
 
 import csv
@@ -29,7 +30,7 @@ from typing import Any, Optional
 from sqlalchemy import delete, desc, func, null, union_all, update
 from sqlmodel import Session, select
 
-from pixlstash.db_models import TagGroup, TagGroupMember
+from pixlstash.db_models import Picture, TagGroup, TagGroupMember
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.operation import TARGET_TAG_GROUP
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag, is_tag_sentinel
@@ -86,22 +87,19 @@ class TagGroupError(Exception):
 
 
 def _library_tags_stmt():
-    """Every distinct tag some picture carries, pending-retag sentinels excluded."""
-    return (
-        select(Tag.tag)
-        .distinct()
-        .where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
-    )
+    """Every tag some picture outside the Scrapheap carries, sentinels excluded."""
+    return select(_picture_counts().c.tag)
 
 
 def read_map_in_session(session: Session) -> dict[str, Any]:
     """The map as the browser reads it, not the whole vocabulary.
 
     The vocabulary can run to hundreds of thousands of names, so only the filings
-    of tags a picture carries travel here (``tags``). ``ungrouped_count`` counts
-    the library's tags with no filing; ``all_count`` the distinct known tags, filed
-    or in the library. ``tag_count`` on each group counts every tag filed there.
-    :func:`list_tags_in_session` pages through the rest.
+    of tags a picture outside the Scrapheap carries travel here (``tags``).
+    ``ungrouped_count`` counts the library's tags with no filing; ``all_count``
+    the distinct known tags, filed or in the library. ``tag_count`` on each
+    group counts every tag filed there. :func:`list_tags_in_session` pages
+    through the rest.
     """
     groups = session.exec(
         select(TagGroup).order_by(TagGroup.position, TagGroup.id)
@@ -149,7 +147,8 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
     """A subquery of (tag, pictures) for library tags, optionally narrowed.
 
     *within* limits it to the tags of a select; *unfiled_only* to tags no
-    member row names. Pending-retag sentinels never count.
+    member row names. Pending-retag sentinels and pictures in the Scrapheap
+    never count, and a tag only binned pictures carry is left out.
     """
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
         ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
@@ -158,7 +157,24 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
         stmt = stmt.where(Tag.tag.in_(within))
     if unfiled_only:
         stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
-    return stmt.group_by(Tag.tag).subquery()
+    # The rows on pictures in the Scrapheap are subtracted from the tag index's
+    # counts, so only the binned pictures are looked up. They are read
+    # unnarrowed: a tag outside the narrowed set has no positive count and the
+    # sum drops it, while narrowed, SQLite probes each binned picture for every
+    # tag *within* names.
+    binned = (
+        select(Tag.tag, -func.count())
+        .join(Picture, Picture.id == Tag.picture_id)
+        .where(Picture.deleted.is_(True))
+    )
+    counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
+    pictures = func.sum(counted.c.pictures)
+    return (
+        select(counted.c.tag, pictures.label("pictures"))
+        .group_by(counted.c.tag)
+        .having(pictures > 0)
+        .subquery()
+    )
 
 
 def list_tags_in_session(
@@ -184,8 +200,8 @@ def list_tags_in_session(
 
     Returns:
         ``{"total": matches, "tags": [{"tag", "count", "group_id"}, ...]}``, where
-        ``count`` is the pictures in the library carrying the tag (0 when none) and
-        ``group_id`` is ``None`` for an unfiled tag.
+        ``count`` is the pictures outside the Scrapheap carrying the tag (0 when
+        none) and ``group_id`` is ``None`` for an unfiled tag.
 
     Raises:
         TagGroupError: 400 for a malformed group; 404 for an unknown group id.

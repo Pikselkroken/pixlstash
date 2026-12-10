@@ -1254,9 +1254,9 @@ LibrarySettings.tag_groups_seeded_version (NULL = never seeded)
 A group belongs to the tag, not to a picture: filing `film grain` under Meta files
 it on every picture carrying it, and a tag need not exist on any picture to be
 filed. The map is user vocabulary, so nothing is derived from it. It is not sent
-whole: `GET /tag_groups` carries only the filings of tags a picture carries, and the
-rest of the vocabulary (which an import can make 200 000 names) is paged by
-`GET /tag_groups/tags` (§2.6 of the integration doc). Migration
+whole: `GET /tag_groups` carries only the filings of tags a picture outside the
+Scrapheap carries, and the rest of the vocabulary (which an import can make 200 000
+names) is paged by `GET /tag_groups/tags` (§2.6 of the integration doc). Migration
 `0141_add_tag_groups` creates both tables only when absent (the baseline builds them
 with `create_all`) and adds each new column only when absent.
 

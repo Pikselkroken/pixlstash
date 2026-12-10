@@ -42,6 +42,7 @@ from sqlmodel import delete, select
 from pixlstash.db_models import (
     LibrarySettings,
     Operation,
+    Picture,
     Tag,
     TagGroup,
     TagGroupMember,
@@ -177,10 +178,15 @@ def _map(server):
 
 
 def _library_tags(server):
-    """Every distinct tag a picture carries, sentinels excluded: the library's set."""
+    """Distinct tags of pictures outside the Scrapheap, sentinels excluded."""
 
     def _read(session):
-        names = session.exec(select(Tag.tag).distinct()).all()
+        names = session.exec(
+            select(Tag.tag)
+            .distinct()
+            .join(Picture, Picture.id == Tag.picture_id)
+            .where(Picture.deleted.is_(False))
+        ).all()
         return {n for n in names if not n.startswith("__tag")}
 
     return server.vault.db.run_task(_read)
@@ -1314,6 +1320,27 @@ def test_the_map_lists_library_tags_and_counts_the_rest(client, server):
     assert counts[meta] == 2 and counts[general] == 1
     assert body["ungrouped_count"] == len(library - set(filed))
     assert body["all_count"] == len(library | set(filed))
+
+
+def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server):
+    """A binned picture adds no count, and a tag only binned pictures carry is
+    no library tag, as in ``GET /tags``."""
+    meta = _create(client, "Meta")
+    kept = _upload(client)
+    binned = _upload(client)
+    _seed_tags(server, kept, ["bin-shared"])
+    _seed_tags(server, binned, ["bin-shared", "bin-only"])
+    _assign(client, ["bin-shared"], meta)
+    before = client.get(f"{API}/tag_groups").json()
+
+    assert client.delete(f"{API}/pictures/{binned}").status_code == 200
+
+    after = client.get(f"{API}/tag_groups").json()
+    assert after["ungrouped_count"] == before["ungrouped_count"] - 1
+    assert after["all_count"] == before["all_count"] - 1
+    by_meta = _listing(client, group=str(meta)).json()
+    assert by_meta["tags"] == [{"tag": "bin-shared", "count": 1, "group_id": meta}]
+    assert _listing(client, group="none", q="bin-only").json()["total"] == 0
 
 
 def test_the_listing_answers_by_group_none_and_all(client, server):
