@@ -1,13 +1,17 @@
 """Unit tests for the snapshot zstd compression helpers."""
 
 import errno
+import json
+import logging
 import os
+import tempfile
 import time
 import types
 
 import pytest
 import zstandard
 
+from pixlstash.server import Server
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
     RESTORE_SCRATCH_PREFIX,
@@ -85,7 +89,7 @@ def test_materialize_handles_compressed_and_plain(tmp_path):
     assert from_plain.read_bytes() == data
 
 
-def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path):
+def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path, caplog):
     scratch = tmp_path / "snapshots" / ".tmp"
     old_capture = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}a"
     old_restore = scratch / f"{RESTORE_SCRATCH_PREFIX}b"
@@ -101,8 +105,14 @@ def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path):
     for folder in (old_capture, old_restore, stranger, elsewhere):
         os.utime(folder, (past, past))
 
-    sweep_snapshot_scratch(str(tmp_path))
+    with caplog.at_level(
+        logging.WARNING, logger="pixlstash.utils.snapshot_compression"
+    ):
+        sweep_snapshot_scratch(str(tmp_path))
 
+    # Followed, the link reads as an old scratch dir; rmtree refuses a link and
+    # the sweep logs that, so the link surviving does not show it was skipped.
+    assert not caplog.records
     assert not old_capture.exists()
     assert not old_restore.exists()
     assert (fresh / "snapshot.sqlite").exists()
@@ -143,3 +153,19 @@ def test_sweep_goes_on_past_an_entry_whose_type_cannot_be_read(tmp_path, monkeyp
 
     assert unprobed.exists()
     assert not old.exists()
+
+
+def test_server_start_sweeps_the_library_scratch(tmp_path):
+    image_root = tmp_path / "library"
+    scratch = image_root / "snapshots" / ".tmp"
+    scratch.mkdir(parents=True)
+    old = tempfile.mkdtemp(prefix=SNAPSHOT_SCRATCH_PREFIX, dir=scratch)
+    past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+    os.utime(old, (past, past))
+    config_path = tmp_path / "server-config.json"
+    config_path.write_text(
+        json.dumps({"image_root": str(image_root), "disable_background_workers": True})
+    )
+
+    with Server(str(config_path)):
+        assert not os.path.exists(old)
