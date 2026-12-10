@@ -91,6 +91,29 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         # measures, recomputed by the likeness pass.
         "likeness_parameters",
         "size_bin_index",
+        # Scores the background passes compute from the picture, its prompt and
+        # its tag predictions.
+        "prompt_match",
+        "tag_uncertainty",
+        "anomaly_tag_uncertainty",
+        # Hashes of the image's pixels, recomputed from the file.
+        "perceptual_hash",
+        "pixel_sha",
+        # The layout-check scheduler's due time: internal bookkeeping.
+        "layout_check_due_at",
+        # Workflow fingerprints, recomputed from the embedded ComfyUI workflow.
+        # ``run_workflow_version`` stays hashed: it records which version of a
+        # workflow made the picture, and nothing can recompute that.
+        "workflow_topology_hash",
+        "workflow_structural_hash",
+        "workflow_instance_hash",
+        "workflow_hash_version",
+        # The thumbnail's size and square crop, recomputed with the thumbnail.
+        "thumbnail_width",
+        "thumbnail_height",
+        "square_crop_x",
+        "square_crop_y",
+        "square_crop_side",
     }
 )
 
