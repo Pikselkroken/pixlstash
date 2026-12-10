@@ -1327,6 +1327,7 @@ class ImageUtils:
                 thumbnail storage even when ``output_dir`` is set.
             image_bytes: Raw image data to save.
             picture_uuid: Optional filename (with extension) for the saved file.
+                ``FileExistsError`` is raised when the name is already taken.
             pixel_sha: Pre-computed pixel hash; computed from bytes if omitted.
             created_at: Optional creation timestamp.
             original_file_name: Original filename to store on the Picture record.
@@ -1423,15 +1424,13 @@ class ImageUtils:
         else:
             full_path = os.path.join(image_root_path, file_name)
             picture_file_path = file_name
-        wrote_file = False
-        if os.path.exists(full_path):
-            size_bytes = os.path.getsize(full_path)
-        else:
-            os.makedirs(os.path.dirname(full_path), exist_ok=True)
-            with open(full_path, "wb") as f:
-                f.write(image_bytes)
-            wrote_file = True
-            size_bytes = len(image_bytes)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        # "x" claims the name and writes it in one step: a file already there,
+        # even one written a moment ago by an import given the same name, is
+        # neither overwritten nor taken as this picture's.
+        with open(full_path, "xb") as f:
+            f.write(image_bytes)
+        size_bytes = len(image_bytes)
 
         if is_video:
             # The first frame comes from the library copy just written rather
@@ -1446,15 +1445,14 @@ class ImageUtils:
                     frame is not None,
                 )
                 # Leave the library as a rejected import always has: without it.
-                if wrote_file:
-                    try:
-                        os.remove(full_path)
-                    except OSError as rm_err:
-                        logger.warning(
-                            "Failed to remove unreadable video %s: %s",
-                            full_path,
-                            rm_err,
-                        )
+                try:
+                    os.remove(full_path)
+                except OSError as rm_err:
+                    logger.warning(
+                        "Failed to remove unreadable video %s: %s",
+                        full_path,
+                        rm_err,
+                    )
                 raise ValueError("Failed to read first frame from video")
             height, width = frame.shape[:2]
             thumbnail_bytes, bmp_w, bmp_h, crop = rendered

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import os
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any
@@ -273,13 +275,26 @@ def _save_output_images(
     return buf.getvalue(), ext
 
 
-def _unique_edit_filename(output_dir: str, stem: str, ext: str) -> str:
-    """Return ``{stem}_edit{n}{ext}`` with the first n >= 1 that is unused in output_dir."""
+def _create_edit_picture(
+    output_dir: str, stem: str, ext: str, create: Callable[..., Picture]
+) -> Picture:
+    """Create the picture as ``{stem}_edit{n}{ext}`` with the first n >= 1 free.
+
+    *create* takes the name as ``picture_uuid`` and raises ``FileExistsError``
+    when the name is taken, as it is when another edit of the same picture
+    wrote it after this one found it free; the next n is then tried.
+    """
     n = 1
     while True:
         candidate = f"{stem}_edit{n}{ext}"
         if not os.path.exists(os.path.join(output_dir, candidate)):
-            return candidate
+            try:
+                return create(picture_uuid=candidate)
+            except FileExistsError:
+                # Raised for something else in the way, such as a file where
+                # the folder should be, which no other number gets past.
+                if not os.path.lexists(os.path.join(output_dir, candidate)):
+                    raise
         n += 1
 
 
@@ -332,26 +347,24 @@ def _import_output_images(
         out_dir = output_dirs[orig_idx] if output_dirs else None
         ref_id = reference_folder_ids[orig_idx] if reference_folder_ids else None
         source_stem = source_file_names[orig_idx] if source_file_names else None
-        if out_dir and source_stem:
-            picture_uuid = _unique_edit_filename(out_dir, source_stem, ext)
-        else:
-            picture_uuid = f"{uuid.uuid4()}{ext}"
-        new_pictures.append(
-            ImageUtils.create_picture_from_bytes(
-                image_root_path=server.vault.image_root,
-                image_bytes=img_bytes,
-                picture_uuid=picture_uuid,
-                pixel_sha=sha,
-                output_dir=out_dir,
-                reference_folder_id=ref_id,
-                # Placement on write (v1.11 Phase 4b). `None` whenever
-                # ``out_dir`` is set - an edit written beside its original in a
-                # reference folder is already where the owner put it. Otherwise
-                # the unfiled folder, and the memberships this service copies
-                # from the source picture file it one debounce later.
-                subfolder=resolve_placement(server.vault.db, out_dir),
-            )
+        create = functools.partial(
+            ImageUtils.create_picture_from_bytes,
+            image_root_path=server.vault.image_root,
+            image_bytes=img_bytes,
+            pixel_sha=sha,
+            output_dir=out_dir,
+            reference_folder_id=ref_id,
+            # Placement on write (v1.11 Phase 4b). `None` whenever
+            # ``out_dir`` is set - an edit written beside its original in a
+            # reference folder is already where the owner put it. Otherwise
+            # the unfiled folder, and the memberships this service copies
+            # from the source picture file it one debounce later.
+            subfolder=resolve_placement(server.vault.db, out_dir),
         )
+        if out_dir and source_stem:
+            new_pictures.append(_create_edit_picture(out_dir, source_stem, ext, create))
+        else:
+            new_pictures.append(create(picture_uuid=f"{uuid.uuid4()}{ext}"))
         import_dedup_service.stamp_full_sha(
             new_pictures[-1], fingerprint, server.vault.image_root
         )
