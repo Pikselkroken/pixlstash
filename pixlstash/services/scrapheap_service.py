@@ -564,7 +564,11 @@ def restore_pictures(
     def restore(session: Session, ids: Optional[list[int]]):
         query = select(Picture).where(Picture.deleted.is_(True))
         if ids is not None:
-            query = query.where(Picture.id.in_(ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(session, ids, name="_pixlstash_restore_ids")
+                )
+            )
         pics = session.exec(query).all()
         affected_stack_ids: set[int] = set()
         for pic in pics:
@@ -591,7 +595,13 @@ def restore_pictures(
         # session so the snapshot covers exactly what the write touches.
         query = select(Picture.id).where(Picture.deleted.is_(True))
         if picture_ids is not None:
-            query = query.where(Picture.id.in_(picture_ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(
+                        session, picture_ids, name="_pixlstash_restore_target_ids"
+                    )
+                )
+            )
         return list(session.exec(query).all())
 
     restored_ids, _operation = operation_log_service.run_recorded_metadata_task(

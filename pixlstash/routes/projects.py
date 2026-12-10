@@ -56,6 +56,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_project_fields,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.export_utils import (
     _WatermarkSink,
     safe_archive_stem,
@@ -360,11 +361,14 @@ def create_router(server) -> APIRouter:
         visible_projects = visible_project_ids(server, request)
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_project_membership_ids"
+            )
             rows = session.exec(
                 select(
                     PictureProjectMember.project_id, PictureProjectMember.picture_id
                 ).where(
-                    PictureProjectMember.picture_id.in_(ids),
+                    PictureProjectMember.picture_id.in_(id_scope),
                 )
             ).all()
             assignments: dict[int, list[int]] = {}
