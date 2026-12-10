@@ -10,6 +10,7 @@ tests of when a library event schedules it.
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -123,26 +124,38 @@ def test_the_rule_keeps_only_what_says_which_pictures():
 
 
 @pytest.mark.parametrize(
-    "bad",
+    ("bad", "refusal"),
     [
-        "favourite=maybe",
-        "unscored=%201",
-        "min_score=high",
-        "max_score=4.5",
-        "inbox=soon",
-        "inbox=7d&character_id=3&face_cluster=1",
-        "set_mode=maybe",
-        "tag_confidence_above=hat",
-        "tag_confidence_below=hat%3A1.5",
-        "character_id=3&face_cluster=x",
-        "character_id=3&face_cluster=0",
-        "character_id=3&face_cluster=1&face_cluster_threshold=2",
-        "face_cluster=1",
+        ("favourite=maybe", "Invalid boolean 'maybe'"),
+        ("unscored=%201", "Invalid boolean ' 1'"),
+        ("min_score=high", "Invalid min_score"),
+        ("max_score=4.5", "Invalid max_score"),
+        ("inbox=soon", "Invalid inbox"),
+        ("inbox=7d&character_id=3&face_cluster=1", "needs one person's character_id"),
+        ("set_mode=maybe", "Invalid set_mode"),
+        ("tag_confidence_above=hat", "Invalid tag confidence 'hat'"),
+        ("tag_confidence_below=hat%3A1.5", "Invalid tag confidence 'hat:1.5'"),
+        ("character_id=3&face_cluster=x", "Invalid face_cluster 'x'"),
+        ("character_id=3&face_cluster=0", "face_cluster counts from 1"),
+        (
+            "character_id=3&face_cluster=1&face_cluster_threshold=2",
+            "face_cluster counts from 1",
+        ),
+        ("face_cluster=1", "needs one person's character_id"),
+        ("character_id=%C2%B3&face_cluster=1", "needs one person's character_id"),
+        pytest.param(
+            f"character_id={'1' * 5000}&face_cluster=1",
+            "needs one person's character_id",
+            id="character_id-5000-digits",
+        ),
+        (f"character_ids={2**63}", "Invalid character_ids"),
+        ("character_ids=1_0", "Invalid character_ids"),
     ],
 )
-def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad):
-    """Saved, it would fail every refresh, with only a warning logged."""
-    with pytest.raises(SmartFilterError):
+def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad, refusal):
+    """Saved, it would fail every refresh, with only a warning logged. Each is
+    refused for its own value, not for another key in the rule."""
+    with pytest.raises(SmartFilterError, match=re.escape(refusal)):
         normalise_filter(f"tag=portrait&{bad}")
 
 
@@ -483,6 +496,103 @@ def test_a_face_cluster_rule_is_refreshed(env):
     server.vault.db.run_task(add_faces)
     set_id = _smart(client, "One look", f"character_id={person}&face_cluster=1")
     assert _members(client, set_id) == {a, b, c}
+
+
+@pytest.mark.parametrize(
+    "person",
+    [
+        "³",
+        pytest.param("1" * 5000, id="5000-digits"),
+        pytest.param(str(2**63), id="past-64-bits"),
+    ],
+)
+def test_a_person_id_that_is_no_number_is_answered_as_any_other(
+    env, monkeypatch, person
+):
+    """``isdigit()`` passes all three. The listing, a search and the likeness
+    groups each turned them into a number, which was a 500."""
+    server, client = env
+    # No text encoder, so the search needs no model.
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda _q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda _q: None)
+    for path, extra in (
+        ("/pictures", {"fields": "id"}),
+        ("/pictures/search", {"query": "picture"}),
+        ("/pictures/likeness-groups", {}),
+    ):
+        answers = []
+        for character_id in (person, "nobody"):
+            r = client.get(path, params={"character_id": character_id, **extra})
+            assert r.status_code == 200, (path, r.text)
+            answers.append(r.json())
+        assert answers[0] == answers[1], path
+
+
+@pytest.mark.parametrize(
+    "person", [pytest.param(str(2**63), id="past-64-bits"), "٣", " 1", "1_0"]
+)
+def test_a_character_ids_value_that_is_no_person_id_is_ignored(
+    env, monkeypatch, person
+):
+    """``int()`` would read the last three as people 3, 1 and 10, and the
+    first is past what a database id holds."""
+    server, client = env
+    # A tag of its own: the stats keep an answer for a minute per query.
+    tag = f"smart-ignored-{uuid.uuid4().hex}"
+    _pictures(server, tag, [5])
+    # No text encoder, so the search needs no model.
+    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda _q: None)
+    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda _q: None)
+    for path, extra in (
+        ("/pictures", {"tag": tag, "fields": "id"}),
+        ("/pictures/search", {"query": "picture"}),
+        ("/pictures/stats", {"tag": tag}),
+    ):
+        answers = []
+        for params in ({**extra, "character_ids": person}, extra):
+            r = client.get(path, params=params)
+            assert r.status_code == 200, (path, r.text)
+            answers.append(r.json())
+        assert answers[0] == answers[1], path
+
+
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
+    """A person matches no face, as without the sort; a reference must name
+    someone."""
+    _, client = env
+    likeness = {"sort": "CHARACTER_LIKENESS"}
+    r = client.get("/pictures/count", params={**likeness, "character_id": person})
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 0
+    r = client.get(
+        "/pictures",
+        params={**likeness, "character_id": person, "reference_character_id": "1"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == []
+    r = client.get("/pictures", params={**likeness, "reference_character_id": person})
+    assert r.status_code == 400, r.text
+
+
+def test_the_likeness_sort_refuses_reference_person_zero(env):
+    """No person has id 0. Read as no reference, a 0 would have the count
+    count every picture with a face while the listing stays empty."""
+    _, client = env
+    params = {"sort": "CHARACTER_LIKENESS", "reference_character_id": "0"}
+    for path in ("/pictures", "/pictures/count"):
+        r = client.get(path, params=params)
+        assert r.status_code == 400, (path, r.text)
+
+
+def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
+    server, client = env
+    _pictures(server, "smart-no-person", [5])
+    set_id = _smart(client, "No person", "tag=smart-no-person&character_id=%C2%B3")
+    _refresh(server, caplog, set_id)
+    assert _members(client, set_id) == set()
 
 
 def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch, caplog):
