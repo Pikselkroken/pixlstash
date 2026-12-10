@@ -14,10 +14,9 @@ Provenance: ``is_default`` is True for a filing seeding made and False for one t
 user made. A user move and an import both write False. Seeding never rewrites an
 existing row.
 
-The map answer carries only the filings of tags a picture outside the Scrapheap
-carries; the rest of the vocabulary is paged by :func:`list_tags_in_session`. An
-import's undo payload names its tags compactly (see
-:func:`restore_tag_group_moves_in_session`).
+The map answer carries only the filings of tags a picture carries; the rest of the
+vocabulary is paged by :func:`list_tags_in_session`. An import's undo payload names
+its tags compactly (see :func:`restore_tag_group_moves_in_session`).
 """
 
 import csv
@@ -87,19 +86,23 @@ class TagGroupError(Exception):
 
 
 def _library_tags_stmt():
-    """Every tag some picture outside the Scrapheap carries, sentinels excluded."""
-    return select(_picture_counts().c.tag)
+    """Every distinct tag some picture carries, pending-retag sentinels excluded."""
+    return (
+        select(Tag.tag)
+        .distinct()
+        .where(~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True))
+    )
 
 
 def read_map_in_session(session: Session) -> dict[str, Any]:
     """The map as the browser reads it, not the whole vocabulary.
 
     The vocabulary can run to hundreds of thousands of names, so only the filings
-    of tags a picture outside the Scrapheap carries travel here (``tags``).
-    ``ungrouped_count`` counts the library's tags with no filing; ``all_count``
-    the distinct known tags, filed or in the library. ``tag_count`` on each
-    group counts every tag filed there. :func:`list_tags_in_session` pages
-    through the rest.
+    of tags a picture carries travel here (``tags``), in the Scrapheap or not, as
+    the rail groups a binned picture's tags too. ``ungrouped_count`` counts the
+    tags pictures outside the Scrapheap carry with no filing; ``all_count`` adds
+    the filed tags. ``tag_count`` on each group counts every tag filed there.
+    :func:`list_tags_in_session` pages through the rest.
     """
     groups = session.exec(
         select(TagGroup).order_by(TagGroup.position, TagGroup.id)
@@ -116,12 +119,11 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
             TagGroupMember.tag.in_(_library_tags_stmt())
         )
     ).all()
-    library_total = int(
+    ungrouped = int(
         session.exec(
-            select(func.count()).select_from(_library_tags_stmt().subquery())
+            select(func.count()).select_from(_picture_counts(unfiled_only=True))
         ).one()
     )
-    ungrouped = library_total - len(library_filings)
     return {
         "groups": [
             {

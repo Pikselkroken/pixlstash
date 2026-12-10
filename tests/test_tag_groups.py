@@ -1324,13 +1324,14 @@ def test_the_map_lists_library_tags_and_counts_the_rest(client, server):
 
 def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server):
     """A binned picture adds no count, and a tag only binned pictures carry is
-    no library tag, as in ``GET /tags``."""
+    no library tag, as in ``GET /tags``. Its filing still travels in the map,
+    which groups the tags of a picture shown in the Scrapheap."""
     meta = _create(client, "Meta")
     kept = _upload(client)
     binned = _upload(client)
     _seed_tags(server, kept, ["bin-shared"])
-    _seed_tags(server, binned, ["bin-shared", "bin-only"])
-    _assign(client, ["bin-shared"], meta)
+    _seed_tags(server, binned, ["bin-shared", "bin-only", "bin-filed"])
+    _assign(client, ["bin-shared", "bin-filed"], meta)
     before = client.get(f"{API}/tag_groups").json()
 
     assert client.delete(f"{API}/pictures/{binned}").status_code == 200
@@ -1338,8 +1339,12 @@ def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server)
     after = client.get(f"{API}/tag_groups").json()
     assert after["ungrouped_count"] == before["ungrouped_count"] - 1
     assert after["all_count"] == before["all_count"] - 1
+    assert after["tags"]["bin-filed"] == meta
     by_meta = _listing(client, group=str(meta)).json()
-    assert by_meta["tags"] == [{"tag": "bin-shared", "count": 1, "group_id": meta}]
+    assert by_meta["tags"] == [
+        {"tag": "bin-shared", "count": 1, "group_id": meta},
+        {"tag": "bin-filed", "count": 0, "group_id": meta},
+    ]
     assert _listing(client, group="none", q="bin-only").json()["total"] == 0
 
 
