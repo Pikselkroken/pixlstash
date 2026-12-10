@@ -9,8 +9,10 @@ where the failures live (missing folder, corrupt database, a migration that will
 not apply), and until it succeeds nothing has been given up.
 """
 
+import contextlib
 import json
 import os
+import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -37,6 +39,14 @@ from pixlstash.services.library_switch_service import (
     known_vault_revisions,
 )
 from pixlstash.hub.registry import LibraryNotFoundError
+from pixlstash.services.library_downgrade import (
+    LAST_RELEASE,
+    LAST_RELEASE_REVISION,
+    downgrade_target,
+    downgrade_vault_file,
+)
+from pixlstash.services.restore.schema_upgrade import _alembic_config
+from alembic.script import ScriptDirectory
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -1343,3 +1353,132 @@ class TestTheOneTimeSetAndPersonLinkReset:
         finally:
             server.library_switch.switch_to(original.uuid)
             self._cleanup(owner, objects)
+
+
+class TestDowngradingToTheLastRelease:
+    """Dev and rc builds take the open library down for the last release."""
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [
+            ("2.1.0.dev.4", LAST_RELEASE),
+            ("2.1.0-dev.4", LAST_RELEASE),
+            ("2.1.0.dev4", LAST_RELEASE),
+            ("9.0.0rc1", LAST_RELEASE),
+            (LAST_RELEASE, None),
+            (f"{LAST_RELEASE}rc1", None),
+            ("9.0.0", None),
+            ("unknown", None),
+        ],
+    )
+    def test_only_a_dev_or_rc_build_after_the_release_offers_it(
+        self, version, expected
+    ):
+        assert downgrade_target(version) == expected
+
+    def test_the_release_revision_is_an_ancestor_of_head(self):
+        """A typo, or a revision from another branch, would fail every downgrade."""
+        script = ScriptDirectory.from_config(_alembic_config())
+        ancestors = {rev.revision for rev in script.walk_revisions()}
+        assert LAST_RELEASE_REVISION in ancestors
+        assert LAST_RELEASE_REVISION not in script.get_heads()
+
+    def test_the_last_release_is_the_supported_minor(self):
+        """A release bot rewrites SECURITY.md's supported row; this then fails
+        until LAST_RELEASE and its revision are moved on with it. A stale
+        value would offer a downgrade below a release that shipped."""
+        security = Path(__file__).resolve().parent.parent / "SECURITY.md"
+        supported = re.search(
+            r"^\| (\d+\.\d+)\.x +\| :white_check_mark: +\|$",
+            security.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        assert supported is not None, "SECURITY.md has no supported row"
+        assert LAST_RELEASE.rsplit(".", 1)[0] == supported.group(1)
+
+    def test_a_failed_downgrade_reopens_the_library(self, server, monkeypatch):
+        def broken(vault_path):
+            raise RuntimeError("injected downgrade failure")
+
+        monkeypatch.setattr(
+            "pixlstash.services.library_switch_service.downgrade_vault_file", broken
+        )
+        before = server.vault
+        with pytest.raises(LibrarySwitchError, match="open again"):
+            server.library_switch.downgrade_active_library()
+
+        assert server.library_coordinator.state is SwitchState.READY
+        assert server.vault is not before
+        assert server.vault.db.is_open
+        assert server.auth.vault_db is server.vault.db
+
+    def test_an_earlier_backup_is_never_overwritten(self, tmp_path, monkeypatch):
+        vault_path = str(tmp_path / VAULT_FILENAME)
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            conn.execute("CREATE TABLE t (x)")
+        monkeypatch.setattr(
+            "pixlstash.services.library_downgrade.time.strftime",
+            lambda _fmt: "20260101-000000",
+        )
+        earlier = Path(
+            f"{vault_path}.before-downgrade-to-{LAST_RELEASE}-20260101-000000"
+        )
+        earlier.write_bytes(b"test-earlier-backup")
+
+        with pytest.raises(FileExistsError):
+            downgrade_vault_file(vault_path)
+
+        assert earlier.read_bytes() == b"test-earlier-backup"
+
+    def test_a_failed_backup_leaves_no_partial_copy(self, tmp_path, monkeypatch):
+        # Not a database: SQLite opens it lazily, so the copy is created
+        # first and backup() then fails.
+        vault_path = str(tmp_path / VAULT_FILENAME)
+        Path(vault_path).write_bytes(b"test-not-a-database" * 64)
+        monkeypatch.setattr(
+            "pixlstash.services.library_downgrade.time.strftime",
+            lambda _fmt: "20260101-000000",
+        )
+
+        with pytest.raises(sqlite3.DatabaseError):
+            downgrade_vault_file(vault_path)
+
+        assert not list(tmp_path.glob("*.before-downgrade-to-*"))
+
+    def test_the_library_is_downgraded_backed_up_and_left_closed(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        with Server(str(tmp_path / "downgrade-server.json")) as isolated:
+            library = isolated.library_registry.active_library()
+            vault_path = os.path.join(library.path, VAULT_FILENAME)
+
+            downgraded, backup = isolated.library_switch.downgrade_active_library()
+
+            assert downgraded.uuid == library.uuid
+            assert isolated.library_coordinator.state is SwitchState.UNAVAILABLE
+            assert isolated.vault is None
+            assert isolated.auth.vault_db is None
+            # Nothing may reopen it: this build would upgrade it again.
+            response = TestClient(isolated.api).get("/api/v1/pictures")
+            assert response.status_code == 503
+
+            def revision_and_user_columns(path):
+                with contextlib.closing(sqlite3.connect(path)) as conn:
+                    revision = conn.execute(
+                        "SELECT version_num FROM alembic_version"
+                    ).fetchall()
+                    columns = {
+                        row[1] for row in conn.execute("PRAGMA table_info(user)")
+                    }
+                return revision, columns
+
+            revision, columns = revision_and_user_columns(vault_path)
+            assert revision == [(LAST_RELEASE_REVISION,)]
+            # 0161 added it after the release; its downgrade dropped it.
+            assert "show_set_tabs" not in columns
+
+            # The backup is the library as it was, at this build's head.
+            head = ScriptDirectory.from_config(_alembic_config()).get_current_head()
+            backup_revision, backup_columns = revision_and_user_columns(backup)
+            assert backup_revision == [(head,)]
+            assert "show_set_tabs" in backup_columns

@@ -591,7 +591,13 @@ class VideoUtils:
         cap.release()
 
         if total_frames <= 0:
-            total_frames = 1
+            # A WebM or MKV written without a duration, as a browser's
+            # recorder writes one, reports no frame count or a negative one.
+            # There is nothing to space frames over, so the first is read.
+            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            if frame is None:
+                return []
+            return [Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))]
 
         if count == 1:
             indices = [0]
