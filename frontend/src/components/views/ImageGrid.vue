@@ -9430,6 +9430,9 @@ function selectionCoversView() {
  * tail included. A search narrowed to "In text" sends the ids of the pictures
  * the grid holds, ghosts left out: the server's search has no such filter, so
  * the query would export every result.
+ *
+ * Null, after a notice, when that narrowed list is empty: an export naming no
+ * picture and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
   let ids = selectedImageIds.value;
@@ -9439,6 +9442,12 @@ function exportPictureParams() {
     ids = allGridImages.value
       .map((img) => getPictureId(img?.id))
       .filter((id) => id !== null && !ghosts?.has(id));
+    if (!ids.length) {
+      noticeStore.warning("Nothing to export: no pictures in view.", {
+        key: "export-empty",
+      });
+      return null;
+    }
   }
   const params = new URLSearchParams();
   for (const id of ids) params.append("id", getPictureId(id));
@@ -9455,6 +9464,7 @@ async function exportCurrentViewToZip(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   if (exportType) {
     extraParams.append("export_type", exportType);
@@ -9586,6 +9596,7 @@ async function exportCurrentViewToFolder(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   extraParams.append("destination", destination);
   if (exportType) {

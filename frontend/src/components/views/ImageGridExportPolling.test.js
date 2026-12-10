@@ -8,6 +8,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useOperationStore } from "../../stores/useOperationStore";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSortStore } from "../../stores/useSortStore";
@@ -71,6 +72,10 @@ const kinds = [
       progress: 1,
       download_url: ZIP_URL,
     }),
+    requests: () =>
+      apiGet.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith("/pictures/export?")),
     expectFinished: () => {
       expect(apiGet).toHaveBeenCalledWith(ZIP_URL, { responseType: "blob" });
       expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
@@ -86,6 +91,10 @@ const kinds = [
       progress: 1,
       opened: true,
     }),
+    requests: () =>
+      apiPost.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith("/pictures/export/folder?")),
     expectFinished: (processed) => {
       expect(posted).toEqual([
         {
@@ -182,6 +191,36 @@ async function advanceSeconds(seconds) {
 }
 
 describe.each(kinds)("$name", (kind) => {
+  // An export that names no picture is read by the server as the whole
+  // library.
+  it("starts nothing when a view narrowed to In text has no picture left", async () => {
+    searchRows.mockResolvedValue([
+      { id: 1, text_match: true },
+      { id: 2, text_match: false },
+    ]);
+    await mountGrid();
+    useSearchStore().searchQuery = "cat";
+    await vi.advanceTimersByTimeAsync(1000);
+    // A non-match selected before the switch stays selected.
+    wrapper.vm.selectedImageIds = [2];
+    wrapper.vm.$.setupState.handleTextMatchesOnly(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    // The only match is deleted and waits out its undo window as a ghost.
+    useOperationStore().ghostPictureIds = [1];
+    exportStatus.mockResolvedValue(kind.completed(0));
+
+    await kind.start(wrapper.vm);
+
+    expect(kind.requests()).toEqual([]);
+    expect(posted).toEqual([
+      {
+        level: "warning",
+        key: "export-empty",
+        text: "Nothing to export: no pictures in view.",
+      },
+    ]);
+  });
+
   it("follows an export that runs past ten minutes, then finishes it", async () => {
     await mountGrid();
     const answers = 620;
