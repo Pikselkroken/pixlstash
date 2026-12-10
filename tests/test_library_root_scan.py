@@ -346,6 +346,26 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name(server):
     assert os.path.isfile(renamed)
 
 
+def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server):
+    """A rename the scan cannot follow, because an identical copy vanished in
+    the same pass, still leaves the owner's file at the render name."""
+    folder = os.path.join(server.vault.image_root, "unfollowed-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (185, 1, 1))
+    copy = _make_image(os.path.join(folder, "b.png"), (185, 1, 1))
+    _make_image(os.path.join(folder, "keep.png"), (185, 2, 2))
+    _run_root_scan(server)
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+
+    os.rename(a, renamed)
+    os.remove(copy)
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "unfollowed-gone/")] == [
+        "unfollowed-gone/keep.png"
+    ]
+    assert os.path.isfile(renamed)
+
+
 def test_a_freshly_written_file_is_left_to_its_writer(server):
     """PixlStash's own import writes the file, then the row. A scan in between
     must not claim the file; the owner's drop is picked up once it settles."""
