@@ -593,6 +593,15 @@ def _copy(
             # The walk listed it a moment ago; a folder on the way may be a link
             # to the copy since then.
             require_as_planned(root)
+        except OSError as exc:
+            logger.error(
+                "Moved %s to %s, but left the original's emptied folders in place: %s",
+                plan.source_path,
+                plan.destination_path,
+                exc,
+            )
+            return f"Moved, but the original could not be removed: {exc}"
+        try:
             os.rmdir(root)
         except OSError as exc:
             logger.debug("Left %s in place: %s", root, exc)

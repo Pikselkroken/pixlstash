@@ -2153,7 +2153,7 @@ def test_a_subfolder_swapped_during_the_sweep_is_not_emptied_through(
 
     assert (copy / "portraits" / "unsorted").is_dir()
     assert outcome.status == STATUS_MOVED
-    assert "left there" in outcome.detail
+    assert "leads elsewhere" in outcome.detail
 
 
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):
