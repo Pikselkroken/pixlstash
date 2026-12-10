@@ -1735,7 +1735,7 @@ export function useGridFetch(
       }
       fetchSucceeded = true;
     } catch (e) {
-      if (fetchAllGridImages.lastRequestId !== requestId) {
+      if (signal.aborted || fetchAllGridImages.lastRequestId !== requestId) {
         if (isSortedFetch && options?.showProgress === true)
           completeSmartScoreProgress(loadId, 0, false);
         return;

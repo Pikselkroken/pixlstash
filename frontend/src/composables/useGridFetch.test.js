@@ -149,15 +149,21 @@ describe("useGridFetch: leaving a view while it loads", () => {
       )
       .mockResolvedValueOnce({ pictures: [{ id: 101 }, { id: 102 }] });
     const { grid } = makeHarness();
+    // Both loads start in one millisecond, so nothing but the cancellation
+    // tells the left view's failure apart from the shown view's.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const left = grid.fetchAllGridImages({ force: true });
+      await vi.waitFor(() => expect(streamPictures).toHaveBeenCalledTimes(1));
+      useFilterStore().favouriteOnlyFilter = true;
+      await grid.fetchAllGridImages({ force: true });
 
-    const left = grid.fetchAllGridImages({ force: true });
-    await vi.waitFor(() => expect(streamPictures).toHaveBeenCalledTimes(1));
-    useFilterStore().favouriteOnlyFilter = true;
-    await grid.fetchAllGridImages({ force: true });
-
-    expect(streamPictures.mock.calls[0][1].signal?.aborted).toBe(true);
-    await left;
-    expect(grid.imagesError.value).toBeNull();
+      expect(streamPictures.mock.calls[0][1].signal?.aborted).toBe(true);
+      await left;
+      expect(grid.imagesError.value).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
