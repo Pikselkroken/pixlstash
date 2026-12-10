@@ -12479,7 +12479,8 @@ names, after the only other copy was removed.
 
 - **`ModelMover._repoint` requires exactly one affected row** and raises
   `RepointLost` otherwise, inside the transaction, so it rolls back. `_rename`
-  renames the file back, `_copy_verify_repoint_unlink` discards the copy, and
+  renames the file back, `_copy_verify_repoint_unlink` discards the copy (if
+  its folder still resolves where the plan found it), and
   `_move_one` reports that file `failed`. Nothing is unlinked. **This is the
   guarantee**; everything below is defence in depth.
 - **The predicate is the source key and nothing else.** `model_file` is
@@ -13932,7 +13933,8 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   into place, the rows are repointed, and only then is the source removed. A
   cancel is checked between files by the copy function, and again before the
   publication; it removes the partial and repoints nothing. A failed check or
-  copy removes the partial; a failed repoint removes the published copy. The
+  copy removes the partial; a failed repoint removes the published copy if its
+  path still resolves where the plan found it, and otherwise leaves it. The
   source is untouched in all three. The source is removed only when every file
   in it is in the copy at the same size and none was written to after its copy
   began (its mtime, read as its copy started, so a same-size rewrite counts),
@@ -13943,7 +13945,9 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   duplicate and never a dangling row. Just before each file and each emptied
   folder is removed, its folder's path is checked to still resolve where the
   plan found it, so a folder swapped for a link since, such as one to the copy,
-  stops the removal rather than taking the copy's files. A crash between the publication and the
+  stops the removal rather than taking the copy's files. The copy's own path is
+  checked the same way before the first removal, so a folder on the way to it
+  swapped for a link to the source does not compare the source with itself. A crash between the publication and the
   repoint commit is the accepted ceiling: rows naming the old place, which the
   next scan of both folders re-links by content.
 - **Samples and other files travel with the tree**, because the whole directory
