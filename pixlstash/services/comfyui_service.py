@@ -1684,10 +1684,14 @@ def _import_comfyui_outputs(
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
     if scrapheaped_map:
-        scrapheap_service.restore_pictures(
-            server.vault, list({match.id for match in scrapheaped_map.values()})
+        restored = set(
+            scrapheap_service.restore_pictures(
+                server.vault, list({match.id for match in scrapheaped_map.values()})
+            )
         )
-        existing_map.update(scrapheaped_map)
+        existing_map.update(
+            {fp: match for fp, match in scrapheaped_map.items() if match.id in restored}
+        )
 
     # Placement on write (v1.11 Phase 4b). `None` whenever `output_dir` is set:
     # an edit written beside its original in a reference folder is already where

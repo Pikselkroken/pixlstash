@@ -543,6 +543,33 @@ def test_a_held_run_matching_a_scrapheaped_picture_holds_its_own_copy(
     assert _picture_ids(srv, deleted=True) == sorted([heaped_id, held_id])
 
 
+@pytest.mark.parametrize(
+    "import_outputs",
+    [_import_output_images, _import_comfyui_outputs],
+    ids=["plugin", "generation"],
+)
+def test_an_output_whose_scrapheaped_match_is_purged_first_is_imported(
+    owner_server, monkeypatch, import_outputs
+):
+    """A match deleted forever before the restore runs leaves the output new."""
+    srv, client = owner_server
+    data = _png_bytes(color=(90, 140, 30))
+    heaped_id = import_outputs(srv, [(data, ".png")])[0][0]
+    _scrapheap(client, heaped_id)
+    restore = scrapheap_service.restore_pictures
+
+    def purge_then_restore(vault, picture_ids, **kwargs):
+        _purge_forever(client, picture_ids)
+        return restore(vault, picture_ids, **kwargs)
+
+    monkeypatch.setattr(scrapheap_service, "restore_pictures", purge_then_restore)
+
+    [new_id] = import_outputs(srv, [(data, ".png")])[0]
+
+    assert new_id != heaped_id
+    assert _picture_ids(srv) == [new_id]
+
+
 # ---------------------------------------------------------------------------
 # The restore is the shipped one: recorded, and undoable
 # ---------------------------------------------------------------------------

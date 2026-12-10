@@ -313,11 +313,17 @@ def _import_output_images(
     import_dedup_service.save_full_shas(server.vault.db, learned)
     if scrapheaped_map:
         # An output identical to a picture in the Scrapheap brings it back, as
-        # importing the same file does, instead of adding a second copy.
-        scrapheap_service.restore_pictures(
-            server.vault, list({match.id for match in scrapheaped_map.values()})
+        # importing the same file does, instead of adding a second copy. A
+        # match deleted forever before the restore ran is not restored, and
+        # its output is imported as new.
+        restored = set(
+            scrapheap_service.restore_pictures(
+                server.vault, list({match.id for match in scrapheaped_map.values()})
+            )
         )
-        existing_map.update(scrapheaped_map)
+        existing_map.update(
+            {fp: match for fp, match in scrapheaped_map.items() if match.id in restored}
+        )
 
     # Byte-identical outputs of one run become one picture, which every source
     # then links to, as it would to a match already in the library.
