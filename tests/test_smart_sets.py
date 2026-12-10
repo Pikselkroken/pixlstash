@@ -626,12 +626,10 @@ def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person)
             f"/picture_sets/{set_id}", params={"sort": "CHARACTER_LIKENESS", **params}
         )
         assert r.status_code == 200, (params, r.text)
-        return r.json()["pictures"]
+        return [picture["id"] for picture in r.json()["pictures"]]
 
-    unknown = "987654321"
-    assert pictures(character_id=person, reference_character_id=reference) == pictures(
-        character_id=unknown, reference_character_id=reference
-    )
+    assert pictures(character_id=person, reference_character_id=reference) == []
+    assert pictures(character_id=reference, reference_character_id=reference) == [alike]
     r = client.get(
         f"/picture_sets/{set_id}",
         params={"sort": "CHARACTER_LIKENESS", "reference_character_id": person},
