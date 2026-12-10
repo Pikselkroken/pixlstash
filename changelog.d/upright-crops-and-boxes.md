@@ -14,3 +14,6 @@
   sideways.
 - Fixed: a photo taken with the camera on its side was sometimes tagged, or
   had its tag scores filled in, from the picture lying on its side.
+- Fixed: Segment boxes saved earlier on a photo taken with the camera on its
+  side are moved to the right place. A photo rotated in PixlStash loses its
+  saved Segment boxes instead: run Segment on it again.
