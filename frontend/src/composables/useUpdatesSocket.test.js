@@ -483,6 +483,22 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     vi.useRealTimers();
   });
 
+  it("leaves the model shelf and folders alone on reopening when neither has been read", async () => {
+    vi.useFakeTimers();
+    const reads = stubResyncReads();
+    connect();
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    socket.onclose({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(2000);
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(useWsStore().wsResync.key).toBe(1);
+    expect(reads.modelShelf).not.toHaveBeenCalled();
+    expect(reads.modelFolders).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
   // A share session is sent no events, so it has missed none.
   it("re-reads nothing when a read-only session's socket reopens", async () => {
     vi.useFakeTimers();
@@ -1162,6 +1178,18 @@ describe("useUpdatesSocket: models_arrived", () => {
     const reread = vi.spyOn(useWorkflowTemplatesStore(), "onModelsArrived");
     receive({ type: "models_arrived", model_ids: [4] });
     expect(reread).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads the model folders' counts only once they have been read", () => {
+    connect();
+    const folders = useModelFoldersStore();
+    const refresh = vi.spyOn(folders, "refresh").mockResolvedValue();
+    receive({ type: "models_arrived", model_ids: [4] });
+    expect(refresh).not.toHaveBeenCalled();
+
+    folders.loaded = true;
+    receive({ type: "models_arrived", model_ids: [5] });
+    expect(refresh).toHaveBeenCalledWith({ quiet: true });
   });
 });
 
