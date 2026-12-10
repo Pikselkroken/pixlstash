@@ -282,6 +282,23 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it("does not discard an answered commit's session on a reply with no stage", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    // fetchStagingStatus reads a reply with no stage as "staging".
+    pollAnswers(
+      status("importing"),
+      status("staging"),
+      status("completed", { importedCount: 1 }),
+    );
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(api.cancelStaging).not.toHaveBeenCalled();
+    expect(wrapper.emitted("import-error")).toBeUndefined();
+    expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
+  });
+
   it("keeps following an import through a dropped connection", async () => {
     stagedWhole();
     api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });

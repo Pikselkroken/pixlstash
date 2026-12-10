@@ -673,7 +673,7 @@ async function startImport(files, options = {}) {
         continue;
       }
       unansweredAfterCancel = 0;
-      if (st.stage === "staging") {
+      if (commitError && st.stage === "staging") {
         // The commit that got no answer never started: discard the session,
         // as a refused commit does.
         cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
