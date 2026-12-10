@@ -101,6 +101,9 @@ def test_pictures_export_produces_valid_zip():
 
         buf = BytesIO(resp.content)
         assert zipfile.is_zipfile(buf)
+        with zipfile.ZipFile(buf) as zf:
+            [picture] = [i for i in zf.infolist() if i.filename.endswith(".png")]
+        assert picture.compress_type == zipfile.ZIP_STORED
     finally:
         server.close()
         temp_dir.cleanup()
@@ -147,9 +150,7 @@ def test_an_export_nobody_downloads_is_dropped_with_its_zip_by_a_later_export():
 def test_project_export_produces_valid_zip():
     temp_dir, client, server = _setup()
     try:
-        resp = client.post("/projects", json={"name": "ExportTestProject"})
-        assert resp.status_code == 200
-        project_id = resp.json()["id"]
+        project_id = _project_holding(client, _upload_picture(client))
 
         resp = client.get(f"/projects/{project_id}/export")
         assert resp.status_code == 200
@@ -158,7 +159,9 @@ def test_project_export_produces_valid_zip():
         buf = BytesIO(resp.content)
         with zipfile.ZipFile(buf) as zf:
             names = zf.namelist()
+            [picture] = [i for i in zf.infolist() if "/pictures/" in i.filename]
         assert any("project.json" in n for n in names)
+        assert picture.compress_type == zipfile.ZIP_STORED
     finally:
         server.close()
         temp_dir.cleanup()
