@@ -11,7 +11,16 @@ from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
+from pixlstash.database import DBPriority
+from pixlstash.db_models import (
+    Picture,
+    PictureSet,
+    PictureSetMember,
+    PictureSetProjectMember,
+    Project,
+)
 from pixlstash.db_models.project import ProjectAttachment
 from pixlstash.server import Server
 from tests.utils import API_PREFIX, upload_pictures_and_wait
@@ -249,6 +258,62 @@ def test_project_export_does_not_hold_the_archive_in_memory():
         assert received > size
         assert peak < size // 2, f"{peak} bytes allocated for a {received}-byte zip"
         assert received / chunks >= 16 * 1024, f"{chunks} chunks for {received} bytes"
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_reads_a_sets_pictures_in_one_query(monkeypatch):
+    temp_dir, client, server = _setup()
+    try:
+        with open(os.path.join(PICTURES_DIR, "Bad1.png"), "rb") as f:
+            png = f.read()
+
+        def seed(session):
+            project, pset = Project(name="Sets"), PictureSet(name="Set")
+            session.add_all([project, pset])
+            session.flush()
+            session.add(PictureSetProjectMember(set_id=pset.id, project_id=project.id))
+            for i, deleted in enumerate([False, False, False, True]):
+                with open(os.path.join(server.vault.image_root, f"{i}.png"), "wb") as f:
+                    f.write(png)
+                picture = Picture(file_path=f"{i}.png", deleted=deleted)
+                session.add(picture)
+                session.flush()
+                session.add(PictureSetMember(set_id=pset.id, picture_id=picture.id))
+            session.commit()
+            return project.id
+
+        project_id = server.vault.db.run_task(seed, priority=DBPriority.IMMEDIATE)
+
+        # Only the export's own read: background workers share the engine and
+        # run_immediate_read_task.
+        statements = []
+        read = server.vault.db.run_immediate_read_task
+
+        def listened_read(func, *args, **kwargs):
+            if "export_project.<locals>" not in func.__qualname__:
+                return read(func, *args, **kwargs)
+
+            def listened(session, *a, **kw):
+                event.listen(
+                    session.connection(),
+                    "before_cursor_execute",
+                    lambda *e: statements.append(e[2]),
+                )
+                return func(session, *a, **kw)
+
+            return read(listened, *args, **kwargs)
+
+        monkeypatch.setattr(server.vault.db, "run_immediate_read_task", listened_read)
+        resp = client.get(f"/projects/{project_id}/export")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            pictures = [n for n in zf.namelist() if "/pictures/" in n]
+        assert len(pictures) == 3, pictures
+        picture_reads = [s for s in statements if re.search(r"\bFROM picture\b", s)]
+        assert len(picture_reads) == 1, picture_reads
     finally:
         server.close()
         temp_dir.cleanup()
