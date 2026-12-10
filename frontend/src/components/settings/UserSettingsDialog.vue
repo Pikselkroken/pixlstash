@@ -382,7 +382,7 @@ watch(
           <ScrapheapSection :open="dialogOpen" />
         </div>
         <div id="settings-anchor-snapshots" class="settings-pane__grow">
-          <SnapshotsSection :open="dialogOpen" />
+          <SnapshotsSection :open="dialogOpen && settingsTab === 'recovery'" />
         </div>
         <!-- A plain block around the section: SettingsRow's `height: 100%`
              would otherwise resolve against a flex item and stretch. -->

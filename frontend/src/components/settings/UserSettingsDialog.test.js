@@ -49,7 +49,12 @@ vi.mock("./ModelFoldersSection.vue", () => ({ default: sectionStub }));
 vi.mock("./PrivacySection.vue", () => ({ default: sectionStub }));
 vi.mock("./SharingSection.vue", () => ({ default: sectionStub }));
 vi.mock("./ScrapheapSection.vue", () => ({ default: sectionStub }));
-vi.mock("./SnapshotsSection.vue", () => ({ default: sectionStub }));
+vi.mock("./SnapshotsSection.vue", () => ({
+  default: {
+    props: { open: Boolean },
+    template: '<div class="snapshots-stub" :data-open="String(open)" />',
+  },
+}));
 vi.mock("./GhostsSection.vue", () => ({ default: sectionStub }));
 vi.mock("./AiToolkitSetup.vue", () => ({ default: sectionStub }));
 vi.mock("./SmartScoreSection.vue", () => ({ default: sectionStub }));
@@ -269,6 +274,26 @@ describe("UserSettingsDialog library navigation", () => {
 
     await wrapper.setProps({ open: false });
     expect(pane().attributes("data-active")).toBe("false");
+  });
+
+  // Panes that read when `open` turns true get it only while their own tab
+  // shows.
+  it("opens the Snapshots section only on the Recovery tab", async () => {
+    sessionContext.value = { scope: "ALL" };
+    const wrapper = mount(UserSettingsDialog, {
+      props: { open: true, initialTab: "behaviour" },
+      global: { stubs: { VIcon: true } },
+    });
+    await nextTick();
+    const opened = () =>
+      wrapper.find(".snapshots-stub").attributes("data-open");
+    expect(opened()).toBe("false");
+
+    await wrapper.find("#settings-nav-recovery").trigger("click");
+    expect(opened()).toBe("true");
+
+    await wrapper.find("#settings-nav-libraries").trigger("click");
+    expect(opened()).toBe("false");
   });
 
   it("does not disclose the nav entry or pane in read-only/share mode", async () => {
