@@ -103,6 +103,11 @@ class UnprocessableImageRegistry:
     # the staleness only ever delays a *retry* - never a suppression.
     ACTIVE_CACHE_TTL_S = 5.0
 
+    # How many reads of one picture may fail for a reason that clears by itself
+    # (:func:`read_error_is_transient`) before it is held like any unreadable
+    # file. A file another program keeps open fails that way on every read.
+    TRANSIENT_MISS_LIMIT = 3
+
     def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
         self._max_entries = int(max_entries)
         self._lock = threading.Lock()
@@ -110,6 +115,8 @@ class UnprocessableImageRegistry:
         self._entries: dict[int, tuple[str, int, int]] = {}
         # (monotonic time, ids) of the last full re-validation, or None.
         self._active_cache: "tuple[float, frozenset[int]] | None" = None
+        # picture_id -> reads that failed for a reason that clears by itself.
+        self._transient_misses: dict[int, int] = {}
 
     @staticmethod
     def _stat_signature(file_path: str) -> "tuple[int, int] | None":
@@ -122,6 +129,35 @@ class UnprocessableImageRegistry:
             )
             return None
         return (stat.st_mtime_ns, stat.st_size)
+
+    def retry_after_read_error(
+        self, picture_id: int, file_path: str, error: BaseException
+    ) -> bool:
+        """Whether a picture whose read raised *error* is left to be read again.
+
+        Only an error that can clear by itself (:func:`read_error_is_transient`)
+        is retried, and only until :attr:`TRANSIENT_MISS_LIMIT` reads of the
+        picture have failed that way. After that the answer is ``False`` and the
+        caller holds the picture.
+        """
+        if not read_error_is_transient(error):
+            return False
+        pid = int(picture_id)
+        with self._lock:
+            misses = self._transient_misses.get(pid, 0) + 1
+            self._transient_misses[pid] = misses
+        if misses >= self.TRANSIENT_MISS_LIMIT:
+            return False
+        logger.warning(
+            "UnprocessableImageRegistry: %s cannot be read for now (%s); picture "
+            "id=%s will be read again (failed read %d of %d).",
+            file_path,
+            error,
+            pid,
+            misses,
+            self.TRANSIENT_MISS_LIMIT,
+        )
+        return True
 
     def mark_unprocessable(
         self,
@@ -138,8 +174,7 @@ class UnprocessableImageRegistry:
         A picture whose file can no longer be stat'd is left unmarked - there is
         nothing to pin the suppression to, and the missing-file purge finder owns
         that case. So is one whose file cannot be opened for a reason that clears
-        by itself (:func:`read_error_is_transient`): the load failed because of the
-        machine, not the file.
+        by itself, until :meth:`retry_after_read_error` has no retries left for it.
 
         Args:
             picture_id: The picture that failed to decode.
@@ -172,14 +207,7 @@ class UnprocessableImageRegistry:
             except OSError as exc:
                 error = exc
         if error is not None:
-            if read_error_is_transient(error):
-                logger.warning(
-                    "UnprocessableImageRegistry: not marking picture id=%s - "
-                    "%s cannot be read for now (%s); it will be retried.",
-                    pid,
-                    file_path,
-                    error,
-                )
+            if self.retry_after_read_error(pid, file_path, error):
                 return False
             logger.debug(
                 "UnprocessableImageRegistry: %s cannot be read (%s); marking "
@@ -204,6 +232,7 @@ class UnprocessableImageRegistry:
                 )
                 return False
             self._entries[pid] = (str(file_path), mtime_ns, size)
+            self._transient_misses.pop(pid, None)
             self._active_cache = None
         logger.warning(
             "Unprocessable image: picture id=%s path=%s could not be decoded (%s); "
@@ -354,6 +383,7 @@ class UnprocessableImageRegistry:
             return
         with self._lock:
             self._entries.pop(int(picture_id), None)
+            self._transient_misses.pop(int(picture_id), None)
             self._active_cache = None
 
     def snapshot(self) -> dict[int, tuple[str, int, int]]:

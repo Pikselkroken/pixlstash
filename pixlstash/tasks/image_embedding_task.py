@@ -22,7 +22,6 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.service.scope_table import scope_id_subquery
-from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 
 logger = get_logger(__name__)
@@ -151,16 +150,11 @@ class ImageEmbeddingTask(BaseTask):
             except Exception as exc:
                 # A file the machine cannot open just now is left out of the
                 # batch, so nothing is written or marked and it is read again
-                # later. Anything else is held as undecodable, MemoryError
-                # included: a picture too large to decode fails every time.
-                if read_error_is_transient(exc):
-                    logger.warning(
-                        "EmbedPreload: could not read %s for now (%s); "
-                        "leaving picture %s to retry",
-                        file_path,
-                        exc,
-                        pid,
-                    )
+                # later, a few times at most. Anything else is held as
+                # undecodable, MemoryError included: a picture too large to
+                # decode fails every time.
+                registry = self._db.unprocessable_images
+                if registry.retry_after_read_error(pid, file_path, exc):
                     return []
                 logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
                 return [(pid, file_path, None, None, None)]

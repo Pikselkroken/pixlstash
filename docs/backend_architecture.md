@@ -7727,7 +7727,8 @@ registry (#585) until its drive comes back, its file changes or the server
 restarts, so a scan runs without it rather than waiting for it. A read that fails
 for want of file handles or memory, is interrupted, or on Windows meets a file
 another program has open, is retried instead, since that can clear without the
-file changing.
+file changing. After three such failed reads of one picture it is held like the
+rest.
 
 **A commit is not a scheduling boundary; a queued callback is.** The database has
 one writer thread (§13), so the original task's per-bucket commits still held that
