@@ -92,8 +92,9 @@ class ComfyUIProbe:
         self._searched: frozenset[int] = frozenset()
         # The least this ComfyUI has been seen to hold: what /free leaves.
         self._floor_mb: int | None = None
-        # Moved on by ``watch`` to another address: a read begun before it is
-        # the old ComfyUI's, handed to its caller but never kept.
+        # Moved on by ``watch`` to another address, and by ``quit`` once the
+        # process has exited: a read begun before either is the old
+        # ComfyUI's, handed to its caller but never kept.
         self._generation = 0
 
     @property
@@ -370,6 +371,7 @@ class ComfyUIProbe:
             self._queue = (0.0, None)
             # The next ComfyUI started here is a new process with its own floor.
             self._floor_mb = None
+            self._generation += 1
         return True
 
     def _process_mb(self) -> int | None:

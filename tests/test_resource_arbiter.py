@@ -1353,6 +1353,49 @@ def test_comfyui_keeps_the_least_it_held_and_quits_only_its_own_idle_process(
     assert probe.kept_mb() is None, "the next ComfyUI has its own floor"
 
 
+def test_a_read_begun_before_quit_is_not_kept_after_it(monkeypatch):
+    """A memory read of the ComfyUI being quit answered after it exited. Kept,
+    the exited process's least held stood as the floor of the next ComfyUI
+    started at that address."""
+    ended = []
+
+    class FakeProcess:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def terminate(self):
+            ended.append(self.pid)
+
+        def wait(self, timeout=None):
+            return 0
+
+    reading = threading.Event()
+    release = threading.Event()
+
+    def read(path):
+        if path == "/queue":
+            return _EMPTY_QUEUE
+        reading.set()
+        assert release.wait(timeout=10)
+        return _comfy_stats(TOTAL, TOTAL, torch_mb=780)
+
+    monkeypatch.setattr(comfyui_tenant.psutil, "Process", FakeProcess)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid:7801")
+    probe._pid = 4242
+    probe._get = read
+    probe._listening_pid = lambda pids: 4242
+    reader = threading.Thread(target=probe.usage_mb, daemon=True)
+    reader.start()
+    try:
+        assert reading.wait(timeout=10)
+        assert probe.quit() and ended == [4242]
+    finally:
+        release.set()
+    _join([reader])
+    assert probe.kept_mb() is None, "the exited ComfyUI's floor, as the next one's"
+
+
 def test_the_ledger_lists_one_cards_processes_without_its_own():
     mb = 1024 * 1024
     on_card = {
